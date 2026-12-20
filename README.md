@@ -31,7 +31,7 @@ Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candida
   <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
 </p>
 
-**Next release (0.1.0)**: only the rows that belong to it.
+**Next release (0.1.0)**: only the rows tagged with it, as declared on `docs/PROGRESS.md`.
 
 <p align="center">
   <a href="docs/PROGRESS.md">
@@ -42,7 +42,7 @@ Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candida
   </a>
 </p>
 
-**The whole path (every planned release, up to 0.4.0 and on to 1.0)**: every row of the table.
+**The whole path (every planned release, through 0.4.0)**: every row of the table. Rows past 0.4.0 are not planned yet.
 
 <p align="center">
   <a href="docs/PROGRESS.md">

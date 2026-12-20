@@ -4,6 +4,7 @@
 Usage: scripts/progress_map.py [--check]   (--check fails if the files are stale)
 """
 import math
+import re
 import sys
 from html import escape
 from pathlib import Path
@@ -54,13 +55,14 @@ def version(release):
     return tuple(int(n) for n in release.split("."))
 
 
-def next_release(rows):
-    """The lowest release that still has a row not verified; the last release if all are."""
-    releases = sorted({r[3] for r in rows}, key=version)
-    for release in releases:
-        if any(r[3] == release and r[2] != "verified" for r in rows):
-            return release
-    return releases[-1]
+def next_release(text, rows):
+    """The release the page declares on its `Next release: X.Y.Z` line; it must have rows."""
+    m = re.search(r"^Next release:\s*`?(\d+\.\d+\.\d+)`?\s*$", text, re.MULTILINE)
+    if not m:
+        raise ValueError("docs/PROGRESS.md has no `Next release: X.Y.Z` line")
+    if not any(r[3] == m.group(1) for r in rows):
+        raise ValueError(f"no row is tagged with the declared next release {m.group(1)}")
+    return m.group(1)
 
 
 def only_release(rows, release):
@@ -162,8 +164,7 @@ def score_svg(rows):
     )
 
 
-def outputs(rows):
-    nxt = next_release(rows)
+def outputs(rows, nxt):
     return {
         "map-light.svg": map_svg(rows, dark=False),
         "map-dark.svg": map_svg(rows, dark=True),
@@ -175,10 +176,12 @@ def outputs(rows):
 
 def main(argv):
     root = Path(__file__).resolve().parent.parent
-    rows = parse((root / "docs" / "PROGRESS.md").read_text())
+    text = (root / "docs" / "PROGRESS.md").read_text()
+    rows = parse(text)
+    nxt = next_release(text, rows)
     out_dir = root / "docs" / "progress"
     stale = []
-    for name, svg in outputs(rows).items():
+    for name, svg in outputs(rows, nxt).items():
         path = out_dir / name
         if "--check" in argv:
             if not path.exists() or path.read_text() != svg:

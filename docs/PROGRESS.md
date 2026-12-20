@@ -16,7 +16,9 @@ The states and the score are copied from rcad-kernel's `docs/PROGRESS.md`; nothi
 
 ## Releases
 
-Every row names the release it belongs to. The README shows two maps from the same table: the next release (the lowest release that still has a row not verified, today 0.1.0) and the whole path (every row, up to and beyond 1.0). Rows for work not yet planned to a release are not listed; they are ideas in [roadmap.md](roadmap.md).
+Next release: 0.1.0
+
+Every row names the release it belongs to. The README shows two maps from the same table: the release declared on the line above, and the whole path (every row through 0.4.0; rows past that are not planned yet). The release PR changes the declared line. It is declared, not worked out from the states: 0.1.0 waits on turso 0.9.0 going stable, which no row measures, and the docs rows stay `unchecked` for good. Work not yet planned to a release has no row; it is in [roadmap.md](roadmap.md).
 
 ## Score
 

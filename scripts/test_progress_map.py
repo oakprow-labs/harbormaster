@@ -79,13 +79,17 @@ class ProgressMap(unittest.TestCase):
         self.assertIn("#7a9a1f", badge(60))
         self.assertIn("#e3892b", badge(59))
 
-    def test_next_release_is_the_lowest_with_a_row_not_verified(self):
-        rows = [("a", "x", "verified", "0.1.0"), ("a", "y", "missing", "0.10.0"), ("a", "z", "missing", "0.2.0")]
-        self.assertEqual(pm.next_release(rows), "0.2.0")
-        self.assertEqual(pm.next_release([("a", "x", "partial", "0.1.0"), ("a", "y", "missing", "0.2.0")]), "0.1.0")
+    def test_next_release_is_the_one_the_page_declares(self):
+        self.assertEqual(pm.next_release("Next release: 0.2.0\n", pm.parse(TABLE)), "0.2.0")
+        self.assertEqual(pm.next_release("Next release: `0.1.0`\n", pm.parse(TABLE)), "0.1.0")
 
-    def test_next_release_when_everything_is_verified_is_the_last(self):
-        self.assertEqual(pm.next_release([("a", "x", "verified", "0.1.0"), ("a", "y", "verified", "0.2.0")]), "0.2.0")
+    def test_a_page_without_a_declared_release_is_refused(self):
+        with self.assertRaises(ValueError):
+            pm.next_release("no line here\n", pm.parse(TABLE))
+
+    def test_a_declared_release_with_no_rows_is_refused(self):
+        with self.assertRaises(ValueError):
+            pm.next_release("Next release: 0.9.0\n", pm.parse(TABLE))
 
     def test_release_map_has_only_that_releases_rows(self):
         rows = pm.parse(TABLE)
@@ -95,7 +99,7 @@ class ProgressMap(unittest.TestCase):
         self.assertIn("0.1.0", svg)
 
     def test_outputs_has_the_release_map_and_the_whole_path(self):
-        out = pm.outputs(pm.parse(TABLE))
+        out = pm.outputs(pm.parse(TABLE), "0.1.0")
         self.assertEqual(out["map-light.svg"].count('stroke-width="2"'), 3)
         self.assertEqual(out["map-release-light.svg"].count('stroke-width="2"'), 2)
         self.assertEqual(out["map-release-dark.svg"].count('stroke-width="2"'), 2)
