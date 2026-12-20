@@ -42,7 +42,7 @@ Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candida
   </a>
 </p>
 
-**The whole path (every planned release, through 0.4.0)**: every row of the table. Rows past 0.4.0 are not planned yet.
+**The whole path (every planned release, through 1.0.0)**: every row of the table. Rows after 0.4.0 are tentative.
 
 <p align="center">
   <a href="docs/PROGRESS.md">
@@ -62,20 +62,28 @@ The checklist for 0.1.0 is [docs/plan-0.1.0.md](docs/plan-0.1.0.md) and the mile
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.1.0<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases 🔜"]
-        c2 --> c3["later<br/>indexes, edges, vectors, C ABI 🔜"]
+        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases 🔜"]
+        c2 --> c5["0.5.0 (tentative)<br/>indexes, edges 🔜"]
+        c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
+        c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
+        c7 --> c9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
+        c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.1.0<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations 🔜"]
+        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations 🔜"]
         h2 --> h3["0.3.0<br/>lightweight MCP server (Claude Code first), client library, Claude Code skill 🔜"]
         h3 --> h4["0.4.0<br/>auth, shutdown handler 🔜"]
-        h4 --> h5["later<br/>non-loopback, web UI, clustering 🔜"]
+        h4 --> h8["0.8.0 (tentative)<br/>non-loopback listening 🔜"]
+        h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
+        h9 --> h10["1.0.0 🔜"]
     end
     c1 --> h1
     c2 --> h2
+    classDef current fill:#1f8a3b,stroke:#145c27,stroke-width:3px,color:#fff
+    class c1,h1 current
 ```
 
-0.1.0 of both crates is built, tested and tagged `0.1.0-rc.1`; the release waits for turso 0.9.0 to be stable and for the licence pick. crewlog does not depend on harbormaster, so it could ship first. Everything after 0.1.0 is planned, not started.
+0.1.0 of both crates is built, tested and tagged `0.1.0-rc.1`; the release waits for turso 0.9.0 to be stable and for the licence pick. crewlog does not depend on harbormaster, so it could ship first. Everything after 0.1.0 is planned, not started; the milestones marked tentative are guesses. The 0.1.0 boxes are highlighted.
 
 ## Working on it
 
