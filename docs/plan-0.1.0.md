@@ -16,7 +16,7 @@ Each item is one PR on its own `aws/` branch, tests first, merged by squash when
 - [x] P8 Postgres backend (`PgStore`) and the shared contract tests run on both backends
 - [x] P9 Minimal server with the writer queue
 - [x] P10 Progress map SVG generator, Mermaid roadmap, README (from `docs/PROGRESS.md`)
-- [ ] P11 Advisor review of the whole repo
+- [x] P11 Advisor review of the whole repo
 - [ ] P12 Cut `0.1.0-rc.1` (version bump PR; never published)
 - [ ] P13 `0.1.0` once turso 0.9.0 is stable and the pin is on it
 

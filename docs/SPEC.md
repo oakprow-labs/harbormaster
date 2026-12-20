@@ -67,7 +67,7 @@ Plain WAL by default. MVCC is opt-in, chosen when the database is created, never
 `sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task` is the single conditional `UPDATE` above, which is atomic in Postgres. Tested against a temporary localhost-only Postgres with dummy data, removed afterwards.
 
 ## Server (minimal)
-Operations: the Store trait's operations over a local interface. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.1.0 unless GP says so.
+Operations: the Store trait's operations over a local interface. Request lines are capped at 1 MiB (ADR 0013). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.1.0 unless GP says so.
 
 ## Quality bar
 fmt, clippy `-D warnings`, tests written first, CI green, signed commits, GP co-author on every commit, gpullela reviewer on every PR, advisor review before 0.1.0.

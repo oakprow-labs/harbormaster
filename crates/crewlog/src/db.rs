@@ -1,4 +1,7 @@
-use crate::{Error, Note, PgStore, Store, Task, TursoStore};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::{CheckpointTask, Error, Note, PgStore, Store, Task, TursoStore};
 
 /// A store opened from a URL; see [`connect`].
 pub enum Db {
@@ -15,10 +18,29 @@ pub async fn connect(url: &str) -> Result<Db, Error> {
     match scheme {
         "turso" | "sqlite" => match rest.rsplit_once('?') {
             Some((path, "mvcc")) => Ok(Db::Turso(TursoStore::open_mvcc(path).await?)),
-            _ => Ok(Db::Turso(TursoStore::open(rest).await?)),
+            Some((_, query)) => Err(Error::Config(format!("unknown URL option {query:?}"))),
+            None => Ok(Db::Turso(TursoStore::open(rest).await?)),
         },
         "postgres" | "postgresql" => Ok(Db::Postgres(PgStore::open(url).await?)),
         other => Err(Error::Config(format!("unknown scheme {other:?}"))),
+    }
+}
+
+impl Db {
+    /// Checkpoints a Turso database every `interval` until the returned handle
+    /// is dropped or the database is. On Postgres the schedule does nothing.
+    /// Holds only a weak reference, so it never keeps the database alive.
+    pub fn checkpoint_every(db: &Arc<Self>, interval: Duration) -> CheckpointTask {
+        let weak = Arc::downgrade(db);
+        CheckpointTask::new(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                let Some(db) = weak.upgrade() else { return };
+                if let Db::Turso(store) = &*db {
+                    let _ = store.checkpoint().await;
+                }
+            }
+        }))
     }
 }
 
