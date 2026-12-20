@@ -26,8 +26,8 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | `Store` trait (spike C schema) | verified | `tests/common/mod.rs`, the contract run on both backends: hand-written counts, versions and bodies |
 | crewlog | Turso backend (notes, tasks) | verified | `tests/turso_store.rs`: the contract, and data surviving a reopen, on a real Turso database |
 | crewlog | `connect(url)`: Turso, SQLite and MVCC URLs | verified | `tests/connect.rs`: each URL form, and the errors for an unknown scheme or option |
-| crewlog | `connect(url)`: Postgres URLs | unchecked | `tests/connect_pg.rs` only checks that a dead server is an error; no test opens a working Postgres through `connect` |
-| crewlog | Turso: bounded retries by error type | unchecked | the retry loop runs on every call, but no test makes a statement return `Busy`, so the bound and the attempts count are never measured |
+| crewlog | `connect(url)`: Postgres URLs | verified | `tests/connect_pg.rs`: `postgres://` and `postgresql://` open Postgres, and notes and claims through the connected store give hand-written results; a dead server is an error |
+| crewlog | Turso: bounded retries by error type | verified | `crates/crewlog/tests/busy.rs`: a second connection holds the write lock; the write fails with `Busy { attempts: 8 }` after at least the 635 ms of backoff and under four times that, succeeds when the lock is released mid-retry, and a read is not blocked |
 | crewlog | Turso: checkpoints and WAL-size test | verified | `tests/checkpoint.rs`, `harbormaster/tests/binary.rs`: the WAL file measured on disk is 0 after a checkpoint, on a schedule and under the server |
 | crewlog | Note search: literal keywords and explicit patterns | verified | the contract's search tests, on both backends, with hand-written bodies and patterns |
 | crewlog | Turso: MVCC opt-in | verified | `tests/mvcc.rs`, `two_writers.rs`: the contract in MVCC mode, a reopen, refusal to switch a plain file, one winner among racing claims |
