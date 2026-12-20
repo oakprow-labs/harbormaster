@@ -23,7 +23,7 @@ A small server that records notes and hands out tasks, on top of `crewlog`, a st
 
 Pre-0.1. Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
 
-Current focus: searching notes (literal keywords by default, pattern search as its own explicit option) and the MVCC opt-in.
+Current focus: the MVCC opt-in, then the advisor review before `0.1.0-rc.1`.
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>

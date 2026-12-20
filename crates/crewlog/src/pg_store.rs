@@ -86,6 +86,22 @@ impl PgStore {
         Ok(Self { pool })
     }
 
+    async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
+        let sql = numbered_placeholders(
+            "SELECT id, ts, author, kind, body FROM notes
+             WHERE lower(body) LIKE lower(?) ESCAPE '\\' ORDER BY ts, id",
+        );
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(pattern)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        rows.iter()
+            .map(note)
+            .collect::<Result<_, _>>()
+            .map_err(backend)
+    }
+
     async fn run(
         &self,
         sql: &str,
@@ -148,18 +164,11 @@ impl Store for PgStore {
     }
 
     async fn search_notes(&self, keyword: &str) -> Result<Vec<Note>, Error> {
-        let sql = numbered_placeholders(
-            "SELECT id, ts, author, kind, body FROM notes WHERE body LIKE ? ORDER BY ts, id",
-        );
-        let rows = sqlx::query(AssertSqlSafe(sql))
-            .bind(format!("%{keyword}%"))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(backend)?;
-        rows.iter()
-            .map(note)
-            .collect::<Result<_, _>>()
-            .map_err(backend)
+        self.like(&crate::contains_pattern(keyword)).await
+    }
+
+    async fn search_notes_pattern(&self, pattern: &str) -> Result<Vec<Note>, Error> {
+        self.like(pattern).await
     }
 
     async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {

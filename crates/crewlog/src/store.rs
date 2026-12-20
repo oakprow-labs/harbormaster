@@ -79,8 +79,16 @@ pub trait Store {
     fn insert_note(&self, note: &Note) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_note(&self, id: &str) -> impl Future<Output = Result<Option<Note>, Error>> + Send;
     fn count_notes(&self) -> impl Future<Output = Result<i64, Error>> + Send;
-    /// Notes whose body contains `keyword`, oldest first.
+    /// Notes whose body contains `keyword` as plain text, ignoring case, oldest
+    /// first. `%`, `_` and `\` in the keyword are ordinary characters.
     fn search_notes(&self, keyword: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
+    /// Notes whose whole body matches the SQL `LIKE` `pattern`, ignoring case,
+    /// oldest first. `%` matches any run of characters, `_` one character and
+    /// `\` escapes either. Use `search_notes` for plain keywords.
+    fn search_notes_pattern(
+        &self,
+        pattern: &str,
+    ) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
     /// Adds an open, unowned task at version 0.
     fn insert_task(&self, id: &str, title: &str) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;

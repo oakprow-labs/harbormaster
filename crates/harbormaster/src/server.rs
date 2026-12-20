@@ -25,6 +25,9 @@ enum Request {
     SearchNotes {
         keyword: String,
     },
+    SearchNotesPattern {
+        pattern: String,
+    },
     InsertTask {
         id: String,
         title: String,
@@ -66,6 +69,10 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
         Request::CountNotes => json!({"count": q.store().count_notes().await?}),
         Request::SearchNotes { keyword } => {
             let notes = q.store().search_notes(&keyword).await?;
+            json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
+        }
+        Request::SearchNotesPattern { pattern } => {
+            let notes = q.store().search_notes_pattern(&pattern).await?;
             json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
         }
         Request::InsertTask { id, title } => {

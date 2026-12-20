@@ -35,13 +35,15 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `
 | `owner` | TEXT | NULL until claimed |
 | `version` | integer, not null | starts at 0, +1 per claim |
 
-No indexes beyond the primary keys. Note search is `LIKE '%word%'` on `body`.
+No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `migrate()`: create the tables if missing.
 - `insert_note(&Note)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op.
-- `get_note(id) -> Option<Note>`; `count_notes() -> i64`; `search_notes(keyword) -> Vec<Note>`.
+- `get_note(id) -> Option<Note>`; `count_notes() -> i64`.
+- `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case; `%`, `_` and `\` are ordinary characters.
+- `search_notes_pattern(pattern) -> Vec<Note>`: a SQL `LIKE` pattern for the whole body, ignoring case; `%` any run, `_` one character, `\` escapes. A separate, explicit operation, never the default (ADR 0011).
 - `insert_task(id, title)`: starts as `open`, owner NULL, version 0.
 - `claim_task(id, owner, expected_version) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1 WHERE id=? AND version=?`; one row updated means the claim won, so of two claimers with the same version only one gets `true`.
 
@@ -52,7 +54,7 @@ Every backend passes the same tests.
 1. `migrate` twice is harmless.
 2. Inserting the same note twice leaves one note.
 3. `get_note` returns what was inserted, `None` for an unknown id; `count_notes` matches.
-4. `search_notes` finds a keyword in `body`, oldest first; OPEN: whether `%` and `_` in the keyword are literal (the spike used raw `LIKE`; the spec asks for literal and will say so in an ADR if we keep it).
+4. `search_notes` finds a keyword in `body`, ignoring case, oldest first, and treats `%`, `_` and `\` literally; `search_notes_pattern` applies `LIKE` wildcards and `\` escapes to the whole body.
 5. A new task is `open`, owner NULL, version 0; the first claim with version 0 returns true and sets owner, state `claimed`, version 1; a second claim with version 0 returns false.
 6. Concurrent claims of one task: exactly one true.
 7. Data survives closing and reopening.
