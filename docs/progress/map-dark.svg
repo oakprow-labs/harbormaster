@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img">
+<title>Progress map: one tile per feature of docs/PROGRESS.md, by state</title>
+<rect width="900" height="420" fill="#0d1117"/>
+<rect x="6" y="9" width="12" height="12" rx="2" fill="#2ea043"/>
+<text x="23" y="19.5" font-size="12" fill="#e6edf3">verified</text>
+<rect x="98" y="9" width="12" height="12" rx="2" fill="#3f9b58"/>
+<text x="115" y="19.5" font-size="12" fill="#e6edf3">peer-checked</text>
+<rect x="218" y="9" width="12" height="12" rx="2" fill="#2d5a3a"/>
+<text x="235" y="19.5" font-size="12" fill="#e6edf3">unchecked</text>
+<rect x="317" y="9" width="12" height="12" rx="2" fill="#bf6f1a"/>
+<text x="334" y="19.5" font-size="12" fill="#e6edf3">partial</text>
+<rect x="402" y="9" width="12" height="12" rx="2" fill="#da3633"/>
+<text x="419" y="19.5" font-size="12" fill="#e6edf3">broken</text>
+<rect x="480" y="9" width="12" height="12" rx="2" fill="#444c56"/>
+<text x="497" y="19.5" font-size="12" fill="#e6edf3">missing</text>
+<text x="5.0" y="60" font-size="13" font-weight="600" fill="#e6edf3">crewlog</text>
+<text x="294.0" y="60" font-size="12" text-anchor="end" fill="#e6edf3">50%</text>
+<rect class="tile" x="3.0" y="70.0" width="98.0" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>numbered_placeholders: verified</title></rect>
+<text x="9.0" y="88.0" font-size="11" fill="#ffffff">numbered_place…</text>
+<rect class="tile" x="101.0" y="70.0" width="98.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Store` trait (spike C schema): unchecked</title></rect>
+<text x="107.0" y="88.0" font-size="11" fill="#e6edf3">Store` trait (…</text>
+<rect class="tile" x="199.0" y="70.0" width="98.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Turso backend (notes, tasks): unchecked</title></rect>
+<text x="205.0" y="88.0" font-size="11" fill="#e6edf3">Turso backend …</text>
+<rect class="tile" x="3.0" y="180.0" width="98.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>connect(url)`: Turso and SQLite URLs: unchecked</title></rect>
+<text x="9.0" y="198.0" font-size="11" fill="#e6edf3">connect(url)`:…</text>
+<rect class="tile" x="101.0" y="180.0" width="98.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Turso: bounded retries by error type: unchecked</title></rect>
+<text x="107.0" y="198.0" font-size="11" fill="#e6edf3">Turso: bounded…</text>
+<rect class="tile" x="199.0" y="180.0" width="98.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Turso: checkpoints and WAL-size test: unchecked</title></rect>
+<text x="205.0" y="198.0" font-size="11" fill="#e6edf3">Turso: checkpo…</text>
+<rect class="tile" x="3.0" y="290.0" width="98.0" height="110.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Turso: MVCC opt-in: missing</title></rect>
+<text x="9.0" y="308.0" font-size="11" fill="#e6edf3">Turso: MVCC op…</text>
+<rect class="tile" x="101.0" y="290.0" width="98.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Postgres backend (`PgStore`, sqlx): unchecked</title></rect>
+<text x="107.0" y="308.0" font-size="11" fill="#e6edf3">Postgres backe…</text>
+<text x="305.0" y="60" font-size="13" font-weight="600" fill="#e6edf3">harbormaster</text>
+<text x="594.0" y="60" font-size="12" text-anchor="end" fill="#e6edf3">50%</text>
+<rect class="tile" x="303.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): unchecked</title></rect>
+<text x="309.0" y="88.0" font-size="11" fill="#e6edf3">Minimal server (JSON …</text>
+<rect class="tile" x="450.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Writer queue: unchecked</title></rect>
+<text x="456.0" y="88.0" font-size="11" fill="#e6edf3">Writer queue</text>
+<text x="605.0" y="60" font-size="13" font-weight="600" fill="#e6edf3">docs</text>
+<text x="894.0" y="60" font-size="12" text-anchor="end" fill="#e6edf3">50%</text>
+<rect class="tile" x="603.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Spec, plan and ADRs: unchecked</title></rect>
+<text x="609.0" y="88.0" font-size="11" fill="#e6edf3">Spec, plan and ADRs</text>
+<rect class="tile" x="750.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Progress map and roadmap: unchecked</title></rect>
+<text x="756.0" y="88.0" font-size="11" fill="#e6edf3">Progress map and road…</text>
+</svg>

@@ -1,6 +1,6 @@
 # Progress
 
-States: verified (tested and reviewed), peer-checked, unchecked, partial, broken, missing. The progress map is generated from this file once P10 lands.
+States: verified (tested and reviewed), peer-checked, unchecked, partial, broken, missing. The progress map in the README is generated from this file by `scripts/progress_map.py`; run it and commit the SVGs in the same PR as any change here.
 
 | Area | Feature | State |
 |---|---|---|
@@ -12,7 +12,7 @@ States: verified (tested and reviewed), peer-checked, unchecked, partial, broken
 | crewlog | Turso: checkpoints and WAL-size test | unchecked |
 | crewlog | Turso: MVCC opt-in | missing |
 | crewlog | Postgres backend (`PgStore`, sqlx) | unchecked |
-| harbormaster | Minimal server | missing |
-| harbormaster | Writer queue | missing |
-| docs | Spec, plan, ADRs 0001-0004 | partial |
-| docs | Progress map and roadmap | missing |
+| harbormaster | Minimal server (JSON lines over loopback TCP) | unchecked |
+| harbormaster | Writer queue | unchecked |
+| docs | Spec, plan and ADRs | unchecked |
+| docs | Progress map and roadmap | unchecked |

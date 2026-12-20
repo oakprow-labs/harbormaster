@@ -1,0 +1,68 @@
+<div align="center">
+
+# harbormaster
+
+A small server that records notes and hands out tasks, on top of `crewlog`, a storage layer that works the same on embedded Turso and on Postgres.
+
+![Status: pre-0.1](https://img.shields.io/badge/status-pre--0.1-red.svg)
+![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
+
+[Spec](docs/SPEC.md) · [Plan to 0.1.0](docs/plan-0.1.0.md) · [Progress](docs/PROGRESS.md) · [Decisions (ADRs)](docs/adr/)
+
+</div>
+
+> [!WARNING]
+> harbormaster is pre-0.1 and a work in progress. Its API and wire format change without notice, nothing is published, and it is not ready for use.
+
+## What it is
+
+- **`crewlog`** (library): a `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Two tables: append-only `notes` and `tasks` that one owner claims by version. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
+- **`harbormaster`** (binary): a minimal server that sends every write through one writer queue and answers newline-delimited JSON on a loopback TCP port.
+
+## Status
+
+Pre-0.1. Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
+
+Current focus: searching notes (literal keywords by default, pattern search as its own explicit option) and the MVCC opt-in.
+
+<p align="center">
+  <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
+</p>
+
+<p align="center">
+  <a href="docs/PROGRESS.md">
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="docs/progress/map-light.svg">
+      <img src="docs/progress/map-dark.svg" alt="Progress map: one tile per feature of docs/PROGRESS.md, coloured by state" width="900">
+    </picture>
+  </a>
+</p>
+
+States: verified (tested and reviewed), peer-checked, unchecked (written and tested, not yet reviewed), partial, broken, missing. The map and the score are generated from [docs/PROGRESS.md](docs/PROGRESS.md) by `scripts/progress_map.py`.
+
+## Roadmap
+
+The checklist is [docs/plan-0.1.0.md](docs/plan-0.1.0.md): ✅ done, 🚧 in progress, 🔜 planned.
+
+```mermaid
+flowchart LR
+    p1["P1 to P4<br/>placeholders, ADRs, spec ✅"] --> p5["P5<br/>spike C schema ✅"]
+    p5 --> p6["P6<br/>checkpoints ✅"]
+    p5 --> p7["P7<br/>MVCC opt-in 🔜"]
+    p5 --> p8["P8<br/>Postgres ✅"]
+    p5 --> p9["P9<br/>server, writer queue ✅"]
+    p6 --> p11["P11<br/>advisor review 🔜"]
+    p7 --> p11
+    p8 --> p11
+    p9 --> p11
+    p11 --> p12["P12<br/>0.1.0-rc.1 🔜"]
+    p12 --> p13["P13<br/>0.1.0, after turso 0.9 stable 🔜"]
+```
+
+## Working on it
+
+Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.md](docs/SPEC.md); the rules for the data model, the Store contract and the backends are there. Tests are written first, and every PR passes `cargo fmt`, `cargo clippy -- -D warnings` and the tests, with the Postgres tests run against a real server in CI.
+
+---
+
+Oakprow™ is the software arm of [Tiphys Labs™](https://github.com/tiphyslabs).
