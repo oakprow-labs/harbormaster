@@ -37,6 +37,6 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | harbormaster | Writer queue | verified | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
 | harbormaster | Lease operations over the wire | missing | planned for 0.2.0; follows crewlog |
 | harbormaster | Authentication | missing | planned for 0.3.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
-| harbormaster | Client library | missing | planned for 0.3.0; no code |
+| client | Client library | missing | planned for 0.3.0; no code |
 | docs | Spec, plan and ADRs | unchecked | no test reads them |
 | docs | Progress map and roadmap | unchecked | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |
