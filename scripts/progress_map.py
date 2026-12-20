@@ -10,18 +10,17 @@ from pathlib import Path
 
 WEIGHTS = {
     "verified": 100,
-    "peer-checked": 75,
     "unchecked": 50,
     "partial": 25,
     "broken": 0,
     "missing": 0,
 }
-ORDER = ["verified", "peer-checked", "unchecked", "partial", "broken", "missing"]
+ORDER = ["verified", "unchecked", "partial", "broken", "missing"]
 COLOURS = {
-    "light": {"verified": "#1f8a3b", "peer-checked": "#5cb872", "unchecked": "#a8dcb3",
+    "light": {"verified": "#1f8a3b", "unchecked": "#a8dcb3",
               "partial": "#e3892b", "broken": "#cf3a35", "missing": "#c4c9cf",
               "bg": "#ffffff", "fg": "#1f2328"},
-    "dark": {"verified": "#2ea043", "peer-checked": "#3f9b58", "unchecked": "#2d5a3a",
+    "dark": {"verified": "#2ea043", "unchecked": "#2d5a3a",
              "partial": "#bf6f1a", "broken": "#da3633", "missing": "#444c56",
              "bg": "#0d1117", "fg": "#e6edf3"},
 }
@@ -32,7 +31,7 @@ def parse(text):
     rows = []
     for line in text.splitlines():
         cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
-        if len(cells) != 3 or cells[2] in ("State", "") or set(cells[2]) <= {"-"}:
+        if len(cells) != 4 or cells[2] in ("State", "") or set(cells[2]) <= {"-"}:
             continue
         if cells[2] not in WEIGHTS:
             raise ValueError(f"unknown state {cells[2]!r} in row {line!r}")
@@ -41,7 +40,12 @@ def parse(text):
 
 
 def score(rows):
-    return round(sum(WEIGHTS[s] for _, _, s in rows) / len(rows)) if rows else 0
+    """Mean of the areas' mean weights, so every area counts the same."""
+    by_area = areas(rows)
+    if not by_area:
+        return 0
+    means = [sum(WEIGHTS[s] for _, s in feats) / len(feats) for feats in by_area.values()]
+    return round(sum(means) / len(means))
 
 
 def areas(rows):
