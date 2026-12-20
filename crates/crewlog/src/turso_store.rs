@@ -107,6 +107,56 @@ impl TursoStore {
         Ok(Self { conn })
     }
 
+    /// Opens a database in MVCC mode. The mode is chosen once, when the file
+    /// is created (ADR 0012); an existing plain WAL database is refused, never
+    /// switched. MVCC needs a file, so `:memory:` is unsupported.
+    pub async fn open_mvcc(path: &str) -> Result<Self, Error> {
+        if path == ":memory:" {
+            return Err(Error::Unsupported("MVCC mode on :memory:".into()));
+        }
+        let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
+        let store = Self::open(path).await?;
+        let mode = store.journal_mode().await?;
+        if mode == "mvcc" {
+            return Ok(store);
+        }
+        if existed {
+            return Err(Error::Config(format!(
+                "{path} was created without MVCC (journal mode {mode:?}); it is never switched"
+            )));
+        }
+        store.journal_mode_set("mvcc").await?;
+        Ok(store)
+    }
+
+    async fn journal_mode(&self) -> Result<String, Error> {
+        self.pragma("PRAGMA journal_mode").await
+    }
+
+    async fn journal_mode_set(&self, mode: &str) -> Result<(), Error> {
+        let got = self
+            .pragma(&format!("PRAGMA journal_mode = '{mode}'"))
+            .await?;
+        if got == mode {
+            Ok(())
+        } else {
+            Err(Error::Backend(format!(
+                "journal mode {mode:?} was not applied (got {got:?})"
+            )))
+        }
+    }
+
+    async fn pragma(&self, sql: &str) -> Result<String, Error> {
+        let mut rows = self.conn.query(sql, ()).await.map_err(backend)?;
+        let row = rows.next().await.map_err(backend)?;
+        let out = match row {
+            Some(r) => text(r.get_value(0).map_err(backend)?).map_err(backend)?,
+            None => String::new(),
+        };
+        while rows.next().await.map_err(backend)?.is_some() {}
+        Ok(out)
+    }
+
     async fn retrying<T, F, Fut>(&self, mut op: F) -> Result<T, Error>
     where
         F: FnMut() -> Fut,

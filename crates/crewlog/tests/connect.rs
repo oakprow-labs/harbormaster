@@ -17,7 +17,21 @@ async fn unknown_scheme_is_rejected() {
 }
 
 #[tokio::test]
-async fn mvcc_is_not_built_yet() {
+async fn mvcc_url_opens_a_file_database() {
+    let path = std::env::temp_dir().join(format!("crewlog-mvcc-url-{}", std::process::id()));
+    let p = path.to_str().unwrap();
+    let url = format!("turso://{p}?mvcc");
+    let s = connect(&url).await.unwrap();
+    s.migrate().await.unwrap();
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+    drop(s);
+    for suffix in ["", "-wal", "-log"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
+}
+
+#[tokio::test]
+async fn mvcc_in_memory_is_rejected() {
     assert!(matches!(
         connect("turso://:memory:?mvcc").await,
         Err(Error::Unsupported(_))

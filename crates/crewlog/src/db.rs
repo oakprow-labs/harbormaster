@@ -7,18 +7,16 @@ pub enum Db {
 }
 
 /// Opens the backend a URL names: `turso://path` or `sqlite://path` for Turso.
-/// `postgres://...` opens Postgres. `turso://path?mvcc` (MVCC) is not built yet.
+/// `postgres://...` opens Postgres. `turso://path?mvcc` creates or opens a database in MVCC mode.
 pub async fn connect(url: &str) -> Result<Db, Error> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| Error::Config(format!("missing scheme in {url:?}")))?;
     match scheme {
-        "turso" | "sqlite" => {
-            if rest.rsplit_once('?').is_some_and(|(_, q)| q == "mvcc") {
-                return Err(Error::Unsupported("MVCC mode".into()));
-            }
-            Ok(Db::Turso(TursoStore::open(rest).await?))
-        }
+        "turso" | "sqlite" => match rest.rsplit_once('?') {
+            Some((path, "mvcc")) => Ok(Db::Turso(TursoStore::open_mvcc(path).await?)),
+            _ => Ok(Db::Turso(TursoStore::open(rest).await?)),
+        },
         "postgres" | "postgresql" => Ok(Db::Postgres(PgStore::open(url).await?)),
         other => Err(Error::Config(format!("unknown scheme {other:?}"))),
     }
