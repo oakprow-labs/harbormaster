@@ -36,3 +36,17 @@ pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use store::{Error, Note, Store, Task};
 pub use turso_store::{CheckpointTask, TursoStore};
+
+/// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
+pub(crate) fn contains_pattern(keyword: &str) -> String {
+    let mut out = String::with_capacity(keyword.len() + 2);
+    out.push('%');
+    for c in keyword.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
+}

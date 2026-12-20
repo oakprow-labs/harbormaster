@@ -156,6 +156,16 @@ impl TursoStore {
         }))
     }
 
+    async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
+        self.rows(
+            "SELECT id, ts, author, kind, body FROM notes
+             WHERE lower(body) LIKE lower(?1) ESCAPE '\\' ORDER BY ts, id",
+            vec![s(pattern)],
+            note,
+        )
+        .await
+    }
+
     async fn rows<T>(
         &self,
         sql: &str,
@@ -228,13 +238,11 @@ impl Store for TursoStore {
     }
 
     async fn search_notes(&self, keyword: &str) -> Result<Vec<Note>, Error> {
-        self.rows(
-            "SELECT id, ts, author, kind, body FROM notes
-             WHERE body LIKE ?1 ORDER BY ts, id",
-            vec![s(&format!("%{keyword}%"))],
-            note,
-        )
-        .await
+        self.like(&crate::contains_pattern(keyword)).await
+    }
+
+    async fn search_notes_pattern(&self, pattern: &str) -> Result<Vec<Note>, Error> {
+        self.like(pattern).await
     }
 
     async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {

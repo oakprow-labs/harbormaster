@@ -55,6 +55,12 @@ impl Store for Db {
             Db::Postgres(s) => s.search_notes(keyword).await,
         }
     }
+    async fn search_notes_pattern(&self, pattern: &str) -> Result<Vec<Note>, Error> {
+        match self {
+            Db::Turso(s) => s.search_notes_pattern(pattern).await,
+            Db::Postgres(s) => s.search_notes_pattern(pattern).await,
+        }
+    }
     async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
         match self {
             Db::Turso(s) => s.insert_task(id, title).await,

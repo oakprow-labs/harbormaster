@@ -73,3 +73,51 @@ pub async fn concurrent_claims_have_one_winner<S: Store>(s: &S) {
     let (a, b) = tokio::join!(s.claim_task("t1", "w1", 0), s.claim_task("t1", "w2", 0));
     assert_eq!([a.unwrap(), b.unwrap()].iter().filter(|w| **w).count(), 1);
 }
+
+fn bodies(found: Vec<Note>) -> Vec<String> {
+    found.into_iter().map(|n| n.body).collect()
+}
+
+pub async fn keyword_search_is_literal<S: Store>(s: &S) {
+    s.insert_note(&note("a", 1, "100% done")).await.unwrap();
+    s.insert_note(&note("b", 2, "100 items")).await.unwrap();
+    s.insert_note(&note("c", 3, "a_c and a\\c")).await.unwrap();
+    s.insert_note(&note("d", 4, "abc")).await.unwrap();
+    assert_eq!(bodies(s.search_notes("100%").await.unwrap()), ["100% done"]);
+    assert_eq!(
+        bodies(s.search_notes("a_c").await.unwrap()),
+        ["a_c and a\\c"]
+    );
+    assert_eq!(
+        bodies(s.search_notes("a\\c").await.unwrap()),
+        ["a_c and a\\c"]
+    );
+    assert_eq!(s.search_notes("%").await.unwrap().len(), 1);
+    assert_eq!(s.search_notes("_").await.unwrap().len(), 1);
+}
+
+pub async fn keyword_search_ignores_case<S: Store>(s: &S) {
+    s.insert_note(&note("a", 1, "Deploy API")).await.unwrap();
+    assert_eq!(s.search_notes("deploy").await.unwrap().len(), 1);
+    assert_eq!(s.search_notes("DEPLOY api").await.unwrap().len(), 1);
+}
+
+pub async fn pattern_search_uses_like_wildcards<S: Store>(s: &S) {
+    s.insert_note(&note("a", 1, "deploy api")).await.unwrap();
+    s.insert_note(&note("b", 2, "deploy web")).await.unwrap();
+    s.insert_note(&note("c", 3, "fix deploy")).await.unwrap();
+    s.insert_note(&note("d", 4, "50% off")).await.unwrap();
+    let prefix = bodies(s.search_notes_pattern("deploy%").await.unwrap());
+    assert_eq!(prefix, ["deploy api", "deploy web"]);
+    let one_char = bodies(s.search_notes_pattern("deploy ap_").await.unwrap());
+    assert_eq!(one_char, ["deploy api"]);
+    assert_eq!(s.search_notes_pattern("%deploy").await.unwrap().len(), 1);
+    assert!(s.search_notes_pattern("deploy").await.unwrap().is_empty());
+}
+
+pub async fn pattern_search_can_escape_with_backslash<S: Store>(s: &S) {
+    s.insert_note(&note("a", 1, "50% off")).await.unwrap();
+    s.insert_note(&note("b", 2, "50 off")).await.unwrap();
+    let hits = s.search_notes_pattern("50\\% off").await.unwrap();
+    assert_eq!(bodies(hits), ["50% off"]);
+}

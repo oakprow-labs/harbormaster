@@ -48,4 +48,8 @@ contract!(
     claim_follows_the_version,
     claim_of_unknown_task_is_false,
     concurrent_claims_have_one_winner,
+    keyword_search_is_literal,
+    keyword_search_ignores_case,
+    pattern_search_uses_like_wildcards,
+    pattern_search_can_escape_with_backslash,
 );

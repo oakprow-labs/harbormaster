@@ -96,3 +96,23 @@ async fn bad_input_gets_an_error_and_the_connection_stays_usable() {
     assert!(c.ask(json!({"op":"get_note"})).await["error"].is_string());
     assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
 }
+
+#[tokio::test]
+async fn keyword_search_is_literal_and_pattern_search_uses_wildcards() {
+    let mut c = start().await;
+    for (id, body) in [("n1", "50% off"), ("n2", "50 items"), ("n3", "deploy api")] {
+        c.ask(json!({"op":"insert_note","id":id,"ts":1,"author":"a","kind":"k","body":body}))
+            .await;
+    }
+    let literal = c.ask(json!({"op":"search_notes","keyword":"50%"})).await;
+    assert_eq!(literal["notes"].as_array().unwrap().len(), 1);
+    let pattern = c
+        .ask(json!({"op":"search_notes_pattern","pattern":"50%"}))
+        .await;
+    assert_eq!(pattern["notes"].as_array().unwrap().len(), 2);
+    let none = c
+        .ask(json!({"op":"search_notes_pattern","pattern":"deploy"}))
+        .await;
+    assert_eq!(none["notes"].as_array().unwrap().len(), 0);
+    assert!(c.ask(json!({"op":"search_notes_pattern"})).await["error"].is_string());
+}
