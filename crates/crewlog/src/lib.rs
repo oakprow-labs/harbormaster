@@ -27,8 +27,10 @@ pub fn numbered_placeholders(sql: &str) -> String {
     out
 }
 
+mod db;
 mod store;
 mod turso_store;
 
-pub use store::{Entry, Error, Store};
+pub use db::{Db, connect};
+pub use store::{Error, Note, Store, Task};
 pub use turso_store::TursoStore;

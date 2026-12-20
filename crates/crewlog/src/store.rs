@@ -1,12 +1,47 @@
 use std::future::Future;
 
-/// One logged entry.
+/// An append-only note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Entry {
-    pub id: i64,
+pub struct Note {
+    pub id: String,
+    /// Unix seconds.
+    pub ts: i64,
+    pub author: String,
+    /// decision, handoff, observation, ...
+    pub kind: String,
     pub body: String,
-    pub claimed_by: Option<String>,
+}
+
+impl Note {
+    pub fn new(
+        id: impl Into<String>,
+        ts: i64,
+        author: impl Into<String>,
+        kind: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            ts,
+            author: author.into(),
+            kind: kind.into(),
+            body: body.into(),
+        }
+    }
+}
+
+/// A task that one owner can claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    /// `open`, then `claimed`.
+    pub state: String,
+    pub owner: Option<String>,
+    /// Starts at 0, +1 per claim.
+    pub version: i64,
 }
 
 /// Storage errors.
@@ -15,6 +50,10 @@ pub struct Entry {
 pub enum Error {
     /// The database stayed busy through every retry.
     Busy { attempts: u32 },
+    /// The connection URL is not understood.
+    Config(String),
+    /// A valid request for something this build does not have yet.
+    Unsupported(String),
     /// Any other backend failure.
     Backend(String),
 }
@@ -23,6 +62,8 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Busy { attempts } => write!(f, "database busy after {attempts} attempts"),
+            Error::Config(msg) => write!(f, "bad configuration: {msg}"),
+            Error::Unsupported(msg) => write!(f, "not supported: {msg}"),
             Error::Backend(msg) => write!(f, "storage error: {msg}"),
         }
     }
@@ -32,10 +73,22 @@ impl std::error::Error for Error {}
 
 /// The operations every backend provides.
 pub trait Store {
-    /// Appends an entry and returns its id.
-    fn insert(&self, body: &str) -> impl Future<Output = Result<i64, Error>> + Send;
-    /// Hands the oldest unclaimed entry to `worker`, if there is one.
-    fn claim(&self, worker: &str) -> impl Future<Output = Result<Option<Entry>, Error>> + Send;
-    /// Entries whose body contains `text`, oldest first.
-    fn search(&self, text: &str) -> impl Future<Output = Result<Vec<Entry>, Error>> + Send;
+    /// Creates the tables if they are missing.
+    fn migrate(&self) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Appends a note; a repeated id is ignored.
+    fn insert_note(&self, note: &Note) -> impl Future<Output = Result<(), Error>> + Send;
+    fn get_note(&self, id: &str) -> impl Future<Output = Result<Option<Note>, Error>> + Send;
+    fn count_notes(&self) -> impl Future<Output = Result<i64, Error>> + Send;
+    /// Notes whose body contains `keyword`, oldest first.
+    fn search_notes(&self, keyword: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
+    /// Adds an open, unowned task at version 0.
+    fn insert_task(&self, id: &str, title: &str) -> impl Future<Output = Result<(), Error>> + Send;
+    fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
+    /// Claims the task if its version is still `expected_version`; true means this call won.
+    fn claim_task(
+        &self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
 }
