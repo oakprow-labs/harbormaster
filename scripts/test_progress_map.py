@@ -108,6 +108,14 @@ class ProgressMap(unittest.TestCase):
         with self.assertRaises(ValueError):
             pm.parse("| a | x | verified | | e |\n")
 
+    def test_every_feature_line_of_the_real_page_is_read_and_the_path_reaches_1_0_0(self):
+        text = (pm.Path(__file__).resolve().parent.parent / "docs" / "PROGRESS.md").read_text()
+        table = text.split("## Features", 1)[1]
+        lines = [l for l in table.splitlines() if l.startswith("| ") and not l.startswith("| Area ")]
+        rows = pm.parse(text)
+        self.assertEqual(len(rows), len(lines))
+        self.assertIn("1.0.0", {r[3] for r in rows})
+
     def test_score_badge_shows_the_percentage(self):
         self.assertIn("50%", pm.score_svg([("a", "x", "verified", "0.1.0"), ("a", "y", "missing", "0.1.0")]))
 

@@ -41,9 +41,14 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | Claim leases: expiry, heartbeat, reclaim | missing | 0.2.0 | planned for 0.2.0 ([roadmap](roadmap.md)); no code |
 | harbormaster | Minimal server (JSON lines over loopback TCP) | verified | 0.1.0 | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
 | harbormaster | Writer queue | verified | 0.1.0 | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
+| crewlog | Indexes and an edges table (tentative) | missing | 0.5.0 | each needs its own ADR first; no code |
+| crewlog | Vector search (tentative) | missing | 0.6.0 | needs its own ADR first; no code |
+| crewlog | C ABI and bindings (tentative) | missing | 0.7.0 | SPEC open question; no code |
 | harbormaster | Lease operations over the wire | missing | 0.2.0 | planned for 0.2.0; follows crewlog |
 | harbormaster | Lightweight MCP server | missing | 0.3.0 | planned for 0.3.0; no code |
 | harbormaster | Authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
+| harbormaster | Non-loopback listening (tentative) | missing | 0.8.0 | needs authentication first; no code |
+| harbormaster | API freeze and 1.0.0 review (tentative) | missing | 1.0.0 | 0.9.0 is the release candidate; nothing is published before GP decides |
 | client | Client library | missing | 0.3.0 | planned for 0.3.0; no code |
 | client | Claude Code skill | missing | 0.3.0 | planned for 0.3.0, after the MCP server; no code |
 | docs | Spec, plan and ADRs | unchecked | 0.1.0 | no test reads them |
