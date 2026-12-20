@@ -37,3 +37,15 @@ async fn mvcc_in_memory_is_rejected() {
         Err(Error::Unsupported(_))
     ));
 }
+
+#[tokio::test]
+async fn an_unknown_url_query_is_rejected() {
+    assert!(matches!(
+        connect("turso://:memory:?foo").await,
+        Err(Error::Config(_))
+    ));
+    assert!(matches!(
+        connect("sqlite://:memory:?mvcc=1").await,
+        Err(Error::Config(_))
+    ));
+}

@@ -23,7 +23,7 @@ A small server that records notes and hands out tasks, on top of `crewlog`, a st
 
 Pre-0.1. Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
 
-Current focus: the advisor review before `0.1.0-rc.1`.
+Current focus: `0.1.0-rc.1`.
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
@@ -51,7 +51,7 @@ flowchart LR
     p5 --> p7["P7<br/>MVCC opt-in ✅"]
     p5 --> p8["P8<br/>Postgres ✅"]
     p5 --> p9["P9<br/>server, writer queue ✅"]
-    p6 --> p11["P11<br/>advisor review 🔜"]
+    p6 --> p11["P11<br/>advisor review ✅"]
     p7 --> p11
     p8 --> p11
     p9 --> p11

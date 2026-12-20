@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use crewlog::{Error, Note, Store, Task};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::WriterQueue;
@@ -101,11 +101,70 @@ async fn answer(q: &WriterQueue, line: &str) -> Value {
     }
 }
 
+/// The longest request line the server reads, in bytes, without the newline.
+pub const MAX_LINE_BYTES: usize = 1 << 20;
+
+enum Line {
+    Text(String),
+    TooLong,
+    Closed,
+}
+
+/// Reads one line, keeping at most `MAX_LINE_BYTES` of it; a longer line is
+/// skipped to its newline and reported as `TooLong`.
+async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Line> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if line.is_empty() && !too_long {
+                Line::Closed
+            } else {
+                finish(line, too_long)
+            });
+        }
+        let (take, found) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if line.len() + take > MAX_LINE_BYTES + 1 {
+                too_long = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take + usize::from(found));
+        if found {
+            return Ok(finish(line, too_long));
+        }
+    }
+}
+
+fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    if too_long || line.len() > MAX_LINE_BYTES {
+        return Line::TooLong;
+    }
+    Line::Text(String::from_utf8_lossy(&line).into_owned())
+}
+
 async fn connection(q: WriterQueue, stream: TcpStream) {
     let (read, mut write) = stream.into_split();
-    let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let mut reply = answer(&q, &line).await.to_string();
+    let mut reader = BufReader::new(read);
+    while let Ok(line) = read_line(&mut reader).await {
+        let reply = match line {
+            Line::Closed => return,
+            Line::TooLong => {
+                json!({"error": format!("line too long (limit {MAX_LINE_BYTES} bytes)")})
+            }
+            Line::Text(text) => answer(&q, &text).await,
+        };
+        let mut reply = reply.to_string();
         reply.push('\n');
         if write.write_all(reply.as_bytes()).await.is_err() {
             return;
@@ -144,8 +203,16 @@ impl Server {
     }
 
     pub async fn serve(self) {
-        while let Ok((stream, _)) = self.listener.accept().await {
-            tokio::spawn(connection(self.queue.clone(), stream));
+        loop {
+            match self.listener.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(connection(self.queue.clone(), stream));
+                }
+                Err(e) => {
+                    eprintln!("harbormaster: accept failed: {e}");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
         }
     }
 }

@@ -5,4 +5,4 @@ mod queue;
 mod server;
 
 pub use queue::WriterQueue;
-pub use server::Server;
+pub use server::{MAX_LINE_BYTES, Server};

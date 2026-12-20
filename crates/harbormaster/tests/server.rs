@@ -116,3 +116,31 @@ async fn keyword_search_is_literal_and_pattern_search_uses_wildcards() {
     assert_eq!(none["notes"].as_array().unwrap().len(), 0);
     assert!(c.ask(json!({"op":"search_notes_pattern"})).await["error"].is_string());
 }
+
+const LINE_LIMIT: usize = 1 << 20;
+
+fn count_request_of_length(len: usize) -> String {
+    let base = r#"{"op":"count_notes"}"#;
+    format!("{base}{}", " ".repeat(len - base.len()))
+}
+
+#[tokio::test]
+async fn a_line_at_the_limit_is_served_and_one_over_is_refused() {
+    let mut c = start().await;
+    let at = c.raw(&count_request_of_length(LINE_LIMIT)).await;
+    assert_eq!(at["count"], 0);
+    let under = c.raw(&count_request_of_length(LINE_LIMIT - 1)).await;
+    assert_eq!(under["count"], 0);
+    let over = c.raw(&count_request_of_length(LINE_LIMIT + 1)).await;
+    assert!(over["error"].as_str().unwrap().contains("too long"));
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+}
+
+#[tokio::test]
+async fn a_line_far_over_the_limit_is_refused_once_and_skipped() {
+    let mut c = start().await;
+    let huge = "x".repeat(3 * LINE_LIMIT);
+    let r = c.raw(&huge).await;
+    assert!(r["error"].as_str().unwrap().contains("too long"));
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+}

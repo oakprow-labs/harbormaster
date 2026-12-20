@@ -30,6 +30,10 @@ const SCHEMA: [&str; 2] = [
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
 
 impl CheckpointTask {
+    pub(crate) fn new(handle: tokio::task::JoinHandle<()>) -> Self {
+        Self(handle)
+    }
+
     pub fn is_finished(&self) -> bool {
         self.0.is_finished()
     }
@@ -197,7 +201,7 @@ impl TursoStore {
     /// store alive.
     pub fn checkpoint_every(store: &Arc<Self>, interval: Duration) -> CheckpointTask {
         let weak = Arc::downgrade(store);
-        CheckpointTask(tokio::spawn(async move {
+        CheckpointTask::new(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
                 let Some(store) = weak.upgrade() else { return };
