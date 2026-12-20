@@ -1,48 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img">
-<title>Progress map: one tile per feature of docs/PROGRESS.md, by state</title>
-<rect width="900" height="420" fill="#0d1117"/>
-<rect x="6" y="9" width="12" height="12" rx="2" fill="#2ea043"/>
-<text x="23" y="19.5" font-size="12" fill="#e6edf3">verified</text>
-<rect x="98" y="9" width="12" height="12" rx="2" fill="#2d5a3a"/>
-<text x="115" y="19.5" font-size="12" fill="#e6edf3">unchecked</text>
-<rect x="197" y="9" width="12" height="12" rx="2" fill="#bf6f1a"/>
-<text x="214" y="19.5" font-size="12" fill="#e6edf3">partial</text>
-<rect x="282" y="9" width="12" height="12" rx="2" fill="#da3633"/>
-<text x="299" y="19.5" font-size="12" fill="#e6edf3">broken</text>
-<rect x="360" y="9" width="12" height="12" rx="2" fill="#444c56"/>
-<text x="377" y="19.5" font-size="12" fill="#e6edf3">missing</text>
-<text x="5.0" y="60" font-size="13" font-weight="600" fill="#e6edf3">crewlog</text>
-<text x="294.0" y="60" font-size="12" text-anchor="end" fill="#e6edf3">100%</text>
-<rect class="tile" x="3.0" y="70.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>numbered_placeholders: verified</title></rect>
-<text x="9.0" y="88.0" font-size="11" fill="#ffffff">numbered_p…</text>
-<rect class="tile" x="76.5" y="70.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Store` trait (spike C schema): verified</title></rect>
-<text x="82.5" y="88.0" font-size="11" fill="#ffffff">Store` tra…</text>
-<rect class="tile" x="150.0" y="70.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso backend (notes, tasks): verified</title></rect>
-<text x="156.0" y="88.0" font-size="11" fill="#ffffff">Turso back…</text>
-<rect class="tile" x="223.5" y="70.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>connect(url)`: Turso, SQLite and MVCC URLs: verified</title></rect>
-<text x="229.5" y="88.0" font-size="11" fill="#ffffff">connect(ur…</text>
-<rect class="tile" x="3.0" y="180.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>connect(url)`: Postgres URLs: verified</title></rect>
-<text x="9.0" y="198.0" font-size="11" fill="#ffffff">connect(ur…</text>
-<rect class="tile" x="76.5" y="180.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso: bounded retries by error type: verified</title></rect>
-<text x="82.5" y="198.0" font-size="11" fill="#ffffff">Turso: bou…</text>
-<rect class="tile" x="150.0" y="180.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso: checkpoints and WAL-size test: verified</title></rect>
-<text x="156.0" y="198.0" font-size="11" fill="#ffffff">Turso: che…</text>
-<rect class="tile" x="223.5" y="180.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Note search: literal keywords and explicit patterns: verified</title></rect>
-<text x="229.5" y="198.0" font-size="11" fill="#ffffff">Note searc…</text>
-<rect class="tile" x="3.0" y="290.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso: MVCC opt-in: verified</title></rect>
-<text x="9.0" y="308.0" font-size="11" fill="#ffffff">Turso: MVC…</text>
-<rect class="tile" x="76.5" y="290.0" width="73.5" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Postgres backend (`PgStore`, sqlx): verified</title></rect>
-<text x="82.5" y="308.0" font-size="11" fill="#ffffff">Postgres b…</text>
-<text x="305.0" y="60" font-size="13" font-weight="600" fill="#e6edf3">harbormaster</text>
-<text x="594.0" y="60" font-size="12" text-anchor="end" fill="#e6edf3">100%</text>
-<rect class="tile" x="303.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
-<text x="309.0" y="88.0" font-size="11" fill="#ffffff">Minimal server (JSON …</text>
-<rect class="tile" x="450.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Writer queue: verified</title></rect>
-<text x="456.0" y="88.0" font-size="11" fill="#ffffff">Writer queue</text>
-<text x="605.0" y="60" font-size="13" font-weight="600" fill="#e6edf3">docs</text>
-<text x="894.0" y="60" font-size="12" text-anchor="end" fill="#e6edf3">50%</text>
-<rect class="tile" x="603.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Spec, plan and ADRs: unchecked</title></rect>
-<text x="609.0" y="88.0" font-size="11" fill="#e6edf3">Spec, plan and ADRs</text>
-<rect class="tile" x="750.0" y="70.0" width="147.0" height="110.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Progress map and roadmap: unchecked</title></rect>
-<text x="756.0" y="88.0" font-size="11" fill="#e6edf3">Progress map and road…</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="540" viewBox="0 0 900 540" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img">
+<title>Progress map, every row of docs/PROGRESS.md: one tile per feature, by state</title>
+<rect width="900" height="540" fill="#0d1117"/>
+<rect x="6.0" y="9" width="12" height="12" rx="2" fill="#2ea043"/><text x="23.0" y="19.5" font-size="12" fill="#e6edf3">verified</text>
+<rect x="105.0" y="9" width="12" height="12" rx="2" fill="#2d5a3a"/><text x="122.0" y="19.5" font-size="12" fill="#e6edf3">unchecked</text>
+<rect x="212.0" y="9" width="12" height="12" rx="2" fill="#bf6f1a"/><text x="229.0" y="19.5" font-size="12" fill="#e6edf3">partial</text>
+<rect x="303.0" y="9" width="12" height="12" rx="2" fill="#da3633"/><text x="320.0" y="19.5" font-size="12" fill="#e6edf3">broken</text>
+<rect x="386.0" y="9" width="12" height="12" rx="2" fill="#444c56"/><text x="403.0" y="19.5" font-size="12" fill="#e6edf3">missing</text>
+<text x="5.0" y="43.0" font-size="11.5" font-weight="600" fill="#e6edf3">crewlog</text><text x="445.0" y="43.0" font-size="11.5" text-anchor="end" fill="#e6edf3">91%</text>
+<rect x="3.0" y="48.0" width="80.7" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>numbered_placeholders: verified</title></rect>
+<rect x="3.0" y="165.0" width="80.7" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Store` trait (spike C schema): verified</title></rect>
+<rect x="83.7" y="48.0" width="80.7" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso backend (notes, tasks): verified</title></rect>
+<rect x="83.7" y="165.0" width="80.7" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>connect(url)`: Turso, SQLite and MVCC URLs: verified</title></rect>
+<rect x="164.5" y="48.0" width="80.7" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>connect(url)`: Postgres URLs: verified</title></rect>
+<rect x="164.5" y="165.0" width="80.7" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso: bounded retries by error type: verified</title></rect>
+<rect x="245.2" y="48.0" width="100.9" height="93.6" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso: checkpoints and WAL-size test: verified</title></rect>
+<rect x="346.1" y="48.0" width="100.9" height="93.6" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Note search: literal keywords and explicit patterns: verified</title></rect>
+<rect x="245.2" y="141.6" width="134.5" height="70.2" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso: MVCC opt-in: verified</title></rect>
+<rect x="245.2" y="211.8" width="134.5" height="70.2" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Postgres backend (`PgStore`, sqlx): verified</title></rect>
+<rect x="379.7" y="141.6" width="67.3" height="140.4" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Claim leases: expiry, heartbeat, reclaim: missing</title></rect>
+<text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#e6edf3">harbormaster</text><text x="445.0" y="298.0" font-size="11.5" text-anchor="end" fill="#e6edf3">40%</text>
+<rect x="3.0" y="303.0" width="177.6" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
+<rect x="3.0" y="420.0" width="177.6" height="117.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Writer queue: verified</title></rect>
+<rect x="180.6" y="303.0" width="177.6" height="117.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Lease operations over the wire: missing</title></rect>
+<rect x="180.6" y="420.0" width="177.6" height="117.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Lightweight MCP server: missing</title></rect>
+<rect x="358.2" y="303.0" width="88.8" height="234.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Authentication: missing</title></rect>
+<text x="455.0" y="43.0" font-size="11.5" font-weight="600" fill="#e6edf3">client</text><text x="895.0" y="43.0" font-size="11.5" text-anchor="end" fill="#e6edf3">0%</text>
+<rect x="453.0" y="48.0" width="222.0" height="234.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Client library: missing</title></rect>
+<rect x="675.0" y="48.0" width="222.0" height="234.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Claude Code skill: missing</title></rect>
+<text x="455.0" y="298.0" font-size="11.5" font-weight="600" fill="#e6edf3">docs</text><text x="895.0" y="298.0" font-size="11.5" text-anchor="end" fill="#e6edf3">50%</text>
+<rect x="453.0" y="303.0" width="222.0" height="234.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Spec, plan and ADRs: unchecked</title></rect>
+<rect x="675.0" y="303.0" width="222.0" height="234.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Progress map and roadmap: unchecked</title></rect>
 </svg>
