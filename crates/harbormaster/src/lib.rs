@@ -1,0 +1,8 @@
+//! A minimal harbormaster server: one writer queue over a `crewlog` store,
+//! served as newline-delimited JSON on a local TCP port.
+
+mod queue;
+mod server;
+
+pub use queue::WriterQueue;
+pub use server::Server;

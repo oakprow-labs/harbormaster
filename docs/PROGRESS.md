@@ -12,7 +12,7 @@ States: verified (tested and reviewed), peer-checked, unchecked, partial, broken
 | crewlog | Turso: checkpoints and WAL-size test | unchecked |
 | crewlog | Turso: MVCC opt-in | missing |
 | crewlog | Postgres backend | missing |
-| harbormaster | Minimal server | missing |
-| harbormaster | Writer queue | missing |
+| harbormaster | Minimal server (JSON lines over loopback TCP) | unchecked |
+| harbormaster | Writer queue | unchecked |
 | docs | Spec, plan, ADRs 0001-0004 | partial |
 | docs | Progress map and roadmap | missing |
