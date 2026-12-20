@@ -1,1 +1,28 @@
 //! Storage layer for harbormaster.
+
+/// Rewrites `?` markers into numbered `$n` markers, skipping string
+/// literals and quoted identifiers.
+pub fn numbered_placeholders(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut quote: Option<char> = None;
+    let mut count = 0usize;
+    for c in sql.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => {
+                quote = None;
+                out.push(c);
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                out.push(c);
+            }
+            (None, '?') => {
+                count += 1;
+                out.push('$');
+                out.push_str(&count.to_string());
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
