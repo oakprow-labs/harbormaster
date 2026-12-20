@@ -51,10 +51,6 @@ def score(rows):
     return round(sum(means) / len(means))
 
 
-def version(release):
-    return tuple(int(n) for n in release.split("."))
-
-
 def next_release(text, rows):
     """The release the page declares on its `Next release: X.Y.Z` line; it must have rows."""
     m = re.search(r"^Next release:\s*`?(\d+\.\d+\.\d+)`?\s*$", text, re.MULTILINE)
