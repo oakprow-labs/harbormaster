@@ -1,0 +1,35 @@
+# Using harbormaster ourselves (draft)
+
+Status: draft, 2026-12-20. Nothing is wired into any agent yet.
+
+## Run the server
+```
+cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127.0.0.1:7878
+```
+- The first argument is the database URL: `turso://path` or `sqlite://path` (plain WAL), `turso://path?mvcc` (MVCC, chosen when the file is created), or `postgres://user@host/db`.
+- The second is the address. It must be a loopback address; anything else is refused. There is no authentication in 0.1.0, so the port is for processes on the same machine.
+- The server creates the tables on start and checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it).
+- Stop it with Ctrl-C or `kill`; there is no other shutdown step.
+
+## Talk to it
+One JSON object per line over TCP, one JSON reply per line. A request line may be at most 1 MiB.
+```
+{"op":"insert_note","id":"<uuid>","ts":1766275200,"author":"oakprow","kind":"decision","body":"use plain WAL"}   -> {"ok":true}
+{"op":"get_note","id":"<uuid>"}                  -> {"note":{...}} or {"note":null}
+{"op":"count_notes"}                             -> {"count":1}
+{"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, any case)
+{"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
+{"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
+{"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
+{"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}  -> {"claimed":true}
+```
+A bad request gets `{"error":"..."}` and the connection stays open. Inserting a note with an id that exists is a no-op, so a retry is safe. A claim wins only if `expected_version` is the task's current version; read the task first, then claim with its version.
+
+From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
+
+## For an agent on the box
+1. Start one server per project, with its database file under the project's state directory, at login or by the process supervisor.
+2. At the start of a session the agent searches notes for what it is about to touch, and at the end writes a `handoff` note. Notes are append-only: correct an earlier note with a new one.
+3. Tasks are claimed with the read-then-claim step above; a `false` answer means someone else got there first.
+
+Open before real use: a client library (the wire format is the only interface), authentication if the port is ever not loopback, and a shutdown signal handler.
