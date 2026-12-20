@@ -2,16 +2,16 @@
 
 What each part of harbormaster does today, and how well that is checked. The README's progress map and score are generated from this page by `scripts/progress_map.py`; run it and commit the SVGs in the same PR as any change here. Task-by-task progress is in [plan-0.1.0.md](plan-0.1.0.md).
 
-The states follow the rules of rcad-kernel's progress page. Each row cites the tests it rests on. Where no test measures a feature it stays unchecked rather than guessed.
+The states and the score are copied from rcad-kernel's `docs/PROGRESS.md`; nothing here is new. Each row cites the tests it rests on. Where nothing measures a feature, it is marked unchecked rather than guessed.
 
 ## States
 
 | State | Meaning |
 |---|---|
-| verified | A test checks it against a reference independent of the code under test: values worked out by hand in the test, an on-disk measure, or a real database engine (Turso, or Postgres 18.7 and 19.0 in CI). |
-| unchecked | The code exists, but no test measures it, or its tests only check it against itself. |
-| partial | Part of the planned scope is coded; the rest waits on an open task. |
-| broken | A test or an entry in the docs says it gives wrong results. |
+| verified | A test under a crate's `tests/` checks it against a reference independent of the code under test: a closed-form value, exact arithmetic, or values worked by hand. |
+| unchecked | The code exists, but its tests only check harbormaster against itself: a round trip through its own writer and reader, or agreement with another part of harbormaster. |
+| partial | Part of the planned scope is coded; the rest waits on the open tasks. |
+| broken | A test or corpus records wrong answers on purpose, or the docs say it gives wrong results. |
 | missing | No code yet. |
 
 ## Score

@@ -38,7 +38,7 @@ Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candida
   </a>
 </p>
 
-States, as in rcad-kernel: verified (a test checks it against an independent reference), unchecked (the code exists but no test measures it, or it is only checked against itself), partial, broken, missing. Each row of [docs/PROGRESS.md](docs/PROGRESS.md) cites its tests, and the map and the score are generated from it by `scripts/progress_map.py`.
+States, as in rcad-kernel: verified (a test checks it against a reference independent of the code: a closed-form value, exact arithmetic, or values worked by hand), unchecked (the code exists, but its tests only check it against itself), partial, broken, missing. Each row of [docs/PROGRESS.md](docs/PROGRESS.md) cites its tests, and the map and the score are generated from it by `scripts/progress_map.py`.
 
 ## Roadmap
 
