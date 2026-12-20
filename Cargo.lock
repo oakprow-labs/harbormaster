@@ -905,6 +905,12 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 [[package]]
 name = "harbormaster"
 version = "0.0.0"
+dependencies = [
+ "crewlog",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "hashbrown"
@@ -2645,6 +2651,7 @@ version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",
