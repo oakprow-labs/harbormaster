@@ -31,6 +31,19 @@ Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candida
   <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
 </p>
 
+**Next release (0.1.0)**: only the rows that belong to it.
+
+<p align="center">
+  <a href="docs/PROGRESS.md">
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="docs/progress/map-release-light.svg">
+      <img src="docs/progress/map-release-dark.svg" alt="Progress map for the next release: one tile per feature of docs/PROGRESS.md in that release, coloured by state" width="900">
+    </picture>
+  </a>
+</p>
+
+**The whole path (every planned release, up to 0.4.0 and on to 1.0)**: every row of the table.
+
 <p align="center">
   <a href="docs/PROGRESS.md">
     <picture>

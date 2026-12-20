@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="540" viewBox="0 0 900 540" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img">
-<title>Progress map: one tile per feature of docs/PROGRESS.md, by state</title>
+<title>Progress map, every row of docs/PROGRESS.md: one tile per feature, by state</title>
 <rect width="900" height="540" fill="#ffffff"/>
 <rect x="6.0" y="9" width="12" height="12" rx="2" fill="#1f8a3b"/><text x="23.0" y="19.5" font-size="12" fill="#1f2328">verified</text>
 <rect x="105.0" y="9" width="12" height="12" rx="2" fill="#a8dcb3"/><text x="122.0" y="19.5" font-size="12" fill="#1f2328">unchecked</text>

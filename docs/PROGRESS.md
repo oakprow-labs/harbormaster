@@ -14,31 +14,35 @@ The states and the score are copied from rcad-kernel's `docs/PROGRESS.md`; nothi
 | broken | A test or corpus records wrong answers on purpose, or the docs say it gives wrong results. |
 | missing | No code yet. |
 
+## Releases
+
+Every row names the release it belongs to. The README shows two maps from the same table: the next release (the lowest release that still has a row not verified, today 0.1.0) and the whole path (every row, up to and beyond 1.0). Rows for work not yet planned to a release are not listed; they are ideas in [roadmap.md](roadmap.md).
+
 ## Score
 
 Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's score is the mean weight of its rows, and the overall score is the mean of the areas, so every area counts the same however many rows it has. `scripts/test_progress_map.py` checks the scoring, and CI fails if the SVGs are out of date.
 
 ## Features
 
-| Area | Feature | State | Evidence |
-|---|---|---|---|
-| crewlog | `numbered_placeholders` | verified | `crates/crewlog/tests/placeholders.rs`: hand-written inputs and outputs |
-| crewlog | `Store` trait (spike C schema) | verified | `tests/common/mod.rs`, the contract run on both backends: hand-written counts, versions and bodies |
-| crewlog | Turso backend (notes, tasks) | verified | `tests/turso_store.rs`: the contract, and data surviving a reopen, on a real Turso database |
-| crewlog | `connect(url)`: Turso, SQLite and MVCC URLs | verified | `tests/connect.rs`: each URL form, and the errors for an unknown scheme or option |
-| crewlog | `connect(url)`: Postgres URLs | verified | `tests/connect_pg.rs`: `postgres://` and `postgresql://` open Postgres, and notes and claims through the connected store give hand-written results; a dead server is an error |
-| crewlog | Turso: bounded retries by error type | verified | `crates/crewlog/tests/busy.rs`: a second connection holds the write lock; the write fails with `Busy { attempts: 8 }` after at least the 635 ms of backoff and under four times that, succeeds when the lock is released mid-retry, and a read is not blocked |
-| crewlog | Turso: checkpoints and WAL-size test | verified | `tests/checkpoint.rs`, `harbormaster/tests/binary.rs`: the WAL file measured on disk is 0 after a checkpoint, on a schedule and under the server |
-| crewlog | Note search: literal keywords and explicit patterns | verified | the contract's search tests, on both backends, with hand-written bodies and patterns |
-| crewlog | Turso: MVCC opt-in | verified | `tests/mvcc.rs`, `two_writers.rs`: the contract in MVCC mode, a reopen, refusal to switch a plain file, one winner among racing claims |
-| crewlog | Postgres backend (`PgStore`, sqlx) | verified | `tests/pg_store.rs`: the contract against real Postgres 18.7 and 19.0 in CI |
-| crewlog | Claim leases: expiry, heartbeat, reclaim | missing | planned for 0.2.0 ([roadmap](roadmap.md)); no code |
-| harbormaster | Minimal server (JSON lines over loopback TCP) | verified | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
-| harbormaster | Writer queue | verified | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
-| harbormaster | Lease operations over the wire | missing | planned for 0.2.0; follows crewlog |
-| harbormaster | Lightweight MCP server | missing | planned for 0.3.0; no code |
-| harbormaster | Authentication | missing | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
-| client | Client library | missing | planned for 0.3.0; no code |
-| client | Claude Code skill | missing | planned for 0.3.0, after the MCP server; no code |
-| docs | Spec, plan and ADRs | unchecked | no test reads them |
-| docs | Progress map and roadmap | unchecked | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |
+| Area | Feature | State | Release | Evidence |
+|---|---|---|---|---|
+| crewlog | `numbered_placeholders` | verified | 0.1.0 | `crates/crewlog/tests/placeholders.rs`: hand-written inputs and outputs |
+| crewlog | `Store` trait (spike C schema) | verified | 0.1.0 | `tests/common/mod.rs`, the contract run on both backends: hand-written counts, versions and bodies |
+| crewlog | Turso backend (notes, tasks) | verified | 0.1.0 | `tests/turso_store.rs`: the contract, and data surviving a reopen, on a real Turso database |
+| crewlog | `connect(url)`: Turso, SQLite and MVCC URLs | verified | 0.1.0 | `tests/connect.rs`: each URL form, and the errors for an unknown scheme or option |
+| crewlog | `connect(url)`: Postgres URLs | verified | 0.1.0 | `tests/connect_pg.rs`: `postgres://` and `postgresql://` open Postgres, and notes and claims through the connected store give hand-written results; a dead server is an error |
+| crewlog | Turso: bounded retries by error type | verified | 0.1.0 | `crates/crewlog/tests/busy.rs`: a second connection holds the write lock; the write fails with `Busy { attempts: 8 }` after at least the 635 ms of backoff and under four times that, succeeds when the lock is released mid-retry, and a read is not blocked |
+| crewlog | Turso: checkpoints and WAL-size test | verified | 0.1.0 | `tests/checkpoint.rs`, `harbormaster/tests/binary.rs`: the WAL file measured on disk is 0 after a checkpoint, on a schedule and under the server |
+| crewlog | Note search: literal keywords and explicit patterns | verified | 0.1.0 | the contract's search tests, on both backends, with hand-written bodies and patterns |
+| crewlog | Turso: MVCC opt-in | verified | 0.1.0 | `tests/mvcc.rs`, `two_writers.rs`: the contract in MVCC mode, a reopen, refusal to switch a plain file, one winner among racing claims |
+| crewlog | Postgres backend (`PgStore`, sqlx) | verified | 0.1.0 | `tests/pg_store.rs`: the contract against real Postgres 18.7 and 19.0 in CI |
+| crewlog | Claim leases: expiry, heartbeat, reclaim | missing | 0.2.0 | planned for 0.2.0 ([roadmap](roadmap.md)); no code |
+| harbormaster | Minimal server (JSON lines over loopback TCP) | verified | 0.1.0 | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
+| harbormaster | Writer queue | verified | 0.1.0 | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
+| harbormaster | Lease operations over the wire | missing | 0.2.0 | planned for 0.2.0; follows crewlog |
+| harbormaster | Lightweight MCP server | missing | 0.3.0 | planned for 0.3.0; no code |
+| harbormaster | Authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
+| client | Client library | missing | 0.3.0 | planned for 0.3.0; no code |
+| client | Claude Code skill | missing | 0.3.0 | planned for 0.3.0, after the MCP server; no code |
+| docs | Spec, plan and ADRs | unchecked | 0.1.0 | no test reads them |
+| docs | Progress map and roadmap | unchecked | 0.1.0 | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |

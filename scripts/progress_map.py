@@ -31,11 +31,13 @@ def parse(text):
     rows = []
     for line in text.splitlines():
         cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
-        if len(cells) != 4 or cells[2] in ("State", "") or set(cells[2]) <= {"-"}:
+        if len(cells) != 5 or cells[2] in ("State", "") or set(cells[2]) <= {"-"}:
             continue
         if cells[2] not in WEIGHTS:
             raise ValueError(f"unknown state {cells[2]!r} in row {line!r}")
-        rows.append((cells[0], cells[1], cells[2]))
+        if not cells[3]:
+            raise ValueError(f"no release in row {line!r}")
+        rows.append((cells[0], cells[1], cells[2], cells[3]))
     return rows
 
 
@@ -48,9 +50,26 @@ def score(rows):
     return round(sum(means) / len(means))
 
 
+def version(release):
+    return tuple(int(n) for n in release.split("."))
+
+
+def next_release(rows):
+    """The lowest release that still has a row not verified; the last release if all are."""
+    releases = sorted({r[3] for r in rows}, key=version)
+    for release in releases:
+        if any(r[3] == release and r[2] != "verified" for r in rows):
+            return release
+    return releases[-1]
+
+
+def only_release(rows, release):
+    return [r for r in rows if r[3] == release]
+
+
 def areas(rows):
     out = {}
-    for area, feature, state in rows:
+    for area, feature, state, _ in rows:
         out.setdefault(area, []).append((feature, state))
     return out
 
@@ -94,14 +113,14 @@ def squarify(sizes, rect):
     return tiles
 
 
-def map_svg(rows, dark):
+def map_svg(rows, dark, title="every row of docs/PROGRESS.md"):
     c = COLOURS["dark" if dark else "light"]
     groups = areas(rows)
     blocks = squarify([1.0] * len(groups), (0.0, LEGEND, float(WIDTH), float(HEIGHT - LEGEND)))
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
         f'viewBox="0 0 {WIDTH} {HEIGHT}" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img">',
-        "<title>Progress map: one tile per feature of docs/PROGRESS.md, by state</title>",
+        f"<title>Progress map, {escape(title)}: one tile per feature, by state</title>",
         f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{c["bg"]}"/>',
     ]
     x = 6.0
@@ -112,7 +131,7 @@ def map_svg(rows, dark):
         )
         x += 17 + 8 * len(state) + 18
     for (area, feats), (bx, by, bw, bh) in zip(groups.items(), blocks):
-        pct = score([(area, f, s) for f, s in feats])
+        pct = score([(area, f, s, "") for f, s in feats])
         parts.append(
             f'<text x="{bx + 5:.1f}" y="{by + 13:.1f}" font-size="11.5" font-weight="600" fill="{c["fg"]}">{escape(area)}</text>'
             f'<text x="{bx + bw - 5:.1f}" y="{by + 13:.1f}" font-size="11.5" text-anchor="end" fill="{c["fg"]}">{pct}%</text>'
@@ -144,9 +163,12 @@ def score_svg(rows):
 
 
 def outputs(rows):
+    nxt = next_release(rows)
     return {
         "map-light.svg": map_svg(rows, dark=False),
         "map-dark.svg": map_svg(rows, dark=True),
+        "map-release-light.svg": map_svg(only_release(rows, nxt), dark=False, title=f"release {nxt}"),
+        "map-release-dark.svg": map_svg(only_release(rows, nxt), dark=True, title=f"release {nxt}"),
         "score.svg": score_svg(rows),
     }
 
