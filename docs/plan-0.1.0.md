@@ -10,8 +10,8 @@ Each item is one PR on its own `aws/` branch, tests first, merged by squash when
 ## To do
 - [x] P4 Spec and plan docs, `docs/PROGRESS.md`
 - [x] P5a Schema chosen: spike C, ADR 0005 (GP, 2026-12-20)
-- [ ] P5b Move `Store` and `TursoStore` to the new schema, `migrate`, `connect(config)`, contract tests - blocks P6 to P9
-- [ ] P6 Turso checkpoints (TRUNCATE) and the WAL-size test
+- [x] P5b Move `Store` and `TursoStore` to the new schema, `migrate`, `connect(config)`, contract tests - blocks P6 to P9
+- [x] P6 Turso checkpoints (TRUNCATE) and the WAL-size test
 - [ ] P7 Turso MVCC opt-in at creation, with typed conflict handling (roll back, never retry COMMIT)
 - [ ] P8 Postgres backend (`PgStore`) and the shared contract tests run on both backends
 - [ ] P9 Minimal server with the writer queue
