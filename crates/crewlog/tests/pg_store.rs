@@ -1,0 +1,51 @@
+mod common;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crewlog::{PgStore, Store};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// Each test gets its own schema so tests never see each other's rows.
+/// Without `HARBORMASTER_TEST_PG_URL` the tests pass quietly, unless
+/// `HARBORMASTER_REQUIRE_PG` is set (CI sets it), when they fail.
+async fn store() -> Option<PgStore> {
+    let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+        assert!(
+            std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+            "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+        );
+        eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+        return None;
+    };
+    let schema = format!(
+        "t_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    );
+    let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    s.migrate().await.unwrap();
+    Some(s)
+}
+
+macro_rules! contract {
+    ($($name:ident),* $(,)?) => {$(
+        #[tokio::test]
+        async fn $name() {
+            if let Some(s) = store().await {
+                common::$name(&s).await;
+            }
+        }
+    )*};
+}
+
+contract!(
+    migrate_twice_is_harmless,
+    duplicate_note_insert_keeps_one,
+    get_note_round_trips,
+    search_finds_keyword_oldest_first,
+    new_task_is_open_and_unowned,
+    claim_follows_the_version,
+    claim_of_unknown_task_is_false,
+    concurrent_claims_have_one_winner,
+);

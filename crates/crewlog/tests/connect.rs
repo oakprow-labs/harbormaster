@@ -17,11 +17,7 @@ async fn unknown_scheme_is_rejected() {
 }
 
 #[tokio::test]
-async fn postgres_and_mvcc_are_not_built_yet() {
-    assert!(matches!(
-        connect("postgres://localhost/x").await,
-        Err(Error::Unsupported(_))
-    ));
+async fn mvcc_is_not_built_yet() {
     assert!(matches!(
         connect("turso://:memory:?mvcc").await,
         Err(Error::Unsupported(_))
