@@ -13,7 +13,7 @@ Each item is one PR on its own `aws/` branch, tests first, merged by squash when
 - [x] P5b Move `Store` and `TursoStore` to the new schema, `migrate`, `connect(config)`, contract tests - blocks P6 to P9
 - [x] P6 Turso checkpoints (TRUNCATE) and the WAL-size test
 - [ ] P7 Turso MVCC opt-in at creation, with typed conflict handling (roll back, never retry COMMIT)
-- [ ] P8 Postgres backend (`PgStore`) and the shared contract tests run on both backends
+- [x] P8 Postgres backend (`PgStore`) and the shared contract tests run on both backends
 - [x] P9 Minimal server with the writer queue
 - [x] P10 Progress map SVG generator, Mermaid roadmap, README (from `docs/PROGRESS.md`)
 - [ ] P11 Advisor review of the whole repo

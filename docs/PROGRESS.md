@@ -11,7 +11,7 @@ States: verified (tested and reviewed), peer-checked, unchecked, partial, broken
 | crewlog | Turso: bounded retries by error type | unchecked |
 | crewlog | Turso: checkpoints and WAL-size test | unchecked |
 | crewlog | Turso: MVCC opt-in | missing |
-| crewlog | Postgres backend | missing |
+| crewlog | Postgres backend (`PgStore`, sqlx) | unchecked |
 | harbormaster | Minimal server (JSON lines over loopback TCP) | unchecked |
 | harbormaster | Writer queue | unchecked |
 | docs | Spec, plan and ADRs | unchecked |
