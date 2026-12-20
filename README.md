@@ -42,22 +42,24 @@ States, as in rcad-kernel: verified (a test checks it against a reference indepe
 
 ## Roadmap
 
-The checklist is [docs/plan-0.1.0.md](docs/plan-0.1.0.md): ✅ done, 🚧 in progress, 🔜 planned.
+The checklist for 0.1.0 is [docs/plan-0.1.0.md](docs/plan-0.1.0.md) and the milestones after it are in [docs/roadmap.md](docs/roadmap.md): ✅ done, 🚧 in progress, 🔜 planned.
 
 ```mermaid
 flowchart LR
-    p1["P1 to P4<br/>placeholders, ADRs, spec ✅"] --> p5["P5<br/>spike C schema ✅"]
-    p5 --> p6["P6<br/>checkpoints ✅"]
-    p5 --> p7["P7<br/>MVCC opt-in ✅"]
-    p5 --> p8["P8<br/>Postgres ✅"]
-    p5 --> p9["P9<br/>server, writer queue ✅"]
-    p6 --> p11["P11<br/>advisor review ✅"]
-    p7 --> p11
-    p8 --> p11
-    p9 --> p11
-    p11 --> p12["P12<br/>0.1.0-rc.1 ✅"]
-    p12 --> p13["P13<br/>0.1.0, after turso 0.9 stable 🔜"]
+    subgraph crewlog["crewlog (storage library)"]
+        c1["0.1.0<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases 🔜"]
+        c2 --> c3["later<br/>indexes, edges, vectors, C ABI 🔜"]
+    end
+    subgraph harbormaster["harbormaster (server)"]
+        h1["0.1.0<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations 🔜"]
+        h2 --> h3["0.3.0<br/>auth, client library, shutdown 🔜"]
+        h3 --> h4["later<br/>non-loopback, web UI, clustering 🔜"]
+    end
+    c1 --> h1
+    c2 --> h2
 ```
+
+0.1.0 of both crates is built, tested and tagged `0.1.0-rc.1`; the release waits for turso 0.9.0 to be stable and for the licence pick. crewlog does not depend on harbormaster, so it could ship first. Everything after 0.1.0 is planned, not started.
 
 ## Working on it
 

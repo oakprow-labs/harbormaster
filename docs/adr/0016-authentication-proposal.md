@@ -1,0 +1,27 @@
+# 0016. Authentication for harbormaster (proposal)
+
+Status: proposed, 2026-12-20. Docs only; nothing is built. Planned for 0.3.0 ([roadmap](../roadmap.md)).
+
+## Context
+The server listens on loopback only and has no authentication (SPEC non-goal for 0.1.0). Before it listens anywhere else, callers must prove who they are. GP asked whether Better Auth, or another open-source auth that works with everything, fits. The rule for dependencies: free for commercial use, attribution allowed, no copyleft that reaches our code or our users.
+
+## Options
+| Option | What it is | Licence | Notes (checked 2026-12-20) |
+|---|---|---|---|
+| Static bearer tokens | One secret per agent, kept hashed, compared in constant time | none (our code) | No new dependency; fits one box |
+| Verify JWTs from any issuer | harbormaster checks a signed token against the issuer's public keys (JWKS) and never issues tokens. Crate `jsonwebtoken` 12.0.0 | MIT | Works with every issuer below |
+| Better Auth | A TypeScript authentication framework; its JWT plugin serves a JWKS endpoint that other services use to verify tokens without a database call (its docs) | MIT; 1.7.31 on npm, released 2026-12-18 | A Node service, so it cannot be embedded in the Rust server; useful if a caller already runs it |
+| Rauthy | An OpenID Connect provider in Rust | Apache-2.0; v0.38.4, 2026-12-15 | The Rust-native issuer; one more service to run |
+| Keycloak, Ory Hydra and Kratos, Pocket ID | Established identity providers (Java, Go, Go) | Apache-2.0, Apache-2.0, BSD-2-Clause | All issue JWTs with a JWKS endpoint |
+| Zitadel | An identity provider | AGPL-3.0 | Excluded by the licence rule |
+| Biscuit tokens | Capability tokens that can be narrowed offline; crate `biscuit-auth` 7.0.0 | Apache-2.0 | Worth a look if agents delegate part of their access to each other; later |
+
+## Decision (proposed)
+1. 0.3.0 starts with static bearer tokens: nothing to install, and it covers agents on one machine.
+2. Next, JWT verification against a configured issuer and its JWKS, with `jsonwebtoken` (MIT) as the only new dependency. harbormaster does not depend on any one provider: Better Auth, Rauthy, Keycloak and the others all work through the same check, which answers "an auth that works with everything".
+3. Rejected: embedding or calling Better Auth directly (it is TypeScript, so it would add a runtime to a Rust server); building our own user store and login flow (the part that is easy to get wrong); Zitadel (AGPL).
+
+## Consequences and open questions
+Tokens carry who the caller is; what each caller may do (read only, claim, write) is a separate decision for the same milestone. Revisit: if callers on one box never leave loopback, step 1 may be enough and step 2 can wait. This is a proposal for GP; nothing is decided until he accepts it.
+
+Sources: npm registry entry for `better-auth` (MIT, 1.7.31); Better Auth's JWT plugin page in its repository (`docs/content/docs/plugins/jwt.mdx`: JWKS endpoint, verification in your own service); GitHub licence and release data for sebadob/rauthy, keycloak/keycloak, ory/hydra, ory/kratos, pocket-id/pocket-id and zitadel/zitadel; crates.io for `jsonwebtoken` 12.0.0 (MIT), `openidconnect` 4.1.0 (MIT) and `biscuit-auth` 7.0.0 (Apache-2.0).

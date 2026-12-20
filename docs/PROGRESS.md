@@ -32,7 +32,11 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | Note search: literal keywords and explicit patterns | verified | the contract's search tests, on both backends, with hand-written bodies and patterns |
 | crewlog | Turso: MVCC opt-in | verified | `tests/mvcc.rs`, `two_writers.rs`: the contract in MVCC mode, a reopen, refusal to switch a plain file, one winner among racing claims |
 | crewlog | Postgres backend (`PgStore`, sqlx) | verified | `tests/pg_store.rs`: the contract against real Postgres 18.7 and 19.0 in CI |
+| crewlog | Claim leases: expiry, heartbeat, reclaim | missing | planned for 0.2.0 ([roadmap](roadmap.md)); no code |
 | harbormaster | Minimal server (JSON lines over loopback TCP) | verified | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
 | harbormaster | Writer queue | verified | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
+| harbormaster | Lease operations over the wire | missing | planned for 0.2.0; follows crewlog |
+| harbormaster | Authentication | missing | planned for 0.3.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
+| harbormaster | Client library | missing | planned for 0.3.0; no code |
 | docs | Spec, plan and ADRs | unchecked | no test reads them |
 | docs | Progress map and roadmap | unchecked | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |
