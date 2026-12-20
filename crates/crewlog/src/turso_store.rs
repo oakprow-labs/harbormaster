@@ -1,17 +1,29 @@
+use std::future::Future;
 use std::time::Duration;
 
 use turso::{Connection, Row, Value};
 
-use crate::{Entry, Error, Store};
+use crate::{Error, Note, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
 
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS entries (
-    id INTEGER PRIMARY KEY,
-    body TEXT NOT NULL,
-    claimed_by TEXT
-)";
+const SCHEMA: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY,
+        ts INTEGER NOT NULL,
+        author TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        owner TEXT,
+        version INTEGER NOT NULL
+    )",
+];
 
 /// Store backed by an embedded Turso database in plain WAL mode.
 pub struct TursoStore {
@@ -22,6 +34,52 @@ fn is_retryable(err: &turso::Error) -> bool {
     matches!(err, turso::Error::Busy(_) | turso::Error::BusySnapshot(_))
 }
 
+fn backend(e: turso::Error) -> Error {
+    Error::Backend(e.to_string())
+}
+
+fn text(v: Value) -> Result<String, turso::Error> {
+    match v {
+        Value::Text(s) => Ok(s),
+        other => Err(turso::Error::ConversionFailure(format!(
+            "expected text, got {other:?}"
+        ))),
+    }
+}
+
+fn int(v: Value) -> Result<i64, turso::Error> {
+    match v {
+        Value::Integer(i) => Ok(i),
+        other => Err(turso::Error::ConversionFailure(format!(
+            "expected integer, got {other:?}"
+        ))),
+    }
+}
+
+fn note(row: &Row) -> Result<Note, turso::Error> {
+    Ok(Note::new(
+        text(row.get_value(0)?)?,
+        int(row.get_value(1)?)?,
+        text(row.get_value(2)?)?,
+        text(row.get_value(3)?)?,
+        text(row.get_value(4)?)?,
+    ))
+}
+
+fn task(row: &Row) -> Result<Task, turso::Error> {
+    let owner = match row.get_value(3)? {
+        Value::Null => None,
+        v => Some(text(v)?),
+    };
+    Ok(Task {
+        id: text(row.get_value(0)?)?,
+        title: text(row.get_value(1)?)?,
+        state: text(row.get_value(2)?)?,
+        owner,
+        version: int(row.get_value(4)?)?,
+    })
+}
+
 impl TursoStore {
     /// Opens (creating if needed) the database at `path`; `:memory:` works too.
     pub async fn open(path: &str) -> Result<Self, Error> {
@@ -30,14 +88,13 @@ impl TursoStore {
             .await
             .map_err(backend)?;
         let conn = db.connect().map_err(backend)?;
-        conn.execute(SCHEMA, ()).await.map_err(backend)?;
         Ok(Self { conn })
     }
 
     async fn retrying<T, F, Fut>(&self, mut op: F) -> Result<T, Error>
     where
         F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = Result<T, turso::Error>>,
+        Fut: Future<Output = Result<T, turso::Error>>,
     {
         let mut backoff = FIRST_BACKOFF;
         for attempt in 1..=MAX_ATTEMPTS {
@@ -56,70 +113,120 @@ impl TursoStore {
         unreachable!("the loop returns on its last attempt")
     }
 
-    async fn collect(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Entry>, Error> {
+    async fn rows<T>(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+        read: fn(&Row) -> Result<T, turso::Error>,
+    ) -> Result<Vec<T>, Error> {
         self.retrying(|| async {
             let mut rows = self.conn.query(sql, params.clone()).await?;
             let mut out = Vec::new();
             while let Some(row) = rows.next().await? {
-                out.push(entry(&row)?);
+                out.push(read(&row)?);
             }
             Ok(out)
         })
         .await
     }
+
+    async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {
+        self.retrying(|| self.conn.execute(sql, params.clone()))
+            .await
+    }
 }
 
-fn backend(e: turso::Error) -> Error {
-    Error::Backend(e.to_string())
-}
-
-fn entry(row: &Row) -> Result<Entry, turso::Error> {
-    Ok(Entry {
-        id: *row
-            .get_value(0)?
-            .as_integer()
-            .ok_or_else(|| mismatch("id"))?,
-        body: row
-            .get_value(1)?
-            .as_text()
-            .ok_or_else(|| mismatch("body"))?
-            .clone(),
-        claimed_by: row.get_value(2)?.as_text().cloned(),
-    })
-}
-
-fn mismatch(column: &str) -> turso::Error {
-    turso::Error::ConversionFailure(format!("unexpected type in column {column}"))
+fn s(v: &str) -> Value {
+    Value::Text(v.to_owned())
 }
 
 impl Store for TursoStore {
-    async fn insert(&self, body: &str) -> Result<i64, Error> {
-        self.retrying(|| async {
-            self.conn
-                .execute("INSERT INTO entries (body) VALUES (?1)", [body])
-                .await?;
-            Ok(self.conn.last_insert_rowid())
-        })
-        .await
+    async fn migrate(&self) -> Result<(), Error> {
+        for sql in SCHEMA {
+            self.run(sql, vec![]).await?;
+        }
+        Ok(())
     }
 
-    async fn claim(&self, worker: &str) -> Result<Option<Entry>, Error> {
+    async fn insert_note(&self, n: &Note) -> Result<(), Error> {
+        self.run(
+            "INSERT INTO notes (id, ts, author, kind, body) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO NOTHING",
+            vec![
+                s(&n.id),
+                Value::Integer(n.ts),
+                s(&n.author),
+                s(&n.kind),
+                s(&n.body),
+            ],
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
         let rows = self
-            .collect(
-                "UPDATE entries SET claimed_by = ?1 WHERE id = (
-                    SELECT id FROM entries WHERE claimed_by IS NULL ORDER BY id LIMIT 1
-                 ) RETURNING id, body, claimed_by",
-                vec![Value::Text(worker.to_owned())],
+            .rows(
+                "SELECT id, ts, author, kind, body FROM notes WHERE id = ?1",
+                vec![s(id)],
+                note,
             )
             .await?;
         Ok(rows.into_iter().next())
     }
 
-    async fn search(&self, text: &str) -> Result<Vec<Entry>, Error> {
-        self.collect(
-            "SELECT id, body, claimed_by FROM entries WHERE instr(body, ?1) > 0 ORDER BY id",
-            vec![Value::Text(text.to_owned())],
+    async fn count_notes(&self) -> Result<i64, Error> {
+        let rows = self
+            .rows("SELECT COUNT(*) FROM notes", vec![], |r| {
+                int(r.get_value(0)?)
+            })
+            .await?;
+        Ok(rows.into_iter().next().unwrap_or(0))
+    }
+
+    async fn search_notes(&self, keyword: &str) -> Result<Vec<Note>, Error> {
+        self.rows(
+            "SELECT id, ts, author, kind, body FROM notes
+             WHERE body LIKE ?1 ORDER BY ts, id",
+            vec![s(&format!("%{keyword}%"))],
+            note,
         )
         .await
+    }
+
+    async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+        self.run(
+            "INSERT INTO tasks (id, title, state, owner, version) VALUES (?1, ?2, 'open', NULL, 0)",
+            vec![s(id), s(title)],
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
+        let rows = self
+            .rows(
+                "SELECT id, title, state, owner, version FROM tasks WHERE id = ?1",
+                vec![s(id)],
+                task,
+            )
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    async fn claim_task(
+        &self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1
+                 WHERE id = ?2 AND version = ?3",
+                vec![s(owner), s(id), Value::Integer(expected_version)],
+            )
+            .await?;
+        Ok(changed == 1)
     }
 }
