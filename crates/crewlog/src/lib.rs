@@ -33,4 +33,4 @@ mod turso_store;
 
 pub use db::{Db, connect};
 pub use store::{Error, Note, Store, Task};
-pub use turso_store::TursoStore;
+pub use turso_store::{CheckpointTask, TursoStore};
