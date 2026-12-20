@@ -5,11 +5,11 @@ States: verified (tested and reviewed), peer-checked, unchecked, partial, broken
 | Area | Feature | State |
 |---|---|---|
 | crewlog | `numbered_placeholders` | verified |
-| crewlog | `Store` trait (spike C schema) | partial |
-| crewlog | Turso backend (old entry model, to be replaced) | partial |
-| crewlog | `connect(config)` by URL | missing |
+| crewlog | `Store` trait (spike C schema) | unchecked |
+| crewlog | Turso backend (notes, tasks) | unchecked |
+| crewlog | `connect(url)`: Turso and SQLite URLs | unchecked |
 | crewlog | Turso: bounded retries by error type | unchecked |
-| crewlog | Turso: checkpoints and WAL-size test | missing |
+| crewlog | Turso: checkpoints and WAL-size test | unchecked |
 | crewlog | Turso: MVCC opt-in | missing |
 | crewlog | Postgres backend | missing |
 | harbormaster | Minimal server | missing |

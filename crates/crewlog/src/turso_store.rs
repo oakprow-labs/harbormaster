@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use turso::{Connection, Row, Value};
@@ -24,6 +25,21 @@ const SCHEMA: [&str; 2] = [
         version INTEGER NOT NULL
     )",
 ];
+
+/// Handle to a background checkpoint loop; dropping it stops the loop.
+pub struct CheckpointTask(tokio::task::JoinHandle<()>);
+
+impl CheckpointTask {
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+}
+
+impl Drop for CheckpointTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// Store backed by an embedded Turso database in plain WAL mode.
 pub struct TursoStore {
@@ -111,6 +127,33 @@ impl TursoStore {
             }
         }
         unreachable!("the loop returns on its last attempt")
+    }
+
+    /// Folds the WAL into the database file and truncates it (ADR 0002, point 4).
+    pub async fn checkpoint(&self) -> Result<(), Error> {
+        self.retrying(|| async {
+            let mut rows = self
+                .conn
+                .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+                .await?;
+            while rows.next().await?.is_some() {}
+            Ok(())
+        })
+        .await
+    }
+
+    /// Checkpoints every `interval` until the returned handle is dropped or
+    /// the store is. Holds only a weak reference, so it never keeps the
+    /// store alive.
+    pub fn checkpoint_every(store: &Arc<Self>, interval: Duration) -> CheckpointTask {
+        let weak = Arc::downgrade(store);
+        CheckpointTask(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                let Some(store) = weak.upgrade() else { return };
+                let _ = store.checkpoint().await;
+            }
+        }))
     }
 
     async fn rows<T>(
