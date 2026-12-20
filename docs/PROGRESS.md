@@ -36,7 +36,9 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | harbormaster | Minimal server (JSON lines over loopback TCP) | verified | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
 | harbormaster | Writer queue | verified | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
 | harbormaster | Lease operations over the wire | missing | planned for 0.2.0; follows crewlog |
-| harbormaster | Authentication | missing | planned for 0.3.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
+| harbormaster | Lightweight MCP server | missing | planned for 0.3.0; no code |
+| harbormaster | Authentication | missing | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | client | Client library | missing | planned for 0.3.0; no code |
+| client | Claude Code skill | missing | planned for 0.3.0, after the MCP server; no code |
 | docs | Spec, plan and ADRs | unchecked | no test reads them |
 | docs | Progress map and roadmap | unchecked | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |

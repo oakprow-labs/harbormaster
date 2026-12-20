@@ -1,6 +1,6 @@
 # 0016. Authentication for harbormaster (proposal)
 
-Status: proposed, 2026-12-20. Docs only; nothing is built. Planned for 0.3.0 ([roadmap](../roadmap.md)).
+Status: proposed, 2026-12-20. Docs only; nothing is built. Planned for 0.4.0 ([roadmap](../roadmap.md)).
 
 ## Context
 The server listens on loopback only and has no authentication (SPEC non-goal for 0.1.0). Before it listens anywhere else, callers must prove who they are. GP asked whether Better Auth, or another open-source auth that works with everything, fits. The rule for dependencies: free for commercial use, attribution allowed, no copyleft that reaches our code or our users.
@@ -17,7 +17,7 @@ The server listens on loopback only and has no authentication (SPEC non-goal for
 | Biscuit tokens | Capability tokens that can be narrowed offline; crate `biscuit-auth` 7.0.0 | Apache-2.0 | Worth a look if agents delegate part of their access to each other; later |
 
 ## Decision (proposed)
-1. 0.3.0 starts with static bearer tokens: nothing to install, and it covers agents on one machine.
+1. 0.4.0 starts with static bearer tokens: nothing to install, and it covers agents on one machine.
 2. Next, JWT verification against a configured issuer and its JWKS, with `jsonwebtoken` (MIT) as the only new dependency. harbormaster does not depend on any one provider: Better Auth, Rauthy, Keycloak and the others all work through the same check, which answers "an auth that works with everything".
 3. Rejected: embedding or calling Better Auth directly (it is TypeScript, so it would add a runtime to a Rust server); building our own user store and login flow (the part that is easy to get wrong); Zitadel (AGPL).
 

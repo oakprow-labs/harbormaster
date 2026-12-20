@@ -24,7 +24,7 @@ COLOURS = {
              "partial": "#bf6f1a", "broken": "#da3633", "missing": "#444c56",
              "bg": "#0d1117", "fg": "#e6edf3"},
 }
-WIDTH, HEIGHT, TOP = 900, 420, 40
+WIDTH, HEIGHT, LEGEND, HEADER = 900, 540, 30, 18
 
 
 def parse(text):
@@ -55,53 +55,91 @@ def areas(rows):
     return out
 
 
+def worst(sizes, side):
+    total = sum(sizes)
+    ratios = [side * side * s / (total * total) for s in sizes]
+    return max(max(r, 1 / r) for r in ratios)
+
+
+def squarify(sizes, rect):
+    """Squarified treemap (Bruls, Huizing and van Wijk, 2000), as rcad-kernel's generator."""
+    x0, y0, w0, h0 = rect
+    scale = w0 * h0 / sum(sizes)
+    left = [s * scale for s in sizes]
+    fx, fy, fw, fh = x0, y0, w0, h0
+    tiles = []
+    while left:
+        side = min(fw, fh)
+        take = 1
+        while take < len(left) and worst(left[: take + 1], side) <= worst(left[:take], side):
+            take += 1
+        row, left = left[:take], left[take:]
+        total = sum(row)
+        if fw >= fh:
+            width = fw if not left else total / fh
+            y = fy
+            for k, s in enumerate(row):
+                h = fy + fh - y if k + 1 == len(row) else s / width
+                tiles.append((fx, y, width, h))
+                y += h
+            fx, fw = fx + width, fw - width
+        else:
+            height = fh if not left else total / fw
+            x = fx
+            for k, s in enumerate(row):
+                w = fx + fw - x if k + 1 == len(row) else s / height
+                tiles.append((x, fy, w, height))
+                x += w
+            fy, fh = fy + height, fh - height
+    return tiles
+
+
 def map_svg(rows, dark):
     c = COLOURS["dark" if dark else "light"]
     groups = areas(rows)
-    panel_w = WIDTH / max(len(groups), 1)
+    blocks = squarify([1.0] * len(groups), (0.0, LEGEND, float(WIDTH), float(HEIGHT - LEGEND)))
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
         f'viewBox="0 0 {WIDTH} {HEIGHT}" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img">',
         "<title>Progress map: one tile per feature of docs/PROGRESS.md, by state</title>",
         f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{c["bg"]}"/>',
     ]
-    x = 6
+    x = 6.0
     for state in ORDER:
-        parts.append(f'<rect x="{x}" y="9" width="12" height="12" rx="2" fill="{c[state]}"/>')
-        parts.append(f'<text x="{x + 17}" y="19.5" font-size="12" fill="{c["fg"]}">{state}</text>')
-        x += 22 + 7 * len(state) + 14
-    for i, (area, feats) in enumerate(groups.items()):
-        px = i * panel_w
+        parts.append(
+            f'<rect x="{x:.1f}" y="9" width="12" height="12" rx="2" fill="{c[state]}"/>'
+            f'<text x="{x + 17:.1f}" y="19.5" font-size="12" fill="{c["fg"]}">{state}</text>'
+        )
+        x += 17 + 8 * len(state) + 18
+    for (area, feats), (bx, by, bw, bh) in zip(groups.items(), blocks):
         pct = score([(area, f, s) for f, s in feats])
-        parts.append(f'<text x="{px + 5:.1f}" y="{TOP + 20}" font-size="13" font-weight="600" fill="{c["fg"]}">{escape(area)}</text>')
-        parts.append(f'<text x="{px + panel_w - 6:.1f}" y="{TOP + 20}" font-size="12" text-anchor="end" fill="{c["fg"]}">{pct}%</text>')
-        cols = math.ceil(math.sqrt(len(feats)))
-        n_rows = math.ceil(len(feats) / cols)
-        top = TOP + 30
-        tw, th = (panel_w - 6) / cols, (HEIGHT - top - 6) / max(n_rows, 1)
-        th = min(th, 110)
-        for j, (feat, state) in enumerate(feats):
-            tx, ty = px + 3 + (j % cols) * tw, top + (j // cols) * th
+        parts.append(
+            f'<text x="{bx + 5:.1f}" y="{by + 13:.1f}" font-size="11.5" font-weight="600" fill="{c["fg"]}">{escape(area)}</text>'
+            f'<text x="{bx + bw - 5:.1f}" y="{by + 13:.1f}" font-size="11.5" text-anchor="end" fill="{c["fg"]}">{pct}%</text>'
+        )
+        inner = (bx + 3, by + HEADER, bw - 6, bh - HEADER - 3)
+        for (feat, state), (tx, ty, tw, th) in zip(feats, squarify([1.0] * len(feats), inner)):
             parts.append(
-                f'<rect class="tile" x="{tx:.1f}" y="{ty:.1f}" width="{tw:.1f}" height="{th:.1f}" rx="2" '
+                f'<rect x="{tx:.1f}" y="{ty:.1f}" width="{tw:.1f}" height="{th:.1f}" rx="2" '
                 f'fill="{c[state]}" stroke="{c["bg"]}" stroke-width="2"><title>{escape(feat)}: {state}</title></rect>'
             )
-            label = escape(feat if len(feat) <= int(tw / 6.5) else feat[: max(int(tw / 6.5) - 1, 1)] + "…")
-            parts.append(f'<text x="{tx + 6:.1f}" y="{ty + 18:.1f}" font-size="11" fill="{c["fg"] if state in ("missing", "unchecked") else "#ffffff"}">{label}</text>')
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 
 
 def score_svg(rows):
     pct = score(rows)
+    colour = "#1f8a3b" if pct >= 85 else "#7a9a1f" if pct >= 60 else "#e3892b"
     return (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="24" role="img">'
-        f'<title>Progress score {pct}%</title>'
-        '<rect width="100" height="24" rx="3" fill="#555"/>'
-        '<rect x="100" width="80" height="24" rx="3" fill="#1f8a3b"/>'
-        '<text x="50" y="16" font-size="12" text-anchor="middle" fill="#fff" font-family="sans-serif">progress score</text>'
-        f'<text x="140" y="16" font-size="12" text-anchor="middle" fill="#fff" font-family="sans-serif">{pct}%</text>'
-        "</svg>\n"
+        '<svg xmlns="http://www.w3.org/2000/svg" width="146" height="20" role="img">\n'
+        f"<title>Progress score: {pct}%</title>\n"
+        '<rect width="102" height="20" rx="3" fill="#555"/>\n'
+        f'<rect x="98" width="48" height="20" rx="3" fill="{colour}"/>\n'
+        f'<rect x="98" width="4" height="20" fill="{colour}"/>\n'
+        '<g fill="#fff" font-family="Verdana, DejaVu Sans, sans-serif" font-size="11">\n'
+        '<text x="8" y="14">progress score</text>\n'
+        f'<text x="109" y="14">{pct}%</text>\n'
+        "</g>\n</svg>\n"
     )
 
 

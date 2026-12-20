@@ -2,7 +2,7 @@
 
 # harbormaster
 
-A small server that records notes and hands out tasks, on top of `crewlog`, a storage layer that works the same on embedded Turso and on Postgres.
+A local coordination board for agent swarms: agents on one machine share notes and claim tasks through one small binary and one file, so they don't step on each other or redo work. It is a developer tool, not long-term agent memory or recall.
 
 ![Status: pre-0.1](https://img.shields.io/badge/status-pre--0.1-red.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
@@ -16,8 +16,10 @@ A small server that records notes and hands out tasks, on top of `crewlog`, a st
 
 ## What it is
 
-- **`crewlog`** (library): a `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Two tables: append-only `notes` and `tasks` that one owner claims by version. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
-- **`harbormaster`** (binary): a minimal server that sends every write through one writer queue and answers newline-delimited JSON on a loopback TCP port.
+Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept current whenever the pin moves; harbormaster and crewlog keep their own version numbers, not turso's ([ADR 0017](docs/adr/0017-turso-0-9-policy.md)).
+
+- **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Two tables: append-only `notes` and `tasks` that one owner claims by version. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
+- **`harbormaster`** (binary): the ready-to-run daemon; any agent, in any language, can talk to it. A minimal server that sends every write through one writer queue and answers newline-delimited JSON on a loopback TCP port.
 
 ## Status
 
@@ -52,8 +54,9 @@ flowchart LR
     end
     subgraph harbormaster["harbormaster (server)"]
         h1["0.1.0<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations 🔜"]
-        h2 --> h3["0.3.0<br/>auth, client library, shutdown 🔜"]
-        h3 --> h4["later<br/>non-loopback, web UI, clustering 🔜"]
+        h2 --> h3["0.3.0<br/>lightweight MCP server (Claude Code first), client library, Claude Code skill 🔜"]
+        h3 --> h4["0.4.0<br/>auth, shutdown handler 🔜"]
+        h4 --> h5["later<br/>non-loopback, web UI, clustering 🔜"]
     end
     c1 --> h1
     c2 --> h2
