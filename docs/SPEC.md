@@ -1,0 +1,74 @@
+# harbormaster spec
+
+Status: draft for 0.1.0, 2026-12-20. Every decision made while building goes in `docs/adr/` (numbered); this file says what the system is and does, the plan says how we get there.
+
+## Goals
+- A small server that records notes and hands out tasks, on top of a storage layer (`crewlog`) that works the same on embedded Turso and on Postgres.
+- Few dependencies, plain SQL, no ORM (ADR 0001).
+- Correct under concurrency and crashes: no task is claimed twice, no note is lost.
+
+## Non-goals for 0.1.0
+Authentication, clustering, a web UI, publishing to crates.io (waits for GP's licence pick), power-loss testing.
+
+## Components
+- `crewlog` (library): the `Store` trait and two backends, `TursoStore` and `PgStore`.
+- `harbormaster` (binary): a minimal server over a `Store`, with one internal writer queue so writes never collide (ADR 0002, point 6).
+
+## Data model
+Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `ts` and `version`; Turso uses `INTEGER`. Extensions (indexes, an edges table, vectors) each get their own ADR; none are in yet.
+
+`notes`, append-only and idempotent:
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT primary key | UUID |
+| `ts` | integer, not null | unix seconds, i64 |
+| `author` | TEXT, not null | who wrote it |
+| `kind` | TEXT, not null | decision, handoff, observation, ... |
+| `body` | TEXT, not null | the text |
+
+`tasks`:
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT primary key | |
+| `title` | TEXT, not null | |
+| `state` | TEXT, not null | `open`, then `claimed` |
+| `owner` | TEXT | NULL until claimed |
+| `version` | integer, not null | starts at 0, +1 per claim |
+
+No indexes beyond the primary keys. Note search is `LIKE '%word%'` on `body`.
+
+## Store trait
+Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
+- `migrate()`: create the tables if missing.
+- `insert_note(&Note)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op.
+- `get_note(id) -> Option<Note>`; `count_notes() -> i64`; `search_notes(keyword) -> Vec<Note>`.
+- `insert_task(id, title)`: starts as `open`, owner NULL, version 0.
+- `claim_task(id, owner, expected_version) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1 WHERE id=? AND version=?`; one row updated means the claim won, so of two claimers with the same version only one gets `true`.
+
+`connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
+
+## Contract tests
+Every backend passes the same tests.
+1. `migrate` twice is harmless.
+2. Inserting the same note twice leaves one note.
+3. `get_note` returns what was inserted, `None` for an unknown id; `count_notes` matches.
+4. `search_notes` finds a keyword in `body`, oldest first; OPEN: whether `%` and `_` in the keyword are literal (the spike used raw `LIKE`; the spec asks for literal and will say so in an ADR if we keep it).
+5. A new task is `open`, owner NULL, version 0; the first claim with version 0 returns true and sets owner, state `claimed`, version 1; a second claim with version 0 returns false.
+6. Concurrent claims of one task: exactly one true.
+7. Data survives closing and reopening.
+8. Errors: `Busy { attempts }` when retries run out, `Backend(msg)` otherwise; new variants may be added.
+
+## Turso backend
+Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.
+
+## Postgres backend
+`sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task` is the single conditional `UPDATE` above, which is atomic in Postgres. Tested against a temporary localhost-only Postgres with dummy data, removed afterwards.
+
+## Server (minimal)
+Operations: the Store trait's operations over a local interface. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.1.0 unless GP says so.
+
+## Quality bar
+fmt, clippy `-D warnings`, tests written first, CI green, signed commits, GP co-author on every commit, gpullela reviewer on every PR, advisor review before 0.1.0.
+
+## Versioning
+`0.0.x` now, `0.1.0-rc.N` once both backends work on a turso pre-release, `0.1.0` after turso 0.9.0 is stable and the pin is on it (ADR 0003). Nothing is published.
