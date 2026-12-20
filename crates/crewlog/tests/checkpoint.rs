@@ -107,3 +107,29 @@ async fn schedule_ends_when_the_store_is_dropped() {
     }
     assert!(task.is_finished());
 }
+
+#[tokio::test]
+async fn a_connected_database_checkpoints_on_a_schedule() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let path = temp_db("db-sched");
+    let p = path.to_str().unwrap();
+    let db = Arc::new(crewlog::connect(&format!("turso://{p}")).await.unwrap());
+    db.migrate().await.unwrap();
+    for i in 0..300 {
+        let note = crewlog::Note::new(format!("n{i}"), i, "t", "observation", "z".repeat(300));
+        db.insert_note(&note).await.unwrap();
+    }
+    assert!(wal_size(p) > 50_000);
+
+    let task = crewlog::Db::checkpoint_every(&db, Duration::from_millis(50));
+    let mut waited = 0;
+    while wal_size(p) != 0 && waited < 100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waited += 1;
+    }
+    assert_eq!(wal_size(p), 0);
+    drop(task);
+    cleanup(&path);
+}
