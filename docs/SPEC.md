@@ -35,7 +35,7 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `
 | `owner` | TEXT | NULL until claimed |
 | `version` | integer, not null | starts at 0, +1 per claim |
 
-No indexes beyond the primary keys. Note search is `LIKE '%word%'` on `body`.
+No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
