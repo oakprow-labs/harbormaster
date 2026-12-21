@@ -52,6 +52,6 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | harbormaster | Non-loopback listening (tentative) | missing | 0.8.0 | needs authentication first; no code |
 | harbormaster | API freeze and 1.0.0 review (tentative) | missing | 1.0.0 | 0.9.0 is the release candidate; nothing is published before GP decides |
 | client | Client library | unchecked | 0.3.0 | `crates/client`, ADR 0021; its tests run against the real server, so they check harbormaster against itself |
-| client | Claude Code skill | missing | 0.3.0 | planned for 0.3.0, after the MCP server; no code |
+| client | Claude Code skill | unchecked | 0.3.0 | `skills/harbormaster/SKILL.md`, ADR 0023; a test keeps it in step with the MCP tools, but nothing measures whether agents follow it |
 | docs | Spec, plan and ADRs | unchecked | 0.1.0 | no test reads them |
 | docs | Progress map and roadmap | unchecked | 0.1.0 | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |
