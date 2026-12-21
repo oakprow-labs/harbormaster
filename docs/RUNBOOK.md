@@ -71,10 +71,10 @@ Until the mesh is up, test over an SSH tunnel: on the hub keep the server on loo
 From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick liveness check is a TCP connect plus one request:
 
 ```sh
-printf '{"op":"count_notes"}\n' | nc 100.64.0.10 7878
+printf '{"op":"count_notes"}\n' | timeout 2 nc 100.64.0.10 7878
 ```
 
-A reply of `{"count":N}` means the server and database are up. A peer outside the allowlist is closed at once with no reply.
+A reply of `{"count":N}` means the server and database are up. The server keeps the connection open, so `timeout` ends the check; look at the reply, not the exit status. A peer outside the allowlist is closed at once with no reply.
 
 ## 5. Backups and upgrades
 Back up the Postgres database; harbormaster keeps no other state. A nightly dump to a second disk is enough to start:
