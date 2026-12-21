@@ -104,4 +104,41 @@ impl Store for Db {
             Db::Postgres(s) => s.claim_task(id, owner, expected_version).await,
         }
     }
+    async fn claim_task_leased(
+        &self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => {
+                s.claim_task_leased(id, owner, expected_version, now, ttl)
+                    .await
+            }
+            Db::Postgres(s) => {
+                s.claim_task_leased(id, owner, expected_version, now, ttl)
+                    .await
+            }
+        }
+    }
+    async fn heartbeat(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.heartbeat(id, owner, now, ttl).await,
+            Db::Postgres(s) => s.heartbeat(id, owner, now, ttl).await,
+        }
+    }
+    async fn reclaim_expired(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.reclaim_expired(id, owner, now, ttl).await,
+            Db::Postgres(s) => s.reclaim_expired(id, owner, now, ttl).await,
+        }
+    }
 }

@@ -40,6 +40,35 @@ enum Request {
         owner: String,
         expected_version: i64,
     },
+    ClaimTaskLeased {
+        id: String,
+        owner: String,
+        expected_version: i64,
+        ttl: i64,
+    },
+    Heartbeat {
+        id: String,
+        owner: String,
+        ttl: i64,
+    },
+    ReclaimExpired {
+        id: String,
+        owner: String,
+        ttl: i64,
+    },
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn checked_ttl(ttl: i64) -> Result<i64, Error> {
+    if ttl < 0 {
+        return Err(Error::Config("ttl must not be negative".into()));
+    }
+    Ok(ttl)
 }
 
 fn note_json(n: &Note) -> Value {
@@ -47,7 +76,7 @@ fn note_json(n: &Note) -> Value {
 }
 
 fn task_json(t: &Task) -> Value {
-    json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner, "version": t.version})
+    json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner, "version": t.version, "lease_until": t.lease_until})
 }
 
 async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
@@ -88,6 +117,23 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             expected_version,
         } => {
             json!({"claimed": q.claim_task(&id, &owner, expected_version).await?})
+        }
+        Request::ClaimTaskLeased {
+            id,
+            owner,
+            expected_version,
+            ttl,
+        } => {
+            let ttl = checked_ttl(ttl)?;
+            json!({"claimed": q.claim_task_leased(&id, &owner, expected_version, now(), ttl).await?})
+        }
+        Request::Heartbeat { id, owner, ttl } => {
+            let ttl = checked_ttl(ttl)?;
+            json!({"extended": q.heartbeat(&id, &owner, now(), ttl).await?})
+        }
+        Request::ReclaimExpired { id, owner, ttl } => {
+            let ttl = checked_ttl(ttl)?;
+            json!({"reclaimed": q.reclaim_expired(&id, &owner, now(), ttl).await?})
         }
     })
 }

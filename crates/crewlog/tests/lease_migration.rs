@@ -1,0 +1,46 @@
+use crewlog::{Store, TursoStore};
+
+const RC1_TASKS: &str = "CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    owner TEXT,
+    version INTEGER NOT NULL
+)";
+
+fn path(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("cl-lease-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("crew.db").display().to_string()
+}
+
+#[tokio::test]
+async fn a_database_made_before_leases_gains_the_column_and_keeps_its_tasks() {
+    let file = path("rc1");
+    {
+        let db = turso::Builder::new_local(&file).build().await.unwrap();
+        let c = db.connect().unwrap();
+        c.execute(RC1_TASKS, ()).await.unwrap();
+        c.execute(
+            "INSERT INTO tasks (id, title, state, owner, version) VALUES ('old', 'kept', 'claimed', 'ann', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    }
+    let s = TursoStore::open(&file).await.unwrap();
+    s.migrate().await.unwrap();
+    s.migrate().await.unwrap();
+    let old = s.get_task("old").await.unwrap().unwrap();
+    assert_eq!(
+        (old.owner.as_deref(), old.version, old.lease_until),
+        (Some("ann"), 1, None)
+    );
+    s.insert_task("new", "x").await.unwrap();
+    assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
+    assert!(
+        !s.reclaim_expired("old", "bob", i64::MAX - 1, 30)
+            .await
+            .unwrap()
+    );
+}

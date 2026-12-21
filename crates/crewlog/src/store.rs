@@ -42,6 +42,8 @@ pub struct Task {
     pub owner: Option<String>,
     /// Starts at 0, +1 per claim.
     pub version: i64,
+    /// Unix seconds at which a leased claim expires; `None` for a claim that never does.
+    pub lease_until: Option<i64>,
 }
 
 /// Storage errors.
@@ -98,5 +100,30 @@ pub trait Store {
         id: &str,
         owner: &str,
         expected_version: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Like `claim_task`, and the claim expires at `now + ttl` (ADR 0019).
+    fn claim_task_leased(
+        &self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+        now: i64,
+        ttl: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Extends `owner`'s live lease to `now + ttl`; false if it is not theirs or has expired.
+    fn heartbeat(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+        ttl: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a new lease.
+    fn reclaim_expired(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+        ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
 }

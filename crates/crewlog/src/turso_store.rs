@@ -22,7 +22,8 @@ const SCHEMA: [&str; 2] = [
         title TEXT NOT NULL,
         state TEXT NOT NULL,
         owner TEXT,
-        version INTEGER NOT NULL
+        version INTEGER NOT NULL,
+        lease_until INTEGER
     )",
 ];
 
@@ -102,6 +103,10 @@ fn task(row: &Row) -> Result<Task, turso::Error> {
         state: text(row.get_value(2)?)?,
         owner,
         version: int(row.get_value(4)?)?,
+        lease_until: match row.get_value(5)? {
+            Value::Null => None,
+            v => Some(int(v)?),
+        },
     })
 }
 
@@ -256,6 +261,15 @@ impl Store for TursoStore {
         for sql in SCHEMA {
             self.run(sql, vec![]).await?;
         }
+        let columns = self
+            .rows("PRAGMA table_info(tasks)", vec![], |r| {
+                text(r.get_value(1)?)
+            })
+            .await?;
+        if !columns.iter().any(|c| c == "lease_until") {
+            self.run("ALTER TABLE tasks ADD COLUMN lease_until INTEGER", vec![])
+                .await?;
+        }
         Ok(())
     }
 
@@ -315,7 +329,7 @@ impl Store for TursoStore {
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
         let rows = self
             .rows(
-                "SELECT id, title, state, owner, version FROM tasks WHERE id = ?1",
+                "SELECT id, title, state, owner, version, lease_until FROM tasks WHERE id = ?1",
                 vec![s(id)],
                 task,
             )
@@ -334,6 +348,69 @@ impl Store for TursoStore {
                 "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1
                  WHERE id = ?2 AND version = ?3",
                 vec![s(owner), s(id), Value::Integer(expected_version)],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn claim_task_leased(
+        &self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
+                 lease_until = ?4 WHERE id = ?2 AND version = ?3",
+                vec![
+                    s(owner),
+                    s(id),
+                    Value::Integer(expected_version),
+                    Value::Integer(now.saturating_add(ttl)),
+                ],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn heartbeat(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET lease_until = ?1
+                 WHERE id = ?2 AND owner = ?3 AND state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until > ?4",
+                vec![
+                    Value::Integer(now.saturating_add(ttl)),
+                    s(id),
+                    s(owner),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn reclaim_expired(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2
+                 WHERE id = ?3 AND state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?4",
+                vec![
+                    s(owner),
+                    Value::Integer(now.saturating_add(ttl)),
+                    s(id),
+                    Value::Integer(now),
+                ],
             )
             .await?;
         Ok(changed == 1)
