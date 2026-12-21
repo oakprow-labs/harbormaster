@@ -9,7 +9,7 @@ cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127
 - The first argument is the database URL: `turso://path` or `sqlite://path` (plain WAL), `turso://path?mvcc` (MVCC, chosen when the file is created); its log is `<path with the extension replaced by .db-log>`, so keep one MVCC database per file stem in a directory, or `postgres://user@host/db`.
 - The second is the address. By default it must be a loopback address. To serve other machines over a private network (a WireGuard mesh such as NetBird or Headscale), bind the machine's private address and name the peers that may connect with `HARBORMASTER_ALLOW`, a comma-separated list of private CIDR ranges (for example `HARBORMASTER_ALLOW=100.64.0.0/10`). Wildcard and public addresses are always refused, and a range that reaches public space is refused. There is no authentication in 0.1.0: the network is the only gate, so use it only on a mesh whose members you trust (ADR 0042).
 - The server creates the tables on start and checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it); a failed checkpoint is printed to stderr and retried at the next interval.
-- Stop it with Ctrl-C or `kill`; there is no other shutdown step.
+- Stop it with Ctrl-C or `kill` (SIGINT or SIGTERM): it stops accepting, finishes the writes in progress, checkpoints once and exits 0. Connections still busy after 10 seconds are abandoned.
 
 ## Talk to it
 One JSON object per line over TCP, one JSON reply per line. A request line may be at most 1 MiB.
@@ -17,7 +17,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"insert_note","id":"<uuid>","ts":1766275200,"author":"oakprow","kind":"decision","body":"use plain WAL"}   -> {"ok":true}
 {"op":"get_note","id":"<uuid>"}                  -> {"note":{...}} or {"note":null}
 {"op":"count_notes"}                             -> {"count":1}
-{"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, any case)
+{"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, ignores ASCII case)
 {"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
 {"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
 {"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
@@ -39,11 +39,11 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 2. At the start of a session the agent searches notes for what it is about to touch, and at the end writes a `handoff` note. Notes are append-only: correct an earlier note with a new one.
 3. Tasks are claimed with the read-then-claim step above; a `false` answer means someone else got there first.
 
-Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. Open before real use: authentication if the port is ever not loopback, and a shutdown signal handler.
+Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. Open before real use: authentication if the port is ever not loopback.
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Seven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`. `task_claim` takes a lease (default 900 seconds) and takes over a claim only after its lease has expired. For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds) and takes over a claim only after its lease has expired. For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}

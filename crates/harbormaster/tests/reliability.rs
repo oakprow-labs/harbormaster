@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,8 +21,7 @@ struct Server {
 }
 
 impl Server {
-    fn start(db: &Path, shell_prefix: &str) -> Self {
-        let url = format!("turso://{}", db.display());
+    fn start(url: &str, shell_prefix: &str) -> Self {
         let mut child = Command::new("sh")
             .arg("-c")
             .arg(format!("{shell_prefix} exec \"$0\" \"$1\" 127.0.0.1:0",))
@@ -83,6 +82,31 @@ impl Conn {
     }
 }
 
+/// The database a test runs on: a fresh Turso file, or, when
+/// `HARBORMASTER_TEST_PG_URL` is set, a fresh schema in that Postgres
+/// (`psql` creates it; `HARBORMASTER_TEST_PSQL` names the binary).
+fn db_url(name: &str) -> String {
+    let Ok(base) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+        return format!("turso://{}", scratch(name).display());
+    };
+    let schema = format!("hm_{}_{}", name.replace('-', "_"), std::process::id());
+    let psql = std::env::var("HARBORMASTER_TEST_PSQL").unwrap_or_else(|_| "psql".into());
+    let out = Command::new(psql)
+        .args([&base, "-v", "ON_ERROR_STOP=1", "-c"])
+        .arg(format!(
+            "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}"
+        ))
+        .output()
+        .expect("run psql to create the test schema");
+    assert!(
+        out.status.success(),
+        "psql: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{sep}options=-csearch_path%3D{schema}")
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("hm-rel-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -122,7 +146,7 @@ fn check_notes(addr: &str, acked: &BTreeSet<String>, sent: &BTreeSet<String>) {
 
 #[test]
 fn kill_9_during_writes_loses_no_acknowledged_note() {
-    let db = scratch("kill9");
+    let db = db_url("kill9");
     let cycles = env_u64("HM_CRASH_CYCLES", 5);
     let cycle_ms = env_u64("HM_CYCLE_MS", 400);
     let acked = Arc::new(Mutex::new(BTreeSet::new()));
@@ -170,7 +194,7 @@ fn kill_9_during_writes_loses_no_acknowledged_note() {
 
 #[test]
 fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
-    let db = scratch("race");
+    let db = db_url("race");
     let server = Server::start(&db, "");
     let tasks = env_u64("HM_RACE_TASKS", 150);
     let claimers = 12;
@@ -222,7 +246,7 @@ fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
 
 #[test]
 fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly() {
-    let db = scratch("restart");
+    let db = db_url("restart");
     let mut server = Server::start(&db, "");
     let mut c = Conn::open(&server.addr).unwrap();
     assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
@@ -239,11 +263,14 @@ fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly
 
 #[test]
 fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
+    // A full data disk is exercised on the Turso file only; for Postgres it is
+    // the database server's disk, which this harness does not limit.
     let db = scratch("diskfull");
+    let url = format!("turso://{}", db.display());
     let mut acked = BTreeSet::new();
     let mut sent = BTreeSet::new();
     {
-        let mut server = Server::start(&db, "");
+        let mut server = Server::start(&url, "");
         let mut c = Conn::open(&server.addr).unwrap();
         for i in 0..20 {
             let id = format!("pre{i}");
@@ -254,7 +281,7 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
         server.kill9();
     }
     let limit_kb = std::fs::metadata(&db).map_or(0, |m| m.len() / 1024) + 64;
-    let mut limited = Server::start(&db, &format!("trap '' XFSZ; ulimit -f {}; ", limit_kb * 2));
+    let mut limited = Server::start(&url, &format!("trap '' XFSZ; ulimit -f {}; ", limit_kb * 2));
     let mut c = Conn::open(&limited.addr).unwrap();
     let mut failures = 0;
     for i in 0..4000 {
@@ -277,7 +304,7 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
         failures > 0,
         "the size limit never took effect; the test proved nothing"
     );
-    let server = Server::start(&db, "");
+    let server = Server::start(&url, "");
     check_notes(&server.addr, &acked, &sent);
     let mut c = Conn::open(&server.addr).unwrap();
     assert_eq!(
@@ -369,7 +396,7 @@ fn short_conn(addr: &str) -> Conn {
 
 #[test]
 fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_holder_learns_it() {
-    let server = Server::start(&scratch("partition"), "");
+    let server = Server::start(&db_url("partition"), "");
     let (link_a, link_b) = (Link::to(&server.addr), Link::to(&server.addr));
     let mut a = Conn::open(&link_a.addr).unwrap();
     let mut b = Conn::open(&link_b.addr).unwrap();
@@ -420,7 +447,7 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
 
 #[test]
 fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
-    let server = Server::start(&scratch("two-machines"), "");
+    let server = Server::start(&db_url("two-machines"), "");
     let links = [Link::to(&server.addr), Link::to(&server.addr)];
     let mut setup = Conn::open(&server.addr).unwrap();
     let tasks = 100;
@@ -458,7 +485,7 @@ fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
 
 #[test]
 fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
-    let server = Server::start(&scratch("heal"), "");
+    let server = Server::start(&db_url("heal"), "");
     let link = Link::to(&server.addr);
     let mut c = Conn::open(&link.addr).unwrap();
     assert_eq!(c.ask(&note("n1", 1)).unwrap()["ok"], true);
