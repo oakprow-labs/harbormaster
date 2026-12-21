@@ -1,6 +1,9 @@
 //! An async client for the harbormaster server's newline-delimited JSON protocol.
 //!
 //! One [`Client`] is one TCP connection with one request in flight at a time.
+//! Replies carry no request id, so a call that is dropped (for example by a
+//! timeout) or fails before its reply is read leaves the connection unusable:
+//! later calls return [`Error::Interrupted`]. Connect again.
 
 use std::net::SocketAddr;
 
@@ -22,6 +25,9 @@ pub enum Error {
     Protocol(String),
     /// The server closed the connection before replying.
     Closed,
+    /// An earlier call was dropped or failed before its reply was read, so
+    /// replies can no longer be matched to requests. Open a new [`Client`].
+    Interrupted,
 }
 
 impl std::fmt::Display for Error {
@@ -31,6 +37,7 @@ impl std::fmt::Display for Error {
             Self::Server(e) => write!(f, "server: {e}"),
             Self::Protocol(e) => write!(f, "protocol: {e}"),
             Self::Closed => write!(f, "the server closed the connection"),
+            Self::Interrupted => write!(f, "an earlier call was interrupted; connect again"),
         }
     }
 }
@@ -92,6 +99,7 @@ pub struct Task {
 pub struct Client {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
+    awaiting_reply: bool,
 }
 
 impl Client {
@@ -101,10 +109,15 @@ impl Client {
         Ok(Self {
             reader: BufReader::new(r),
             writer: w,
+            awaiting_reply: false,
         })
     }
 
     async fn call(&mut self, request: Value) -> Result<Value, Error> {
+        if self.awaiting_reply {
+            return Err(Error::Interrupted);
+        }
+        self.awaiting_reply = true;
         let mut line = request.to_string();
         line.push('\n');
         self.writer.write_all(line.as_bytes()).await?;
@@ -112,6 +125,7 @@ impl Client {
         if self.reader.read_line(&mut reply).await? == 0 {
             return Err(Error::Closed);
         }
+        self.awaiting_reply = false;
         let value: Value =
             serde_json::from_str(&reply).map_err(|e| Error::Protocol(e.to_string()))?;
         if let Some(err) = value.get("error") {
