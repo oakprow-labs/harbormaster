@@ -1,0 +1,234 @@
+//! An async client for the harbormaster server's newline-delimited JSON protocol.
+//!
+//! One [`Client`] is one TCP connection with one request in flight at a time.
+
+use std::net::SocketAddr;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+
+/// What can go wrong talking to the server.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The socket failed.
+    Io(std::io::Error),
+    /// The server answered `{"error": ...}`; the connection stays usable.
+    Server(String),
+    /// The reply was not the JSON the operation expects.
+    Protocol(String),
+    /// The server closed the connection before replying.
+    Closed,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "io: {e}"),
+            Self::Server(e) => write!(f, "server: {e}"),
+            Self::Protocol(e) => write!(f, "protocol: {e}"),
+            Self::Closed => write!(f, "the server closed the connection"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// An append-only note.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Note {
+    pub id: String,
+    /// Unix seconds.
+    pub ts: i64,
+    pub author: String,
+    /// decision, handoff, observation, ...
+    pub kind: String,
+    pub body: String,
+}
+
+impl Note {
+    pub fn new(
+        id: impl Into<String>,
+        ts: i64,
+        author: impl Into<String>,
+        kind: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            ts,
+            author: author.into(),
+            kind: kind.into(),
+            body: body.into(),
+        }
+    }
+}
+
+/// A task that one owner can claim.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    /// `open`, then `claimed`.
+    pub state: String,
+    pub owner: Option<String>,
+    pub version: i64,
+    /// Unix seconds at which a leased claim expires; `None` if it never does.
+    pub lease_until: Option<i64>,
+}
+
+/// One connection to a harbormaster server.
+pub struct Client {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+}
+
+impl Client {
+    /// Connects to the server at `addr`.
+    pub async fn connect(addr: SocketAddr) -> Result<Self, Error> {
+        let (r, w) = TcpStream::connect(addr).await?.into_split();
+        Ok(Self {
+            reader: BufReader::new(r),
+            writer: w,
+        })
+    }
+
+    async fn call(&mut self, request: Value) -> Result<Value, Error> {
+        let mut line = request.to_string();
+        line.push('\n');
+        self.writer.write_all(line.as_bytes()).await?;
+        let mut reply = String::new();
+        if self.reader.read_line(&mut reply).await? == 0 {
+            return Err(Error::Closed);
+        }
+        let value: Value =
+            serde_json::from_str(&reply).map_err(|e| Error::Protocol(e.to_string()))?;
+        if let Some(err) = value.get("error") {
+            return Err(Error::Server(
+                err.as_str().map_or_else(|| err.to_string(), str::to_owned),
+            ));
+        }
+        Ok(value)
+    }
+
+    async fn field<T: for<'de> Deserialize<'de>>(
+        &mut self,
+        request: Value,
+        key: &str,
+    ) -> Result<T, Error> {
+        let mut reply = self.call(request).await?;
+        let v = reply
+            .get_mut(key)
+            .map(Value::take)
+            .ok_or_else(|| Error::Protocol(format!("reply has no `{key}`")))?;
+        serde_json::from_value(v).map_err(|e| Error::Protocol(format!("`{key}`: {e}")))
+    }
+
+    async fn ok(&mut self, request: Value) -> Result<(), Error> {
+        self.call(request).await.map(|_| ())
+    }
+
+    pub async fn insert_note(&mut self, note: &Note) -> Result<(), Error> {
+        self.ok(json!({"op": "insert_note", "id": note.id, "ts": note.ts,
+            "author": note.author, "kind": note.kind, "body": note.body}))
+            .await
+    }
+
+    pub async fn get_note(&mut self, id: &str) -> Result<Option<Note>, Error> {
+        self.field(json!({"op": "get_note", "id": id}), "note")
+            .await
+    }
+
+    pub async fn count_notes(&mut self) -> Result<u64, Error> {
+        self.field(json!({"op": "count_notes"}), "count").await
+    }
+
+    /// Notes whose body contains `keyword`.
+    pub async fn search_notes(&mut self, keyword: &str) -> Result<Vec<Note>, Error> {
+        self.field(json!({"op": "search_notes", "keyword": keyword}), "notes")
+            .await
+    }
+
+    /// Notes whose body matches the SQL `LIKE` `pattern`.
+    pub async fn search_notes_pattern(&mut self, pattern: &str) -> Result<Vec<Note>, Error> {
+        self.field(
+            json!({"op": "search_notes_pattern", "pattern": pattern}),
+            "notes",
+        )
+        .await
+    }
+
+    pub async fn insert_task(&mut self, id: &str, title: &str) -> Result<(), Error> {
+        self.ok(json!({"op": "insert_task", "id": id, "title": title}))
+            .await
+    }
+
+    pub async fn get_task(&mut self, id: &str) -> Result<Option<Task>, Error> {
+        self.field(json!({"op": "get_task", "id": id}), "task")
+            .await
+    }
+
+    /// Claims the task if its version is `expected_version`; the claim never expires.
+    pub async fn claim_task(
+        &mut self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+    ) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "claim_task", "id": id, "owner": owner, "expected_version": expected_version}),
+            "claimed",
+        )
+        .await
+    }
+
+    /// Like [`claim_task`](Self::claim_task), with a lease of `ttl` seconds.
+    pub async fn claim_task_leased(
+        &mut self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "claim_task_leased", "id": id, "owner": owner,
+                "expected_version": expected_version, "ttl": ttl}),
+            "claimed",
+        )
+        .await
+    }
+
+    /// Extends the owner's live lease to `ttl` seconds from now.
+    pub async fn renew_lease(&mut self, id: &str, owner: &str, ttl: i64) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "renew_lease", "id": id, "owner": owner, "ttl": ttl}),
+            "extended",
+        )
+        .await
+    }
+
+    /// Takes over a claim whose lease has expired.
+    pub async fn reclaim_expired(
+        &mut self,
+        id: &str,
+        owner: &str,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "reclaim_expired", "id": id, "owner": owner, "ttl": ttl}),
+            "reclaimed",
+        )
+        .await
+    }
+}
