@@ -25,7 +25,7 @@ Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept curren
 
 Pre-0.1. Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
 
-Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candidate is `0.1.0-rc.1`; how to run it is in [docs/USING.md](docs/USING.md).
+Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candidate is `0.1.0-rc.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
