@@ -228,15 +228,22 @@ pub struct Server {
 impl Server {
     /// Binds `addr`, which must be a loopback address (for example `127.0.0.1:0`).
     pub async fn bind(addr: &str, queue: WriterQueue) -> Result<Self, Error> {
-        let listener = TcpListener::bind(addr)
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
+            .await
+            .map_err(|e| Error::Config(format!("cannot resolve {addr}: {e}")))?
+            .collect();
+        if resolved.is_empty() {
+            return Err(Error::Config(format!("{addr} resolves to no address")));
+        }
+        if let Some(open) = resolved.iter().find(|a| !a.ip().is_loopback()) {
+            return Err(Error::Config(format!("{open} is not a loopback address")));
+        }
+        let listener = TcpListener::bind(resolved.as_slice())
             .await
             .map_err(|e| Error::Backend(e.to_string()))?;
         let bound = listener
             .local_addr()
             .map_err(|e| Error::Backend(e.to_string()))?;
-        if !bound.ip().is_loopback() {
-            return Err(Error::Config(format!("{bound} is not a loopback address")));
-        }
         Ok(Self {
             listener,
             addr: bound,
