@@ -1,7 +1,9 @@
 //! The client against a hand-written server that shares no code with harbormaster.
-//! It checks every request line and answers with fixed lines. Lines given to
-//! `documented` are copied from docs/USAGE.md; where USAGE.md abbreviates a
-//! reply with `...`, the full reply here is written by hand.
+//! It checks every request line and answers with fixed lines. Exchanges given to
+//! `documented` must appear in docs/USAGE.md. The rest are written by hand and
+//! not compared with that file, among them every `get_note`, `search_notes`,
+//! `search_notes_pattern`, `get_task` and `list_tasks`, whose replies USAGE.md
+//! abbreviates with `...`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -241,12 +243,15 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
 async fn fenced_notes_and_endings_are_sent_and_read_as_documented() {
     let fenced = r#"{"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}"#;
     let done = r#"{"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}"#;
+    let failed =
+        r#"{"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"failed"}"#;
     let release = r#"{"op":"release_task","id":"t1","owner":"oakprow","version":1}"#;
     let (mut c, server) = scripted(vec![
         documented(fenced, r#"{"written":true}"#),
         (fenced, r#"{"written":false}"#),
         documented(done, r#"{"finished":true}"#),
         (done, r#"{"finished":false}"#),
+        (failed, r#"{"finished":true}"#),
         documented(release, r#"{"released":true}"#),
         (release, r#"{"released":false}"#),
     ])
@@ -260,6 +265,7 @@ async fn fenced_notes_and_endings_are_sent_and_read_as_documented() {
         let got = c.finish_task("t1", "oakprow", 1, "done").await.unwrap();
         assert_eq!(got, want);
     }
+    assert!(c.finish_task("t1", "oakprow", 1, "failed").await.unwrap());
     for want in [true, false] {
         assert_eq!(c.release_task("t1", "oakprow", 1).await.unwrap(), want);
     }
