@@ -214,3 +214,44 @@ async fn a_line_far_over_the_limit_is_refused_once_and_skipped() {
     assert!(r["error"].as_str().unwrap().contains("too long"));
     assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
 }
+
+async fn bind_error(addr: &str) -> crewlog::Error {
+    let db = connect("turso://:memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    match Server::bind(addr, WriterQueue::new(Arc::new(db))).await {
+        Ok(_) => panic!("{addr} must be refused"),
+        Err(e) => e,
+    }
+}
+
+#[tokio::test]
+async fn a_wildcard_address_is_refused_as_a_configuration_error() {
+    for addr in ["0.0.0.0:0", "[::]:0"] {
+        let e = bind_error(addr).await;
+        assert!(matches!(e, crewlog::Error::Config(_)), "{addr}: {e:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_non_loopback_address_is_refused_before_any_bind_is_tried() {
+    let held = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let e = bind_error(&format!("0.0.0.0:{port}")).await;
+    assert!(
+        matches!(e, crewlog::Error::Config(_)),
+        "a bind would have failed with address in use; got {e:?}"
+    );
+    drop(held);
+}
+
+#[tokio::test]
+async fn loopback_names_and_both_loopback_families_are_accepted() {
+    for addr in ["127.0.0.1:0", "[::1]:0", "localhost:0"] {
+        let db = connect("turso://:memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        let server = Server::bind(addr, WriterQueue::new(Arc::new(db)))
+            .await
+            .unwrap_or_else(|e| panic!("{addr}: {e:?}"));
+        assert!(server.local_addr().ip().is_loopback(), "{addr}");
+    }
+}
