@@ -12,7 +12,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 </div>
 
 > [!WARNING]
-> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. Nothing is published yet; try it on your own machine, not with data you cannot lose. Before upgrading harbormaster or turso, stop writing, wait one checkpoint interval (the server checkpoints every 60 seconds; `HARBORMASTER_CHECKPOINT_SECS` changes it) and check that the MVCC log, the `.db-log` file next to the database (the database path with its extension replaced by `.db-log`, so `crew.db` and `crew.sqlite` both give `crew.db-log`), is empty or gone. Plain, non-MVCC databases do not need this. The checkpoint is a `TRUNCATE` one, and a test checks that it empties the MVCC log.
+> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. `0.1.0-alpha.1` is on crates.io; try it on your own machine, not with data you cannot lose. Before upgrading harbormaster or turso, stop writing, wait one checkpoint interval (the server checkpoints every 60 seconds; `HARBORMASTER_CHECKPOINT_SECS` changes it) and check that the MVCC log, the `.db-log` file next to the database (the database path with its extension replaced by `.db-log`, so `crew.db` and `crew.sqlite` both give `crew.db-log`), is empty or gone. Plain, non-MVCC databases do not need this. The checkpoint is a `TRUNCATE` one, and a test checks that it empties the MVCC log.
 
 ## What it is
 
@@ -43,12 +43,12 @@ The second line is the MCP client's configuration, not a shell command. [docs/US
 
 ## Status
 
-Early alpha (`0.1.0-alpha.1`). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
+Early alpha (`0.1.0-alpha.1`). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target.
 
 Current focus: feedback from people trying the alpha, then `0.1.0` once turso 0.9.0 is stable. The current release is `0.1.0-alpha.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
 
 <p align="center">
-  <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
+  <a href="docs/PROGRESS.md"><img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
 </p>
 
 **Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it.
@@ -56,8 +56,8 @@ Current focus: feedback from people trying the alpha, then `0.1.0` once turso 0.
 <p align="center">
   <a href="docs/PROGRESS.md">
     <picture>
-      <source media="(prefers-color-scheme: light)" srcset="docs/progress/map-release-light.svg">
-      <img src="docs/progress/map-release-dark.svg" alt="Progress map for the next release: one tile per feature of docs/PROGRESS.md in that release, coloured by state" width="900">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/map-release-light.svg">
+      <img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/map-release-dark.svg" alt="Progress map for the next release: one tile per feature of docs/PROGRESS.md in that release, coloured by state" width="900">
     </picture>
   </a>
 </p>
@@ -67,8 +67,8 @@ Current focus: feedback from people trying the alpha, then `0.1.0` once turso 0.
 <p align="center">
   <a href="docs/PROGRESS.md">
     <picture>
-      <source media="(prefers-color-scheme: light)" srcset="docs/progress/map-light.svg">
-      <img src="docs/progress/map-dark.svg" alt="Progress map: one tile per feature of docs/PROGRESS.md, coloured by state" width="900">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/map-light.svg">
+      <img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/map-dark.svg" alt="Progress map: one tile per feature of docs/PROGRESS.md, coloured by state" width="900">
     </picture>
   </a>
 </p>
@@ -107,7 +107,7 @@ Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.m
 
 ## Licence
 
-[Apache License 2.0 with Anti-Hypocrite Exclusion](LICENSE): plain Apache-2.0 for everyone except the Excluded Providers the LICENSE names ([ADR 0020](docs/adr/0020-licence.md)). Nothing is published.
+[Apache License 2.0 with Anti-Hypocrite Exclusion](LICENSE): plain Apache-2.0 for everyone except the Excluded Providers the LICENSE names ([ADR 0020](docs/adr/0020-licence.md)).
 
 ---
 

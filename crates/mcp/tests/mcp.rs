@@ -541,3 +541,45 @@ async fn a_note_under_a_claim_is_refused_once_the_claim_is_gone() {
         "a note with no task needs no claim"
     );
 }
+
+#[tokio::test]
+async fn a_lost_connection_is_reopened_on_the_next_tool_call() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (first, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(first).lines();
+        lines.next_line().await.unwrap();
+        drop(lines);
+        let (second, _) = listener.accept().await.unwrap();
+        let (r, mut w) = second.into_split();
+        let mut lines = BufReader::new(r).lines();
+        while lines.next_line().await.unwrap().is_some() {
+            let reply = "{\"note\":{\"id\":\"n1\",\"ts\":1,\"author\":\"a\",\"kind\":\"k\",\"body\":\"hello\"}}\n";
+            w.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let lost = call(&mut m, tool("note_get", json!({"id": "n1"}))).await;
+    assert!(is_error(&lost), "the call on the dropped connection fails");
+    let again = call(&mut m, tool("note_get", json!({"id": "n1"}))).await;
+    assert!(!is_error(&again), "the next call reconnects: {again}");
+    assert_eq!(text(&again)["body"], "hello");
+}
+
+#[tokio::test]
+async fn an_unreachable_server_is_a_tool_error_not_a_crash() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut m = McpServer::connect(addr).await.unwrap();
+    drop(listener);
+    let r = call(&mut m, tool("note_get", json!({"id": "n1"}))).await;
+    assert!(is_error(&r), "{r}");
+    let r = call(&mut m, json!({"jsonrpc":"2.0","id":2,"method":"ping"})).await;
+    assert_eq!(
+        r["result"],
+        json!({}),
+        "the MCP server itself keeps answering"
+    );
+}

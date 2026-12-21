@@ -143,11 +143,35 @@ fn fail(e: &Error) -> String {
 /// One MCP server over one harbormaster connection.
 pub struct McpServer {
     client: Client,
+    addr: Option<std::net::SocketAddr>,
 }
 
 impl McpServer {
+    /// Connects to the harbormaster server at `addr` and reconnects by
+    /// itself when the connection is lost or left out of step.
+    pub async fn connect(addr: std::net::SocketAddr) -> Result<Self, Error> {
+        Ok(Self {
+            client: Client::connect(addr).await?,
+            addr: Some(addr),
+        })
+    }
+
+    /// Wraps an open connection. It cannot be reopened: once it is lost,
+    /// tool calls fail. Prefer [`McpServer::connect`].
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self { client, addr: None }
+    }
+
+    async fn reconnect_if_needed(&mut self) -> Result<(), String> {
+        let Some(addr) = self.addr else {
+            return Ok(());
+        };
+        if !self.client.is_usable() {
+            self.client = Client::connect(addr)
+                .await
+                .map_err(|e| format!("cannot reach harbormaster at {addr}: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Handles one line of JSON-RPC; `None` when nothing is owed a reply
@@ -236,7 +260,11 @@ impl McpServer {
         if !TOOL_NAMES.contains(&name) {
             return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
         }
-        Ok(tool_result(self.run_tool(name, args).await))
+        let outcome = match self.reconnect_if_needed().await {
+            Ok(()) => self.run_tool(name, args).await,
+            Err(e) => Err(e),
+        };
+        Ok(tool_result(outcome))
     }
 
     async fn run_tool(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
