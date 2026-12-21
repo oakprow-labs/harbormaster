@@ -202,6 +202,11 @@ impl TursoStore {
         self.retrying(|| async {
             let conn = self.db.connect()?;
             let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+            if let Some(row) = rows.next().await?
+                && matches!(row.get_value(0)?, Value::Integer(1))
+            {
+                return Err(turso::Error::Busy("checkpoint blocked".into()));
+            }
             while rows.next().await?.is_some() {}
             Ok(())
         })
