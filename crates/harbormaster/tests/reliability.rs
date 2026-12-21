@@ -1,0 +1,483 @@
+//! Crash, race and restart checks against the real server binary.
+//!
+//! The invariants: a note the server acknowledged is never lost, an id is
+//! never stored twice, and a task has exactly one winner per claim.
+//! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash test into a soak run.
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+struct Server {
+    child: Child,
+    addr: String,
+}
+
+impl Server {
+    fn start(db: &Path, shell_prefix: &str) -> Self {
+        let url = format!("turso://{}", db.display());
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(format!("{shell_prefix} exec \"$0\" \"$1\" 127.0.0.1:0",))
+            .arg(env!("CARGO_BIN_EXE_harbormaster"))
+            .arg(url)
+            .env("HARBORMASTER_CHECKPOINT_SECS", "1")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        stderr.read_line(&mut line).unwrap();
+        assert!(line.contains("listening"), "server said: {line:?}");
+        let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
+        std::thread::spawn(move || {
+            let mut sink = String::new();
+            while stderr.read_line(&mut sink).unwrap_or(0) > 0 {
+                sink.clear();
+            }
+        });
+        Self { child, addr }
+    }
+
+    fn kill9(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.kill9();
+    }
+}
+
+struct Conn {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+}
+
+impl Conn {
+    fn open(addr: &str) -> std::io::Result<Self> {
+        let s = TcpStream::connect(addr)?;
+        s.set_read_timeout(Some(Duration::from_secs(20)))?;
+        Ok(Self {
+            reader: BufReader::new(s.try_clone()?),
+            writer: s,
+        })
+    }
+
+    fn ask(&mut self, req: &Value) -> std::io::Result<Value> {
+        self.writer.write_all(format!("{req}\n").as_bytes())?;
+        let mut line = String::new();
+        if self.reader.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        serde_json::from_str(&line).map_err(std::io::Error::other)
+    }
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("hm-rel-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("crew.db")
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn note(id: &str, i: u64) -> Value {
+    json!({"op":"insert_note","id":id,"ts":i,"author":"w","kind":"k","body":"x".repeat(200)})
+}
+
+/// Every id in `acked` must come back from the server, and the store must
+/// hold no note that was never sent.
+fn check_notes(addr: &str, acked: &BTreeSet<String>, sent: &BTreeSet<String>) {
+    let mut c = Conn::open(addr).unwrap();
+    for id in acked {
+        let r = c.ask(&json!({"op":"get_note","id":id})).unwrap();
+        assert!(!r["note"].is_null(), "acknowledged note {id} was lost: {r}");
+    }
+    let count = c.ask(&json!({"op":"count_notes"})).unwrap()["count"]
+        .as_u64()
+        .unwrap();
+    let found = u64::try_from(sent.len()).unwrap();
+    assert!(
+        count >= u64::try_from(acked.len()).unwrap() && count <= found,
+        "{count} notes stored, {} acknowledged, {found} sent",
+        acked.len()
+    );
+}
+
+#[test]
+fn kill_9_during_writes_loses_no_acknowledged_note() {
+    let db = scratch("kill9");
+    let cycles = env_u64("HM_CRASH_CYCLES", 5);
+    let cycle_ms = env_u64("HM_CYCLE_MS", 400);
+    let acked = Arc::new(Mutex::new(BTreeSet::new()));
+    let sent = Arc::new(Mutex::new(BTreeSet::new()));
+    for cycle in 0..cycles {
+        let mut server = Server::start(&db, "");
+        {
+            let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
+            check_notes(&server.addr, &a, &s);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (addr, acked, sent, stop) = (
+                server.addr.clone(),
+                Arc::clone(&acked),
+                Arc::clone(&sent),
+                Arc::clone(&stop),
+            );
+            std::thread::spawn(move || {
+                let Ok(mut c) = Conn::open(&addr) else { return };
+                let mut i = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    let id = format!("c{cycle}-n{i}");
+                    sent.lock().unwrap().insert(id.clone());
+                    match c.ask(&note(&id, i)) {
+                        Ok(r) if r["ok"] == true => {
+                            acked.lock().unwrap().insert(id);
+                        }
+                        _ => return,
+                    }
+                    i += 1;
+                }
+            })
+        };
+        std::thread::sleep(Duration::from_millis(cycle_ms));
+        server.kill9();
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+    }
+    let server = Server::start(&db, "");
+    let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
+    assert!(!a.is_empty(), "the writer never got an acknowledgement");
+    check_notes(&server.addr, &a, &s);
+}
+
+#[test]
+fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
+    let db = scratch("race");
+    let server = Server::start(&db, "");
+    let tasks = env_u64("HM_RACE_TASKS", 150);
+    let claimers = 12;
+    let mut setup = Conn::open(&server.addr).unwrap();
+    for t in 0..tasks {
+        let r = setup
+            .ask(&json!({"op":"insert_task","id":format!("t{t}"),"title":"race"}))
+            .unwrap();
+        assert_eq!(r["ok"], true);
+    }
+    let wins: Vec<_> = (0..claimers)
+        .map(|k| {
+            let addr = server.addr.clone();
+            std::thread::spawn(move || {
+                let mut c = Conn::open(&addr).unwrap();
+                let mut won = Vec::new();
+                for t in 0..tasks {
+                    let r = c
+                        .ask(&json!({"op":"claim_task","id":format!("t{t}"),
+                            "owner":format!("w{k}"),"expected_version":0}))
+                        .unwrap();
+                    if r["claimed"] == true {
+                        won.push(t);
+                    }
+                }
+                won
+            })
+        })
+        .collect();
+    let mut owner_of = vec![0usize; usize::try_from(tasks).unwrap()];
+    for h in wins {
+        for t in h.join().unwrap() {
+            owner_of[usize::try_from(t).unwrap()] += 1;
+        }
+    }
+    assert!(
+        owner_of.iter().all(|n| *n == 1),
+        "every task needs exactly one winner: {owner_of:?}"
+    );
+    let mut c = Conn::open(&server.addr).unwrap();
+    for t in 0..tasks {
+        let r = c
+            .ask(&json!({"op":"get_task","id":format!("t{t}")}))
+            .unwrap();
+        assert_eq!(r["task"]["state"], "claimed");
+        assert_eq!(r["task"]["version"], 1, "one claim bumps the version once");
+    }
+}
+
+#[test]
+fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly() {
+    let db = scratch("restart");
+    let mut server = Server::start(&db, "");
+    let mut c = Conn::open(&server.addr).unwrap();
+    assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
+    server.kill9();
+    assert!(
+        c.ask(&note("during", 2)).is_err(),
+        "a dead server must not answer"
+    );
+    let server = Server::start(&db, "");
+    let mut fresh = Conn::open(&server.addr).unwrap();
+    assert!(!fresh.ask(&json!({"op":"get_note","id":"before"})).unwrap()["note"].is_null());
+    assert_eq!(fresh.ask(&note("after", 3)).unwrap()["ok"], true);
+}
+
+#[test]
+fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
+    let db = scratch("diskfull");
+    let mut acked = BTreeSet::new();
+    let mut sent = BTreeSet::new();
+    {
+        let mut server = Server::start(&db, "");
+        let mut c = Conn::open(&server.addr).unwrap();
+        for i in 0..20 {
+            let id = format!("pre{i}");
+            sent.insert(id.clone());
+            assert_eq!(c.ask(&note(&id, i)).unwrap()["ok"], true);
+            acked.insert(id);
+        }
+        server.kill9();
+    }
+    let limit_kb = std::fs::metadata(&db).map_or(0, |m| m.len() / 1024) + 64;
+    let mut limited = Server::start(&db, &format!("trap '' XFSZ; ulimit -f {}; ", limit_kb * 2));
+    let mut c = Conn::open(&limited.addr).unwrap();
+    let mut failures = 0;
+    for i in 0..4000 {
+        let id = format!("lim{i}");
+        sent.insert(id.clone());
+        match c.ask(&note(&id, i)) {
+            Ok(r) if r["ok"] == true => {
+                acked.insert(id);
+            }
+            Ok(_) | Err(_) => {
+                failures += 1;
+                if failures >= 3 {
+                    break;
+                }
+            }
+        }
+    }
+    limited.kill9();
+    assert!(
+        failures > 0,
+        "the size limit never took effect; the test proved nothing"
+    );
+    let server = Server::start(&db, "");
+    check_notes(&server.addr, &acked, &sent);
+    let mut c = Conn::open(&server.addr).unwrap();
+    assert_eq!(
+        c.ask(&note("after-full", 9)).unwrap()["ok"],
+        true,
+        "the store must accept writes again"
+    );
+}
+
+/// A TCP link between a "machine" and the server that can be cut (all
+/// connections closed, new ones refused) or frozen (bytes stop, sockets stay
+/// open) to stand in for a network drop.
+struct Link {
+    addr: String,
+    cut: Arc<AtomicBool>,
+    frozen: Arc<AtomicBool>,
+}
+
+impl Link {
+    fn to(server: &str) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (cut, frozen) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (target, c, f) = (server.to_owned(), Arc::clone(&cut), Arc::clone(&frozen));
+        std::thread::spawn(move || {
+            for inbound in listener.incoming() {
+                let Ok(inbound) = inbound else { return };
+                if c.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let Ok(outbound) = TcpStream::connect(&target) else {
+                    continue;
+                };
+                for (from, to) in [
+                    (inbound.try_clone().unwrap(), outbound.try_clone().unwrap()),
+                    (outbound, inbound),
+                ] {
+                    let (c, f) = (Arc::clone(&c), Arc::clone(&f));
+                    std::thread::spawn(move || pump(from, to, &c, &f));
+                }
+            }
+        });
+        Self { addr, cut, frozen }
+    }
+}
+
+fn pump(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool, frozen: &AtomicBool) {
+    use std::io::Read;
+    from.set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let mut buf = [0u8; 4096];
+    loop {
+        if cut.load(Ordering::Relaxed) {
+            let _ = from.shutdown(std::net::Shutdown::Both);
+            let _ = to.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+        if frozen.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        match from.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => {
+                if to.write_all(&buf[..n]).is_err() {
+                    return;
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn short_conn(addr: &str) -> Conn {
+    let c = Conn::open(addr).unwrap();
+    c.writer
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .unwrap();
+    c
+}
+
+#[test]
+fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_holder_learns_it() {
+    let server = Server::start(&scratch("partition"), "");
+    let (link_a, link_b) = (Link::to(&server.addr), Link::to(&server.addr));
+    let mut a = Conn::open(&link_a.addr).unwrap();
+    let mut b = Conn::open(&link_b.addr).unwrap();
+    assert_eq!(
+        a.ask(&json!({"op":"insert_task","id":"t","title":"x"}))
+            .unwrap()["ok"],
+        true
+    );
+    let won = a
+        .ask(&json!({"op":"claim_task_leased","id":"t","owner":"machine-a","expected_version":0,"ttl":4}))
+        .unwrap();
+    assert_eq!(won["claimed"], true, "{won}");
+
+    let mut a_short = short_conn(&link_a.addr);
+    link_a.frozen.store(true, Ordering::Relaxed);
+    assert!(
+        a_short.ask(&json!({"op":"get_task","id":"t"})).is_err(),
+        "a frozen link must time out, not answer"
+    );
+    link_a.cut.store(true, Ordering::Relaxed);
+
+    let early = b
+        .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","ttl":60}))
+        .unwrap();
+    assert_eq!(early["reclaimed"], false, "a live lease cannot be taken");
+    std::thread::sleep(Duration::from_millis(4200));
+    let took = b
+        .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","ttl":60}))
+        .unwrap();
+    assert_eq!(
+        took["reclaimed"], true,
+        "the lease ran out during the partition: {took}"
+    );
+
+    link_a.cut.store(false, Ordering::Relaxed);
+    link_a.frozen.store(false, Ordering::Relaxed);
+    let mut healed = Conn::open(&link_a.addr).unwrap();
+    let renew = healed
+        .ask(&json!({"op":"renew_lease","id":"t","owner":"machine-a","ttl":60}))
+        .unwrap();
+    assert_eq!(
+        renew["extended"], false,
+        "the old holder must be told it lost the task: {renew}"
+    );
+    let t = healed.ask(&json!({"op":"get_task","id":"t"})).unwrap();
+    assert_eq!(t["task"]["owner"], "machine-b");
+}
+
+#[test]
+fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
+    let server = Server::start(&scratch("two-machines"), "");
+    let links = [Link::to(&server.addr), Link::to(&server.addr)];
+    let mut setup = Conn::open(&server.addr).unwrap();
+    let tasks = 100;
+    for t in 0..tasks {
+        setup
+            .ask(&json!({"op":"insert_task","id":format!("t{t}"),"title":"r"}))
+            .unwrap();
+    }
+    let handles: Vec<_> = links
+        .iter()
+        .enumerate()
+        .map(|(m, link)| {
+            let addr = link.addr.clone();
+            std::thread::spawn(move || {
+                let mut c = Conn::open(&addr).unwrap();
+                (0..tasks)
+                    .filter(|t| {
+                        c.ask(&json!({"op":"claim_task_leased","id":format!("t{t}"),
+                            "owner":format!("machine-{m}"),"expected_version":0,"ttl":600}))
+                            .unwrap()["claimed"]
+                            == true
+                    })
+                    .collect::<BTreeSet<_>>()
+            })
+        })
+        .collect();
+    let sets: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert!(sets[0].is_disjoint(&sets[1]), "a task was won twice");
+    assert_eq!(
+        sets[0].len() + sets[1].len(),
+        tasks,
+        "every task has a winner"
+    );
+}
+
+#[test]
+fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
+    let server = Server::start(&scratch("heal"), "");
+    let link = Link::to(&server.addr);
+    let mut c = Conn::open(&link.addr).unwrap();
+    assert_eq!(c.ask(&note("n1", 1)).unwrap()["ok"], true);
+    link.cut.store(true, Ordering::Relaxed);
+    assert!(
+        c.ask(&note("n2", 2)).is_err(),
+        "a cut link must fail the call"
+    );
+    link.cut.store(false, Ordering::Relaxed);
+    let mut again = Conn::open(&link.addr).unwrap();
+    assert_eq!(
+        again.ask(&note("n2", 2)).unwrap()["ok"],
+        true,
+        "retrying the same note id is safe"
+    );
+    assert_eq!(
+        again.ask(&note("n2", 2)).unwrap()["ok"],
+        true,
+        "a repeated id is a no-op"
+    );
+    assert_eq!(again.ask(&json!({"op":"count_notes"})).unwrap()["count"], 2);
+}
