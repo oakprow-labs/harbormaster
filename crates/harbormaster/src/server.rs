@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::WriterQueue;
+use crate::{Access, WriterQueue};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -223,11 +223,23 @@ pub struct Server {
     listener: TcpListener,
     addr: SocketAddr,
     queue: WriterQueue,
+    access: Access,
 }
 
 impl Server {
     /// Binds `addr`, which must be a loopback address (for example `127.0.0.1:0`).
     pub async fn bind(addr: &str, queue: WriterQueue) -> Result<Self, Error> {
+        Self::bind_with(addr, queue, Access::default()).await
+    }
+
+    /// Binds `addr` and serves only the peers `access` permits.
+    ///
+    /// A loopback address works as with [`Server::bind`]. A private
+    /// non-loopback address (for example the address of a mesh VPN
+    /// interface) is accepted only with a non-empty allowlist. Wildcard and
+    /// public addresses are always refused. The address is checked before
+    /// anything is bound.
+    pub async fn bind_with(addr: &str, queue: WriterQueue, access: Access) -> Result<Self, Error> {
         let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
             .await
             .map_err(|e| Error::Config(format!("cannot resolve {addr}: {e}")))?
@@ -235,8 +247,21 @@ impl Server {
         if resolved.is_empty() {
             return Err(Error::Config(format!("{addr} resolves to no address")));
         }
-        if let Some(open) = resolved.iter().find(|a| !a.ip().is_loopback()) {
-            return Err(Error::Config(format!("{open} is not a loopback address")));
+        for a in &resolved {
+            let ip = a.ip();
+            if ip.is_loopback() {
+                continue;
+            }
+            if ip.is_unspecified() || !crate::access::is_private(ip) {
+                return Err(Error::Config(format!(
+                    "{a} is not a loopback or private address"
+                )));
+            }
+            if access.is_open() {
+                return Err(Error::Config(format!(
+                    "{a} is not loopback: name the peers allowed to connect"
+                )));
+            }
         }
         let listener = TcpListener::bind(resolved.as_slice())
             .await
@@ -248,6 +273,7 @@ impl Server {
             listener,
             addr: bound,
             queue,
+            access,
         })
     }
 
@@ -265,8 +291,10 @@ impl Server {
                     return;
                 }
                 accepted = self.listener.accept() => match accepted {
-                    Ok((stream, _)) => {
-                        tokio::spawn(connection(self.queue.clone(), stream));
+                    Ok((stream, peer)) => {
+                        if self.access.permits(peer.ip()) {
+                            tokio::spawn(connection(self.queue.clone(), stream));
+                        }
                     }
                     Err(e) => {
                         eprintln!("harbormaster: accept failed: {e}");
