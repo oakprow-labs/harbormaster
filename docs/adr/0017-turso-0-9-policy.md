@@ -15,3 +15,5 @@ ADR 0015 showed that supporting turso 0.8.4 would cap the Rust compiler at 1.99 
 - Matching turso's version numbers: a crewlog breaking change, such as leases changing `claim_task`, would have to wait for turso to bump, and a turso bump would force a crewlog bump with nothing of ours changed (author's own reasoning; no outside source).
 
 Revisit: if turso's stable release slips for months, ship `0.1.0` on a documented pre-release pin; the change is the version and README line.
+
+Edit (2026-12-21): GP chose to release `0.1.0` as an alpha on the pre-release pin instead of waiting for turso 0.9.0 stable, so the Revisit condition above is taken up now rather than after months. The README says the project is alpha, not for production, and that the database file format is not guaranteed across turso releases. Moving the pin to stable later changes no public type (no turso type appears in either crate's public API), so it ships as `0.1.1`. The dry-run publish and a check of turso's file-format changes are still to be done before any publish, which waits for GP's explicit yes.

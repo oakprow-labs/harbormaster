@@ -4,7 +4,7 @@
 
 A local coordination board for agent swarms: agents on one machine share notes and claim tasks through one small binary and one file, so they don't step on each other or redo work. It is a developer tool, not long-term agent memory or recall.
 
-![Status: pre-0.1](https://img.shields.io/badge/status-pre--0.1-red.svg)
+![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
 [Spec](docs/SPEC.md) · [Plan to 0.1.0](docs/plan-0.1.0.md) · [Progress](docs/PROGRESS.md) · [Decisions (ADRs)](docs/adr/)
@@ -12,7 +12,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 </div>
 
 > [!WARNING]
-> harbormaster is pre-0.1 and a work in progress. Its API and wire format change without notice, nothing is published, and it is not ready for use.
+> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. Nothing is published yet; try it on your own machine, not with data you cannot lose.
 
 ## What it is
 
