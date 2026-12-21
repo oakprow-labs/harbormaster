@@ -1,0 +1,327 @@
+//! A small MCP server over harbormaster, speaking JSON-RPC on stdio.
+//!
+//! It answers both protocol eras: the `initialize` handshake of 2025-11-25 and earlier,
+//! and the per-request metadata of 2026-07-28. It keeps no session state.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use harbormaster_client::{Client, Error, Note};
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+
+const MODERN_VERSION: &str = "2026-07-28";
+const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const DEFAULT_TTL: i64 = 900;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct RpcError {
+    code: i64,
+    message: String,
+    data: Option<Value>,
+}
+
+impl RpcError {
+    fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(-32602, message)
+    }
+}
+
+fn now() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+fn new_id(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos:x}-{:x}-{n}", std::process::id())
+}
+
+fn tool_defs() -> Value {
+    let s = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    json!([
+        {"name": "note_add", "description": "Write a note (decision, handoff, observation) to the shared board.",
+         "inputSchema": s(json!({"author": {"type": "string"}, "kind": {"type": "string"}, "body": {"type": "string"}}), &["author", "kind", "body"])},
+        {"name": "note_get", "description": "Read one note by id.",
+         "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
+        {"name": "note_search", "description": "Find notes whose body contains a keyword.",
+         "inputSchema": s(json!({"keyword": {"type": "string"}}), &["keyword"])},
+        {"name": "task_create", "description": "Create an open task; returns its id.",
+         "inputSchema": s(json!({"title": {"type": "string"}}), &["title"])},
+        {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length, default 900"}}), &["id", "owner"])},
+        {"name": "task_renew", "description": "Extend your live lease on a task.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0}}), &["id", "owner", "ttl_seconds"])},
+        {"name": "task_get", "description": "Read a task: state, owner, version, lease expiry.",
+         "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
+    ])
+}
+
+fn str_arg(args: &Map<String, Value>, key: &str) -> Result<String, RpcError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| RpcError::invalid_params(format!("`{key}` must be a string")))
+}
+
+fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, RpcError> {
+    match args.get("ttl_seconds") {
+        None => default.ok_or_else(|| RpcError::invalid_params("`ttl_seconds` is required")),
+        Some(v) => v
+            .as_i64()
+            .filter(|t| *t >= 0)
+            .ok_or_else(|| RpcError::invalid_params("`ttl_seconds` must be an integer >= 0")),
+    }
+}
+
+fn note_json(n: &Note) -> Value {
+    json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body})
+}
+
+fn task_json(t: &harbormaster_client::Task) -> Value {
+    json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
+        "version": t.version, "lease_until": t.lease_until})
+}
+
+/// What a tool says, and whether that is a failure the model should see.
+type ToolOutcome = Result<Value, String>;
+
+fn fail(e: &Error) -> String {
+    e.to_string()
+}
+
+/// One MCP server over one harbormaster connection.
+pub struct McpServer {
+    client: Client,
+}
+
+impl McpServer {
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    /// Handles one line of JSON-RPC; `None` for a notification, which gets no reply.
+    pub async fn handle_line(&mut self, line: &str) -> Option<String> {
+        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+            return Some(error_reply(
+                &Value::Null,
+                &RpcError::new(-32700, "parse error"),
+            ));
+        };
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let outcome = self.dispatch(method, &params).await;
+        let id = id?;
+        Some(match outcome {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+            Err(e) => error_reply(&id, &e),
+        })
+    }
+
+    async fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, RpcError> {
+        let modern = match params.pointer("/_meta").and_then(|m| m.get(VERSION_KEY)) {
+            None => method == "server/discover",
+            Some(Value::String(v)) if v == MODERN_VERSION => true,
+            Some(v) => {
+                let mut e = RpcError::new(-32022, "Unsupported protocol version");
+                e.data = Some(json!({"supported": [MODERN_VERSION], "requested": v}));
+                return Err(e);
+            }
+        };
+        let mut result = match method {
+            "initialize" => initialize(params),
+            "ping" => json!({}),
+            "server/discover" => json!({
+                "supportedVersions": [MODERN_VERSION],
+                "capabilities": {"tools": {}},
+                "_meta": {"io.modelcontextprotocol/serverInfo": server_info()},
+            }),
+            "tools/list" => json!({"tools": tool_defs()}),
+            "tools/call" => self.call_tool(params).await?,
+            m if m.starts_with("notifications/") => Value::Null,
+            m => return Err(RpcError::new(-32601, format!("method not found: {m}"))),
+        };
+        if modern && let Some(o) = result.as_object_mut() {
+            o.insert("resultType".into(), json!("complete"));
+        }
+        Ok(result)
+    }
+
+    async fn call_tool(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::invalid_params("`name` must be a string"))?;
+        let empty = Map::new();
+        let args = params
+            .get("arguments")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        let outcome = match name {
+            "note_add" => {
+                let (author, kind, body) = (
+                    str_arg(args, "author")?,
+                    str_arg(args, "kind")?,
+                    str_arg(args, "body")?,
+                );
+                let note = Note::new(new_id("n"), now(), author, kind, body);
+                self.client
+                    .insert_note(&note)
+                    .await
+                    .map(|()| json!({"id": note.id}))
+                    .map_err(|e| fail(&e))
+            }
+            "note_get" => {
+                let id = str_arg(args, "id")?;
+                match self.client.get_note(&id).await {
+                    Ok(Some(n)) => Ok(note_json(&n)),
+                    Ok(None) => Err(format!("no note {id}")),
+                    Err(e) => Err(fail(&e)),
+                }
+            }
+            "note_search" => {
+                let keyword = str_arg(args, "keyword")?;
+                self.client
+                    .search_notes(&keyword)
+                    .await
+                    .map(|ns| Value::Array(ns.iter().map(note_json).collect()))
+                    .map_err(|e| fail(&e))
+            }
+            "task_create" => {
+                let title = str_arg(args, "title")?;
+                let id = new_id("t");
+                self.client
+                    .insert_task(&id, &title)
+                    .await
+                    .map(|()| json!({"id": id}))
+                    .map_err(|e| fail(&e))
+            }
+            "task_get" => {
+                let id = str_arg(args, "id")?;
+                match self.client.get_task(&id).await {
+                    Ok(Some(t)) => Ok(task_json(&t)),
+                    Ok(None) => Err(format!("no task {id}")),
+                    Err(e) => Err(fail(&e)),
+                }
+            }
+            "task_claim" => {
+                let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
+                let ttl = ttl_arg(args, Some(DEFAULT_TTL))?;
+                self.claim(&id, &owner, ttl).await
+            }
+            "task_renew" => {
+                let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
+                let ttl = ttl_arg(args, None)?;
+                match self.client.renew_lease(&id, &owner, ttl).await {
+                    Ok(true) => Ok(json!({"renewed": true})),
+                    Ok(false) => Err(format!("{owner} has no live lease on {id}")),
+                    Err(e) => Err(fail(&e)),
+                }
+            }
+            other => return Err(RpcError::invalid_params(format!("unknown tool: {other}"))),
+        };
+        Ok(tool_result(outcome))
+    }
+
+    async fn claim(&mut self, id: &str, owner: &str, ttl: i64) -> ToolOutcome {
+        let task = match self.client.get_task(id).await {
+            Ok(Some(t)) => t,
+            Ok(None) => return Err(format!("no task {id}")),
+            Err(e) => return Err(fail(&e)),
+        };
+        let won = match (task.state.as_str(), task.lease_until) {
+            ("open", _) => self
+                .client
+                .claim_task_leased(id, owner, task.version, ttl)
+                .await
+                .map_err(|e| fail(&e))?,
+            (_, Some(until)) if now() >= until => self
+                .client
+                .reclaim_expired(id, owner, ttl)
+                .await
+                .map_err(|e| fail(&e))?,
+            _ => {
+                let by = task.owner.as_deref().unwrap_or("someone");
+                return Err(match task.lease_until {
+                    Some(until) => format!("{id} is held by {by} until {until}"),
+                    None => format!("{id} is held by {by} with no lease"),
+                });
+            }
+        };
+        if won {
+            Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl}))
+        } else {
+            Err(format!("{id} was claimed by someone else first; try again"))
+        }
+    }
+}
+
+fn server_info() -> Value {
+    json!({"name": "harbormaster-mcp", "version": env!("CARGO_PKG_VERSION")})
+}
+
+fn initialize(params: &Value) -> Value {
+    let requested = params.get("protocolVersion").and_then(Value::as_str);
+    let version = requested
+        .and_then(|r| LEGACY_VERSIONS.iter().find(|v| **v == r))
+        .unwrap_or(&LEGACY_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": server_info(),
+    })
+}
+
+fn tool_result(outcome: ToolOutcome) -> Value {
+    let (text, is_error) = match outcome {
+        Ok(v) => (v.to_string(), false),
+        Err(e) => (e, true),
+    };
+    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+fn error_reply(id: &Value, e: &RpcError) -> String {
+    let mut err = json!({"code": e.code, "message": e.message});
+    if let Some(d) = &e.data {
+        err["data"] = d.clone();
+    }
+    json!({"jsonrpc": "2.0", "id": id, "error": err}).to_string()
+}
+
+/// Reads JSON-RPC lines from `input` until it closes, writing each reply to `output`.
+pub async fn serve(
+    mut server: McpServer,
+    input: impl tokio::io::AsyncBufRead + Unpin,
+    mut output: impl AsyncWrite + Unpin,
+) -> std::io::Result<()> {
+    let mut lines = input.lines();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(mut reply) = server.handle_line(&line).await {
+            reply.push('\n');
+            output.write_all(reply.as_bytes()).await?;
+            output.flush().await?;
+        }
+    }
+    Ok(())
+}
