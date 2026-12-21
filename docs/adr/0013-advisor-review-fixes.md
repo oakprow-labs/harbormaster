@@ -15,3 +15,5 @@ The review of the repo against SPEC.md and the plan (P11) found four things that
 ## Not changed
 - `claim_task` with the current version re-assigns a task that is already claimed, because the spec's SQL only checks the version. Left as specified; a question for GP.
 - Reads share the one Turso connection with the writer. The new two-store tests do not cover that. Left; revisit if a reader is ever seen to block a write.
+
+Edit (2026-12-21): the open point that reads share the writer's connection was tested and found unsafe (`concurrent use forbidden`); see ADR 0018.

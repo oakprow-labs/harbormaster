@@ -2,7 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use turso::{Connection, Row, Value};
+use turso::{Connection, Database, Row, Value};
 
 use crate::{Error, Note, Store, Task};
 
@@ -46,7 +46,10 @@ impl Drop for CheckpointTask {
 }
 
 /// Store backed by an embedded Turso database in plain WAL mode.
+/// Writes go through one connection, and every read and checkpoint opens its
+/// own: Turso refuses concurrent use of a single connection (ADR 0018).
 pub struct TursoStore {
+    db: Database,
     conn: Connection,
 }
 
@@ -108,7 +111,7 @@ impl TursoStore {
             .await
             .map_err(backend)?;
         let conn = db.connect().map_err(backend)?;
-        Ok(Self { conn })
+        Ok(Self { db, conn })
     }
 
     /// Opens a database in MVCC mode. The mode is chosen once, when the file
@@ -186,10 +189,8 @@ impl TursoStore {
     /// Folds the WAL into the database file and truncates it (ADR 0002, point 4).
     pub async fn checkpoint(&self) -> Result<(), Error> {
         self.retrying(|| async {
-            let mut rows = self
-                .conn
-                .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
-                .await?;
+            let conn = self.db.connect()?;
+            let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
             while rows.next().await?.is_some() {}
             Ok(())
         })
@@ -227,7 +228,8 @@ impl TursoStore {
         read: fn(&Row) -> Result<T, turso::Error>,
     ) -> Result<Vec<T>, Error> {
         self.retrying(|| async {
-            let mut rows = self.conn.query(sql, params.clone()).await?;
+            let conn = self.db.connect()?;
+            let mut rows = conn.query(sql, params.clone()).await?;
             let mut out = Vec::new();
             while let Some(row) = rows.next().await? {
                 out.push(read(&row)?);
