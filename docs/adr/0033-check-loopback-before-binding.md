@@ -11,3 +11,5 @@ Loopback-only binding is the server's only access control (ADR 0008). `Server::b
 ## Rejected
 - Keeping the check after the bind: the interface is exposed in between.
 - Accepting a name when only one of its addresses is loopback: one non-loopback answer is enough to expose the port.
+
+Edit (2026-12-21): `Server::bind` is unchanged. A private mesh address with a peer allowlist is now possible through `Server::bind_with`; see ADR 0042, which revises the loopback-only rule.
