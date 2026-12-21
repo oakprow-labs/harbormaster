@@ -402,3 +402,22 @@ async fn a_batch_of_only_notifications_gets_no_reply() {
     let batch = json!([{"jsonrpc":"2.0","method":"notifications/initialized"}]);
     assert!(m.handle_line(&batch.to_string()).await.is_none());
 }
+
+#[tokio::test]
+async fn a_claim_without_ttl_seconds_gets_a_900_second_lease() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let c = call(&mut m, tool("task_claim", json!({"id": id, "owner":"a"}))).await;
+    assert!(!is_error(&c), "{c}");
+    assert_eq!(text(&c)["ttl_seconds"], 900);
+    let t = text(&call(&mut m, tool("task_get", json!({"id": id}))).await);
+    let lease = t["lease_until"].as_i64().unwrap();
+    assert!((before + 900..=before + 905).contains(&lease), "{lease}");
+}
