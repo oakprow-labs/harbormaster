@@ -1,0 +1,27 @@
+name: Close outside pull requests
+
+# Outside contributions are not open yet. This runs from the base branch with
+# pull_request_target and never checks out or runs the pull request's code.
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  close:
+    if: >-
+      !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+      && !contains(fromJSON('["gpullela","gigabot-rpi","dependabot[bot]"]'), github.event.pull_request.user.login)
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Comment and close
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr comment "$PR_URL" --body "Thank you for the interest. Outside contributions are not open yet, so this pull request is being closed without review. We will announce when that changes."
+          gh pr close "$PR_URL"

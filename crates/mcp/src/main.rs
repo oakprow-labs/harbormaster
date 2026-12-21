@@ -1,4 +1,3 @@
-use harbormaster_client::Client;
 use harbormaster_mcp::{McpServer, serve};
 use tokio::io::BufReader;
 
@@ -19,9 +18,8 @@ async fn main() {
 
 async fn run(addr: &str) -> Result<(), Box<dyn std::error::Error>> {
     let addr = addr.parse()?;
-    let client = Client::connect(addr).await?;
     serve(
-        McpServer::new(client),
+        McpServer::connect(addr).await?,
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
     )
