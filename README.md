@@ -62,7 +62,7 @@ The checklist for 0.1.0 is [docs/plan-0.1.0.md](docs/plan-0.1.0.md) and the mile
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases 🔜"]
+        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases ✅"]
         c2 --> c5["0.5.0 (tentative)<br/>indexes, edges 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
@@ -70,7 +70,7 @@ flowchart LR
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations 🔜"]
+        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations ✅"]
         h2 --> h3["0.3.0<br/>lightweight MCP server (Claude Code first), client library, Claude Code skill 🔜"]
         h3 --> h4["0.4.0<br/>auth, shutdown handler 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>non-loopback listening 🔜"]

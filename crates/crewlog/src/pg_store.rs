@@ -3,7 +3,7 @@ use sqlx::{AssertSqlSafe, PgPool, Row};
 
 use crate::{Error, Note, Store, Task, numbered_placeholders};
 
-const SCHEMA: [&str; 2] = [
+const SCHEMA: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS notes (
         id TEXT PRIMARY KEY,
         ts BIGINT NOT NULL,
@@ -16,8 +16,10 @@ const SCHEMA: [&str; 2] = [
         title TEXT NOT NULL,
         state TEXT NOT NULL,
         owner TEXT,
-        version BIGINT NOT NULL
+        version BIGINT NOT NULL,
+        lease_until BIGINT
     )",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
 
 /// Store backed by Postgres through a `sqlx` connection pool.
@@ -46,6 +48,7 @@ fn task(row: &PgRow) -> Result<Task, sqlx::Error> {
         state: row.try_get(2)?,
         owner: row.try_get(3)?,
         version: row.try_get(4)?,
+        lease_until: row.try_get(5)?,
     })
 }
 
@@ -182,7 +185,7 @@ impl Store for PgStore {
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
         let sql = numbered_placeholders(
-            "SELECT id, title, state, owner, version FROM tasks WHERE id = ?",
+            "SELECT id, title, state, owner, version, lease_until FROM tasks WHERE id = ?",
         );
         let row = sqlx::query(AssertSqlSafe(sql))
             .bind(id)
@@ -203,6 +206,69 @@ impl Store for PgStore {
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1
                  WHERE id = ? AND version = ?",
                 |q| q.bind(owner).bind(id).bind(expected_version),
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn claim_task_leased(
+        &self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
+                 lease_until = ? WHERE id = ? AND version = ?",
+                |q| {
+                    q.bind(owner)
+                        .bind(now.saturating_add(ttl))
+                        .bind(id)
+                        .bind(expected_version)
+                },
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn heartbeat(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET lease_until = ?
+                 WHERE id = ? AND owner = ? AND state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until > ?",
+                |q| {
+                    q.bind(now.saturating_add(ttl))
+                        .bind(id)
+                        .bind(owner)
+                        .bind(now)
+                },
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn reclaim_expired(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?
+                 WHERE id = ? AND state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?",
+                |q| {
+                    q.bind(owner)
+                        .bind(now.saturating_add(ttl))
+                        .bind(id)
+                        .bind(now)
+                },
             )
             .await?;
         Ok(changed == 1)

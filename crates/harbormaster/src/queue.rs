@@ -9,6 +9,9 @@ enum Job {
     InsertNote(Note, Reply<()>),
     InsertTask(String, String, Reply<()>),
     ClaimTask(String, String, i64, Reply<bool>),
+    ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
+    Heartbeat(String, String, i64, i64, Reply<bool>),
+    Reclaim(String, String, i64, i64, Reply<bool>),
 }
 
 /// Sends every write through one task, so a plain-mode Turso database sees a
@@ -36,6 +39,15 @@ impl WriterQueue {
                     }
                     Job::ClaimTask(id, owner, v, r) => {
                         drop(r.send(worker.claim_task(&id, &owner, v).await));
+                    }
+                    Job::ClaimLeased(id, owner, v, now, ttl, r) => {
+                        drop(r.send(worker.claim_task_leased(&id, &owner, v, now, ttl).await));
+                    }
+                    Job::Heartbeat(id, owner, now, ttl, r) => {
+                        drop(r.send(worker.heartbeat(&id, &owner, now, ttl).await));
+                    }
+                    Job::Reclaim(id, owner, now, ttl, r) => {
+                        drop(r.send(worker.reclaim_expired(&id, &owner, now, ttl).await));
                     }
                 }
             }
@@ -69,6 +81,49 @@ impl WriterQueue {
         expected_version: i64,
     ) -> Result<bool, Error> {
         self.submit(|r| Job::ClaimTask(id.to_owned(), owner.to_owned(), expected_version, r))
+            .await
+    }
+
+    pub async fn claim_task_leased(
+        &self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| {
+            Job::ClaimLeased(
+                id.to_owned(),
+                owner.to_owned(),
+                expected_version,
+                now,
+                ttl,
+                r,
+            )
+        })
+        .await
+    }
+
+    pub async fn heartbeat(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| Job::Heartbeat(id.to_owned(), owner.to_owned(), now, ttl, r))
+            .await
+    }
+
+    pub async fn reclaim_expired(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| Job::Reclaim(id.to_owned(), owner.to_owned(), now, ttl, r))
             .await
     }
 }

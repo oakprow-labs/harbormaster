@@ -38,14 +38,15 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | Note search: literal keywords and explicit patterns | verified | 0.1.0 | the contract's search tests, on both backends, with hand-written bodies and patterns |
 | crewlog | Turso: MVCC opt-in | verified | 0.1.0 | `tests/mvcc.rs`, `two_writers.rs`: the contract in MVCC mode, a reopen, refusal to switch a plain file, one winner among racing claims |
 | crewlog | Postgres backend (`PgStore`, sqlx) | verified | 0.1.0 | `tests/pg_store.rs`: the contract against real Postgres 18.7 and 19.0 in CI |
-| crewlog | Claim leases: expiry, heartbeat, reclaim | missing | 0.2.0 | planned for 0.2.0 ([roadmap](roadmap.md)); no code |
+| crewlog | Claim leases: expiry, heartbeat, reclaim | verified | 0.2.0 | the contract's lease tests (`a_leased_claim_sets_the_expiry` and four more) on Turso, MVCC and Postgres, with hand-written times: expiry at exactly `lease_until`, heartbeat only by the owner, reclaim only after expiry, plain claims never expire |
+| crewlog | Databases made before leases are migrated | verified | 0.2.0 | `tests/lease_migration.rs`: a file with the rc.1 schema keeps its tasks and gains the column; `migrate` twice is harmless |
 | harbormaster | Minimal server (JSON lines over loopback TCP) | verified | 0.1.0 | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
 | harbormaster | Reads while writes run (plain and MVCC) | verified | 0.1.0 | `harbormaster/tests/read_while_write.rs`: four writers and four readers on a real server; every reply ok, counts never go backwards, the final count equals the writes made |
 | harbormaster | Writer queue | verified | 0.1.0 | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
 | crewlog | Indexes and an edges table (tentative) | missing | 0.5.0 | each needs its own ADR first; no code |
 | crewlog | Vector search (tentative) | missing | 0.6.0 | needs its own ADR first; no code |
 | crewlog | C ABI and bindings (tentative) | missing | 0.7.0 | SPEC open question; no code |
-| harbormaster | Lease operations over the wire | missing | 0.2.0 | planned for 0.2.0; follows crewlog |
+| harbormaster | Lease operations over the wire | verified | 0.2.0 | `harbormaster/tests/server.rs`: leased claim, heartbeat, reclaim after a zero-second lease, negative ttl refused, and the server's own clock sets the expiry |
 | harbormaster | Lightweight MCP server | missing | 0.3.0 | planned for 0.3.0; no code |
 | harbormaster | Authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | harbormaster | Non-loopback listening (tentative) | missing | 0.8.0 | needs authentication first; no code |
