@@ -248,17 +248,64 @@ impl Server {
         self.addr
     }
 
+    /// Accepts connections until the writer task stops, then returns so the
+    /// caller can exit and be restarted: a server that cannot write is down.
     pub async fn serve(self) {
         loop {
-            match self.listener.accept().await {
-                Ok((stream, _)) => {
-                    tokio::spawn(connection(self.queue.clone(), stream));
+            tokio::select! {
+                () = self.queue.stopped() => {
+                    eprintln!("harbormaster: the writer task stopped, shutting down");
+                    return;
                 }
-                Err(e) => {
-                    eprintln!("harbormaster: accept failed: {e}");
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
+                accepted = self.listener.accept() => match accepted {
+                    Ok((stream, _)) => {
+                        tokio::spawn(connection(self.queue.clone(), stream));
+                    }
+                    Err(e) => {
+                        eprintln!("harbormaster: accept failed: {e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crewlog::{Store, connect};
+    use tokio::time::timeout;
+
+    use super::*;
+
+    async fn queue() -> WriterQueue {
+        let db = connect("turso://:memory:").await.unwrap();
+        db.migrate().await.unwrap();
+        WriterQueue::new(Arc::new(db))
+    }
+
+    #[tokio::test]
+    async fn serve_returns_when_the_writer_task_dies() {
+        let q = queue().await;
+        let server = Server::bind("127.0.0.1:0", q.clone()).await.unwrap();
+        let serving = tokio::spawn(server.serve());
+        q.crash().await;
+        timeout(Duration::from_secs(10), serving)
+            .await
+            .expect("serve must stop once nothing can be written")
+            .unwrap();
+        assert!(q.insert_task("t", "after").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn serve_keeps_running_while_the_writer_lives() {
+        let q = queue().await;
+        let server = Server::bind("127.0.0.1:0", q.clone()).await.unwrap();
+        let serving = tokio::spawn(server.serve());
+        q.insert_task("t", "ok").await.unwrap();
+        assert!(timeout(Duration::from_millis(300), serving).await.is_err());
     }
 }
