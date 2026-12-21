@@ -64,6 +64,76 @@ async fn notes_can_be_inserted_fetched_counted_and_searched() {
 }
 
 #[tokio::test]
+async fn a_leased_claim_can_be_extended_by_its_owner_and_taken_over_once_it_expires() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let r = c
+        .ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":3600}))
+        .await;
+    assert_eq!(r["claimed"], true);
+    let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
+    let lease = t["task"]["lease_until"].as_i64().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(
+        (now + 3598..=now + 3602).contains(&lease),
+        "lease {lease} for now {now}"
+    );
+    let r = c
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":60}))
+        .await;
+    assert_eq!(r["reclaimed"], false);
+    let r = c
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"bob","ttl":60}))
+        .await;
+    assert_eq!(r["extended"], false);
+    let r = c
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":7200}))
+        .await;
+    assert_eq!(r["extended"], true);
+}
+
+#[tokio::test]
+async fn a_lease_of_zero_seconds_is_expired_at_once_and_can_be_reclaimed() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":0}))
+        .await;
+    let r = c
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":60}))
+        .await;
+    assert_eq!(r["extended"], false);
+    let r = c
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":60}))
+        .await;
+    assert_eq!(r["reclaimed"], true);
+    let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
+    assert_eq!(t["task"]["owner"], "bob");
+    assert_eq!(t["task"]["version"], 2);
+}
+
+#[tokio::test]
+async fn a_negative_ttl_is_an_error_and_a_plain_claim_has_no_lease() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let r = c
+        .ask(
+            json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":-1}),
+        )
+        .await;
+    assert!(r["error"].as_str().unwrap().contains("ttl"), "{r}");
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
+    assert_eq!(t["task"]["lease_until"], Value::Null);
+}
+
+#[tokio::test]
 async fn tasks_can_be_added_and_claimed_once() {
     let mut c = start().await;
     assert_eq!(
