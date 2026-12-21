@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewlog::{Db, Store, connect};
-use harbormaster::{Server, WriterQueue};
+use harbormaster::{Access, Server, WriterQueue};
 
 #[tokio::main]
 async fn main() {
@@ -27,11 +27,24 @@ fn checkpoint_interval() -> Duration {
     Duration::from_secs(secs)
 }
 
+/// Peers allowed to connect: `HARBORMASTER_ALLOW`, a comma-separated list of
+/// private CIDR ranges. Unset means everyone who can reach the listener,
+/// which only loopback permits.
+fn allowed_peers() -> Result<Access, crewlog::Error> {
+    let mut access = Access::default();
+    if let Ok(list) = std::env::var("HARBORMASTER_ALLOW") {
+        for cidr in list.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+            access = access.allow(cidr)?;
+        }
+    }
+    Ok(access)
+}
+
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let db = Arc::new(connect(url).await?);
     db.migrate().await?;
     let _checkpoints = Db::checkpoint_every(&db, checkpoint_interval());
-    let server = Server::bind(addr, WriterQueue::new(db)).await?;
+    let server = Server::bind_with(addr, WriterQueue::new(db), allowed_peers()?).await?;
     eprintln!("harbormaster listening on {}", server.local_addr());
     server.serve().await;
     Err(crewlog::Error::Backend("the writer task stopped".into()))
