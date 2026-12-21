@@ -203,8 +203,8 @@ impl Store for PgStore {
     ) -> Result<bool, Error> {
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1
-                 WHERE id = ? AND version = ?",
+                "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
+                 lease_until = NULL WHERE id = ? AND version = ?",
                 |q| q.bind(owner).bind(id).bind(expected_version),
             )
             .await?;

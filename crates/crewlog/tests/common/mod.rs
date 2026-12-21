@@ -144,6 +144,22 @@ pub async fn a_plain_claim_has_no_lease<S: Store>(s: &S) {
     );
 }
 
+pub async fn a_plain_claim_clears_an_earlier_lease<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
+    assert!(s.claim_task("t1", "bob", 1).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.owner.as_deref(), t.version, t.lease_until),
+        (Some("bob"), 2, None)
+    );
+    assert!(
+        !s.reclaim_expired("t1", "cat", i64::MAX - 1, 30)
+            .await
+            .unwrap()
+    );
+}
+
 pub async fn renew_lease_extends_only_the_owners_live_lease<S: Store>(s: &S) {
     s.insert_task("t1", "x").await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();

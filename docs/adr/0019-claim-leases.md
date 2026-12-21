@@ -1,12 +1,12 @@
 # 0019. Claim leases
 
-Status: accepted for building, 2026-12-21 (GP: keep developing the features that do not wait on turso 0.9.0 stable). The public names below are provisional until GP confirms them.
+Status: accepted, 2026-12-21. GP asked for the work and confirmed the names, with `heartbeat` renamed to `renew_lease`.
 
 ## Context
 A claim never expires today, so an agent that crashes holds its task for ever. The roadmap puts leases at 0.2.0. GP has not answered whether `claim_task` should keep taking over an already claimed task when the version matches.
 
 ## Decision
-Leases are additive; `claim_task` is unchanged. Tasks get one nullable column, `lease_until` (Unix seconds). A task with a NULL `lease_until` never expires, as before. New `Store` operations:
+Leases are additive; `claim_task` keeps its version check and its takeover behaviour, and now clears any lease (a plain claim never expires, even over a leased one). Tasks get one nullable column, `lease_until` (Unix seconds). A task with a NULL `lease_until` never expires, as before. New `Store` operations:
 - `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: the same version-checked claim as `claim_task`, and it sets `lease_until = now + ttl`.
 - `renew_lease(id, owner, now, ttl) -> bool`: if the task is claimed by `owner` and the lease is still live, sets `lease_until = now + ttl`; version is unchanged.
 - `reclaim_expired(id, owner, now, ttl) -> bool`: if the task is claimed with a lease that has expired, gives it to `owner`, bumps the version and sets a new lease.

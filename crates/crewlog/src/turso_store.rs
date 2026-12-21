@@ -345,8 +345,8 @@ impl Store for TursoStore {
     ) -> Result<bool, Error> {
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1
-                 WHERE id = ?2 AND version = ?3",
+                "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
+                 lease_until = NULL WHERE id = ?2 AND version = ?3",
                 vec![s(owner), s(id), Value::Integer(expected_version)],
             )
             .await?;

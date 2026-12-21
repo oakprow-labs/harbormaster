@@ -26,7 +26,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"renew_lease","id":"t1","owner":"oakprow","ttl":300}  -> {"extended":true}   (owner only, while the lease is live)
 {"op":"reclaim_expired","id":"t1","owner":"other","ttl":300}  -> {"reclaimed":true}   (only once the lease has expired)
 ```
-A bad request gets `{"error":"..."}` and the connection stays open. Inserting a note with an id that exists is a no-op, so a retry is safe. A leased claim expires at the server's clock plus `ttl`; at exactly that second it counts as expired. A plain `claim_task` never expires. `get_task` shows `lease_until` (null for a plain claim). A claim wins only if `expected_version` is the task's current version; read the task first, then claim with its version.
+A bad request gets `{"error":"..."}` and the connection stays open. Inserting a note with an id that exists is a no-op, so a retry is safe. A leased claim expires at the server's clock plus `ttl`; at exactly that second it counts as expired. A plain `claim_task` never expires, and clears any lease it takes over. `get_task` shows `lease_until` (null for a plain claim). A claim wins only if `expected_version` is the task's current version; read the task first, then claim with its version.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
 
