@@ -30,14 +30,28 @@ impl Db {
     /// Checkpoints a Turso database every `interval` until the returned handle
     /// is dropped or the database is. On Postgres the schedule does nothing.
     /// Holds only a weak reference, so it never keeps the database alive.
+    /// Failures are dropped; use
+    /// [`checkpoint_every_with`](Self::checkpoint_every_with) to see them.
     pub fn checkpoint_every(db: &Arc<Self>, interval: Duration) -> CheckpointTask {
+        Self::checkpoint_every_with(db, interval, |_| {})
+    }
+
+    /// Like [`checkpoint_every`](Self::checkpoint_every), passing each failed
+    /// checkpoint to `on_error`. The schedule carries on afterwards.
+    pub fn checkpoint_every_with(
+        db: &Arc<Self>,
+        interval: Duration,
+        mut on_error: impl FnMut(Error) + Send + 'static,
+    ) -> CheckpointTask {
         let weak = Arc::downgrade(db);
         CheckpointTask::new(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
                 let Some(db) = weak.upgrade() else { return };
-                if let Db::Turso(store) = &*db {
-                    let _ = store.checkpoint().await;
+                if let Db::Turso(store) = &*db
+                    && let Err(e) = store.checkpoint().await
+                {
+                    on_error(e);
                 }
             }
         }))

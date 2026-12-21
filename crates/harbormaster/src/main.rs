@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -43,7 +44,9 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let db = Arc::new(connect(url).await?);
     db.migrate().await?;
-    let _checkpoints = Db::checkpoint_every(&db, checkpoint_interval());
+    let _checkpoints = Db::checkpoint_every_with(&db, checkpoint_interval(), |e| {
+        let _ = writeln!(std::io::stderr(), "harbormaster: checkpoint failed: {e}");
+    });
     let server = Server::bind_with(addr, WriterQueue::new(db), allowed_peers()?).await?;
     eprintln!("harbormaster listening on {}", server.local_addr());
     server.serve().await;
