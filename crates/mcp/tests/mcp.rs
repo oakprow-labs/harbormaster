@@ -276,8 +276,12 @@ async fn bad_input_gets_the_right_protocol_errors() {
     let mut m = mcp().await;
     let unknown_tool = call(&mut m, tool("nope", json!({}))).await;
     assert_eq!(unknown_tool["error"]["code"], -32602);
-    let missing_arg = call(&mut m, tool("note_get", json!({}))).await;
-    assert_eq!(missing_arg["error"]["code"], -32602);
+    let no_name = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{}}),
+    )
+    .await;
+    assert_eq!(no_name["error"]["code"], -32602);
     let unknown_method = call(
         &mut m,
         json!({"jsonrpc":"2.0","id":5,"method":"resources/list"}),
@@ -288,6 +292,28 @@ async fn bad_input_gets_the_right_protocol_errors() {
     let garbled: Value = serde_json::from_str(&garbled).unwrap();
     assert_eq!(garbled["error"]["code"], -32700);
     assert_eq!(garbled["id"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_bad_argument_is_a_tool_error_the_model_can_correct() {
+    let mut m = mcp().await;
+    let missing = call(&mut m, tool("note_get", json!({}))).await;
+    assert!(is_error(&missing), "{missing}");
+    assert!(missing.get("error").is_none());
+    assert!(
+        text(&missing).as_str().unwrap().contains("id"),
+        "names the argument"
+    );
+    let wrong_type = call(&mut m, tool("note_get", json!({"id": 5}))).await;
+    assert!(is_error(&wrong_type));
+    let negative = call(
+        &mut m,
+        tool("task_renew", json!({"id":"x","owner":"a","ttl_seconds":-1})),
+    )
+    .await;
+    assert!(is_error(&negative));
+    let no_ttl = call(&mut m, tool("task_renew", json!({"id":"x","owner":"a"}))).await;
+    assert!(is_error(&no_ttl));
 }
 
 #[tokio::test]

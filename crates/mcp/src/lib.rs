@@ -13,6 +13,15 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const TOOL_NAMES: [&str; 7] = [
+    "note_add",
+    "note_get",
+    "note_search",
+    "task_create",
+    "task_claim",
+    "task_renew",
+    "task_get",
+];
 const DEFAULT_TTL: i64 = 900;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -74,20 +83,20 @@ fn tool_defs() -> Value {
     ])
 }
 
-fn str_arg(args: &Map<String, Value>, key: &str) -> Result<String, RpcError> {
+fn str_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
     args.get(key)
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| RpcError::invalid_params(format!("`{key}` must be a string")))
+        .ok_or_else(|| format!("`{key}` must be a string"))
 }
 
-fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, RpcError> {
+fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, String> {
     match args.get("ttl_seconds") {
-        None => default.ok_or_else(|| RpcError::invalid_params("`ttl_seconds` is required")),
+        None => default.ok_or_else(|| "`ttl_seconds` is required".to_owned()),
         Some(v) => v
             .as_i64()
             .filter(|t| *t >= 0)
-            .ok_or_else(|| RpcError::invalid_params("`ttl_seconds` must be an integer >= 0")),
+            .ok_or_else(|| "`ttl_seconds` must be an integer >= 0".to_owned()),
     }
 }
 
@@ -175,7 +184,14 @@ impl McpServer {
             .get("arguments")
             .and_then(Value::as_object)
             .unwrap_or(&empty);
-        let outcome = match name {
+        if !TOOL_NAMES.contains(&name) {
+            return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
+        }
+        Ok(tool_result(self.run_tool(name, args).await))
+    }
+
+    async fn run_tool(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
+        match name {
             "note_add" => {
                 let (author, kind, body) = (
                     str_arg(args, "author")?,
@@ -236,9 +252,8 @@ impl McpServer {
                     Err(e) => Err(fail(&e)),
                 }
             }
-            other => return Err(RpcError::invalid_params(format!("unknown tool: {other}"))),
-        };
-        Ok(tool_result(outcome))
+            other => Err(format!("unknown tool: {other}")),
+        }
     }
 
     async fn claim(&mut self, id: &str, owner: &str, ttl: i64) -> ToolOutcome {
