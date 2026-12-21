@@ -8,7 +8,7 @@ Status: draft for 0.1.0, 2026-12-20. Every decision made while building goes in 
 - Correct under concurrency and crashes: no task is claimed twice, no note is lost.
 
 ## Non-goals for 0.1.0
-Authentication, clustering, a web UI, publishing to crates.io (waits for GP's licence pick), power-loss testing.
+Authentication, clustering, a web UI, publishing to crates.io (waits for GP's yes; the licence is set, ADR 0020), power-loss testing.
 
 ## Components
 - `crewlog` (library): the `Store` trait and two backends, `TursoStore` and `PgStore`.

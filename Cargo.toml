@@ -5,6 +5,7 @@ members = ["crates/crewlog", "crates/harbormaster"]
 [workspace.package]
 version = "0.1.0-rc.1"
 edition = "2024"
+license-file = "LICENSE"
 publish = false
 
 [workspace.lints.rust]
