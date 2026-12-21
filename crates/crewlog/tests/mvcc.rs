@@ -69,6 +69,9 @@ contract!(
     release_reopens_the_task_and_fences_the_old_holder,
     a_done_task_cannot_be_released,
     a_finished_task_cannot_be_claimed_again,
+    a_fenced_note_needs_the_live_claim_at_its_version,
+    a_fenced_note_is_refused_after_takeover_release_or_finish,
+    a_fenced_note_retry_is_idempotent,
 );
 
 #[tokio::test]

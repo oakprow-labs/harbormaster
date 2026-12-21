@@ -513,6 +513,55 @@ async fn a_finished_task_cannot_be_claimed_again() {
 }
 
 #[tokio::test]
+async fn a_note_under_a_claim_is_refused_once_the_claim_is_gone() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let v =
+        text(&call(&mut m, tool("task_claim", json!({"id": id, "owner":"a"}))).await)["version"]
+            .clone();
+    let add = |task: &str, version: Value| {
+        tool(
+            "note_add",
+            json!({"author":"a","kind":"observation","body":"b","task":task,"version":version}),
+        )
+    };
+    assert!(!is_error(&call(&mut m, add(&id, v.clone())).await));
+    assert!(
+        is_error(
+            &call(
+                &mut m,
+                tool(
+                    "note_add",
+                    json!({"author":"a","kind":"observation","body":"b","task": id})
+                )
+            )
+            .await
+        ),
+        "version is required with task"
+    );
+    call(
+        &mut m,
+        tool("task_release", json!({"id": id, "owner":"a","version": v})),
+    )
+    .await;
+    assert!(
+        is_error(&call(&mut m, add(&id, v)).await),
+        "released claim is fenced"
+    );
+    let plain = tool(
+        "note_add",
+        json!({"author":"a","kind":"observation","body":"free"}),
+    );
+    assert!(
+        !is_error(&call(&mut m, plain).await),
+        "a note with no task needs no claim"
+    );
+}
+
+#[tokio::test]
 async fn a_lost_connection_is_reopened_on_the_next_tool_call() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

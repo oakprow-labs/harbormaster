@@ -165,6 +165,24 @@ impl Client {
             .await
     }
 
+    /// Writes the note only while `owner` holds a live claim on `task` at `version`;
+    /// false means the claim is gone and nothing was written.
+    pub async fn insert_note_fenced(
+        &mut self,
+        note: &Note,
+        task: &str,
+        owner: &str,
+        version: i64,
+    ) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "insert_note_fenced", "id": note.id, "ts": note.ts,
+                "author": note.author, "kind": note.kind, "body": note.body,
+                "task": task, "owner": owner, "version": version}),
+            "written",
+        )
+        .await
+    }
+
     pub async fn get_note(&mut self, id: &str) -> Result<Option<Note>, Error> {
         self.field(json!({"op": "get_note", "id": id}), "note")
             .await

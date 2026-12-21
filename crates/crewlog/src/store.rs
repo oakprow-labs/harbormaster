@@ -151,4 +151,15 @@ pub trait Store {
         version: i64,
         now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Appends `note` only while `owner` holds a live claim on `task_id` at `version`
+    /// (the rules of `finish_task`); false means nothing was written. Repeating an
+    /// id that was already written is accepted and changes nothing.
+    fn insert_note_fenced(
+        &self,
+        note: &Note,
+        task_id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
 }
