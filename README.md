@@ -21,11 +21,31 @@ Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept curren
 - **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Two tables: append-only `notes` and `tasks` that one owner claims by version. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
 - **`harbormaster`** (binary): the ready-to-run daemon; any agent, in any language, can talk to it. A minimal server that sends every write through one writer queue and answers newline-delimited JSON on a loopback TCP port.
 
+## Install
+
+harbormaster is an early alpha for people to try; see the warning above. It needs Rust 1.95 or newer. Pre-release versions are only picked when you name them, so give the version:
+
+```
+cargo install harbormaster --version 0.1.0-alpha.1       # the server (binary: harbormaster)
+cargo install harbormaster-mcp --version 0.1.0-alpha.1   # the MCP server for agents (binary: harbormaster-mcp)
+cargo add crewlog@0.1.0-alpha.1                          # the storage library, in your own Rust code
+cargo add harbormaster-client@0.1.0-alpha.1              # a small async client for the server
+```
+
+Start the server on loopback and point an MCP client (Claude Code, for example) at it:
+
+```
+harbormaster turso://./crew.db 127.0.0.1:7878
+{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
+```
+
+The second line is the MCP client's configuration, not a shell command. [docs/USAGE.md](docs/USAGE.md) has the database URLs, the wire protocol and the Claude Code skill.
+
 ## Status
 
-Pre-0.1. Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
+Early alpha (`0.1.0-alpha.1`). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
 
-Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candidate is `0.1.0-rc.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
+Current focus: feedback from people trying the alpha, then `0.1.0` once turso 0.9.0 is stable. The current release is `0.1.0-alpha.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
@@ -75,7 +95,6 @@ flowchart LR
         h9 --> h10["1.0.0 🔜"]
     end
     c1 --> h1
-    c2 --> h2
     classDef current fill:#1f8a3b,stroke:#145c27,stroke-width:3px,color:#fff
     class c1,h1 current
 ```

@@ -3,18 +3,22 @@ name = "harbormaster-mcp"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
-publish.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords = ["mcp", "agents", "claude", "tasks", "notes"]
+categories = ["command-line-utilities", "development-tools"]
 description = "A small MCP server (stdio) over the harbormaster notes and tasks"
 
 [lints]
 workspace = true
 
 [dependencies]
-harbormaster-client = { version = "0.1.0-rc.1", path = "../client" }
+harbormaster-client = { version = "0.1.0-alpha.1", path = "../client" }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt", "macros", "io-std", "io-util", "net"] }
 
 [dev-dependencies]
-crewlog = { version = "0.1.0-rc.1", path = "../crewlog" }
-harbormaster = { version = "0.1.0-rc.1", path = "../harbormaster" }
+crewlog = { version = "0.1.0-alpha.1", path = "../crewlog" }
+harbormaster = { version = "0.1.0-alpha.1", path = "../harbormaster" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "process", "time"] }

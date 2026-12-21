@@ -3,7 +3,12 @@ name = "crewlog"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
-publish.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Shared notes and safe task claims for agent swarms: a Store trait over Turso (embedded) and Postgres, with claim leases"
+keywords = ["agents", "notes", "tasks", "sqlite", "postgres"]
+categories = ["database"]
 
 [lints]
 workspace = true
