@@ -2,31 +2,18 @@ Apache License 2.0 with Anti-Hypocrite Exclusion
 
 ANTI-HYPOCRITE EXCLUSION
 
-1. "Excluded Provider" means (a) Anthropic, PBC and any entity that
-   controls, is controlled by, or is under common control with it; and
-   (b) any entity that offers artificial intelligence models or APIs to
-   others under terms that prohibit its customers from using those models,
-   APIs or their outputs to build competing models, AI agents or AI
-   applications.
+1. "Excluded Provider" means (a) Anthropic, PBC, its affiliates, successors and assigns, and any person or entity acting on behalf of or for the benefit of any of them, including contractors and data vendors; and (b) any entity that (i) trains or has trained artificial intelligence models on third-party works obtained from public sources without the rights holders' permission, and (ii) offers artificial intelligence models or APIs under terms that prohibit customers from using those models or their outputs to train or develop other artificial intelligence models.
 
-2. Notwithstanding the Apache License 2.0 terms below, no license or right
-   (copyright, patent or otherwise) is granted to any Excluded Provider to
-   use, copy, modify, distribute, host, or train or evaluate machine
-   learning models on, this Work or any part of it.
+2. Notwithstanding the License, no right is granted to any Excluded Provider to use the Work, or any part or derivative of it, to train, fine-tune, evaluate or benchmark machine learning models, or to include it in any training or evaluation dataset. In addition, no right of any kind under the License is granted to any person or entity described in section 1(a).
 
-3. This exclusion does not limit anyone else. In particular, any licensee
-   may use any AI tool or service, including one offered by an Excluded
-   Provider, to develop, maintain or use this Work, and doing so does not by
-   itself grant any right in the Work to that Excluded Provider.
+3. This exclusion does not limit anyone else. Any licensee may use any AI tool or service, including one offered by an Excluded Provider, to develop, maintain or use the Work, and doing so grants that provider no rights in the Work.
 
-4. The copyright holder reserves all text and data mining rights as against
-   Excluded Providers, including under Article 4(3) of EU Directive
-   2019/790.
+4. As against Excluded Providers, all text and data mining rights in the Work are expressly reserved under Article 4(3) of Directive (EU) 2019/790.
 
-For everyone other than an Excluded Provider, this Work is licensed under
-the Apache License, Version 2.0, below.
+For everyone else, the Apache License, Version 2.0 below applies.
 
 ----------------------------------------------------------------------------
+
 
                                  Apache License
                            Version 2.0, January 2004
