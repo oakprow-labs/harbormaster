@@ -1,9 +1,11 @@
+use std::io::Write;
 use std::sync::Arc;
-
 use std::time::Duration;
 
 use crewlog::{Db, Store, connect};
 use harbormaster::{Access, Server, WriterQueue};
+
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() {
@@ -43,9 +45,61 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let db = Arc::new(connect(url).await?);
     db.migrate().await?;
-    let _checkpoints = Db::checkpoint_every(&db, checkpoint_interval());
-    let server = Server::bind_with(addr, WriterQueue::new(db), allowed_peers()?).await?;
+    let checkpoints = Db::checkpoint_every_with(&db, checkpoint_interval(), |e| {
+        let _ = writeln!(std::io::stderr(), "harbormaster: checkpoint failed: {e}");
+    });
+    let queue = WriterQueue::new(Arc::clone(&db));
+    let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
+    let stop = stop_signal()?;
     eprintln!("harbormaster listening on {}", server.local_addr());
-    server.serve().await;
-    Err(crewlog::Error::Backend("the writer task stopped".into()))
+    tokio::select! {
+        () = server.serve() => {
+            return Err(crewlog::Error::Backend("the writer task stopped".into()));
+        }
+        () = stop => {}
+    }
+    drop(checkpoints);
+    drain(&db).await;
+    if let Db::Turso(store) = &*db {
+        store.checkpoint().await?;
+    }
+    Ok(())
+}
+
+/// Registers for SIGINT and SIGTERM now; the future resolves on the first one.
+#[cfg(unix)]
+fn stop_signal() -> Result<impl Future<Output = ()>, crewlog::Error> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let listen = |kind| signal(kind).map_err(|e| crewlog::Error::Backend(e.to_string()));
+    let mut interrupt = listen(SignalKind::interrupt())?;
+    let mut terminate = listen(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn stop_signal() -> Result<impl Future<Output = ()>, crewlog::Error> {
+    Ok(async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    })
+}
+
+/// Waits until the connections and the writer task have let go of the
+/// database, which means every queued write has finished.
+async fn drain(db: &Arc<Db>) {
+    let released = async {
+        while Arc::strong_count(db) > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    if tokio::time::timeout(DRAIN_TIMEOUT, released).await.is_err() {
+        eprintln!("harbormaster: connections still open after {DRAIN_TIMEOUT:?}, stopping anyway");
+    }
 }
