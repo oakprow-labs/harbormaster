@@ -10,6 +10,7 @@ ADR 0017 held `0.1.0` until turso 0.9.0 is stable. GP chose to publish an alpha 
 - `publish = false` is removed from the workspace and the crates. The publish itself is still GP's explicit yes, in dependency order: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`.
 - Metadata: description, repository, readme, keywords, categories and `rust-version` on every crate, inherited from the workspace where it is shared.
 - `rust-version = "1.95"` is the highest minimum Rust version declared by any dependency (`generator`); CI builds only on current stable, so we have not built on 1.95 itself.
+- The name `harbormaster` is kept (GP, 2026-12-21) although `cargo-harbormaster`, a Phabricator CI exporter, exists on crates.io; descriptions and keywords (agents, ai, memory, coordination, mcp) say what ours is. Free-ness of plain `harbormaster` is re-checked right before publish.
 - The README gets an Install section with the commands, and says it is an alpha.
 
 ## Rejected

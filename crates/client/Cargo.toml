@@ -6,9 +6,9 @@ license-file.workspace = true
 readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-keywords = ["agents", "client", "tasks", "notes", "json-lines"]
+keywords = ["agents", "ai", "memory", "coordination", "client"]
 categories = ["api-bindings", "asynchronous"]
-description = "A small async client for the harbormaster server's JSON-lines protocol"
+description = "A small async client for the harbormaster agent coordination server's JSON-lines protocol"
 
 [lints]
 workspace = true

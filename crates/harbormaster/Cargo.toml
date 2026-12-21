@@ -6,8 +6,8 @@ license-file.workspace = true
 readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "A local coordination board for agent swarms: a small server that shares notes and task claims over JSON lines on loopback"
-keywords = ["agents", "coordination", "server", "tasks", "notes"]
+description = "A local coordination server for AI agent swarms: shared memory notes and task claims, so agents on one machine do not redo work"
+keywords = ["agents", "ai", "memory", "coordination", "mcp"]
 categories = ["command-line-utilities", "development-tools"]
 
 [lints]

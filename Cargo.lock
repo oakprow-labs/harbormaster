@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "crewlog"
-version = "0.1.0-rc.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "sqlx",
  "tokio",
@@ -1047,7 +1047,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "harbormaster"
-version = "0.1.0-rc.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "crewlog",
  "serde",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "harbormaster-client"
-version = "0.1.0-rc.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "crewlog",
  "harbormaster",
@@ -1068,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "harbormaster-mcp"
-version = "0.1.0-rc.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "crewlog",
  "harbormaster",

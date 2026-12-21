@@ -6,8 +6,8 @@ license-file.workspace = true
 readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Shared notes and safe task claims for agent swarms: a Store trait over Turso (embedded) and Postgres, with claim leases"
-keywords = ["agents", "notes", "tasks", "sqlite", "postgres"]
+description = "Shared memory and safe task claims for AI agent swarms: notes and leased task claims behind a Store trait, over embedded Turso or Postgres"
+keywords = ["agents", "ai", "memory", "coordination", "tasks"]
 categories = ["database"]
 
 [lints]

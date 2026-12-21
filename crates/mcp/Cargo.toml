@@ -6,9 +6,9 @@ license-file.workspace = true
 readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-keywords = ["mcp", "agents", "claude", "tasks", "notes"]
+keywords = ["mcp", "agents", "ai", "memory", "coordination"]
 categories = ["command-line-utilities", "development-tools"]
-description = "A small MCP server (stdio) over the harbormaster notes and tasks"
+description = "A small MCP server (stdio) that gives AI agents harbormaster's shared memory notes and task claims"
 
 [lints]
 workspace = true
