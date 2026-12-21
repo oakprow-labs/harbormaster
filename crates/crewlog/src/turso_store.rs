@@ -498,4 +498,35 @@ impl Store for TursoStore {
             .await?;
         Ok(changed == 1)
     }
+
+    async fn insert_note_fenced(
+        &self,
+        n: &Note,
+        task_id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "INSERT INTO notes (id, ts, author, kind, body)
+                 SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (
+                   SELECT 1 FROM tasks WHERE id = ?6 AND owner = ?7 AND version = ?8
+                   AND state = 'claimed' AND (lease_until IS NULL OR lease_until > ?9))
+                 ON CONFLICT (id) DO NOTHING",
+                vec![
+                    s(&n.id),
+                    Value::Integer(n.ts),
+                    s(&n.author),
+                    s(&n.kind),
+                    s(&n.body),
+                    s(task_id),
+                    s(owner),
+                    Value::Integer(version),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(changed == 1 || self.get_note(&n.id).await?.is_some())
+    }
 }

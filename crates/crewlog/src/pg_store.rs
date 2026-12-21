@@ -339,4 +339,35 @@ impl Store for PgStore {
             .await?;
         Ok(changed == 1)
     }
+
+    async fn insert_note_fenced(
+        &self,
+        n: &Note,
+        task_id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "INSERT INTO notes (id, ts, author, kind, body)
+                 SELECT ?, ?, ?, ?, ? WHERE EXISTS (
+                   SELECT 1 FROM tasks WHERE id = ? AND owner = ? AND version = ?
+                   AND state = 'claimed' AND (lease_until IS NULL OR lease_until > ?))
+                 ON CONFLICT (id) DO NOTHING",
+                |q| {
+                    q.bind(&n.id)
+                        .bind(n.ts)
+                        .bind(&n.author)
+                        .bind(&n.kind)
+                        .bind(&n.body)
+                        .bind(task_id)
+                        .bind(owner)
+                        .bind(version)
+                        .bind(now)
+                },
+            )
+            .await?;
+        Ok(changed == 1 || self.get_note(&n.id).await?.is_some())
+    }
 }

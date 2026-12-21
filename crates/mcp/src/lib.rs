@@ -71,7 +71,7 @@ fn tool_defs() -> Value {
     let s = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     json!([
         {"name": "note_add", "description": "Write a note (decision, handoff, observation) to the shared board.",
-         "inputSchema": s(json!({"author": {"type": "string"}, "kind": {"type": "string"}, "body": {"type": "string"}}), &["author", "kind", "body"])},
+         "inputSchema": s(json!({"author": {"type": "string"}, "kind": {"type": "string"}, "body": {"type": "string"}, "task": {"type": "string", "description": "write only while author holds a live claim on this task"}, "version": {"type": "integer", "description": "the claim's version; required with task"}}), &["author", "kind", "body"])},
         {"name": "note_get", "description": "Read one note by id.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "note_search", "description": "Find notes whose body contains a keyword.",
@@ -247,7 +247,19 @@ impl McpServer {
                     str_arg(args, "kind")?,
                     str_arg(args, "body")?,
                 );
-                let note = Note::new(new_id("n"), now(), author, kind, body);
+                let note = Note::new(new_id("n"), now(), author.clone(), kind, body);
+                if let Some(task) = args.get("task").and_then(Value::as_str) {
+                    let version = version_arg(args)?;
+                    return match self
+                        .client
+                        .insert_note_fenced(&note, task, &author, version)
+                        .await
+                    {
+                        Ok(true) => Ok(json!({"id": note.id})),
+                        Ok(false) => Err(not_your_claim(&author, task, version)),
+                        Err(e) => Err(fail(&e)),
+                    };
+                }
                 self.client
                     .insert_note(&note)
                     .await

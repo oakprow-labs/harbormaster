@@ -18,6 +18,16 @@ enum Request {
         kind: String,
         body: String,
     },
+    InsertNoteFenced {
+        id: String,
+        ts: i64,
+        author: String,
+        kind: String,
+        body: String,
+        task: String,
+        owner: String,
+        version: i64,
+    },
     GetNote {
         id: String,
     },
@@ -106,6 +116,19 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             q.insert_note(&Note::new(id, ts, author, kind, body))
                 .await?;
             json!({"ok": true})
+        }
+        Request::InsertNoteFenced {
+            id,
+            ts,
+            author,
+            kind,
+            body,
+            task,
+            owner,
+            version,
+        } => {
+            let note = Note::new(id, ts, author, kind, body);
+            json!({"written": q.insert_note_fenced(&note, &task, &owner, version, now()).await?})
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})

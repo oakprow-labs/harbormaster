@@ -173,4 +173,24 @@ impl Store for Db {
             Db::Postgres(s) => s.release_task(id, owner, version, now).await,
         }
     }
+
+    async fn insert_note_fenced(
+        &self,
+        note: &Note,
+        task_id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => {
+                s.insert_note_fenced(note, task_id, owner, version, now)
+                    .await
+            }
+            Db::Postgres(s) => {
+                s.insert_note_fenced(note, task_id, owner, version, now)
+                    .await
+            }
+        }
+    }
 }

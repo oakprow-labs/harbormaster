@@ -301,3 +301,81 @@ pub async fn a_finished_task_cannot_be_claimed_again<S: Store>(s: &S) {
         );
     }
 }
+
+pub async fn a_fenced_note_needs_the_live_claim_at_its_version<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    let n = |id: &str| note(id, 1, "body");
+    assert!(
+        !s.insert_note_fenced(&n("n0"), "t1", "ann", 0, 100)
+            .await
+            .unwrap()
+    );
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    assert!(
+        !s.insert_note_fenced(&n("n1"), "t1", "bob", 1, 110)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.insert_note_fenced(&n("n2"), "t1", "ann", 0, 110)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.insert_note_fenced(&n("n3"), "t1", "ann", 1, 130)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.insert_note_fenced(&n("n4"), "nope", "ann", 1, 110)
+            .await
+            .unwrap()
+    );
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+    assert!(
+        s.insert_note_fenced(&n("n5"), "t1", "ann", 1, 129)
+            .await
+            .unwrap()
+    );
+    assert_eq!(s.count_notes().await.unwrap(), 1);
+    assert_eq!(s.get_note("n5").await.unwrap().unwrap().body, "body");
+}
+
+pub async fn a_fenced_note_is_refused_after_takeover_release_or_finish<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    s.reclaim_expired("t1", "bob", 130, 30).await.unwrap();
+    assert!(
+        !s.insert_note_fenced(&note("a", 1, "x"), "t1", "ann", 1, 131)
+            .await
+            .unwrap()
+    );
+    assert!(
+        s.insert_note_fenced(&note("b", 1, "x"), "t1", "bob", 2, 131)
+            .await
+            .unwrap()
+    );
+    s.release_task("t1", "bob", 2, 131).await.unwrap();
+    assert!(
+        !s.insert_note_fenced(&note("c", 1, "x"), "t1", "bob", 2, 131)
+            .await
+            .unwrap()
+    );
+    s.claim_task("t1", "cat", 3).await.unwrap();
+    s.finish_task("t1", "cat", 4, 140, "done").await.unwrap();
+    assert!(
+        !s.insert_note_fenced(&note("d", 1, "x"), "t1", "cat", 4, 140)
+            .await
+            .unwrap()
+    );
+    assert_eq!(s.count_notes().await.unwrap(), 1);
+}
+
+pub async fn a_fenced_note_retry_is_idempotent<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task("t1", "ann", 0).await.unwrap();
+    let n = note("n1", 1, "once");
+    assert!(s.insert_note_fenced(&n, "t1", "ann", 1, 5).await.unwrap());
+    assert!(s.insert_note_fenced(&n, "t1", "ann", 1, 6).await.unwrap());
+    assert_eq!(s.count_notes().await.unwrap(), 1);
+}

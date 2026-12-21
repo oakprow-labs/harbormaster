@@ -298,3 +298,24 @@ async fn tasks_are_listed_finished_and_released() {
     let r = c.ask(json!({"op":"list_tasks","state":"done"})).await;
     assert_eq!(r["tasks"][0]["id"], "a");
 }
+
+#[tokio::test]
+async fn a_fenced_note_is_written_only_under_a_live_claim() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t","title":"x"}))
+        .await;
+    let note = |id: &str, owner: &str, v: i64| {
+        json!({"op":"insert_note_fenced","id":id,"ts":1,"author":owner,"kind":"observation",
+            "body":"b","task":"t","owner":owner,"version":v})
+    };
+    assert_eq!(c.ask(note("n0", "ann", 0)).await["written"], false);
+    c.ask(json!({"op":"claim_task_leased","id":"t","owner":"ann","expected_version":0,"ttl":60}))
+        .await;
+    assert_eq!(c.ask(note("n1", "ann", 1)).await["written"], true);
+    assert_eq!(c.ask(note("n2", "bob", 1)).await["written"], false);
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 1);
+    c.ask(json!({"op":"release_task","id":"t","owner":"ann","version":1}))
+        .await;
+    assert_eq!(c.ask(note("n3", "ann", 1)).await["written"], false);
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 1);
+}

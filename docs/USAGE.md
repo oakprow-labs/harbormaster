@@ -25,6 +25,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true}   (expires ttl seconds from now)
 {"op":"renew_lease","id":"t1","owner":"oakprow","ttl":300}  -> {"extended":true}   (owner only, while the lease is live)
 {"op":"reclaim_expired","id":"t1","owner":"other","ttl":300}  -> {"reclaimed":true}   (only once the lease has expired)
+{"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}  -> {"written":true}   (false and nothing stored once the claim expired, was taken over or released)
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
