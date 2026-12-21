@@ -3,10 +3,12 @@ resolver = "3"
 members = ["crates/crewlog", "crates/harbormaster", "crates/client", "crates/mcp"]
 
 [workspace.package]
-version = "0.1.0-rc.1"
+version = "0.1.0-alpha.1"
 edition = "2024"
 license-file = "LICENSE"
-publish = false
+readme = "README.md"
+repository = "https://github.com/oakprow-labs/harbormaster"
+rust-version = "1.95"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

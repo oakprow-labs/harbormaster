@@ -3,8 +3,12 @@ name = "harbormaster-client"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
-publish.workspace = true
-description = "A small async client for the harbormaster server's JSON-lines protocol"
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords = ["agents", "ai", "memory", "coordination", "client"]
+categories = ["api-bindings", "asynchronous"]
+description = "A small async client for the harbormaster agent coordination server's JSON-lines protocol"
 
 [lints]
 workspace = true
@@ -15,6 +19,6 @@ serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["net", "io-util"] }
 
 [dev-dependencies]
-crewlog = { version = "0.1.0-rc.1", path = "../crewlog" }
-harbormaster = { version = "0.1.0-rc.1", path = "../harbormaster" }
+crewlog = { version = "0.1.0-alpha.1", path = "../crewlog" }
+harbormaster = { version = "0.1.0-alpha.1", path = "../harbormaster" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
