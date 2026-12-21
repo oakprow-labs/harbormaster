@@ -223,6 +223,8 @@ impl TursoStore {
 
     /// Like [`checkpoint_every`](Self::checkpoint_every), passing each failed
     /// checkpoint to `on_error`. The schedule carries on afterwards.
+    /// `on_error` runs on the background task: it must not block, and a panic
+    /// in it ends the schedule.
     pub fn checkpoint_every_with(
         store: &Arc<Self>,
         interval: Duration,
