@@ -141,3 +141,37 @@ async fn connecting_to_nothing_fails() {
     drop(listener);
     assert!(matches!(Client::connect(addr).await, Err(Error::Io(_))));
 }
+
+async fn slow_stub() -> std::net::SocketAddr {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (r, mut w) = stream.into_split();
+        let mut lines = BufReader::new(r).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let reply = if line.contains("count_notes") {
+                "{\"count\":1}\n"
+            } else {
+                "{\"count\":2}\n"
+            };
+            w.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_call_dropped_mid_flight_poisons_the_client_instead_of_misreading_replies() {
+    let mut c = Client::connect(slow_stub().await).await.unwrap();
+    let timed_out =
+        tokio::time::timeout(std::time::Duration::from_millis(50), c.count_notes()).await;
+    assert!(timed_out.is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), c.count_notes())
+        .await
+        .expect("a poisoned client must fail at once, not wait");
+    assert!(matches!(next, Err(Error::Interrupted)), "got {next:?}");
+}
