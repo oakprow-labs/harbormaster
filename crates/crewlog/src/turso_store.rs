@@ -215,14 +215,29 @@ impl TursoStore {
 
     /// Checkpoints every `interval` until the returned handle is dropped or
     /// the store is. Holds only a weak reference, so it never keeps the
-    /// store alive.
+    /// store alive. Failures are dropped; use
+    /// [`checkpoint_every_with`](Self::checkpoint_every_with) to see them.
     pub fn checkpoint_every(store: &Arc<Self>, interval: Duration) -> CheckpointTask {
+        Self::checkpoint_every_with(store, interval, |_| {})
+    }
+
+    /// Like [`checkpoint_every`](Self::checkpoint_every), passing each failed
+    /// checkpoint to `on_error`. The schedule carries on afterwards.
+    /// `on_error` runs on the background task: it must not block, and a panic
+    /// in it ends the schedule.
+    pub fn checkpoint_every_with(
+        store: &Arc<Self>,
+        interval: Duration,
+        mut on_error: impl FnMut(Error) + Send + 'static,
+    ) -> CheckpointTask {
         let weak = Arc::downgrade(store);
         CheckpointTask::new(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
                 let Some(store) = weak.upgrade() else { return };
-                let _ = store.checkpoint().await;
+                if let Err(e) = store.checkpoint().await {
+                    on_error(e);
+                }
             }
         }))
     }

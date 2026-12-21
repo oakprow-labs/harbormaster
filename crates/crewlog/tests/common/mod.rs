@@ -102,15 +102,6 @@ pub async fn keyword_search_ignores_case<S: Store>(s: &S) {
     assert_eq!(s.search_notes("DEPLOY api").await.unwrap().len(), 1);
 }
 
-pub async fn search_folds_ascii_case_only<S: Store>(s: &S) {
-    s.insert_note(&note("a", 1, "ÄRGER")).await.unwrap();
-    s.insert_note(&note("b", 2, "ärger")).await.unwrap();
-    assert_eq!(bodies(s.search_notes("Ärger").await.unwrap()), ["ÄRGER"]);
-    assert_eq!(bodies(s.search_notes("äRGER").await.unwrap()), ["ärger"]);
-    let pattern = s.search_notes_pattern("äRG%").await.unwrap();
-    assert_eq!(bodies(pattern), ["ärger"]);
-}
-
 pub async fn pattern_search_uses_like_wildcards<S: Store>(s: &S) {
     s.insert_note(&note("a", 1, "deploy api")).await.unwrap();
     s.insert_note(&note("b", 2, "deploy web")).await.unwrap();
