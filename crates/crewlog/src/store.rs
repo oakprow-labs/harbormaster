@@ -81,12 +81,16 @@ pub trait Store {
     fn insert_note(&self, note: &Note) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_note(&self, id: &str) -> impl Future<Output = Result<Option<Note>, Error>> + Send;
     fn count_notes(&self) -> impl Future<Output = Result<i64, Error>> + Send;
-    /// Notes whose body contains `keyword` as plain text, ignoring ASCII case,
-    /// oldest first. `%`, `_` and `\` in the keyword are ordinary characters.
+    /// Notes whose body contains `keyword` as plain text, ignoring case, oldest
+    /// first. `%`, `_` and `\` in the keyword are ordinary characters.
+    ///
+    /// The backends differ outside ASCII: Turso folds the case of ASCII letters
+    /// only, Postgres follows the database's locale (ADR 0050).
     fn search_notes(&self, keyword: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
-    /// Notes whose whole body matches the SQL `LIKE` `pattern`, ignoring ASCII
-    /// case, oldest first. `%` matches any run of characters, `_` one character and
-    /// `\` escapes either. Use `search_notes` for plain keywords.
+    /// Notes whose whole body matches the SQL `LIKE` `pattern`, ignoring case
+    /// as `search_notes` does, oldest first. `%` matches any run of characters,
+    /// `_` one character and `\` escapes either. Use `search_notes` for plain
+    /// keywords.
     fn search_notes_pattern(
         &self,
         pattern: &str,

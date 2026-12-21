@@ -38,7 +38,6 @@ contract!(
     concurrent_claims_have_one_winner,
     keyword_search_is_literal,
     keyword_search_ignores_case,
-    search_folds_ascii_case_only,
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
     list_tasks_orders_by_id_and_filters_by_state,
@@ -66,4 +65,20 @@ async fn data_survives_reopening() {
     s.migrate().await.unwrap();
     assert_eq!(s.count_notes().await.unwrap(), 1);
     let _ = std::fs::remove_file(&path);
+}
+
+/// Turso folds ASCII letters only (ADR 0050).
+#[tokio::test]
+async fn search_folds_ascii_case_only() {
+    let s = store().await;
+    s.insert_note(&common::note("a", 1, "ÄRGER")).await.unwrap();
+    s.insert_note(&common::note("b", 2, "ärger")).await.unwrap();
+    for (found, id) in [
+        (s.search_notes("Ärger").await.unwrap(), "a"),
+        (s.search_notes("äRGER").await.unwrap(), "b"),
+        (s.search_notes_pattern("äRG%").await.unwrap(), "b"),
+    ] {
+        let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, [id]);
+    }
 }

@@ -92,8 +92,7 @@ impl PgStore {
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
         let sql = numbered_placeholders(
             "SELECT id, ts, author, kind, body FROM notes
-             WHERE lower(body COLLATE \"C\") LIKE lower(? COLLATE \"C\") ESCAPE '\\'
-             ORDER BY ts, id",
+             WHERE lower(body) LIKE lower(?) ESCAPE '\\' ORDER BY ts, id",
         );
         let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(pattern)
