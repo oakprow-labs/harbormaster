@@ -276,3 +276,46 @@ async fn a_negative_ttl_is_an_error_for_renew_and_reclaim_and_changes_nothing() 
         (json!("ann"), json!(1))
     );
 }
+
+#[tokio::test]
+async fn tasks_are_listed_finished_and_released() {
+    let mut c = start().await;
+    for id in ["b", "a"] {
+        c.ask(json!({"op":"insert_task","id":id,"title":"t"})).await;
+    }
+    let r = c.ask(json!({"op":"list_tasks"})).await;
+    let ids: Vec<&str> = r["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
+
+    let claim = |id: &str, v: i64| json!({"op":"claim_task_leased","id":id,"owner":"ann","expected_version":v,"ttl":60});
+    assert_eq!(c.ask(claim("a", 0)).await["claimed"], true);
+    assert_eq!(c.ask(claim("b", 0)).await["claimed"], true);
+
+    let r = c
+        .ask(json!({"op":"finish_task","id":"a","owner":"ann","version":1,"outcome":"done"}))
+        .await;
+    assert_eq!(r["finished"], true);
+    let r = c
+        .ask(json!({"op":"finish_task","id":"a","owner":"ann","version":1,"outcome":"done"}))
+        .await;
+    assert_eq!(r["finished"], false);
+    let r = c
+        .ask(json!({"op":"finish_task","id":"b","owner":"ann","version":1,"outcome":"bogus"}))
+        .await;
+    assert!(r["error"].as_str().unwrap().contains("done"));
+
+    let r = c
+        .ask(json!({"op":"release_task","id":"b","owner":"ann","version":1}))
+        .await;
+    assert_eq!(r["released"], true);
+    let r = c.ask(json!({"op":"list_tasks","state":"open"})).await;
+    assert_eq!(r["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(r["tasks"][0]["version"], 2);
+    let r = c.ask(json!({"op":"list_tasks","state":"done"})).await;
+    assert_eq!(r["tasks"][0]["id"], "a");
+}

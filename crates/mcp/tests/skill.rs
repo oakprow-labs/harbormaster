@@ -1,7 +1,7 @@
 //! The Claude Code skill must stay in step with the tools the MCP server offers.
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
-const TOOLS: [&str; 7] = [
+const TOOLS: [&str; 11] = [
     "note_add",
     "note_get",
     "note_search",
@@ -9,6 +9,10 @@ const TOOLS: [&str; 7] = [
     "task_claim",
     "task_renew",
     "task_get",
+    "task_list",
+    "task_done",
+    "task_fail",
+    "task_release",
 ];
 
 fn frontmatter(text: &str) -> &str {

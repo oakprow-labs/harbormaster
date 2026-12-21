@@ -25,6 +25,9 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true}   (expires ttl seconds from now)
 {"op":"renew_lease","id":"t1","owner":"oakprow","ttl":300}  -> {"extended":true}   (owner only, while the lease is live)
 {"op":"reclaim_expired","id":"t1","owner":"other","ttl":300}  -> {"reclaimed":true}   (only once the lease has expired)
+{"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
+{"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
+{"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 ```
 A bad request gets `{"error":"..."}` and the connection stays open. Inserting a note with an id that exists is a no-op, so a retry is safe. A leased claim expires at the server's clock plus `ttl`; at exactly that second it counts as expired. A plain `claim_task` never expires, and clears any lease it takes over. `get_task` shows `lease_until` (null for a plain claim). A claim wins only if `expected_version` is the task's current version; read the task first, then claim with its version.
 

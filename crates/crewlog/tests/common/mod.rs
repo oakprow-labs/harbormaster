@@ -216,3 +216,109 @@ pub async fn a_negative_ttl_on_reclaim_gives_an_expired_lease<S: Store>(s: &S) {
     );
     assert!(s.reclaim_expired("t1", "cat", 130, 30).await.unwrap());
 }
+
+pub async fn list_tasks_orders_by_id_and_filters_by_state<S: Store>(s: &S) {
+    assert!(s.list_tasks(None).await.unwrap().is_empty());
+    s.insert_task("b", "second").await.unwrap();
+    s.insert_task("a", "first").await.unwrap();
+    s.insert_task("c", "third").await.unwrap();
+    s.claim_task("c", "ann", 0).await.unwrap();
+    let ids = |v: Vec<crewlog::Task>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(s.list_tasks(None).await.unwrap()), ["a", "b", "c"]);
+    assert_eq!(ids(s.list_tasks(Some("open")).await.unwrap()), ["a", "b"]);
+    assert_eq!(ids(s.list_tasks(Some("claimed")).await.unwrap()), ["c"]);
+    assert!(s.list_tasks(Some("done")).await.unwrap().is_empty());
+}
+
+pub async fn finish_needs_the_live_claim_at_its_version<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(!s.finish_task("t1", "ann", 0, 100, "done").await.unwrap());
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    assert!(!s.finish_task("t1", "bob", 1, 110, "done").await.unwrap());
+    assert!(!s.finish_task("t1", "ann", 0, 110, "done").await.unwrap());
+    assert!(!s.finish_task("t1", "ann", 2, 110, "done").await.unwrap());
+    assert!(!s.finish_task("t1", "ann", 1, 130, "done").await.unwrap());
+    assert!(s.finish_task("t1", "ann", 1, 129, "done").await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (
+            t.state.as_str(),
+            t.owner.as_deref(),
+            t.version,
+            t.lease_until
+        ),
+        ("done", Some("ann"), 1, None)
+    );
+    assert!(!s.finish_task("t1", "ann", 1, 129, "done").await.unwrap());
+    assert!(!s.finish_task("t1", "ann", 1, 129, "failed").await.unwrap());
+    assert!(!s.renew_lease("t1", "ann", 129, 30).await.unwrap());
+    assert!(!s.reclaim_expired("t1", "bob", 1_000, 30).await.unwrap());
+}
+
+pub async fn a_failed_task_stays_failed<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task("t1", "ann", 0).await.unwrap();
+    assert!(s.finish_task("t1", "ann", 1, 5, "failed").await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.state.as_str(), t.owner.as_deref()),
+        ("failed", Some("ann"))
+    );
+    assert_eq!(s.list_tasks(Some("failed")).await.unwrap().len(), 1);
+}
+
+pub async fn finish_rejects_an_unknown_outcome<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task("t1", "ann", 0).await.unwrap();
+    assert!(matches!(
+        s.finish_task("t1", "ann", 1, 5, "claimed").await,
+        Err(crewlog::Error::Config(_))
+    ));
+    assert!(matches!(
+        s.finish_task("t1", "ann", 1, 5, "").await,
+        Err(crewlog::Error::Config(_))
+    ));
+    assert_eq!(s.get_task("t1").await.unwrap().unwrap().state, "claimed");
+}
+
+pub async fn release_reopens_the_task_and_fences_the_old_holder<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(!s.release_task("t1", "ann", 0, 100).await.unwrap());
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    assert!(!s.release_task("t1", "bob", 1, 110).await.unwrap());
+    assert!(!s.release_task("t1", "ann", 0, 110).await.unwrap());
+    assert!(!s.release_task("t1", "ann", 1, 130).await.unwrap());
+    assert!(s.release_task("t1", "ann", 1, 129).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.state.as_str(), t.owner, t.version, t.lease_until),
+        ("open", None, 2, None)
+    );
+    assert!(!s.finish_task("t1", "ann", 1, 129, "done").await.unwrap());
+    assert!(!s.release_task("t1", "ann", 1, 129).await.unwrap());
+    assert!(!s.claim_task("t1", "bob", 1).await.unwrap());
+    assert!(s.claim_task("t1", "bob", 2).await.unwrap());
+}
+
+pub async fn a_done_task_cannot_be_released<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task("t1", "ann", 0).await.unwrap();
+    s.finish_task("t1", "ann", 1, 5, "done").await.unwrap();
+    assert!(!s.release_task("t1", "ann", 1, 5).await.unwrap());
+    assert_eq!(s.get_task("t1").await.unwrap().unwrap().state, "done");
+}
+
+pub async fn a_finished_task_cannot_be_claimed_again<S: Store>(s: &S) {
+    for (id, outcome) in [("d", "done"), ("f", "failed")] {
+        s.insert_task(id, "x").await.unwrap();
+        s.claim_task(id, "ann", 0).await.unwrap();
+        s.finish_task(id, "ann", 1, 5, outcome).await.unwrap();
+        assert!(!s.claim_task(id, "bob", 1).await.unwrap());
+        assert!(!s.claim_task_leased(id, "bob", 1, 6, 30).await.unwrap());
+        let t = s.get_task(id).await.unwrap().unwrap();
+        assert_eq!(
+            (t.state.as_str(), t.owner.as_deref()),
+            (outcome, Some("ann"))
+        );
+    }
+}
