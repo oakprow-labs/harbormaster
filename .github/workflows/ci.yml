@@ -16,7 +16,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
   # Line tables only: a panic still names its file and line, but building
   # and linking the test binaries without full debug info is much faster
   # and the cache is smaller.
@@ -65,15 +64,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-check-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-check-${{ runner.os }}-
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Progress map tests
         run: python3 -m unittest test_progress_map
         working-directory: scripts
@@ -83,6 +74,17 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # Dependency licences, banned crates and registries: enforces the licence
+  # rule (free for commercial use, no copyleft) on every dependency.
+  deny:
+    name: ${{ github.event_name == 'push' && 'push deny' || 'deny' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check licenses bans sources
 
   # The full suite against each supported Postgres, in parallel.
   test:
@@ -113,15 +115,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-test-${{ runner.os }}-
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test
         run: cargo test --workspace
 
@@ -134,7 +128,7 @@ jobs:
   # gates in rcad-kernel and voco-rs.
   gate:
     name: ${{ github.event_name == 'push' && 'push gate' || 'gate' }}
-    needs: [changes, check, test]
+    needs: [changes, check, deny, test]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -142,7 +136,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           CODE: ${{ needs.changes.outputs.code }}
-          EXPECTED: changes check test
+          EXPECTED: changes check deny test
           SKIPPABLE: test
         run: |
           if ! rows=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS"); then
