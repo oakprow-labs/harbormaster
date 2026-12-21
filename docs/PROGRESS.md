@@ -40,6 +40,7 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | Postgres backend (`PgStore`, sqlx) | verified | 0.1.0 | `tests/pg_store.rs`: the contract against real Postgres 18.7 and 19.0 in CI |
 | crewlog | Claim leases: expiry, heartbeat, reclaim | missing | 0.2.0 | planned for 0.2.0 ([roadmap](roadmap.md)); no code |
 | harbormaster | Minimal server (JSON lines over loopback TCP) | verified | 0.1.0 | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
+| harbormaster | Reads while writes run (plain and MVCC) | verified | 0.1.0 | `harbormaster/tests/read_while_write.rs`: four writers and four readers on a real server; every reply ok, counts never go backwards, the final count equals the writes made |
 | harbormaster | Writer queue | verified | 0.1.0 | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
 | crewlog | Indexes and an edges table (tentative) | missing | 0.5.0 | each needs its own ADR first; no code |
 | crewlog | Vector search (tentative) | missing | 0.6.0 | needs its own ADR first; no code |
