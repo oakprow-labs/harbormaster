@@ -39,7 +39,7 @@ There is no wait or notify: the server never sends anything unasked. A coordinat
 ```
 printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 ```
-`-w 5` makes `nc` give up after 5 seconds without traffic, so the command can take that long to return. Add `"state":"claimed"` to see only work in progress; on a claimed task, a `lease_until` in the past means the holder stopped renewing.
+`-w 5` makes `nc` close after 5 seconds without traffic. The server keeps the connection open, so the command returns about 5 seconds after the reply. Add `"state":"claimed"` to see only work in progress; on a claimed task, a `lease_until` in the past means the holder stopped renewing.
 
 ## For an agent on the box
 1. Start one server per project, with its database file under the project's state directory, at login or by the process supervisor.
