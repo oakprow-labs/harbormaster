@@ -47,7 +47,7 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | Vector search (tentative) | missing | 0.6.0 | needs its own ADR first; no code |
 | crewlog | C ABI and bindings (tentative) | missing | 0.7.0 | SPEC open question; no code |
 | harbormaster | Lease operations over the wire | verified | 0.2.0 | `harbormaster/tests/server.rs`: leased claim, renew_lease, reclaim after a zero-second lease, negative ttl refused, and the server's own clock sets the expiry |
-| harbormaster | Lightweight MCP server | missing | 0.3.0 | planned for 0.3.0; no code |
+| harbormaster | Lightweight MCP server | unchecked | 0.3.0 | `crates/mcp`, ADR 0022; tests drive both protocol eras against the real server, so they check harbormaster against itself |
 | harbormaster | Authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | harbormaster | Non-loopback listening (tentative) | missing | 0.8.0 | needs authentication first; no code |
 | harbormaster | API freeze and 1.0.0 review (tentative) | missing | 1.0.0 | 0.9.0 is the release candidate; nothing is published before GP decides |

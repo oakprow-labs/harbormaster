@@ -1,0 +1,357 @@
+use std::sync::Arc;
+
+use crewlog::{Store, connect};
+use harbormaster::{Server, WriterQueue};
+use harbormaster_client::Client;
+use harbormaster_mcp::McpServer;
+use serde_json::{Value, json};
+
+async fn start_server() -> std::net::SocketAddr {
+    let db = connect("turso://:memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let server = Server::bind("127.0.0.1:0", WriterQueue::new(Arc::new(db)))
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    addr
+}
+
+async fn mcp() -> McpServer {
+    McpServer::new(Client::connect(start_server().await).await.unwrap())
+}
+
+async fn call(m: &mut McpServer, req: Value) -> Value {
+    let line = m.handle_line(&req.to_string()).await.expect("a reply");
+    serde_json::from_str(&line).unwrap()
+}
+
+fn tool(name: &str, args: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})
+}
+
+fn text(reply: &Value) -> Value {
+    let t = reply["result"]["content"][0]["text"].as_str().unwrap();
+    serde_json::from_str(t).unwrap_or_else(|_| Value::String(t.to_owned()))
+}
+
+fn is_error(reply: &Value) -> bool {
+    reply["result"]["isError"] == true
+}
+
+const MODERN: &str = "io.modelcontextprotocol/protocolVersion";
+
+#[tokio::test]
+async fn legacy_initialize_echoes_a_supported_version_and_declares_tools() {
+    let mut m = mcp().await;
+    let r = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}),
+    )
+    .await;
+    assert_eq!(r["id"], 0);
+    assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
+    assert!(r["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(r["result"]["serverInfo"]["name"], "harbormaster-mcp");
+    assert!(
+        r["result"].get("resultType").is_none(),
+        "legacy results carry no resultType"
+    );
+}
+
+#[tokio::test]
+async fn legacy_initialize_with_an_unknown_version_gets_the_newest_legacy_one() {
+    let mut m = mcp().await;
+    let r = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"1900-01-01","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}),
+    )
+    .await;
+    assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
+}
+
+#[tokio::test]
+async fn notifications_get_no_reply_and_ping_gets_an_empty_result() {
+    let mut m = mcp().await;
+    let n = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    assert!(m.handle_line(&n.to_string()).await.is_none());
+    let r = call(&mut m, json!({"jsonrpc":"2.0","id":9,"method":"ping"})).await;
+    assert_eq!(r["result"], json!({}));
+}
+
+#[tokio::test]
+async fn tools_list_names_every_tool_with_an_object_schema() {
+    let mut m = mcp().await;
+    let r = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "note_add",
+            "note_get",
+            "note_search",
+            "task_claim",
+            "task_create",
+            "task_get",
+            "task_renew"
+        ]
+    );
+    for t in tools {
+        assert_eq!(t["inputSchema"]["type"], "object");
+        let d = t["description"].as_str().unwrap();
+        assert!(!d.is_empty() && d.len() <= 160, "short descriptions: {d}");
+    }
+}
+
+#[tokio::test]
+async fn modern_discover_and_list_carry_the_result_type() {
+    let mut m = mcp().await;
+    let meta = json!({MODERN: "2026-07-28"});
+    let d = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":"d","method":"server/discover","params":{"_meta":meta}}),
+    )
+    .await;
+    assert_eq!(d["result"]["resultType"], "complete");
+    assert_eq!(d["result"]["supportedVersions"], json!(["2026-07-28"]));
+    assert!(d["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(
+        d["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "harbormaster-mcp"
+    );
+    let l = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":meta}}),
+    )
+    .await;
+    assert_eq!(l["result"]["resultType"], "complete");
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 7);
+}
+
+#[tokio::test]
+async fn a_modern_request_with_an_unsupported_version_is_refused_with_the_supported_list() {
+    let mut m = mcp().await;
+    let r = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":{MODERN:"1900-01-01"}}}),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], -32022);
+    assert_eq!(r["error"]["data"]["requested"], "1900-01-01");
+    assert_eq!(r["error"]["data"]["supported"], json!(["2026-07-28"]));
+}
+
+#[tokio::test]
+async fn notes_are_added_fetched_and_searched() {
+    let mut m = mcp().await;
+    let added = call(
+        &mut m,
+        tool(
+            "note_add",
+            json!({"author":"a","kind":"decision","body":"use plain WAL"}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&added), "{added}");
+    let id = text(&added)["id"].as_str().unwrap().to_owned();
+    let got = call(&mut m, tool("note_get", json!({"id": id}))).await;
+    assert_eq!(text(&got)["body"], "use plain WAL");
+    let hits = call(&mut m, tool("note_search", json!({"keyword":"WAL"}))).await;
+    assert_eq!(text(&hits).as_array().unwrap().len(), 1);
+    let none = call(&mut m, tool("note_get", json!({"id":"nope"}))).await;
+    assert!(is_error(&none));
+}
+
+#[tokio::test]
+async fn two_notes_added_back_to_back_get_different_ids() {
+    let mut m = mcp().await;
+    let a = call(
+        &mut m,
+        tool("note_add", json!({"author":"a","kind":"k","body":"x"})),
+    )
+    .await;
+    let b = call(
+        &mut m,
+        tool("note_add", json!({"author":"a","kind":"k","body":"x"})),
+    )
+    .await;
+    assert_ne!(text(&a)["id"], text(&b)["id"]);
+}
+
+#[tokio::test]
+async fn a_task_is_created_claimed_with_a_lease_and_held_against_others() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"write docs"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let c = call(
+        &mut m,
+        tool(
+            "task_claim",
+            json!({"id": id, "owner":"a","ttl_seconds":3600}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&c), "{c}");
+    let t = text(&call(&mut m, tool("task_get", json!({"id": id}))).await);
+    assert_eq!(
+        (t["state"].as_str(), t["owner"].as_str()),
+        (Some("claimed"), Some("a"))
+    );
+    assert!(t["lease_until"].is_i64());
+    let other = call(
+        &mut m,
+        tool(
+            "task_claim",
+            json!({"id": id, "owner":"b","ttl_seconds":3600}),
+        ),
+    )
+    .await;
+    assert!(is_error(&other), "a live claim is held against others");
+    assert!(!is_error(
+        &call(
+            &mut m,
+            tool(
+                "task_renew",
+                json!({"id": id, "owner":"a","ttl_seconds":7200})
+            )
+        )
+        .await
+    ));
+    assert!(is_error(
+        &call(
+            &mut m,
+            tool(
+                "task_renew",
+                json!({"id": id, "owner":"b","ttl_seconds":7200})
+            )
+        )
+        .await
+    ));
+}
+
+#[tokio::test]
+async fn an_expired_claim_is_taken_over_by_claiming_it_again() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!is_error(
+        &call(
+            &mut m,
+            tool("task_claim", json!({"id": id, "owner":"a","ttl_seconds":0}))
+        )
+        .await
+    ));
+    let r = call(
+        &mut m,
+        tool(
+            "task_claim",
+            json!({"id": id, "owner":"b","ttl_seconds":60}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&r), "{r}");
+    let t = text(&call(&mut m, tool("task_get", json!({"id": id}))).await);
+    assert_eq!(t["owner"], "b");
+}
+
+#[tokio::test]
+async fn claiming_a_missing_task_is_a_tool_error() {
+    let mut m = mcp().await;
+    let r = call(&mut m, tool("task_claim", json!({"id":"nope","owner":"a"}))).await;
+    assert!(is_error(&r));
+}
+
+#[tokio::test]
+async fn bad_input_gets_the_right_protocol_errors() {
+    let mut m = mcp().await;
+    let unknown_tool = call(&mut m, tool("nope", json!({}))).await;
+    assert_eq!(unknown_tool["error"]["code"], -32602);
+    let no_name = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{}}),
+    )
+    .await;
+    assert_eq!(no_name["error"]["code"], -32602);
+    let unknown_method = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":5,"method":"resources/list"}),
+    )
+    .await;
+    assert_eq!(unknown_method["error"]["code"], -32601);
+    let garbled = m.handle_line("{not json").await.unwrap();
+    let garbled: Value = serde_json::from_str(&garbled).unwrap();
+    assert_eq!(garbled["error"]["code"], -32700);
+    assert_eq!(garbled["id"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_bad_argument_is_a_tool_error_the_model_can_correct() {
+    let mut m = mcp().await;
+    let missing = call(&mut m, tool("note_get", json!({}))).await;
+    assert!(is_error(&missing), "{missing}");
+    assert!(missing.get("error").is_none());
+    assert!(
+        text(&missing).as_str().unwrap().contains("id"),
+        "names the argument"
+    );
+    let wrong_type = call(&mut m, tool("note_get", json!({"id": 5}))).await;
+    assert!(is_error(&wrong_type));
+    let negative = call(
+        &mut m,
+        tool("task_renew", json!({"id":"x","owner":"a","ttl_seconds":-1})),
+    )
+    .await;
+    assert!(is_error(&negative));
+    let no_ttl = call(&mut m, tool("task_renew", json!({"id":"x","owner":"a"}))).await;
+    assert!(is_error(&no_ttl));
+}
+
+#[tokio::test]
+async fn the_binary_serves_stdio_and_exits_when_stdin_closes() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let addr = start_server().await;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
+        .arg(addr.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+        .await
+        .unwrap();
+    let mut line = String::new();
+    out.read_line(&mut line).await.unwrap();
+    let r: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(r["id"], 1);
+    drop(stdin);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
+        .await
+        .expect("exits on EOF")
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn the_binary_without_an_address_exits_with_a_usage_error() {
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
+        .env_remove("HARBORMASTER_ADDR")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("usage"));
+}
