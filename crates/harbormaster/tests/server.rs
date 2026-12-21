@@ -255,3 +255,24 @@ async fn loopback_names_and_both_loopback_families_are_accepted() {
         assert!(server.local_addr().ip().is_loopback(), "{addr}");
     }
 }
+
+#[tokio::test]
+async fn a_negative_ttl_is_an_error_for_renew_and_reclaim_and_changes_nothing() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":0}))
+        .await;
+    for req in [
+        json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":-1}),
+        json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":-1}),
+    ] {
+        let r = c.ask(req).await;
+        assert!(r["error"].as_str().unwrap().contains("ttl"), "{r}");
+    }
+    let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
+    assert_eq!(
+        (t["task"]["owner"].clone(), t["task"]["version"].clone()),
+        (json!("ann"), json!(1))
+    );
+}
