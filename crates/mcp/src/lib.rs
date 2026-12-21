@@ -335,9 +335,11 @@ impl McpServer {
             "task_renew" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let ttl = ttl_arg(args, None)?;
-                match self.client.renew_lease(&id, &owner, ttl).await {
-                    Ok(true) => Ok(json!({"renewed": true})),
-                    Ok(false) => Err(format!("{owner} has no live lease on {id}")),
+                match self.client.renew_lease_until(&id, &owner, ttl).await {
+                    Ok(l) if l.granted => {
+                        Ok(json!({"renewed": true, "lease_until": l.lease_until}))
+                    }
+                    Ok(_) => Err(format!("{owner} has no live lease on {id}")),
                     Err(e) => Err(fail(&e)),
                 }
             }
@@ -389,16 +391,16 @@ impl McpServer {
             Ok(None) => return Err(format!("no task {id}")),
             Err(e) => return Err(fail(&e)),
         };
-        let won = match (task.state.as_str(), task.lease_until) {
+        let lease = match (task.state.as_str(), task.lease_until) {
             ("done" | "failed", _) => return Err(format!("{id} is already {}", task.state)),
             ("open", _) => self
                 .client
-                .claim_task_leased(id, owner, task.version, ttl)
+                .claim_task_leased_until(id, owner, task.version, ttl)
                 .await
                 .map_err(|e| fail(&e))?,
             (_, Some(until)) if now() >= until => self
                 .client
-                .reclaim_expired(id, owner, ttl)
+                .reclaim_expired_until(id, owner, ttl)
                 .await
                 .map_err(|e| fail(&e))?,
             _ => {
@@ -409,10 +411,9 @@ impl McpServer {
                 });
             }
         };
-        if won {
-            Ok(
-                json!({"claimed": true, "owner": owner, "ttl_seconds": ttl, "version": task.version + 1}),
-            )
+        if lease.granted {
+            Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl,
+                "version": task.version + 1, "lease_until": lease.lease_until}))
         } else {
             Err(format!("{id} was claimed by someone else first; try again"))
         }

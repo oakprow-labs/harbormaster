@@ -493,6 +493,38 @@ async fn a_claim_without_ttl_seconds_gets_a_900_second_lease() {
 }
 
 #[tokio::test]
+async fn task_claim_and_task_renew_say_when_the_lease_ends() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let get = || tool("task_get", json!({"id": id}));
+    let claim = |owner: &str| {
+        tool(
+            "task_claim",
+            json!({"id": id, "owner": owner, "ttl_seconds": 60}),
+        )
+    };
+
+    let c = text(&call(&mut m, claim("a")).await);
+    assert!(c["lease_until"].is_i64(), "{c}");
+    let t = text(&call(&mut m, get()).await);
+    assert_eq!(c["lease_until"], t["lease_until"]);
+
+    let renew = tool("task_renew", json!({"id": id, "owner":"a","ttl_seconds":0}));
+    let r = text(&call(&mut m, renew).await);
+    assert!(r["lease_until"].is_i64(), "{r}");
+    let t = text(&call(&mut m, get()).await);
+    assert_eq!(r["lease_until"], t["lease_until"]);
+
+    let taken = text(&call(&mut m, claim("b")).await);
+    assert!(taken["lease_until"].is_i64(), "{taken}");
+    let t = text(&call(&mut m, get()).await);
+    assert_eq!(taken["lease_until"], t["lease_until"]);
+}
+
+#[tokio::test]
 async fn a_finished_task_cannot_be_claimed_again() {
     let mut m = mcp().await;
     let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
