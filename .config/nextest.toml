@@ -1,0 +1,13 @@
+# cargo-nextest configuration. CI runs with `--profile ci`.
+
+[profile.default]
+# Flag a test as slow after 60 s and kill it after 10 periods, so a test
+# that loops for ever fails after 10 minutes instead of hanging the job.
+slow-timeout = { period = "60s", terminate-after = 10 }
+# Run every test, so one failure does not hide others.
+fail-fast = false
+
+# Inherits everything from `default`.
+[profile.ci]
+# Print a failure's output when it happens and again in the summary at the end.
+failure-output = "immediate-final"
