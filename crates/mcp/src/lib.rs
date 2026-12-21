@@ -126,7 +126,8 @@ impl McpServer {
         Self { client }
     }
 
-    /// Handles one line of JSON-RPC; `None` for a notification, which gets no reply.
+    /// Handles one line of JSON-RPC; `None` when nothing is owed a reply
+    /// (a notification, or a batch of only notifications).
     pub async fn handle_line(&mut self, line: &str) -> Option<String> {
         let Ok(msg) = serde_json::from_str::<Value>(line) else {
             return Some(error_reply(
@@ -134,14 +135,38 @@ impl McpServer {
                 &RpcError::new(-32700, "parse error"),
             ));
         };
-        let id = msg.get("id").cloned();
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match msg {
+            Value::Array(items) if items.is_empty() => Some(error_reply(
+                &Value::Null,
+                &RpcError::new(-32600, "invalid request: empty batch"),
+            )),
+            Value::Array(items) => {
+                let mut replies = Vec::new();
+                for item in items {
+                    if let Some(reply) = self.handle_message(item).await {
+                        replies.push(reply);
+                    }
+                }
+                (!replies.is_empty()).then(|| Value::Array(replies).to_string())
+            }
+            other => self.handle_message(other).await.map(|r| r.to_string()),
+        }
+    }
+
+    async fn handle_message(&mut self, msg: Value) -> Option<Value> {
+        let Some(obj) = msg.as_object() else {
+            return Some(invalid_request(&Value::Null));
+        };
+        let id = obj.get("id").cloned();
+        let Some(method) = obj.get("method").and_then(Value::as_str) else {
+            return Some(invalid_request(id.as_ref().unwrap_or(&Value::Null)));
+        };
+        let params = obj.get("params").cloned().unwrap_or(Value::Null);
         let outcome = self.dispatch(method, &params).await;
         let id = id?;
         Some(match outcome {
-            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
-            Err(e) => error_reply(&id, &e),
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(e) => error_value(&id, &e),
         })
     }
 
@@ -313,12 +338,20 @@ fn tool_result(outcome: ToolOutcome) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
-fn error_reply(id: &Value, e: &RpcError) -> String {
+fn error_value(id: &Value, e: &RpcError) -> Value {
     let mut err = json!({"code": e.code, "message": e.message});
     if let Some(d) = &e.data {
         err["data"] = d.clone();
     }
-    json!({"jsonrpc": "2.0", "id": id, "error": err}).to_string()
+    json!({"jsonrpc": "2.0", "id": id, "error": err})
+}
+
+fn error_reply(id: &Value, e: &RpcError) -> String {
+    error_value(id, e).to_string()
+}
+
+fn invalid_request(id: &Value) -> Value {
+    error_value(id, &RpcError::new(-32600, "invalid request"))
 }
 
 /// Reads JSON-RPC lines from `input` until it closes, writing each reply to `output`.
