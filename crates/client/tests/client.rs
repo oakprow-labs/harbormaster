@@ -45,6 +45,19 @@ async fn notes_round_trip_and_can_be_counted_and_searched() {
 }
 
 #[tokio::test]
+async fn a_repeated_note_id_is_a_no_op_and_the_first_note_stays() {
+    let mut c = start().await;
+    c.insert_note(&Note::new("n1", 1, "a", "k", "first"))
+        .await
+        .unwrap();
+    c.insert_note(&Note::new("n1", 2, "b", "k", "second"))
+        .await
+        .unwrap();
+    assert_eq!(c.count_notes().await.unwrap(), 1);
+    assert_eq!(c.get_note("n1").await.unwrap().unwrap().body, "first");
+}
+
+#[tokio::test]
 async fn tasks_are_claimed_with_a_version_check() {
     let mut c = start().await;
     c.insert_task("t1", "write the client").await.unwrap();
