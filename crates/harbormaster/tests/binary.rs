@@ -51,7 +51,8 @@ async fn the_server_checkpoints_its_turso_wal_on_a_schedule() {
         waited += 1;
     }
     assert_eq!(wal_size(&p), 0, "the server should have emptied the WAL");
-    for suffix in ["", "-wal", "-shm", "-log"] {
+    for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
+    let _ = std::fs::remove_file(std::path::Path::new(&p).with_extension("db-log"));
 }
