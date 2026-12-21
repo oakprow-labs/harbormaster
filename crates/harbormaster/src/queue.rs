@@ -12,6 +12,8 @@ enum Job {
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
     RenewLease(String, String, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, Reply<bool>),
+    #[cfg(test)]
+    Crash,
 }
 
 /// Sends every write through one task, so a plain-mode Turso database sees a
@@ -49,10 +51,22 @@ impl WriterQueue {
                     Job::Reclaim(id, owner, now, ttl, r) => {
                         drop(r.send(worker.reclaim_expired(&id, &owner, now, ttl).await));
                     }
+                    #[cfg(test)]
+                    Job::Crash => panic!("writer crash for a test"),
                 }
             }
         });
         Self { tx, store }
+    }
+
+    /// Resolves once the writer task has stopped, after which every write fails.
+    pub async fn stopped(&self) {
+        self.tx.closed().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn crash(&self) {
+        drop(self.tx.send(Job::Crash).await);
     }
 
     pub fn store(&self) -> &Db {

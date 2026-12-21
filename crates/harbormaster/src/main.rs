@@ -34,5 +34,5 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let server = Server::bind(addr, WriterQueue::new(db)).await?;
     eprintln!("harbormaster listening on {}", server.local_addr());
     server.serve().await;
-    Ok(())
+    Err(crewlog::Error::Backend("the writer task stopped".into()))
 }
