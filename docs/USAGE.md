@@ -34,6 +34,13 @@ A bad request gets `{"error":"..."}` and the connection stays open. Inserting a 
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
 
+## Watch progress
+There is no wait or notify: the server never sends anything unasked. A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version` and `lease_until`:
+```
+printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
+```
+`-w 5` makes `nc` give up after 5 seconds without traffic, so the command can take that long to return. Add `"state":"claimed"` to see only work in progress; on a claimed task, a `lease_until` in the past means the holder stopped renewing.
+
 ## For an agent on the box
 1. Start one server per project, with its database file under the project's state directory, at login or by the process supervisor.
 2. At the start of a session the agent searches notes for what it is about to touch, and at the end writes a `handoff` note. Notes are append-only: correct an earlier note with a new one.
