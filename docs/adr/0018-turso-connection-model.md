@@ -13,4 +13,8 @@ Rejected: a mutex around the one connection. It would be correct, but reads woul
 ## Consequences
 Each read pays for opening a connection; not measured, and cheap for an in-process database. Revisit: if read latency matters, keep a small pool; the change is inside `TursoStore::rows`.
 
-Edit (2026-12-21) to ADR 0013, point on shared reads: that point is resolved here, and the fix is in this change.
+Resolves the open point in ADR 0013.
+
+Writes still share one connection, so callers must serialise them, as the server's `WriterQueue` does. An embedder that calls `insert_note` or `claim_task` from two tasks on one store gets the same `concurrent use forbidden` error, and the retry loop does not retry it (it retries only `Busy` and `BusySnapshot`).
+
+Sources: the error comes from `turso_sdk_kit` 0.9.0-pre.10, `src/lib.rs` line 100 (`TursoError::Misuse("concurrent use forbidden")`), in the crate on [crates.io](https://crates.io/crates/turso_sdk_kit/0.9.0-pre.10); our reproduction is `crates/harbormaster/tests/read_while_write.rs`.
