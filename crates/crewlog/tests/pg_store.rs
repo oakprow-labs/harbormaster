@@ -58,6 +58,7 @@ contract!(
     concurrent_claims_have_one_winner,
     keyword_search_is_literal,
     keyword_search_ignores_case,
+    search_folds_ascii_case_only,
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
     list_tasks_orders_by_id_and_filters_by_state,
