@@ -2,8 +2,8 @@
 # Start or stop a throwaway, local-only Postgres for tests (pgserver, unix socket, dummy data).
 # Usage: scripts/pg-local.sh start|stop   -- start prints the connection URL.
 set -euo pipefail
-VENV="${PGVENV:-/data/rcad/scratch/pgvenv}"
-DATA="${PGDATA_DIR:-/data/rcad/scratch/pg-local-data}"
+VENV="${PGVENV:-${TMPDIR:-/tmp}/harbormaster-pgvenv}"
+DATA="${PGDATA_DIR:-${TMPDIR:-/tmp}/harbormaster-pg-data}"
 PY="$VENV/bin/python"
 [ -x "$PY" ] || { echo "no pgserver venv at $VENV: uv venv $VENV && uv pip install --python $PY pgserver" >&2; exit 1; }
 case "${1:-}" in
