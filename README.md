@@ -25,7 +25,7 @@ Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept curren
 
 Pre-0.1. Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target. Nothing is published.
 
-Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candidate is `0.1.0-rc.1`; how to run it is in [docs/USING.md](docs/USING.md).
+Current focus: waiting for turso 0.9.0 stable, then `0.1.0`. The release candidate is `0.1.0-rc.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
@@ -62,7 +62,7 @@ The checklist for 0.1.0 is [docs/plan-0.1.0.md](docs/plan-0.1.0.md) and the mile
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases 🔜"]
+        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases ✅"]
         c2 --> c5["0.5.0 (tentative)<br/>indexes, edges 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
@@ -70,7 +70,7 @@ flowchart LR
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations 🔜"]
+        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations ✅"]
         h2 --> h3["0.3.0<br/>lightweight MCP server (Claude Code first), client library, Claude Code skill 🔜"]
         h3 --> h4["0.4.0<br/>auth, shutdown handler 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>non-loopback listening 🔜"]

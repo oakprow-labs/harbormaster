@@ -121,3 +121,77 @@ pub async fn pattern_search_can_escape_with_backslash<S: Store>(s: &S) {
     let hits = s.search_notes_pattern("50\\% off").await.unwrap();
     assert_eq!(bodies(hits), ["50% off"]);
 }
+
+pub async fn a_leased_claim_sets_the_expiry<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.owner.as_deref(), t.version, t.lease_until),
+        (Some("ann"), 1, Some(130))
+    );
+    assert!(!s.claim_task_leased("t1", "bob", 0, 101, 30).await.unwrap());
+}
+
+pub async fn a_plain_claim_has_no_lease<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(s.claim_task("t1", "ann", 0).await.unwrap());
+    assert_eq!(s.get_task("t1").await.unwrap().unwrap().lease_until, None);
+    assert!(
+        !s.reclaim_expired("t1", "bob", i64::MAX - 1, 30)
+            .await
+            .unwrap()
+    );
+}
+
+pub async fn a_plain_claim_clears_an_earlier_lease<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
+    assert!(s.claim_task("t1", "bob", 1).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.owner.as_deref(), t.version, t.lease_until),
+        (Some("bob"), 2, None)
+    );
+    assert!(
+        !s.reclaim_expired("t1", "cat", i64::MAX - 1, 30)
+            .await
+            .unwrap()
+    );
+}
+
+pub async fn renew_lease_extends_only_the_owners_live_lease<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    assert!(!s.renew_lease("t1", "bob", 110, 30).await.unwrap());
+    assert!(s.renew_lease("t1", "ann", 129, 30).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.lease_until, t.version), (Some(159), 1));
+    assert!(s.renew_lease("t1", "ann", 158, 30).await.unwrap());
+    assert!(!s.renew_lease("t1", "ann", 188, 30).await.unwrap());
+    assert!(!s.renew_lease("missing", "ann", 1, 30).await.unwrap());
+}
+
+pub async fn a_lease_expires_exactly_at_its_end<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    assert!(!s.reclaim_expired("t1", "bob", 129, 30).await.unwrap());
+    assert!(!s.renew_lease("t1", "ann", 130, 30).await.unwrap());
+    assert!(s.reclaim_expired("t1", "bob", 130, 30).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.owner.as_deref(), t.version, t.lease_until),
+        (Some("bob"), 2, Some(160))
+    );
+    assert!(!s.reclaim_expired("t1", "cat", 131, 30).await.unwrap());
+}
+
+pub async fn an_open_task_cannot_be_reclaimed<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(!s.reclaim_expired("t1", "bob", 1_000, 30).await.unwrap());
+    assert!(
+        !s.reclaim_expired("missing", "bob", 1_000, 30)
+            .await
+            .unwrap()
+    );
+}
