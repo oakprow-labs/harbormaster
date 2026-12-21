@@ -204,7 +204,8 @@ impl Store for PgStore {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
-                 lease_until = NULL WHERE id = ? AND version = ?",
+                 lease_until = NULL WHERE id = ? AND version = ?
+                 AND state IN ('open', 'claimed')",
                 |q| q.bind(owner).bind(id).bind(expected_version),
             )
             .await?;
@@ -222,7 +223,8 @@ impl Store for PgStore {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
-                 lease_until = ? WHERE id = ? AND version = ?",
+                 lease_until = ? WHERE id = ? AND version = ?
+                 AND state IN ('open', 'claimed')",
                 |q| {
                     q.bind(owner)
                         .bind(now.saturating_add(ttl))
@@ -269,6 +271,70 @@ impl Store for PgStore {
                         .bind(id)
                         .bind(now)
                 },
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
+        let rows =
+            match state {
+                None => sqlx::query(
+                    "SELECT id, title, state, owner, version, lease_until FROM tasks ORDER BY id",
+                )
+                .fetch_all(&self.pool)
+                .await,
+                Some(st) => {
+                    sqlx::query(
+                        "SELECT id, title, state, owner, version, lease_until FROM tasks
+                     WHERE state = $1 ORDER BY id",
+                    )
+                    .bind(st)
+                    .fetch_all(&self.pool)
+                    .await
+                }
+            }
+            .map_err(backend)?;
+        rows.iter()
+            .map(task)
+            .collect::<Result<_, _>>()
+            .map_err(backend)
+    }
+
+    async fn finish_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+        outcome: &str,
+    ) -> Result<bool, Error> {
+        crate::check_outcome(outcome)?;
+        let changed = self
+            .run(
+                "UPDATE tasks SET state = ?, lease_until = NULL
+                 WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > ?)",
+                |q| q.bind(outcome).bind(id).bind(owner).bind(version).bind(now),
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn release_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET state = 'open', owner = NULL, version = version + 1,
+                 lease_until = NULL
+                 WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > ?)",
+                |q| q.bind(id).bind(owner).bind(version).bind(now),
             )
             .await?;
         Ok(changed == 1)

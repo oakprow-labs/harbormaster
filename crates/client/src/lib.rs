@@ -245,4 +245,41 @@ impl Client {
         )
         .await
     }
+
+    /// Tasks in id order; with `state`, only those in that state.
+    pub async fn list_tasks(&mut self, state: Option<&str>) -> Result<Vec<Task>, Error> {
+        self.field(json!({"op": "list_tasks", "state": state}), "tasks")
+            .await
+    }
+
+    /// Ends the owner's live claim as `outcome` (`done` or `failed`); `version` is
+    /// the claim's version, so a holder whose claim was taken over is refused.
+    pub async fn finish_task(
+        &mut self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        outcome: &str,
+    ) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "finish_task", "id": id, "owner": owner,
+                "version": version, "outcome": outcome}),
+            "finished",
+        )
+        .await
+    }
+
+    /// Gives the owner's live claim back, making the task open again.
+    pub async fn release_task(
+        &mut self,
+        id: &str,
+        owner: &str,
+        version: i64,
+    ) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "release_task", "id": id, "owner": owner, "version": version}),
+            "released",
+        )
+        .await
+    }
 }

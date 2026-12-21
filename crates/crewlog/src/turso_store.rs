@@ -355,7 +355,8 @@ impl Store for TursoStore {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
-                 lease_until = NULL WHERE id = ?2 AND version = ?3",
+                 lease_until = NULL WHERE id = ?2 AND version = ?3
+                 AND state IN ('open', 'claimed')",
                 vec![s(owner), s(id), Value::Integer(expected_version)],
             )
             .await?;
@@ -373,7 +374,8 @@ impl Store for TursoStore {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
-                 lease_until = ?4 WHERE id = ?2 AND version = ?3",
+                 lease_until = ?4 WHERE id = ?2 AND version = ?3
+                 AND state IN ('open', 'claimed')",
                 vec![
                     s(owner),
                     s(id),
@@ -418,6 +420,78 @@ impl Store for TursoStore {
                     s(owner),
                     Value::Integer(now.saturating_add(ttl)),
                     s(id),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
+        match state {
+            None => {
+                self.rows(
+                    "SELECT id, title, state, owner, version, lease_until FROM tasks ORDER BY id",
+                    vec![],
+                    task,
+                )
+                .await
+            }
+            Some(st) => {
+                self.rows(
+                    "SELECT id, title, state, owner, version, lease_until FROM tasks
+                     WHERE state = ?1 ORDER BY id",
+                    vec![s(st)],
+                    task,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn finish_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+        outcome: &str,
+    ) -> Result<bool, Error> {
+        crate::check_outcome(outcome)?;
+        let changed = self
+            .run(
+                "UPDATE tasks SET state = ?1, lease_until = NULL
+                 WHERE id = ?2 AND owner = ?3 AND version = ?4 AND state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > ?5)",
+                vec![
+                    s(outcome),
+                    s(id),
+                    s(owner),
+                    Value::Integer(version),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn release_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET state = 'open', owner = NULL, version = version + 1,
+                 lease_until = NULL
+                 WHERE id = ?1 AND owner = ?2 AND version = ?3 AND state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > ?4)",
+                vec![
+                    s(id),
+                    s(owner),
+                    Value::Integer(version),
                     Value::Integer(now),
                 ],
             )

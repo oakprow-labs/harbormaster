@@ -12,6 +12,8 @@ enum Job {
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
     RenewLease(String, String, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, Reply<bool>),
+    Finish(String, String, i64, i64, String, Reply<bool>),
+    Release(String, String, i64, i64, Reply<bool>),
     #[cfg(test)]
     Crash,
 }
@@ -50,6 +52,18 @@ impl WriterQueue {
                     }
                     Job::Reclaim(id, owner, now, ttl, r) => {
                         drop(r.send(worker.reclaim_expired(&id, &owner, now, ttl).await));
+                    }
+                    Job::Finish(id, owner, version, now, outcome, r) => {
+                        drop(
+                            r.send(
+                                worker
+                                    .finish_task(&id, &owner, version, now, &outcome)
+                                    .await,
+                            ),
+                        );
+                    }
+                    Job::Release(id, owner, version, now, r) => {
+                        drop(r.send(worker.release_task(&id, &owner, version, now).await));
                     }
                     #[cfg(test)]
                     Job::Crash => panic!("writer crash for a test"),
@@ -138,6 +152,38 @@ impl WriterQueue {
         ttl: i64,
     ) -> Result<bool, Error> {
         self.submit(|r| Job::Reclaim(id.to_owned(), owner.to_owned(), now, ttl, r))
+            .await
+    }
+
+    pub async fn finish_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+        outcome: &str,
+    ) -> Result<bool, Error> {
+        self.submit(|r| {
+            Job::Finish(
+                id.to_owned(),
+                owner.to_owned(),
+                version,
+                now,
+                outcome.to_owned(),
+                r,
+            )
+        })
+        .await
+    }
+
+    pub async fn release_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| Job::Release(id.to_owned(), owner.to_owned(), version, now, r))
             .await
     }
 }

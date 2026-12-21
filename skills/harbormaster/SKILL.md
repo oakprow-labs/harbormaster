@@ -13,6 +13,7 @@ A shared board of notes and tasks that every agent in the swarm can see. The too
 3. If the claim fails because the task is held, do not take it. Another agent has it until its lease ends; pick other work, or check back with `mcp__harbormaster__task_get`.
 
 ## While you work
+- Finishing: call `mcp__harbormaster__task_done` (or `mcp__harbormaster__task_fail`) with the `version` that `task_claim` returned; a claim that expired or was taken over is refused, so you cannot overwrite the new holder. To give a task back unfinished, call `mcp__harbormaster__task_release` the same way. `mcp__harbormaster__task_list` shows what is open.
 - Long job: call `mcp__harbormaster__task_renew` before the lease runs out. A crashed agent stops renewing, and that is how its task becomes free again.
 - Splitting work: `mcp__harbormaster__task_create` one task per piece, with a title another agent can act on alone.
 

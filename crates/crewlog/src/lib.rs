@@ -50,3 +50,12 @@ pub(crate) fn contains_pattern(keyword: &str) -> String {
     out.push('%');
     out
 }
+
+pub(crate) fn check_outcome(outcome: &str) -> Result<(), Error> {
+    match outcome {
+        "done" | "failed" => Ok(()),
+        other => Err(Error::Config(format!(
+            "a task outcome is `done` or `failed`, not `{other}`"
+        ))),
+    }
+}

@@ -98,7 +98,11 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "note_search",
             "task_claim",
             "task_create",
+            "task_done",
+            "task_fail",
             "task_get",
+            "task_list",
+            "task_release",
             "task_renew"
         ]
     );
@@ -131,7 +135,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 11);
 }
 
 #[tokio::test]
@@ -401,4 +405,90 @@ async fn a_batch_of_only_notifications_gets_no_reply() {
     let mut m = mcp().await;
     let batch = json!([{"jsonrpc":"2.0","method":"notifications/initialized"}]);
     assert!(m.handle_line(&batch.to_string()).await.is_none());
+}
+
+#[tokio::test]
+async fn a_task_is_claimed_listed_finished_or_released_with_its_version() {
+    let mut m = mcp().await;
+    let mut ids = Vec::new();
+    for title in ["one", "two", "three"] {
+        let r = call(&mut m, tool("task_create", json!({"title": title}))).await;
+        ids.push(text(&r)["id"].as_str().unwrap().to_owned());
+    }
+    let claim = |id: &str, owner: &str| tool("task_claim", json!({"id": id, "owner": owner}));
+    let c = text(&call(&mut m, claim(&ids[0], "a")).await);
+    assert_eq!(c["version"], 1);
+    call(&mut m, claim(&ids[1], "a")).await;
+
+    let stale = call(
+        &mut m,
+        tool("task_done", json!({"id": ids[0], "owner":"a","version":0})),
+    )
+    .await;
+    assert!(is_error(&stale), "a wrong version is refused");
+    let missing = call(
+        &mut m,
+        tool("task_done", json!({"id": ids[0], "owner":"a"})),
+    )
+    .await;
+    assert!(is_error(&missing), "the version is required");
+
+    let done = call(
+        &mut m,
+        tool("task_done", json!({"id": ids[0], "owner":"a","version":1})),
+    )
+    .await;
+    assert!(!is_error(&done), "{done}");
+    let failed = call(
+        &mut m,
+        tool("task_fail", json!({"id": ids[1], "owner":"a","version":1})),
+    )
+    .await;
+    assert!(!is_error(&failed), "{failed}");
+    assert!(is_error(
+        &call(
+            &mut m,
+            tool("task_done", json!({"id": ids[0], "owner":"a","version":1}))
+        )
+        .await
+    ));
+
+    let c = text(&call(&mut m, claim(&ids[2], "b")).await);
+    let rel = call(
+        &mut m,
+        tool(
+            "task_release",
+            json!({"id": ids[2], "owner":"b","version": c["version"]}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&rel), "{rel}");
+
+    let all = text(&call(&mut m, tool("task_list", json!({}))).await);
+    assert_eq!(all["tasks"].as_array().unwrap().len(), 3);
+    let open = text(&call(&mut m, tool("task_list", json!({"state":"open"}))).await);
+    assert_eq!(open["tasks"][0]["id"], ids[2].as_str());
+    assert_eq!(open["tasks"].as_array().unwrap().len(), 1);
+    let bad = call(&mut m, tool("task_list", json!({"state":"lost"}))).await;
+    assert!(is_error(&bad), "an unknown state is refused");
+}
+
+#[tokio::test]
+async fn a_finished_task_cannot_be_claimed_again() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let v =
+        text(&call(&mut m, tool("task_claim", json!({"id": id, "owner":"a"}))).await)["version"]
+            .clone();
+    call(
+        &mut m,
+        tool("task_done", json!({"id": id, "owner":"a","version": v})),
+    )
+    .await;
+    let r = call(&mut m, tool("task_claim", json!({"id": id, "owner":"b"}))).await;
+    assert!(is_error(&r));
+    assert!(text(&r).as_str().unwrap().contains("already done"), "{r}");
 }
