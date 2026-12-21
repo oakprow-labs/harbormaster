@@ -5,41 +5,90 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a PR cancels its run still in progress; a push to main is
+# never cancelled by another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Line tables only: a panic still names its file and line, but building
+  # and linking the test binaries without full debug info is much faster
+  # and the cache is smaller.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
-  lint:
+  # Does this change touch anything that is built or tested? A PR that only
+  # changes prose under docs/ or a top-level Markdown file skips the test
+  # jobs. check and gate always run; check also verifies the progress map,
+  # which is generated from docs/PROGRESS.md.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Code or docs only
+        id: diff
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files=$(git diff --name-only "origin/$BASE...HEAD")
+          echo "$files"
+          code=$(echo "$files" | grep -Ev '^(docs/.*|[^/]*\.md)$' || true)
+          if [ -n "$code" ] || [ -z "$files" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Docs only: skipping the tests."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Format, lints and the progress map: needs no database, so it runs in
+  # parallel with the tests.
+  check:
+    name: ${{ github.event_name == 'push' && 'push check' || 'check' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-lint-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-lint-${{ runner.os }}-
-      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy
-      - run: python3 -m unittest test_progress_map
+          key: cargo-check-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-check-${{ runner.os }}-
+      - name: Progress map tests
+        run: python3 -m unittest test_progress_map
         working-directory: scripts
-      - run: python3 scripts/progress_map.py --check
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Progress map is current
+        run: python3 scripts/progress_map.py --check
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-  check:
+  # The full suite against each supported Postgres, in parallel.
+  test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: test (postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -62,8 +111,9 @@ jobs:
       HARBORMASTER_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
       HARBORMASTER_REQUIRE_PG: "1"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -72,5 +122,53 @@ jobs:
             target
           key: cargo-test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-test-${{ runner.os }}-
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo test --workspace
+      - name: Test
+        run: cargo test --workspace
+
+  # The one check to require, shown as "gate". A job that a failed need skips
+  # counts as passed to GitHub, so requiring the test jobs by name could pass
+  # with tests that never ran; this job passes only when every needed job
+  # succeeded, or the tests were skipped because the change is docs-only (the
+  # changes job's code output). It fails closed: bad needs JSON, or a needs
+  # list that is not exactly the expected jobs, fails it. Same rule as the
+  # gates in rcad-kernel and voco-rs.
+  gate:
+    name: ${{ github.event_name == 'push' && 'push gate' || 'gate' }}
+    needs: [changes, check, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every needed job passed, or was skipped as docs-only
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          CODE: ${{ needs.changes.outputs.code }}
+          EXPECTED: changes check test
+          SKIPPABLE: test
+        run: |
+          if ! rows=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS"); then
+            echo "::error::needs is not valid JSON"; exit 1
+          fi
+          got=$(printf '%s\n' "$rows" | awk 'NF {print $1}' | LC_ALL=C sort | tr '\n' ' ')
+          want=$(printf '%s\n' $EXPECTED | LC_ALL=C sort | tr '\n' ' ')
+          if [ "$got" != "$want" ]; then
+            echo "::error::needs is '$got', expected '$want'"; exit 1
+          fi
+          bad=0
+          while read -r job result; do
+            case "$result" in
+              success) ;;
+              skipped)
+                case " $SKIPPABLE " in
+                  *" $job "*)
+                    if [ "$CODE" = false ]; then
+                      echo "$job: skipped, docs only"
+                    else
+                      echo "::error::$job was skipped but the change is not docs-only (code=$CODE)"; bad=1
+                    fi ;;
+                  *) echo "::error::$job: skipped"; bad=1 ;;
+                esac ;;
+              *) echo "::error::$job: $result"; bad=1 ;;
+            esac
+          done <<<"$rows"
+          case "$CODE" in true|false) ;; *) echo "::error::changes gave code='$CODE'"; bad=1 ;; esac
+          exit $bad
