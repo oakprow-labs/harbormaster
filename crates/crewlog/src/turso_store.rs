@@ -49,6 +49,8 @@ impl Drop for CheckpointTask {
 /// Store backed by an embedded Turso database in plain WAL mode.
 /// Writes go through one connection, and every read and checkpoint opens its
 /// own: Turso refuses concurrent use of a single connection (ADR 0018).
+/// Writes still share one connection, so callers must serialise them, as the
+/// server's writer queue does.
 pub struct TursoStore {
     db: Database,
     conn: Connection,
