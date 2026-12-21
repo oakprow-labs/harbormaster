@@ -113,6 +113,12 @@ impl Client {
         })
     }
 
+    /// False once a call was dropped or failed before its reply was read;
+    /// every later call returns [`Error::Interrupted`]. Connect again.
+    pub fn is_usable(&self) -> bool {
+        !self.awaiting_reply
+    }
+
     async fn call(&mut self, request: Value) -> Result<Value, Error> {
         if self.awaiting_reply {
             return Err(Error::Interrupted);
