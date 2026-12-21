@@ -97,6 +97,14 @@ fn checked_ttl(ttl: i64) -> Result<i64, Error> {
     Ok(ttl)
 }
 
+fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
+    let mut reply = json!({ key: granted });
+    if granted {
+        reply["lease_until"] = now.saturating_add(ttl).into();
+    }
+    reply
+}
+
 fn note_json(n: &Note) -> Value {
     json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body})
 }
@@ -163,16 +171,21 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             expected_version,
             ttl,
         } => {
-            let ttl = checked_ttl(ttl)?;
-            json!({"claimed": q.claim_task_leased(&id, &owner, expected_version, now(), ttl).await?})
+            let (ttl, now) = (checked_ttl(ttl)?, now());
+            let claimed = q
+                .claim_task_leased(&id, &owner, expected_version, now, ttl)
+                .await?;
+            lease_json("claimed", claimed, now, ttl)
         }
         Request::RenewLease { id, owner, ttl } => {
-            let ttl = checked_ttl(ttl)?;
-            json!({"extended": q.renew_lease(&id, &owner, now(), ttl).await?})
+            let (ttl, now) = (checked_ttl(ttl)?, now());
+            let extended = q.renew_lease(&id, &owner, now, ttl).await?;
+            lease_json("extended", extended, now, ttl)
         }
         Request::ReclaimExpired { id, owner, ttl } => {
-            let ttl = checked_ttl(ttl)?;
-            json!({"reclaimed": q.reclaim_expired(&id, &owner, now(), ttl).await?})
+            let (ttl, now) = (checked_ttl(ttl)?, now());
+            let reclaimed = q.reclaim_expired(&id, &owner, now, ttl).await?;
+            lease_json("reclaimed", reclaimed, now, ttl)
         }
         Request::ListTasks { state } => {
             let tasks = q.store().list_tasks(state.as_deref()).await?;
