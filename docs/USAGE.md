@@ -7,7 +7,7 @@ Status: draft, 2026-12-20. Nothing is wired into any agent yet.
 cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127.0.0.1:7878
 ```
 - The first argument is the database URL: `turso://path` or `sqlite://path` (plain WAL), `turso://path?mvcc` (MVCC, chosen when the file is created); its log is `<path with the extension replaced by .db-log>`, so keep one MVCC database per file stem in a directory, or `postgres://user@host/db`.
-- The second is the address. It must be a loopback address; anything else is refused. There is no authentication in 0.1.0, so the port is for processes on the same machine.
+- The second is the address. By default it must be a loopback address. To serve other machines over a private network (a WireGuard mesh such as NetBird or Headscale), bind the machine's private address and name the peers that may connect with `HARBORMASTER_ALLOW`, a comma-separated list of private CIDR ranges (for example `HARBORMASTER_ALLOW=100.64.0.0/10`). Wildcard and public addresses are always refused, and a range that reaches public space is refused. There is no authentication in 0.1.0: the network is the only gate, so use it only on a mesh whose members you trust (ADR 0042).
 - The server creates the tables on start and checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it).
 - Stop it with Ctrl-C or `kill`; there is no other shutdown step.
 
