@@ -12,7 +12,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 </div>
 
 > [!WARNING]
-> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. Nothing is published yet; try it on your own machine, not with data you cannot lose.
+> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. Nothing is published yet; try it on your own machine, not with data you cannot lose. Before upgrading harbormaster or turso, make sure an MVCC database is fully checkpointed into the main file (plain, non-MVCC databases do not need this): the server does so every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS`), so stop writing and wait one interval before stopping it, or call `TursoStore::checkpoint` from crewlog.
 
 ## What it is
 
