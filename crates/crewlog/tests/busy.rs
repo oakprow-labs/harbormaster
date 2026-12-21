@@ -17,9 +17,10 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for suffix in ["", "-wal", "-log", "-shm"] {
+        for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", self.path()));
         }
+        let _ = std::fs::remove_file(std::path::Path::new(self.path()).with_extension("db-log"));
     }
 }
 

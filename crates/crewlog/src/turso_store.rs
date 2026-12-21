@@ -124,6 +124,10 @@ impl TursoStore {
     /// Opens a database in MVCC mode. The mode is chosen once, when the file
     /// is created (ADR 0012); an existing plain WAL database is refused, never
     /// switched. MVCC needs a file, so `:memory:` is unsupported.
+    ///
+    /// Turso keeps the MVCC logical log in `<path without its extension>.db-log`
+    /// (`crew.db` and `crew.sqlite` both give `crew.db-log`), so two MVCC
+    /// databases in one directory must not share a file stem.
     pub async fn open_mvcc(path: &str) -> Result<Self, Error> {
         if path == ":memory:" {
             return Err(Error::Unsupported("MVCC mode on :memory:".into()));
