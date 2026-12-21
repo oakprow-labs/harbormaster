@@ -355,3 +355,50 @@ async fn the_binary_without_an_address_exits_with_a_usage_error() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("usage"));
 }
+
+#[tokio::test]
+async fn json_that_is_not_a_request_object_gets_an_invalid_request_reply() {
+    let mut m = mcp().await;
+    for line in [
+        "42",
+        "\"hi\"",
+        "null",
+        "[]",
+        "{}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3}",
+    ] {
+        let reply = m
+            .handle_line(line)
+            .await
+            .unwrap_or_else(|| panic!("{line} got no reply"));
+        let r: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(r["error"]["code"], -32600, "{line}: {r}");
+    }
+    let r: Value = serde_json::from_str(&m.handle_line("{\"id\":3}").await.unwrap()).unwrap();
+    assert_eq!(r["id"], 3, "an invalid request keeps its id");
+}
+
+#[tokio::test]
+async fn a_batch_is_answered_with_an_array_that_skips_notifications() {
+    let mut m = mcp().await;
+    let batch = json!([
+        {"jsonrpc":"2.0","id":1,"method":"ping"},
+        {"jsonrpc":"2.0","method":"notifications/initialized"},
+        {"jsonrpc":"2.0","id":2,"method":"nope"},
+        5
+    ]);
+    let reply = m.handle_line(&batch.to_string()).await.expect("a reply");
+    let r: Value = serde_json::from_str(&reply).unwrap();
+    let items = r.as_array().expect("an array");
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["result"], json!({}));
+    assert_eq!(items[1]["error"]["code"], -32601);
+    assert_eq!(items[2]["error"]["code"], -32600);
+}
+
+#[tokio::test]
+async fn a_batch_of_only_notifications_gets_no_reply() {
+    let mut m = mcp().await;
+    let batch = json!([{"jsonrpc":"2.0","method":"notifications/initialized"}]);
+    assert!(m.handle_line(&batch.to_string()).await.is_none());
+}
