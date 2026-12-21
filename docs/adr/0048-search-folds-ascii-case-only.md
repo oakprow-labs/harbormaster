@@ -1,4 +1,6 @@
-# 0048: Note search folds ASCII case only
+# 0048. Note search folds ASCII case only
+
+Status: accepted, 2026-12-21 (supersedes "Both ignore case" in ADR 0011).
 
 ## Context
 
