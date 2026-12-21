@@ -13,6 +13,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+/// How long a client may cache the tool list and discovery result, which only
+/// change with the binary.
+const CACHE_TTL_MS: u64 = 3_600_000;
 const TOOL_NAMES: [&str; 11] = [
     "note_add",
     "note_get",
@@ -133,6 +137,30 @@ fn task_json(t: &harbormaster_client::Task) -> Value {
         "version": t.version, "lease_until": t.lease_until})
 }
 
+/// Whether the request is in the 2026-07-28 form, whose required `_meta` fields
+/// it must then carry.
+fn check_modern(method: &str, params: &Value) -> Result<bool, RpcError> {
+    let field = |key| params.get("_meta").and_then(|m| m.get(key));
+    let (version, capabilities) = (field(VERSION_KEY), field(CAPABILITIES_KEY));
+    if version.is_none() && capabilities.is_none() && method != "server/discover" {
+        return Ok(false);
+    }
+    let version = version.and_then(Value::as_str).ok_or_else(|| {
+        RpcError::invalid_params(format!("`_meta` needs `{VERSION_KEY}`, a string"))
+    })?;
+    if version != MODERN_VERSION {
+        let mut e = RpcError::new(-32022, "Unsupported protocol version");
+        e.data = Some(json!({"supported": [MODERN_VERSION], "requested": version}));
+        return Err(e);
+    }
+    if !capabilities.is_some_and(Value::is_object) {
+        return Err(RpcError::invalid_params(format!(
+            "`_meta` needs `{CAPABILITIES_KEY}`, an object"
+        )));
+    }
+    Ok(true)
+}
+
 /// What a tool says, and whether that is a failure the model should see.
 type ToolOutcome = Result<Value, String>;
 
@@ -206,6 +234,12 @@ impl McpServer {
             return Some(invalid_request(&Value::Null));
         };
         let id = obj.get("id").cloned();
+        if id
+            .as_ref()
+            .is_some_and(|i| !i.is_string() && !i.is_number())
+        {
+            return Some(invalid_request(&Value::Null));
+        }
         let Some(method) = obj.get("method").and_then(Value::as_str) else {
             return Some(invalid_request(id.as_ref().unwrap_or(&Value::Null)));
         };
@@ -219,15 +253,7 @@ impl McpServer {
     }
 
     async fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, RpcError> {
-        let modern = match params.pointer("/_meta").and_then(|m| m.get(VERSION_KEY)) {
-            None => method == "server/discover",
-            Some(Value::String(v)) if v == MODERN_VERSION => true,
-            Some(v) => {
-                let mut e = RpcError::new(-32022, "Unsupported protocol version");
-                e.data = Some(json!({"supported": [MODERN_VERSION], "requested": v}));
-                return Err(e);
-            }
-        };
+        let modern = check_modern(method, params)?;
         let mut result = match method {
             "initialize" => initialize(params),
             "ping" => json!({}),
@@ -243,6 +269,10 @@ impl McpServer {
         };
         if modern && let Some(o) = result.as_object_mut() {
             o.insert("resultType".into(), json!("complete"));
+            if matches!(method, "server/discover" | "tools/list") {
+                o.insert("ttlMs".into(), json!(CACHE_TTL_MS));
+                o.insert("cacheScope".into(), json!("public"));
+            }
         }
         Ok(result)
     }
@@ -253,10 +283,11 @@ impl McpServer {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::invalid_params("`name` must be a string"))?;
         let empty = Map::new();
-        let args = params
-            .get("arguments")
-            .and_then(Value::as_object)
-            .unwrap_or(&empty);
+        let args = match params.get("arguments") {
+            None | Some(Value::Null) => &empty,
+            Some(Value::Object(args)) => args,
+            Some(_) => return Err(RpcError::invalid_params("`arguments` must be an object")),
+        };
         if !TOOL_NAMES.contains(&name) {
             return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
         }
@@ -276,15 +307,16 @@ impl McpServer {
                     str_arg(args, "body")?,
                 );
                 let note = Note::new(new_id("n"), now(), author.clone(), kind, body);
-                if let Some(task) = args.get("task").and_then(Value::as_str) {
+                if args.get("task").is_some_and(|t| !t.is_null()) {
+                    let task = str_arg(args, "task")?;
                     let version = version_arg(args)?;
                     return match self
                         .client
-                        .insert_note_fenced(&note, task, &author, version)
+                        .insert_note_fenced(&note, &task, &author, version)
                         .await
                     {
                         Ok(true) => Ok(json!({"id": note.id})),
-                        Ok(false) => Err(not_your_claim(&author, task, version)),
+                        Ok(false) => Err(not_your_claim(&author, &task, version)),
                         Err(e) => Err(fail(&e)),
                     };
                 }
