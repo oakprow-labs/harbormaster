@@ -1,4 +1,6 @@
-# 46. Graceful shutdown on SIGINT and SIGTERM
+# 0046. Graceful shutdown on SIGINT and SIGTERM
+
+Status: accepted, 2026-12-21.
 
 ## Context
 
