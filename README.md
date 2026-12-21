@@ -89,7 +89,7 @@ flowchart LR
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>release waits for turso 0.9 stable 🔜"] --> h4["0.4.0<br/>auth, shutdown handler 🔜"]
+        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>release waits for turso 0.9 stable 🔜"] --> h4["0.4.0<br/>auth 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>non-loopback listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         h9 --> h10["1.0.0 🔜"]

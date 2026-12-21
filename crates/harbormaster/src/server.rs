@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 
 use crate::{Access, WriterQueue};
 
@@ -252,10 +253,16 @@ fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
     Line::Text(String::from_utf8_lossy(&line).into_owned())
 }
 
-async fn connection(q: WriterQueue, stream: TcpStream) {
+async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver<()>) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
-    while let Ok(line) = read_line(&mut reader).await {
+    loop {
+        let line = tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            line = read_line(&mut reader) => line,
+        };
+        let Ok(line) = line else { return };
         let reply = match line {
             Line::Closed => return,
             Line::TooLong => {
@@ -336,7 +343,11 @@ impl Server {
 
     /// Accepts connections until the writer task stops, then returns so the
     /// caller can exit and be restarted: a server that cannot write is down.
+    ///
+    /// Dropping the returned future stops the server: the listener closes, and
+    /// each connection answers the request it is handling, then closes.
     pub async fn serve(self) {
+        let (_stop, stopping) = watch::channel(());
         loop {
             tokio::select! {
                 () = self.queue.stopped() => {
@@ -346,7 +357,8 @@ impl Server {
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, peer)) => {
                         if self.access.permits(peer.ip()) {
-                            tokio::spawn(connection(self.queue.clone(), stream));
+                            let queue = self.queue.clone();
+                            tokio::spawn(connection(queue, stream, stopping.clone()));
                         }
                     }
                     Err(e) => {
