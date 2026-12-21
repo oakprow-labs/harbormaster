@@ -137,6 +137,11 @@ fn task_json(t: &harbormaster_client::Task) -> Value {
         "version": t.version, "lease_until": t.lease_until})
 }
 
+/// Whether `id` is a string or an integer; 1.0 is an integer, 1.5 is not.
+fn is_request_id(id: &Value) -> bool {
+    id.is_string() || id.as_f64().is_some_and(|n| n.fract() == 0.0)
+}
+
 /// Whether the request is in the 2026-07-28 form, whose required `_meta` fields
 /// it must then carry.
 fn check_modern(method: &str, params: &Value) -> Result<bool, RpcError> {
@@ -234,10 +239,7 @@ impl McpServer {
             return Some(invalid_request(&Value::Null));
         };
         let id = obj.get("id").cloned();
-        if id
-            .as_ref()
-            .is_some_and(|i| !i.is_string() && !i.is_number())
-        {
+        if id.as_ref().is_some_and(|i| !is_request_id(i)) {
             return Some(invalid_request(&Value::Null));
         }
         let Some(method) = obj.get("method").and_then(Value::as_str) else {

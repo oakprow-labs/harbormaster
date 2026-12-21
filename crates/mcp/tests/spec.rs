@@ -3,8 +3,9 @@
 //! What MCP clients see is checked against the published Model Context Protocol
 //! specification, revision 2026-07-28 and its legacy revisions
 //! (<https://modelcontextprotocol.io/specification/2026-07-28>, read 2026-12-21).
-//! What the harbormaster server sees is checked against the wire lines of
-//! `docs/USAGE.md`, played by a scripted fake written here with `std` sockets.
+//! What the harbormaster server sees is checked against lines written by hand in
+//! the form `docs/USAGE.md` gives, played by a scripted fake with `std` sockets.
+//! The file itself is not read, so a later change to it is not noticed here.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -278,7 +279,8 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
     mcp.finish();
 }
 
-/// The specification's own example of a refused version.
+/// The error of the specification's Versioning page. Its example also lists
+/// 2025-11-25; this server lists only what it accepts in `_meta` (ADR 0051).
 #[test]
 fn an_unsupported_version_is_refused_with_the_supported_ones() {
     let mut mcp = Mcp::start(&[]);
@@ -344,6 +346,8 @@ fn malformed_requests_get_the_code_the_specification_gives() {
         ),
         (r#""id":null,"method":"ping""#.into(), json!(null), -32600),
         (r#""id":{},"method":"ping""#.into(), json!(null), -32600),
+        (r#""id":1.5,"method":"ping""#.into(), json!(null), -32600),
+        (r#""id":-0.5,"method":"ping""#.into(), json!(null), -32600),
         (r#""id":3"#.into(), json!(3), -32600),
     ] {
         let reply = mcp.ask(&format!(r#"{{"jsonrpc":"2.0",{fields}}}"#));
@@ -358,6 +362,21 @@ fn malformed_requests_get_the_code_the_specification_gives() {
     let reply = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"#);
     assert_eq!(reply["error"]["code"], -32700);
     assert_eq!(mcp.finish(), [json!(null); 0], "nothing reached the server");
+}
+
+/// "Requests MUST include a string or integer ID" (Base Protocol, every revision).
+/// JSON Schema counts 1.0 as an integer.
+#[test]
+fn string_and_integer_ids_are_echoed() {
+    let mut mcp = Mcp::start(&[]);
+    for id in [r#""1.5""#, r#""""#, "0", "-1", "1.0", "9007199254740993"] {
+        let want: Value = serde_json::from_str(id).unwrap();
+        assert_eq!(
+            mcp.ask(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#)),
+            json!({"jsonrpc":"2.0","id":want,"result":{}})
+        );
+    }
+    mcp.finish();
 }
 
 #[test]
