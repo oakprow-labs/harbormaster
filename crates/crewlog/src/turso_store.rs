@@ -376,7 +376,7 @@ impl Store for TursoStore {
         Ok(changed == 1)
     }
 
-    async fn heartbeat(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
+    async fn renew_lease(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
         let changed = self
             .run(
                 "UPDATE tasks SET lease_until = ?1

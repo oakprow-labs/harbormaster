@@ -49,7 +49,7 @@ contract!(
     claim_of_unknown_task_is_false,
     a_leased_claim_sets_the_expiry,
     a_plain_claim_has_no_lease,
-    heartbeat_extends_only_the_owners_live_lease,
+    renew_lease_extends_only_the_owners_live_lease,
     a_lease_expires_exactly_at_its_end,
     an_open_task_cannot_be_reclaimed,
     concurrent_claims_have_one_winner,

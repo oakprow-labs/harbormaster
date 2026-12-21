@@ -87,11 +87,11 @@ async fn a_leased_claim_can_be_extended_by_its_owner_and_taken_over_once_it_expi
         .await;
     assert_eq!(r["reclaimed"], false);
     let r = c
-        .ask(json!({"op":"heartbeat","id":"t1","owner":"bob","ttl":60}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"bob","ttl":60}))
         .await;
     assert_eq!(r["extended"], false);
     let r = c
-        .ask(json!({"op":"heartbeat","id":"t1","owner":"ann","ttl":7200}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":7200}))
         .await;
     assert_eq!(r["extended"], true);
 }
@@ -104,7 +104,7 @@ async fn a_lease_of_zero_seconds_is_expired_at_once_and_can_be_reclaimed() {
     c.ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":0}))
         .await;
     let r = c
-        .ask(json!({"op":"heartbeat","id":"t1","owner":"ann","ttl":60}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":60}))
         .await;
     assert_eq!(r["extended"], false);
     let r = c

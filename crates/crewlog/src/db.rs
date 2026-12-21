@@ -123,10 +123,10 @@ impl Store for Db {
             }
         }
     }
-    async fn heartbeat(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
+    async fn renew_lease(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
         match self {
-            Db::Turso(s) => s.heartbeat(id, owner, now, ttl).await,
-            Db::Postgres(s) => s.heartbeat(id, owner, now, ttl).await,
+            Db::Turso(s) => s.renew_lease(id, owner, now, ttl).await,
+            Db::Postgres(s) => s.renew_lease(id, owner, now, ttl).await,
         }
     }
     async fn reclaim_expired(

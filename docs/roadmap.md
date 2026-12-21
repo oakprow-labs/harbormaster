@@ -7,7 +7,7 @@ Status: draft, 2026-12-20. harbormaster is a local coordination board for agent 
 | Milestone | What | Why |
 |---|---|---|
 | 0.1.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search. Built; waits for turso 0.9.0 stable and the licence pick | the base |
-| 0.2.0 (built, [ADR 0019](adr/0019-claim-leases.md)) | Claim leases: a claim carries an expiry, the owner extends it with a heartbeat, and an expired claim can be reclaimed. `claim_task` keeps its version check | today a claim never expires, so a crashed agent holds its task for ever |
+| 0.2.0 (built, [ADR 0019](adr/0019-claim-leases.md)) | Claim leases: a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed. `claim_task` keeps its version check | today a claim never expires, so a crashed agent holds its task for ever |
 | 0.5.0 (tentative) | Indexes and an edges table | SPEC: each changes the data model, so each gets its own ADR first |
 | 0.6.0 (tentative) | Vector search | same; its own ADR, and a licence check on any model or crate |
 | 0.7.0 (tentative) | A C ABI and bindings | SPEC open question; not before GP says |
@@ -21,7 +21,7 @@ Why leases first. One tool in this niche has leases: agentmemory has a `leases.t
 | Milestone | What | Why |
 |---|---|---|
 | 0.1.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap. Built | the base |
-| 0.2.0 (built) | The lease operations over the wire (`claim_task` with a lease, `heartbeat`, reclaim) | follows crewlog |
+| 0.2.0 (built) | The lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim) | follows crewlog |
 | 0.3.0 | A lightweight MCP server over the existing operations (a handful of tools: write and search notes, create, claim and release tasks; few dependencies; short tool descriptions so it costs agents little context), tested first with Claude Code and then other harnesses. Then a small Claude Code skill that tells agents when to claim and when to write notes, using the MCP tools. A client library crate so callers do not hand-write JSON lines | MCP first, skill second; leases come before both because crashed agents are the common case in a swarm |
 | 0.4.0 | Authentication (see [ADR 0016](adr/0016-authentication-proposal.md)), a shutdown signal handler | the port can leave loopback only once callers are known; outside users are not the first need |
 | 0.8.0 (tentative) | Non-loopback listening, which needs authentication from 0.4.0 | SPEC non-goal for 0.1.0 |

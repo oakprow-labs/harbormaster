@@ -111,7 +111,7 @@ pub trait Store {
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
     /// Extends `owner`'s live lease to `now + ttl`; false if it is not theirs or has expired.
-    fn heartbeat(
+    fn renew_lease(
         &self,
         id: &str,
         owner: &str,

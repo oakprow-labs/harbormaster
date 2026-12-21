@@ -46,7 +46,7 @@ enum Request {
         expected_version: i64,
         ttl: i64,
     },
-    Heartbeat {
+    RenewLease {
         id: String,
         owner: String,
         ttl: i64,
@@ -127,9 +127,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             let ttl = checked_ttl(ttl)?;
             json!({"claimed": q.claim_task_leased(&id, &owner, expected_version, now(), ttl).await?})
         }
-        Request::Heartbeat { id, owner, ttl } => {
+        Request::RenewLease { id, owner, ttl } => {
             let ttl = checked_ttl(ttl)?;
-            json!({"extended": q.heartbeat(&id, &owner, now(), ttl).await?})
+            json!({"extended": q.renew_lease(&id, &owner, now(), ttl).await?})
         }
         Request::ReclaimExpired { id, owner, ttl } => {
             let ttl = checked_ttl(ttl)?;

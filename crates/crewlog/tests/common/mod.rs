@@ -144,23 +144,23 @@ pub async fn a_plain_claim_has_no_lease<S: Store>(s: &S) {
     );
 }
 
-pub async fn heartbeat_extends_only_the_owners_live_lease<S: Store>(s: &S) {
+pub async fn renew_lease_extends_only_the_owners_live_lease<S: Store>(s: &S) {
     s.insert_task("t1", "x").await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
-    assert!(!s.heartbeat("t1", "bob", 110, 30).await.unwrap());
-    assert!(s.heartbeat("t1", "ann", 129, 30).await.unwrap());
+    assert!(!s.renew_lease("t1", "bob", 110, 30).await.unwrap());
+    assert!(s.renew_lease("t1", "ann", 129, 30).await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
     assert_eq!((t.lease_until, t.version), (Some(159), 1));
-    assert!(s.heartbeat("t1", "ann", 158, 30).await.unwrap());
-    assert!(!s.heartbeat("t1", "ann", 188, 30).await.unwrap());
-    assert!(!s.heartbeat("missing", "ann", 1, 30).await.unwrap());
+    assert!(s.renew_lease("t1", "ann", 158, 30).await.unwrap());
+    assert!(!s.renew_lease("t1", "ann", 188, 30).await.unwrap());
+    assert!(!s.renew_lease("missing", "ann", 1, 30).await.unwrap());
 }
 
 pub async fn a_lease_expires_exactly_at_its_end<S: Store>(s: &S) {
     s.insert_task("t1", "x").await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(!s.reclaim_expired("t1", "bob", 129, 30).await.unwrap());
-    assert!(!s.heartbeat("t1", "ann", 130, 30).await.unwrap());
+    assert!(!s.renew_lease("t1", "ann", 130, 30).await.unwrap());
     assert!(s.reclaim_expired("t1", "bob", 130, 30).await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
     assert_eq!(

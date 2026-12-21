@@ -10,7 +10,7 @@ enum Job {
     InsertTask(String, String, Reply<()>),
     ClaimTask(String, String, i64, Reply<bool>),
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
-    Heartbeat(String, String, i64, i64, Reply<bool>),
+    RenewLease(String, String, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, Reply<bool>),
 }
 
@@ -43,8 +43,8 @@ impl WriterQueue {
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
                         drop(r.send(worker.claim_task_leased(&id, &owner, v, now, ttl).await));
                     }
-                    Job::Heartbeat(id, owner, now, ttl, r) => {
-                        drop(r.send(worker.heartbeat(&id, &owner, now, ttl).await));
+                    Job::RenewLease(id, owner, now, ttl, r) => {
+                        drop(r.send(worker.renew_lease(&id, &owner, now, ttl).await));
                     }
                     Job::Reclaim(id, owner, now, ttl, r) => {
                         drop(r.send(worker.reclaim_expired(&id, &owner, now, ttl).await));
@@ -105,14 +105,14 @@ impl WriterQueue {
         .await
     }
 
-    pub async fn heartbeat(
+    pub async fn renew_lease(
         &self,
         id: &str,
         owner: &str,
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
-        self.submit(|r| Job::Heartbeat(id.to_owned(), owner.to_owned(), now, ttl, r))
+        self.submit(|r| Job::RenewLease(id.to_owned(), owner.to_owned(), now, ttl, r))
             .await
     }
 

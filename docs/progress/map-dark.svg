@@ -17,7 +17,7 @@
 <rect x="180.6" y="126.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Note search: literal keywords and explicit patterns: verified</title></rect>
 <rect x="180.6" y="204.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Turso: MVCC opt-in: verified</title></rect>
 <rect x="269.4" y="48.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Postgres backend (`PgStore`, sqlx): verified</title></rect>
-<rect x="358.2" y="48.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Claim leases: expiry, heartbeat, reclaim: verified</title></rect>
+<rect x="358.2" y="48.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Claim leases: expiry, renew_lease, reclaim: verified</title></rect>
 <rect x="269.4" y="126.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Databases made before leases are migrated: verified</title></rect>
 <rect x="269.4" y="204.0" width="88.8" height="78.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Indexes and an edges table (tentative): missing</title></rect>
 <rect x="358.2" y="126.0" width="88.8" height="78.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Vector search (tentative): missing</title></rect>
