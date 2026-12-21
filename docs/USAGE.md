@@ -17,7 +17,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"insert_note","id":"<uuid>","ts":1766275200,"author":"oakprow","kind":"decision","body":"use plain WAL"}   -> {"ok":true}
 {"op":"get_note","id":"<uuid>"}                  -> {"note":{...}} or {"note":null}
 {"op":"count_notes"}                             -> {"count":1}
-{"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, ignores ASCII case)
+{"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, ignores case; outside ASCII only on Postgres)
 {"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
 {"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
 {"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
