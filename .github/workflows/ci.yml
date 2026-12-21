@@ -99,7 +99,7 @@ jobs:
         postgres: ["18.7", "19.0"]
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}
+        image: postgres:${{ matrix.postgres }}-alpine
         env:
           POSTGRES_PASSWORD: postgres
         ports:
