@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
-const TOOL_NAMES: [&str; 7] = [
+const TOOL_NAMES: [&str; 11] = [
     "note_add",
     "note_get",
     "note_search",
@@ -21,6 +21,10 @@ const TOOL_NAMES: [&str; 7] = [
     "task_claim",
     "task_renew",
     "task_get",
+    "task_list",
+    "task_done",
+    "task_fail",
+    "task_release",
 ];
 const DEFAULT_TTL: i64 = 900;
 
@@ -80,6 +84,14 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0}}), &["id", "owner", "ttl_seconds"])},
         {"name": "task_get", "description": "Read a task: state, owner, version, lease expiry.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
+        {"name": "task_list", "description": "List tasks in id order, optionally only those in one state.",
+         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}}), &[])},
+        {"name": "task_done", "description": "Mark your claimed task done. Pass the version task_claim returned.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
+        {"name": "task_fail", "description": "Mark your claimed task failed. Pass the version task_claim returned.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
+        {"name": "task_release", "description": "Give your claim back so the task is open again. Pass the claim's version.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
     ])
 }
 
@@ -98,6 +110,18 @@ fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, Strin
             .filter(|t| *t >= 0)
             .ok_or_else(|| "`ttl_seconds` must be an integer >= 0".to_owned()),
     }
+}
+
+fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
+    args.get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "`version` must be the integer task_claim returned".to_owned())
+}
+
+fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
+    format!(
+        "{owner} holds no live claim on {id} at version {version}; it expired, was taken over, or is already final"
+    )
 }
 
 fn note_json(n: &Note) -> Value {
@@ -305,6 +329,44 @@ impl McpServer {
                     Err(e) => Err(fail(&e)),
                 }
             }
+            "task_list" => {
+                let state = match args.get("state") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .filter(|s| ["open", "claimed", "done", "failed"].contains(s))
+                            .ok_or("`state` must be open, claimed, done or failed")?,
+                    ),
+                };
+                self.client
+                    .list_tasks(state)
+                    .await
+                    .map(|ts| json!({"tasks": ts.iter().map(task_json).collect::<Vec<_>>()}))
+                    .map_err(|e| fail(&e))
+            }
+            "task_done" | "task_fail" => {
+                let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
+                let version = version_arg(args)?;
+                let (outcome, label) = if name == "task_done" {
+                    ("done", "done")
+                } else {
+                    ("failed", "failed")
+                };
+                match self.client.finish_task(&id, &owner, version, outcome).await {
+                    Ok(true) => Ok(json!({"state": label})),
+                    Ok(false) => Err(not_your_claim(&owner, &id, version)),
+                    Err(e) => Err(fail(&e)),
+                }
+            }
+            "task_release" => {
+                let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
+                let version = version_arg(args)?;
+                match self.client.release_task(&id, &owner, version).await {
+                    Ok(true) => Ok(json!({"state": "open"})),
+                    Ok(false) => Err(not_your_claim(&owner, &id, version)),
+                    Err(e) => Err(fail(&e)),
+                }
+            }
             other => Err(format!("unknown tool: {other}")),
         }
     }
@@ -316,6 +378,7 @@ impl McpServer {
             Err(e) => return Err(fail(&e)),
         };
         let won = match (task.state.as_str(), task.lease_until) {
+            ("done" | "failed", _) => return Err(format!("{id} is already {}", task.state)),
             ("open", _) => self
                 .client
                 .claim_task_leased(id, owner, task.version, ttl)
@@ -335,7 +398,9 @@ impl McpServer {
             }
         };
         if won {
-            Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl}))
+            Ok(
+                json!({"claimed": true, "owner": owner, "ttl_seconds": ttl, "version": task.version + 1}),
+            )
         } else {
             Err(format!("{id} was claimed by someone else first; try again"))
         }

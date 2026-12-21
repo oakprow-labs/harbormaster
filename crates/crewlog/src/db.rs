@@ -141,4 +141,36 @@ impl Store for Db {
             Db::Postgres(s) => s.reclaim_expired(id, owner, now, ttl).await,
         }
     }
+
+    async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
+        match self {
+            Db::Turso(s) => s.list_tasks(state).await,
+            Db::Postgres(s) => s.list_tasks(state).await,
+        }
+    }
+    async fn finish_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+        outcome: &str,
+    ) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.finish_task(id, owner, version, now, outcome).await,
+            Db::Postgres(s) => s.finish_task(id, owner, version, now, outcome).await,
+        }
+    }
+    async fn release_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.release_task(id, owner, version, now).await,
+            Db::Postgres(s) => s.release_task(id, owner, version, now).await,
+        }
+    }
 }

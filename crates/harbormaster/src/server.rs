@@ -56,6 +56,21 @@ enum Request {
         owner: String,
         ttl: i64,
     },
+    ListTasks {
+        #[serde(default)]
+        state: Option<String>,
+    },
+    FinishTask {
+        id: String,
+        owner: String,
+        version: i64,
+        outcome: String,
+    },
+    ReleaseTask {
+        id: String,
+        owner: String,
+        version: i64,
+    },
 }
 
 fn now() -> i64 {
@@ -134,6 +149,21 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
         Request::ReclaimExpired { id, owner, ttl } => {
             let ttl = checked_ttl(ttl)?;
             json!({"reclaimed": q.reclaim_expired(&id, &owner, now(), ttl).await?})
+        }
+        Request::ListTasks { state } => {
+            let tasks = q.store().list_tasks(state.as_deref()).await?;
+            json!({"tasks": tasks.iter().map(task_json).collect::<Vec<_>>()})
+        }
+        Request::FinishTask {
+            id,
+            owner,
+            version,
+            outcome,
+        } => {
+            json!({"finished": q.finish_task(&id, &owner, version, now(), &outcome).await?})
+        }
+        Request::ReleaseTask { id, owner, version } => {
+            json!({"released": q.release_task(&id, &owner, version, now()).await?})
         }
     })
 }

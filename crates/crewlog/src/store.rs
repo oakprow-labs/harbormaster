@@ -37,7 +37,7 @@ impl Note {
 pub struct Task {
     pub id: String,
     pub title: String,
-    /// `open`, then `claimed`.
+    /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0, +1 per claim.
@@ -125,5 +125,30 @@ pub trait Store {
         owner: &str,
         now: i64,
         ttl: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Tasks in id order; with `state`, only those in that state.
+    fn list_tasks(
+        &self,
+        state: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<Task>, Error>> + Send;
+    /// Ends `owner`'s claim as `outcome` (`done` or `failed`) if `version` is the
+    /// claim's version and its lease is live or absent. Any other outcome is
+    /// `Error::Config`. The task is final: it can no longer be claimed.
+    fn finish_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+        outcome: &str,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Gives `owner`'s claim back under the same rules as `finish_task`: the task
+    /// is `open` and unowned again, and its version rises so the old holder is fenced.
+    fn release_task(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
 }

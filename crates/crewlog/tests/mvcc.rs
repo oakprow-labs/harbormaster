@@ -60,6 +60,13 @@ contract!(
     keyword_search_ignores_case,
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
+    list_tasks_orders_by_id_and_filters_by_state,
+    finish_needs_the_live_claim_at_its_version,
+    a_failed_task_stays_failed,
+    finish_rejects_an_unknown_outcome,
+    release_reopens_the_task_and_fences_the_old_holder,
+    a_done_task_cannot_be_released,
+    a_finished_task_cannot_be_claimed_again,
 );
 
 #[tokio::test]
