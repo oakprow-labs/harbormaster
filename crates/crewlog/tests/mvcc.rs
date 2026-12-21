@@ -9,13 +9,18 @@ impl Scratch {
         let path = std::env::temp_dir().join(format!("crewlog-mvcc-{tag}-{}", std::process::id()));
         Self(path.to_str().unwrap().to_owned())
     }
+
+    fn log(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.0).with_extension("db-log")
+    }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for suffix in ["", "-wal", "-log"] {
+        for suffix in ["", "-wal"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", self.0));
         }
+        let _ = std::fs::remove_file(self.log());
     }
 }
 
@@ -88,4 +93,49 @@ async fn plain_wal_database_is_not_switched_to_mvcc() {
         TursoStore::open_mvcc(&file.0).await,
         Err(Error::Config(_))
     ));
+}
+
+fn log_len(file: &Scratch) -> u64 {
+    std::fs::metadata(file.log()).map(|m| m.len()).unwrap_or(0)
+}
+
+async fn write_notes(s: &TursoStore, count: usize) {
+    for i in 0..count {
+        let body = format!("note number {i} {}", "x".repeat(200));
+        s.insert_note(&crewlog::Note::new(
+            format!("n{i}"),
+            0,
+            "t",
+            "observation",
+            body,
+        ))
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_mvcc_log_is_named_with_a_db_log_extension() {
+    let (file, s) = store("logname").await;
+    write_notes(&s, 20).await;
+    assert!(
+        log_len(&file) > 0,
+        "expected {} to hold the committed notes",
+        file.log().display()
+    );
+    assert!(
+        std::fs::metadata(format!("{}-log", file.0)).is_err(),
+        "no `<path>-log` file exists"
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_empties_the_mvcc_log_and_keeps_the_data() {
+    let (file, s) = store("ckpt").await;
+    write_notes(&s, 200).await;
+    assert!(log_len(&file) > 0, "the log should have grown");
+    s.checkpoint().await.unwrap();
+    assert_eq!(log_len(&file), 0, "a checkpoint leaves the MVCC log empty");
+    assert_eq!(s.count_notes().await.unwrap(), 200);
+    assert!(s.get_note("n199").await.unwrap().is_some());
 }

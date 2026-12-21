@@ -25,9 +25,10 @@ async fn mvcc_url_opens_a_file_database() {
     s.migrate().await.unwrap();
     assert_eq!(s.count_notes().await.unwrap(), 0);
     drop(s);
-    for suffix in ["", "-wal", "-log"] {
+    for suffix in ["", "-wal"] {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
+    let _ = std::fs::remove_file(std::path::Path::new(p).with_extension("db-log"));
 }
 
 #[tokio::test]
