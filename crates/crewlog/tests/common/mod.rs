@@ -196,6 +196,27 @@ pub async fn an_open_task_cannot_be_reclaimed<S: Store>(s: &S) {
     );
 }
 
+pub async fn a_negative_ttl_on_renew_leaves_an_already_expired_lease<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    assert!(s.renew_lease("t1", "ann", 110, -20).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.lease_until, t.version), (Some(90), 1));
+    assert!(!s.renew_lease("t1", "ann", 110, 30).await.unwrap());
+}
+
+pub async fn a_negative_ttl_on_reclaim_gives_an_expired_lease<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    assert!(s.reclaim_expired("t1", "bob", 130, -10).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.owner.as_deref(), t.version, t.lease_until),
+        (Some("bob"), 2, Some(120))
+    );
+    assert!(s.reclaim_expired("t1", "cat", 130, 30).await.unwrap());
+}
+
 pub async fn list_tasks_orders_by_id_and_filters_by_state<S: Store>(s: &S) {
     assert!(s.list_tasks(None).await.unwrap().is_empty());
     s.insert_task("b", "second").await.unwrap();
