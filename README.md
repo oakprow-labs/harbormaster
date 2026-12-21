@@ -83,11 +83,15 @@ flowchart LR
     class c1,h1 current
 ```
 
-0.1.0 of both crates is built, tested and tagged `0.1.0-rc.1`; the release waits for turso 0.9.0 to be stable and for the licence pick. crewlog does not depend on harbormaster, so it could ship first. Everything after 0.1.0 is planned, not started; the milestones marked tentative are guesses. The 0.1.0 boxes are highlighted.
+0.1.0 of both crates is built, tested and tagged `0.1.0-rc.1`; the release waits for turso 0.9.0 to be stable (the licence is picked: [ADR 0020](docs/adr/0020-licence.md)). crewlog does not depend on harbormaster, so it could ship first. Everything after 0.1.0 is planned, not started; the milestones marked tentative are guesses. The 0.1.0 boxes are highlighted.
 
 ## Working on it
 
 Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.md](docs/SPEC.md); the rules for the data model, the Store contract and the backends are there. Tests are written first, and every PR passes `cargo fmt`, `cargo clippy -- -D warnings` and the tests, with the Postgres tests run against a real server in CI.
+
+## Licence
+
+[Apache License 2.0 with Anti-Hypocrite Exclusion](LICENSE): plain Apache-2.0 for everyone except the Excluded Providers the LICENSE names ([ADR 0020](docs/adr/0020-licence.md)). Nothing is published.
 
 ---
 

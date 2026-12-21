@@ -7,7 +7,7 @@ ADR 0015 showed that supporting turso 0.8.4 would cap the Rust compiler at 1.99 
 
 ## Decision
 1. **Track turso 0.9 and later; no 0.8 support.** The pin follows turso 0.9 pre-releases. Both crates stay release candidates (`0.1.0-rc.N`) until turso 0.9.0 is stable, and the README says so. Parity with turso 0.9 and later is kept: pin moves go in small PRs.
-2. **Our own version numbers.** harbormaster and crewlog follow semver for their own API; they do not copy turso's numbers. `0.1.0` ships once turso 0.9.0 is stable (and the licence is picked); after that, versions follow our own changes. The README states the supported turso version ("built on turso 0.9.x") and is updated whenever the pin moves.
+2. **Our own version numbers.** harbormaster and crewlog follow semver for their own API; they do not copy turso's numbers. `0.1.0` ships once turso 0.9.0 is stable (the licence is set by ADR 0020); after that, versions follow our own changes. The README states the supported turso version ("built on turso 0.9.x") and is updated whenever the pin moves.
 3. **Audience.** The pre-release pin is fine for a developer tool people try on their own machine; it is not for production use yet.
 
 ## Rejected
