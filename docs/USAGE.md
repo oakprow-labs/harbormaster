@@ -43,7 +43,7 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Seven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`. `task_claim` takes a lease (default 900 seconds) and takes over a claim only after its lease has expired. For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds) and takes over a claim only after its lease has expired. For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
