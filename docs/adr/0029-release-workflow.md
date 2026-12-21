@@ -17,3 +17,5 @@ GP made a crates.io token for the org (publish-new and publish-update only, limi
 - Trusted publishing now: the trusted publishers must be added on crates.io first, which needs the crates to exist. Option for later (GP named it): after the first release, add `rust-lang/crates-io-auth-action` with `id-token: write` on the publish job and drop the stored token; the change is the publish step's `env` and one `permissions` line.
 
 Revisit: switch to trusted publishing after the first release; the workflow change is the one step named above.
+
+Edit (2026-12-21): the repository is public and has a `crates-io` environment (GP as required reviewer, deployments limited to tags `v*`), so the publish job now runs on it; see ADR 0036.

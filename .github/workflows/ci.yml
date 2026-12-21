@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 # A new push to a PR cancels its run still in progress; a push to main is
 # never cancelled by another.
