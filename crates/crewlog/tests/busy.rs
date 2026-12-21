@@ -1,7 +1,8 @@
 use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use crewlog::{Error, Store, TursoStore};
+use crewlog::{Db, Error, Store, TursoStore, connect};
 
 struct Scratch(PathBuf);
 
@@ -126,4 +127,70 @@ async fn a_checkpoint_succeeds_once_the_writer_is_gone() {
     drop(holder);
 
     store.checkpoint().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_scheduled_checkpoint_reports_its_failure_and_keeps_running() {
+    let file = Scratch::new("ckpt-reported");
+    let store = Arc::new(TursoStore::open(file.path()).await.unwrap());
+    store.migrate().await.unwrap();
+    store.insert_task("t0", "first").await.unwrap();
+    let holder = lock_holder(file.path()).await;
+    let (tx, rx) = mpsc::channel();
+
+    let task = TursoStore::checkpoint_every_with(&store, Duration::from_millis(20), move |e| {
+        let _ = tx.send(e);
+    });
+
+    assert_reported_then_recovers(&file, holder, rx).await;
+    drop(task);
+}
+
+#[tokio::test]
+async fn a_scheduled_checkpoint_on_a_connected_database_reports_its_failure() {
+    let file = Scratch::new("ckpt-db-reported");
+    let url = format!("turso://{}", file.path());
+    let db = Arc::new(connect(&url).await.unwrap());
+    db.migrate().await.unwrap();
+    db.insert_task("t0", "first").await.unwrap();
+    let holder = lock_holder(file.path()).await;
+    let (tx, rx) = mpsc::channel();
+
+    let task = Db::checkpoint_every_with(&db, Duration::from_millis(20), move |e| {
+        let _ = tx.send(e);
+    });
+
+    assert_reported_then_recovers(&file, holder, rx).await;
+    drop(task);
+}
+
+async fn assert_reported_then_recovers(
+    file: &Scratch,
+    holder: turso::Connection,
+    errors: mpsc::Receiver<Error>,
+) {
+    let wal = format!("{}-wal", file.path());
+    let wal_size = || std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+
+    let reported = wait_for(|| errors.try_recv().ok()).await;
+    assert!(
+        matches!(reported, Some(Error::Busy { attempts: 8 })),
+        "expected the blocked checkpoint to be reported, got {reported:?}"
+    );
+    assert!(wal_size() > 0);
+
+    holder.execute("ROLLBACK", ()).await.unwrap();
+    drop(holder);
+    let emptied = wait_for(|| (wal_size() == 0).then_some(())).await;
+    assert!(emptied.is_some(), "the schedule should survive a failure");
+}
+
+async fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
+    for _ in 0..500 {
+        if let Some(value) = ready() {
+            return Some(value);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    None
 }
