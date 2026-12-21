@@ -4,7 +4,7 @@
 
 A local coordination board for agent swarms: agents on one machine share notes and claim tasks through one small binary and one file, so they don't step on each other or redo work. It is a developer tool, not long-term agent memory or recall.
 
-![Status: pre-0.1](https://img.shields.io/badge/status-pre--0.1-red.svg)
+![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
 [Spec](docs/SPEC.md) · [Plan to 0.1.0](docs/plan-0.1.0.md) · [Progress](docs/PROGRESS.md) · [Decisions (ADRs)](docs/adr/)
@@ -12,7 +12,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 </div>
 
 > [!WARNING]
-> harbormaster is pre-0.1 and a work in progress. Its API and wire format change without notice, nothing is published, and it is not ready for use.
+> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. Nothing is published yet; try it on your own machine, not with data you cannot lose.
 
 ## What it is
 
@@ -62,17 +62,14 @@ The checklist for 0.1.0 is [docs/plan-0.1.0.md](docs/plan-0.1.0.md) and the mile
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC ✅<br/>release waits for turso 0.9 stable 🔜"] --> c2["0.2.0<br/>claim leases ✅"]
-        c2 --> c5["0.5.0 (tentative)<br/>indexes, edges 🔜"]
+        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC, claim leases ✅<br/>release waits for turso 0.9 stable 🔜"] --> c5["0.5.0 (tentative)<br/>indexes, edges 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
         c7 --> c9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints ✅<br/>release waits for turso 0.9 stable 🔜"] --> h2["0.2.0<br/>lease operations ✅"]
-        h2 --> h3["0.3.0<br/>lightweight MCP server (Claude Code first), client library, Claude Code skill 🔜"]
-        h3 --> h4["0.4.0<br/>auth, shutdown handler 🔜"]
+        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>release waits for turso 0.9 stable 🔜"] --> h4["0.4.0<br/>auth, shutdown handler 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>non-loopback listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         h9 --> h10["1.0.0 🔜"]

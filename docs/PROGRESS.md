@@ -38,20 +38,20 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | Note search: literal keywords and explicit patterns | verified | 0.1.0 | the contract's search tests, on both backends, with hand-written bodies and patterns |
 | crewlog | Turso: MVCC opt-in | verified | 0.1.0 | `tests/mvcc.rs`, `two_writers.rs`: the contract in MVCC mode, a reopen, refusal to switch a plain file, one winner among racing claims |
 | crewlog | Postgres backend (`PgStore`, sqlx) | verified | 0.1.0 | `tests/pg_store.rs`: the contract against real Postgres 18.7 and 19.0 in CI |
-| crewlog | Claim leases: expiry, renew_lease, reclaim | verified | 0.2.0 | the contract's lease tests (`a_leased_claim_sets_the_expiry` and four more) on Turso, MVCC and Postgres, with hand-written times: expiry at exactly `lease_until`, renew_lease only by the owner, reclaim only after expiry, plain claims never expire |
-| crewlog | Databases made before leases are migrated | verified | 0.2.0 | `tests/lease_migration.rs`: a file with the rc.1 schema, in plain WAL and in MVCC mode, keeps its tasks and gains the column; `migrate` twice is harmless |
+| crewlog | Claim leases: expiry, renew_lease, reclaim | verified | 0.1.0 | the contract's lease tests (`a_leased_claim_sets_the_expiry` and four more) on Turso, MVCC and Postgres, with hand-written times: expiry at exactly `lease_until`, renew_lease only by the owner, reclaim only after expiry, plain claims never expire |
+| crewlog | Databases made before leases are migrated | verified | 0.1.0 | `tests/lease_migration.rs`: a file with the rc.1 schema, in plain WAL and in MVCC mode, keeps its tasks and gains the column; `migrate` twice is harmless |
 | harbormaster | Minimal server (JSON lines over loopback TCP) | verified | 0.1.0 | `harbormaster/tests/server.rs`: hand-written requests and replies, the 1 MiB line limit at, under and over |
 | harbormaster | Reads while writes run (plain and MVCC) | verified | 0.1.0 | `harbormaster/tests/read_while_write.rs`: four writers and four readers on a real server; every reply ok, counts never go backwards, the final count equals the writes made |
 | harbormaster | Writer queue | verified | 0.1.0 | `harbormaster/tests/queue.rs`: ordering, one winner among concurrent claims, a failed write does not stop it |
 | crewlog | Indexes and an edges table (tentative) | missing | 0.5.0 | each needs its own ADR first; no code |
 | crewlog | Vector search (tentative) | missing | 0.6.0 | needs its own ADR first; no code |
 | crewlog | C ABI and bindings (tentative) | missing | 0.7.0 | SPEC open question; no code |
-| harbormaster | Lease operations over the wire | verified | 0.2.0 | `harbormaster/tests/server.rs`: leased claim, renew_lease, reclaim after a zero-second lease, negative ttl refused, and the server's own clock sets the expiry |
-| harbormaster | Lightweight MCP server | unchecked | 0.3.0 | `crates/mcp`, ADR 0022; tests drive both protocol eras against the real server, so they check harbormaster against itself |
+| harbormaster | Lease operations over the wire | verified | 0.1.0 | `harbormaster/tests/server.rs`: leased claim, renew_lease, reclaim after a zero-second lease, negative ttl refused, and the server's own clock sets the expiry |
+| harbormaster | Lightweight MCP server | unchecked | 0.1.0 | `crates/mcp`, ADR 0022; tests drive both protocol eras against the real server, so they check harbormaster against itself |
 | harbormaster | Authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | harbormaster | Non-loopback listening (tentative) | missing | 0.8.0 | needs authentication first; no code |
 | harbormaster | API freeze and 1.0.0 review (tentative) | missing | 1.0.0 | 0.9.0 is the release candidate; nothing is published before GP decides |
-| client | Client library | unchecked | 0.3.0 | `crates/client`, ADR 0021; its tests run against the real server, so they check harbormaster against itself |
-| client | Claude Code skill | unchecked | 0.3.0 | `skills/harbormaster/SKILL.md`, ADR 0023; a test keeps it in step with the MCP tools, but nothing measures whether agents follow it |
+| client | Client library | unchecked | 0.1.0 | `crates/client`, ADR 0021; its tests run against the real server, so they check harbormaster against itself |
+| client | Claude Code skill | unchecked | 0.1.0 | `skills/harbormaster/SKILL.md`, ADR 0023; a test keeps it in step with the MCP tools, but nothing measures whether agents follow it |
 | docs | Spec, plan and ADRs | unchecked | 0.1.0 | no test reads them |
 | docs | Progress map and roadmap | unchecked | 0.1.0 | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |
