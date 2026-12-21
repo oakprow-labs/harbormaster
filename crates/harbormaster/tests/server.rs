@@ -233,14 +233,15 @@ async fn a_wildcard_address_is_refused_as_a_configuration_error() {
 }
 
 #[tokio::test]
-async fn a_non_loopback_address_is_refused_before_any_port_is_opened() {
-    let free = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
+async fn a_non_loopback_address_is_refused_before_any_bind_is_tried() {
+    let held = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = held.local_addr().unwrap().port();
     let e = bind_error(&format!("0.0.0.0:{port}")).await;
-    assert!(matches!(e, crewlog::Error::Config(_)), "{e:?}");
-    std::net::TcpListener::bind(format!("0.0.0.0:{port}"))
-        .expect("the refused bind left the port free");
+    assert!(
+        matches!(e, crewlog::Error::Config(_)),
+        "a bind would have failed with address in use; got {e:?}"
+    );
+    drop(held);
 }
 
 #[tokio::test]
