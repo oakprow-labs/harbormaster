@@ -97,3 +97,33 @@ async fn a_read_is_not_blocked_by_the_writer() {
     assert!(store.get_task("held").await.unwrap().is_none());
     holder.execute("ROLLBACK", ()).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_checkpoint_blocked_by_a_writer_fails_with_busy() {
+    let file = Scratch::new("ckpt-blocked");
+    let store = TursoStore::open(file.path()).await.unwrap();
+    store.migrate().await.unwrap();
+    store.insert_task("t0", "first").await.unwrap();
+    let holder = lock_holder(file.path()).await;
+
+    let result = store.checkpoint().await;
+
+    assert!(
+        matches!(result, Err(Error::Busy { attempts: 8 })),
+        "a checkpoint that could not run must not report success, got {result:?}"
+    );
+    drop(holder);
+}
+
+#[tokio::test]
+async fn a_checkpoint_succeeds_once_the_writer_is_gone() {
+    let file = Scratch::new("ckpt-freed");
+    let store = TursoStore::open(file.path()).await.unwrap();
+    store.migrate().await.unwrap();
+    store.insert_task("t0", "first").await.unwrap();
+    let holder = lock_holder(file.path()).await;
+    holder.execute("ROLLBACK", ()).await.unwrap();
+    drop(holder);
+
+    store.checkpoint().await.unwrap();
+}
