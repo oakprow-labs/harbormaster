@@ -26,5 +26,8 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 | 1.0.0 | Stable wire format and API | GP's call |
 | after 1.0.0 | A web UI, clustering (SPEC non-goals); only if there is a need | not planned, no row |
 
+## Graph layer (proposed)
+After cross-device sync, the reliability work and task listing. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code and no release number yet. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Each phase gets its own ADR first.
+
 ## Releases and the turso pin
 One release train: all four crates are tagged with the same milestone. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). `0.1.0` of both crates waits for turso 0.9.0 to be stable and the pin to be on it ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). crewlog does not depend on harbormaster, so it could ship first; both wait for the same two things (turso stable, and GP's licence pick). Nothing is published.
