@@ -21,10 +21,15 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 |---|---|---|
 | 0.1.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap; the lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim); a client library crate so callers do not hand-write JSON lines; a lightweight MCP server over the existing operations (few dependencies, short tool descriptions so it costs agents little context; ADRs 0021 and 0022); a small Claude Code skill that says when to claim and when to write notes (ADR 0023). All built; the MCP server still needs testing with Claude Code and one other harness | GP, 2026-12-21: everything ready ships in 0.1.0 |
 | 0.4.0 | Authentication (see [ADR 0016](adr/0016-authentication-proposal.md)), a shutdown signal handler | the port can leave loopback only once callers are known; outside users are not the first need |
-| 0.8.0 (tentative) | Non-loopback listening, which needs authentication from 0.4.0 | SPEC non-goal for 0.1.0 |
+| 0.8.0 (tentative) | Public-network listening (TLS and authentication from 0.4.0). Listening on a private mesh address with a CIDR allowlist is already possible ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) | SPEC non-goal for 0.1.0 |
 | 0.9.0 (tentative) | The same API freeze and review as crewlog's | one release train |
 | 1.0.0 | Stable wire format and API | GP's call |
 | after 1.0.0 | A web UI, clustering (SPEC non-goals); only if there is a need | not planned, no row |
 
 ## Releases and the turso pin
 One release train: all four crates are tagged with the same milestone. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). `0.1.0` of both crates waits for turso 0.9.0 to be stable and the pin to be on it ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). crewlog does not depend on harbormaster, so it could ship first; both wait for the same two things (turso stable, and GP's licence pick). Nothing is published.
+
+## Cross-device sync (decided direction, 2026-12-21)
+One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Today: the mesh bind and peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). Proposed next, each with its own ADR: per-machine tokens on top of the mesh, task listing and a done state, fencing of a partitioned holder, backups, and the Postgres shared tier.
+
+**Later phase: one larger Postgres for several organisations**, gated by row-level security on the organisation (`SET LOCAL app.current_org`). It lines up with the graph layer's isolation rules (the proposed graph layer, in review as its own PR); until then each organisation has its own server and database, and work is cross-repository within an organisation.
