@@ -44,3 +44,5 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
+
+A Claude Code skill that tells agents when to claim, renew and write notes is in `skills/harbormaster/SKILL.md` (ADR 0023); copy it to `.claude/skills/harbormaster/` to use it.

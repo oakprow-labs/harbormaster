@@ -1,0 +1,68 @@
+//! The Claude Code skill must stay in step with the tools the MCP server offers.
+
+const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
+const TOOLS: [&str; 7] = [
+    "note_add",
+    "note_get",
+    "note_search",
+    "task_create",
+    "task_claim",
+    "task_renew",
+    "task_get",
+];
+
+fn frontmatter(text: &str) -> &str {
+    let rest = text.strip_prefix("---\n").expect("starts with frontmatter");
+    rest.split_once("\n---\n").expect("frontmatter closes").0
+}
+
+#[test]
+fn the_frontmatter_names_the_skill_and_says_when_to_use_it() {
+    let fm = frontmatter(SKILL);
+    assert!(fm.lines().any(|l| l == "name: harbormaster"), "{fm}");
+    let desc = fm
+        .lines()
+        .find_map(|l| l.strip_prefix("description: "))
+        .expect("a description");
+    assert!(
+        desc.len() <= 400,
+        "keep the description short ({})",
+        desc.len()
+    );
+    assert!(desc.to_lowercase().contains("claim"), "{desc}");
+}
+
+#[test]
+fn every_tool_is_mentioned_by_its_mcp_name() {
+    for t in TOOLS {
+        assert!(
+            SKILL.contains(&format!("mcp__harbormaster__{t}")),
+            "missing {t}"
+        );
+    }
+}
+
+#[test]
+fn no_tool_name_is_invented() {
+    for word in SKILL.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if let Some(tool) = word.strip_prefix("mcp__harbormaster__") {
+            assert!(TOOLS.contains(&tool), "unknown tool {tool}");
+        }
+    }
+}
+
+#[test]
+fn the_skill_stays_short() {
+    assert!(
+        SKILL.lines().count() <= 60,
+        "a skill costs context every time it loads"
+    );
+}
+
+#[test]
+fn it_tells_agents_to_renew_and_never_to_steal_a_live_claim() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("renew"));
+    assert!(s.contains("lease"));
+    assert!(s.contains("held"));
+}
