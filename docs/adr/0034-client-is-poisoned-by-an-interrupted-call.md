@@ -14,3 +14,5 @@ The protocol has no request ids: one line out, one line back. If a `Client` call
 - Making the call itself cancel safe by spawning it: hides the problem and leaks tasks.
 
 Revisit: with request ids the client could resynchronise instead of failing; the change is in `call` and the server's reply shape.
+
+Edit (2026-12-21): a reply cut off before its newline is now `Closed` and poisons the client like any other unread reply; it was `Protocol`, or accepted if the part received was valid JSON, and the client still called itself usable. A write now succeeds only on `{"ok":true}`; any other reply without `error` was taken as success and is now `Protocol`. `list_tasks(None)` leaves `state` out, as USAGE.md says, instead of sending `null`. Found by `crates/client/tests/wire.rs`, which tests the client against a hand-written server. Rejected: documenting `null` as another spelling, since the server's tolerance of it is not promised to other servers or clients.

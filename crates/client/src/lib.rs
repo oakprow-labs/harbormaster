@@ -23,7 +23,7 @@ pub enum Error {
     Server(String),
     /// The reply was not the JSON the operation expects.
     Protocol(String),
-    /// The server closed the connection before replying.
+    /// The server closed the connection before sending a whole reply line.
     Closed,
     /// An earlier call was dropped or failed before its reply was read, so
     /// replies can no longer be matched to requests. Open a new [`Client`].
@@ -128,7 +128,8 @@ impl Client {
         line.push('\n');
         self.writer.write_all(line.as_bytes()).await?;
         let mut reply = String::new();
-        if self.reader.read_line(&mut reply).await? == 0 {
+        self.reader.read_line(&mut reply).await?;
+        if !reply.ends_with('\n') {
             return Err(Error::Closed);
         }
         self.awaiting_reply = false;
@@ -156,7 +157,11 @@ impl Client {
     }
 
     async fn ok(&mut self, request: Value) -> Result<(), Error> {
-        self.call(request).await.map(|_| ())
+        if self.field::<bool>(request, "ok").await? {
+            Ok(())
+        } else {
+            Err(Error::Protocol("`ok` is not true".into()))
+        }
     }
 
     pub async fn insert_note(&mut self, note: &Note) -> Result<(), Error> {
@@ -272,8 +277,11 @@ impl Client {
 
     /// Tasks in id order; with `state`, only those in that state.
     pub async fn list_tasks(&mut self, state: Option<&str>) -> Result<Vec<Task>, Error> {
-        self.field(json!({"op": "list_tasks", "state": state}), "tasks")
-            .await
+        let mut request = json!({"op": "list_tasks"});
+        if let Some(state) = state {
+            request["state"] = state.into();
+        }
+        self.field(request, "tasks").await
     }
 
     /// Ends the owner's live claim as `outcome` (`done` or `failed`); `version` is
