@@ -20,7 +20,7 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 | Milestone | What | Why |
 |---|---|---|
 | 0.1.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap; the lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim); a client library crate so callers do not hand-write JSON lines; a lightweight MCP server over the existing operations (few dependencies, short tool descriptions so it costs agents little context; ADRs 0021 and 0022); a small Claude Code skill that says when to claim and when to write notes (ADR 0023). All built; the MCP server still needs testing with Claude Code and one other harness | GP, 2026-12-21: everything ready ships in 0.1.0 |
-| 0.4.0 | Authentication (see [ADR 0016](adr/0016-authentication-proposal.md)), a shutdown signal handler | the port can leave loopback only once callers are known; outside users are not the first need |
+| 0.4.0 | Authentication (see [ADR 0016](adr/0016-authentication-proposal.md)) | the port can leave loopback only once callers are known; outside users are not the first need |
 | 0.8.0 (tentative) | Public-network listening (TLS and authentication from 0.4.0). Listening on a private mesh address with a CIDR allowlist is already possible ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) | SPEC non-goal for 0.1.0 |
 | 0.9.0 (tentative) | The same API freeze and review as crewlog's | one release train |
 | 1.0.0 | Stable wire format and API | GP's call |

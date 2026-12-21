@@ -39,7 +39,7 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 2. At the start of a session the agent searches notes for what it is about to touch, and at the end writes a `handoff` note. Notes are append-only: correct an earlier note with a new one.
 3. Tasks are claimed with the read-then-claim step above; a `false` answer means someone else got there first.
 
-Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. Open before real use: authentication if the port is ever not loopback, and a shutdown signal handler.
+Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. Open before real use: authentication if the port is ever not loopback.
 
 ## MCP server
 

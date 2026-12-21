@@ -18,6 +18,10 @@ neither: the process died mid-request and left its WAL behind.
 - The periodic checkpoint stops and one final checkpoint runs. If it fails the
   server prints the error and exits 1; the WAL stays on disk for the next start.
 - A second signal is ignored.
+- Only the drain is capped, not the final checkpoint: a slow checkpoint can be
+  stopped only with SIGKILL, which the WAL survives.
+- A client that pipelines requests may see a reset and lose a reply already
+  written; the write itself is durable.
 
 ## Rejected
 

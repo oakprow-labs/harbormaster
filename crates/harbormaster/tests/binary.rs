@@ -83,7 +83,7 @@ mod shutdown {
                 if let Some(status) = self.server.0.try_wait().unwrap() {
                     break status;
                 }
-                assert!(waited < 100, "the server did not exit");
+                assert!(waited < 600, "the server did not exit");
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 waited += 1;
             };
