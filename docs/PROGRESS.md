@@ -1,6 +1,6 @@
 # Progress
 
-What each part of harbormaster does today, and how well that is checked. The README's progress map and score are generated from this page by `scripts/progress_map.py`; run it and commit the SVGs in the same PR as any change here. The checklist for the next release is [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md).
+What each part of harbormaster does today, and how well that is checked. The README's progress map and score are generated from this page by `scripts/progress_map.py`; run it and commit the SVGs in the same PR as any change here. The checklist for 0.2.0-alpha.1 is [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md).
 
 The states and the score are copied from rcad-kernel's `docs/PROGRESS.md`; nothing here is new. Each row cites the tests it rests on. Where nothing measures a feature, it is marked unchecked rather than guessed.
 
