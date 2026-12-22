@@ -195,23 +195,6 @@ impl Store for PgStore {
         row.as_ref().map(task).transpose().map_err(backend)
     }
 
-    async fn claim_task(
-        &self,
-        id: &str,
-        owner: &str,
-        expected_version: i64,
-    ) -> Result<bool, Error> {
-        let changed = self
-            .run(
-                "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
-                 lease_until = NULL WHERE id = ? AND version = ?
-                 AND state = 'open'",
-                |q| q.bind(owner).bind(id).bind(expected_version),
-            )
-            .await?;
-        Ok(changed == 1)
-    }
-
     async fn claim_task_leased(
         &self,
         id: &str,

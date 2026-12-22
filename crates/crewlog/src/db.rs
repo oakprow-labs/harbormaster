@@ -109,17 +109,6 @@ impl Store for Db {
             Db::Postgres(s) => s.get_task(id).await,
         }
     }
-    async fn claim_task(
-        &self,
-        id: &str,
-        owner: &str,
-        expected_version: i64,
-    ) -> Result<bool, Error> {
-        match self {
-            Db::Turso(s) => s.claim_task(id, owner, expected_version).await,
-            Db::Postgres(s) => s.claim_task(id, owner, expected_version).await,
-        }
-    }
     async fn claim_task_leased(
         &self,
         id: &str,

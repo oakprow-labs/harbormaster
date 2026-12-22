@@ -17,7 +17,9 @@ async fn many_concurrent_claims_have_one_winner() {
     for i in 0..20 {
         let q = q.clone();
         handles.push(tokio::spawn(async move {
-            q.claim_task("t1", &format!("w{i}"), 0).await.unwrap()
+            q.claim_task_leased("t1", &format!("w{i}"), 0, 0, 30)
+                .await
+                .unwrap()
         }));
     }
     let mut winners = 0;

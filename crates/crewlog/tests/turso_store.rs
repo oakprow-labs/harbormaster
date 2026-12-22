@@ -28,8 +28,6 @@ contract!(
     claim_follows_the_version,
     claim_of_unknown_task_is_false,
     a_leased_claim_sets_the_expiry,
-    a_plain_claim_has_no_lease,
-    a_plain_claim_clears_an_earlier_lease,
     a_held_task_cannot_be_claimed_and_nothing_changes,
     renew_lease_extends_only_the_owners_live_lease,
     a_lease_expires_exactly_at_its_end,
@@ -69,6 +67,21 @@ async fn data_survives_reopening() {
     let s = TursoStore::open(p).await.unwrap();
     s.migrate().await.unwrap();
     assert_eq!(s.count_notes().await.unwrap(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner() {
+    let path = std::env::temp_dir().join(format!("crewlog-no-lease-{}", std::process::id()));
+    let p = path.to_str().unwrap();
+    TursoStore::open(p).await.unwrap().migrate().await.unwrap();
+    {
+        let db = turso::Builder::new_local(p).build().await.unwrap();
+        let old = db.connect().unwrap();
+        old.execute(common::CLAIMS_WITH_NO_LEASE, ()).await.unwrap();
+    }
+    let s = TursoStore::open(p).await.unwrap();
+    common::a_stored_claim_with_no_lease_is_freed_only_by_its_owner(&s).await;
     let _ = std::fs::remove_file(&path);
 }
 

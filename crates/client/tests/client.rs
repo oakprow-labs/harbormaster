@@ -65,8 +65,11 @@ async fn tasks_are_claimed_with_a_version_check() {
     assert_eq!((t.state.as_str(), t.version), ("open", 0));
     assert_eq!(t.owner, None);
     assert_eq!(t.lease_until, None);
-    assert!(!c.claim_task("t1", "a", 7).await.unwrap(), "stale version");
-    assert!(c.claim_task("t1", "a", 0).await.unwrap());
+    assert!(
+        !c.claim_task_leased("t1", "a", 7, 60).await.unwrap(),
+        "stale version"
+    );
+    assert!(c.claim_task_leased("t1", "a", 0, 60).await.unwrap());
     let t = c.get_task("t1").await.unwrap().unwrap();
     assert_eq!(
         (t.state.as_str(), t.owner.as_deref(), t.version),

@@ -3,13 +3,15 @@ mod common;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crewlog::{PgStore, Store};
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{ConnectOptions, Executor};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// Each test gets its own schema so tests never see each other's rows.
 /// Without `HARBORMASTER_TEST_PG_URL` the tests pass quietly, unless
 /// `HARBORMASTER_REQUIRE_PG` is set (CI sets it), when they fail.
-async fn store() -> Option<PgStore> {
+fn url_and_schema() -> Option<(String, String)> {
     let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
         assert!(
             std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
@@ -23,6 +25,11 @@ async fn store() -> Option<PgStore> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::SeqCst)
     );
+    Some((url, schema))
+}
+
+async fn store() -> Option<PgStore> {
+    let (url, schema) = url_and_schema()?;
     let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
     s.migrate().await.unwrap();
     Some(s)
@@ -48,8 +55,6 @@ contract!(
     claim_follows_the_version,
     claim_of_unknown_task_is_false,
     a_leased_claim_sets_the_expiry,
-    a_plain_claim_has_no_lease,
-    a_plain_claim_clears_an_earlier_lease,
     a_held_task_cannot_be_claimed_and_nothing_changes,
     renew_lease_extends_only_the_owners_live_lease,
     a_lease_expires_exactly_at_its_end,
@@ -76,6 +81,20 @@ contract!(
     a_fenced_note_is_refused_after_takeover_release_or_finish,
     a_fenced_note_retry_is_idempotent,
 );
+
+#[tokio::test]
+async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner() {
+    let Some((url, schema)) = url_and_schema() else {
+        return;
+    };
+    let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    s.migrate().await.unwrap();
+    let options: PgConnectOptions = url.parse().unwrap();
+    let in_schema = options.options([("search_path", &schema)]);
+    let mut old: PgConnection = in_schema.connect().await.unwrap();
+    old.execute(common::CLAIMS_WITH_NO_LEASE).await.unwrap();
+    common::a_stored_claim_with_no_lease_is_freed_only_by_its_owner(&s).await;
+}
 
 /// Unlike Turso, Postgres folds letters outside ASCII, by the database's locale
 /// (ADR 0050). CI and `scripts/pg-local.sh` use UTF-8 locales that do.

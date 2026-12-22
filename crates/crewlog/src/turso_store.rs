@@ -361,23 +361,6 @@ impl Store for TursoStore {
         Ok(rows.into_iter().next())
     }
 
-    async fn claim_task(
-        &self,
-        id: &str,
-        owner: &str,
-        expected_version: i64,
-    ) -> Result<bool, Error> {
-        let changed = self
-            .run(
-                "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
-                 lease_until = NULL WHERE id = ?2 AND version = ?3
-                 AND state = 'open'",
-                vec![s(owner), s(id), Value::Integer(expected_version)],
-            )
-            .await?;
-        Ok(changed == 1)
-    }
-
     async fn claim_task_leased(
         &self,
         id: &str,

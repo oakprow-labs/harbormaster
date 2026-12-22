@@ -61,8 +61,8 @@ async fn read_and_write(url: &str, scheme: &str) {
     db.insert_task(&task, "claimed through connect")
         .await
         .unwrap();
-    assert!(db.claim_task(&task, "w1", 0).await.unwrap());
-    assert!(!db.claim_task(&task, "w2", 0).await.unwrap());
+    assert!(db.claim_task_leased(&task, "w1", 0, 0, 30).await.unwrap());
+    assert!(!db.claim_task_leased(&task, "w2", 0, 0, 30).await.unwrap());
     let t = db.get_task(&task).await.unwrap().unwrap();
     assert_eq!((t.owner.as_deref(), t.version), (Some("w1"), 1));
 }
