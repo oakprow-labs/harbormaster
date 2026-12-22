@@ -7,7 +7,7 @@ Status: draft, 2026-12-22. Every decision made while building goes in `docs/adr/
 - Few dependencies, plain SQL, no ORM (ADR 0001).
 - Correct under concurrency and crashes: no task is claimed twice, no note is lost.
 
-## Non-goals for 0.1.0
+## Non-goals for 0.2.0
 Authentication, clustering, a web UI, power-loss testing.
 
 ## Components
@@ -79,13 +79,13 @@ Plain WAL by default. MVCC is opt-in, chosen when the database is created, never
 `sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task` is the single conditional `UPDATE` above, which is atomic in Postgres. The pool waits at most 5 seconds for a connection. Tested against a temporary localhost-only Postgres with dummy data, removed afterwards; CI runs Postgres 18.7 and 19.0.
 
 ## Server (minimal)
-Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases. It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.1.0 unless GP says so.
+Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases. It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.2.0 unless GP says so.
 
 ## Later
-The milestones after 0.1.0, by crate, are in [roadmap.md](roadmap.md). Open: a C ABI and bindings (above), authentication ([ADR 0016](adr/0016-authentication-proposal.md), proposed). Claim leases ([ADR 0019](adr/0019-claim-leases.md)), the MCP server ([ADR 0022](adr/0022-mcp-server.md)) and the Claude Code skill ([ADR 0023](adr/0023-claude-code-skill.md)) are built.
+The planned milestones, by crate, are in [roadmap.md](roadmap.md). Open: a C ABI and bindings (above), authentication ([ADR 0016](adr/0016-authentication-proposal.md), proposed). Claim leases ([ADR 0019](adr/0019-claim-leases.md)), the MCP server ([ADR 0022](adr/0022-mcp-server.md)) and the Claude Code skill ([ADR 0023](adr/0023-claude-code-skill.md)) are built.
 
 ## Quality bar
-fmt, clippy `-D warnings`, tests written first, CI green, signed commits, GP co-author on every commit, gpullela reviewer on every PR, advisor review before 0.1.0.
+fmt, clippy `-D warnings`, tests written first, CI green, signed commits, GP co-author on every commit, gpullela reviewer on every PR, advisor review before a release.
 
 ## Versioning
-`0.1.0-alpha.1` is on crates.io ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). Then `0.1.0-rc.N` once both backends work on a turso pre-release, `0.1.0` after turso 0.9.0 is stable and the pin is on it (ADR 0003).
+`0.1.0-alpha.1` is on crates.io ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). Next are `0.2.0-alpha.1` (target December 24, 2026), `0.2.0-alpha.2` and `0.3.0`; `1.0.0-alpha` comes when the formats are ready to be locked ([ADR 0054](adr/0054-release-order.md)).

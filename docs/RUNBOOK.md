@@ -191,7 +191,7 @@ Stop the server and every `harbormaster-mcp`, back up, install the new binaries 
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ## 7. Known limits
-- No authentication or per-machine identity yet; per-machine tokens are a proposal (ADR 0016).
+- No authentication or per-machine identity yet; per-machine tokens are planned for 0.3.0 (ADR 0016, proposed).
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
 - Neither the client nor `harbormaster-mcp` limits how long a call may take.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.
