@@ -19,7 +19,7 @@ async fn main() {
 async fn run(addr: &str) -> Result<(), Box<dyn std::error::Error>> {
     let addr = addr.parse()?;
     serve(
-        McpServer::connect(addr).await?,
+        McpServer::connect_lazy(addr),
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
     )

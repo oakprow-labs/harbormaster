@@ -1,6 +1,6 @@
 # 0022. MCP server
 
-Status: accepted, 2026-12-21. Part of 0.3.0 (roadmap). Builds on the client library (ADR 0021).
+Status: accepted, 2026-12-21. Part of 0.3.0 (roadmap). Builds on the client library (ADR 0021). ADR 0038 and 0055 update how it connects.
 
 ## Context
 Agents reach tools through MCP. GP asked for a lightweight server first for Claude Code, then other harnesses, with short tool descriptions so it costs agents little context. The MCP specification now has two eras (read on 2026-12-21 at modelcontextprotocol.io/specification/latest, versioning and stdio pages): 2025-11-25 and earlier open a session with an `initialize` handshake; 2026-07-28 has no handshake, every request carries the protocol version in `params._meta["io.modelcontextprotocol/protocolVersion"]`, results carry `"resultType": "complete"`, and servers must implement `server/discover`. A client probes a stdio server with `server/discover` and falls back to `initialize` on any other error. Which era a given harness speaks today is not something we can check from here.

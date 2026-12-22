@@ -1,6 +1,6 @@
 # 0038. The MCP server reconnects when its connection is lost
 
-Status: accepted, 2026-12-21
+Status: accepted, 2026-12-21. ADR 0055 adds time limits and starts without a server.
 
 ## Context
 After ADR 0034 a `Client` whose call was dropped or failed is unusable for good, and `harbormaster-mcp` held one `Client` for the life of the process. One lost connection (a server restart, a timeout in the harness) would have failed every later tool call until the MCP process was restarted. This blocks use from long-lived agent sessions.
