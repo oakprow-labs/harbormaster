@@ -32,6 +32,8 @@ contract!(
     a_held_task_cannot_be_claimed_and_nothing_changes,
     renew_lease_extends_only_the_owners_live_lease,
     a_lease_expires_exactly_at_its_end,
+    a_wrong_version_neither_renews_nor_reclaims,
+    an_old_holder_with_the_same_name_cannot_renew,
     an_open_task_cannot_be_reclaimed,
     a_negative_ttl_on_renew_leaves_an_already_expired_lease,
     a_negative_ttl_on_reclaim_gives_an_expired_lease,

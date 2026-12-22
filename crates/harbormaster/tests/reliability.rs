@@ -428,12 +428,12 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
     link_a.cut.store(true, Ordering::Relaxed);
 
     let early = b
-        .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","ttl":60}))
+        .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","version":1,"ttl":60}))
         .unwrap();
     assert_eq!(early["reclaimed"], false, "a live lease cannot be taken");
     std::thread::sleep(Duration::from_millis(4200));
     let took = b
-        .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","ttl":60}))
+        .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","version":1,"ttl":60}))
         .unwrap();
     assert_eq!(
         took["reclaimed"], true,
@@ -444,7 +444,7 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
     link_a.frozen.store(false, Ordering::Relaxed);
     let mut healed = Conn::open(&link_a.addr).unwrap();
     let renew = healed
-        .ask(&json!({"op":"renew_lease","id":"t","owner":"machine-a","ttl":60}))
+        .ask(&json!({"op":"renew_lease","id":"t","owner":"machine-a","version":1,"ttl":60}))
         .unwrap();
     assert_eq!(
         renew["extended"], false,

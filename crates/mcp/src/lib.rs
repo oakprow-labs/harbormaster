@@ -84,8 +84,8 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"title": {"type": "string"}}), &["title"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length, default 900"}}), &["id", "owner"])},
-        {"name": "task_renew", "description": "Extend your live lease on a task.",
-         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0}}), &["id", "owner", "ttl_seconds"])},
+        {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0}}), &["id", "owner", "version", "ttl_seconds"])},
         {"name": "task_get", "description": "Read a task: state, owner, version, lease expiry.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_list", "description": "List tasks in id order, optionally only those in one state.",
@@ -369,11 +369,18 @@ impl McpServer {
             "task_renew" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let ttl = ttl_arg(args, None)?;
-                match self.client.renew_lease_until(&id, &owner, ttl).await {
+                let version = version_arg(args)?;
+                match self
+                    .client
+                    .renew_lease_until(&id, &owner, version, ttl)
+                    .await
+                {
                     Ok(l) if l.granted => {
                         Ok(json!({"renewed": true, "lease_until": l.lease_until}))
                     }
-                    Ok(_) => Err(format!("{owner} has no live lease on {id}")),
+                    Ok(_) => Err(format!(
+                        "{owner} has no live lease on {id} at version {version}"
+                    )),
                     Err(e) => Err(fail(&e)),
                 }
             }
@@ -434,7 +441,7 @@ impl McpServer {
                 .map_err(|e| fail(&e))?,
             (_, Some(until)) if now() >= until => self
                 .client
-                .reclaim_expired_until(id, owner, ttl)
+                .reclaim_expired_until(id, owner, task.version, ttl)
                 .await
                 .map_err(|e| fail(&e))?,
             _ => {

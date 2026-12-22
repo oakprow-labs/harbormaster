@@ -267,7 +267,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ("note_search", "keyword:string", json!(["keyword"])),
         ("task_create", "title:string", json!(["title"])),
         ("task_claim", lease, json!(["id", "owner"])),
-        ("task_renew", lease, json!(["id", "owner", "ttl_seconds"])),
+        (
+            "task_renew",
+            "id:string owner:string ttl_seconds:integer version:integer",
+            json!(["id", "owner", "version", "ttl_seconds"]),
+        ),
         ("task_get", "id:string", json!(["id"])),
         ("task_list", "state:string", json!([])),
         ("task_done", finish, json!(["id", "owner", "version"])),
@@ -463,8 +467,8 @@ fn task_tools_send_the_documented_lines() {
         )],
         &Says::Json(&format!(r#"{{"tasks":[{TASK}]}}"#)),
     );
-    let renew = r#"{"op":"renew_lease","id":"t1","owner":"ann","ttl":300}"#;
-    let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
+    let renew = r#"{"op":"renew_lease","id":"t1","owner":"ann","version":3,"ttl":300}"#;
+    let args = r#"{"id":"t1","owner":"ann","version":3,"ttl_seconds":300}"#;
     check_call(
         "task_renew",
         args,
@@ -475,7 +479,7 @@ fn task_tools_send_the_documented_lines() {
         "task_renew",
         args,
         &[(renew, r#"{"extended":false}"#)],
-        &Says::Error("no live lease on t1"),
+        &Says::Error("no live lease on t1 at version 3"),
     );
     let args = r#"{"id":"t1","owner":"ann","version":3}"#;
     for (tool, wire, field, state) in [
@@ -564,7 +568,7 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
         &[
             (get, &task("claimed", r#""bob""#, "1766275200")),
             (
-                r#"{"op":"reclaim_expired","id":"t1","owner":"ann","ttl":300}"#,
+                r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300}"#,
                 r#"{"reclaimed":true,"lease_until":1766275500}"#,
             ),
         ],
@@ -608,6 +612,11 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             "ttl_seconds",
         ),
         ("task_renew", r#"{"id":"t1","owner":"a"}"#, "ttl_seconds"),
+        (
+            "task_renew",
+            r#"{"id":"t1","owner":"a","ttl_seconds":300}"#,
+            "version",
+        ),
         ("task_list", r#"{"state":"lost"}"#, "state"),
         (
             "task_done",

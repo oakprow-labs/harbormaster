@@ -402,16 +402,24 @@ impl Store for TursoStore {
         Ok(changed == 1)
     }
 
-    async fn renew_lease(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
+    async fn renew_lease(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
         let changed = self
             .run(
                 "UPDATE tasks SET lease_until = ?1
-                 WHERE id = ?2 AND owner = ?3 AND state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until > ?4",
+                 WHERE id = ?2 AND owner = ?3 AND version = ?4 AND state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until > ?5",
                 vec![
                     Value::Integer(now.saturating_add(ttl)),
                     s(id),
                     s(owner),
+                    Value::Integer(version),
                     Value::Integer(now),
                 ],
             )
@@ -423,18 +431,20 @@ impl Store for TursoStore {
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2
-                 WHERE id = ?3 AND state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?4",
+                 WHERE id = ?3 AND version = ?4 AND state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?5",
                 vec![
                     s(owner),
                     Value::Integer(now.saturating_add(ttl)),
                     s(id),
+                    Value::Integer(version),
                     Value::Integer(now),
                 ],
             )

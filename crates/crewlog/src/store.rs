@@ -116,19 +116,23 @@ pub trait Store {
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Extends `owner`'s live lease to `now + ttl`; false if it is not theirs or has expired.
+    /// Extends `owner`'s live lease to `now + ttl`; false if it is not theirs, has
+    /// expired, or `version` is not the claim's version, which stays the same.
     fn renew_lease(
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a new lease.
+    /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a
+    /// new lease, if `version` is the expired claim's version. The version rises by one.
     fn reclaim_expired(
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
