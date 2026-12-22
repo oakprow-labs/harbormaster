@@ -517,8 +517,10 @@ fn task_tools_send_the_documented_lines() {
     }
 }
 
-/// USAGE.md: read the task first, then claim with its version; take over only
-/// once the lease has expired. The leases ended in 2025 or end in 2100.
+/// USAGE.md: read the task first, then claim with its version. The server alone
+/// says whether a lease has ended, so a takeover is asked for even when this
+/// machine's clock is slow and calls the lease live: the leases here ended in 2025
+/// or end in 2100.
 #[test]
 fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
     let get = r#"{"op":"get_task","id":"t1"}"#;
@@ -562,24 +564,45 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
             r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5,"lease_until":1766276100}"#,
         ),
     );
-    check_call(
-        "task_claim",
-        args,
-        &[
-            (get, &task("claimed", r#""bob""#, "1766275200")),
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300}"#;
+    for until in ["1766275200", "4102444800"] {
+        let held = task("claimed", r#""bob""#, until);
+        check_call(
+            "task_claim",
+            args,
+            &[
+                (get, &held),
+                (reclaim, r#"{"reclaimed":true,"lease_until":1766275500}"#),
+            ],
+            &Says::Json(won),
+        );
+        // Refused, the task is read again: its holder may have changed.
+        for (now_state, says) in [
+            (held.clone(), format!("held by bob until {until}")),
             (
-                r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300}"#,
-                r#"{"reclaimed":true,"lease_until":1766275500}"#,
+                task("claimed", r#""cat""#, "4102444801"),
+                "held by cat until 4102444801".into(),
             ),
-        ],
-        &Says::Json(won),
-    );
+            (task("open", "null", "null"), "try again".into()),
+            (task("done", r#""bob""#, "null"), "already done".into()),
+        ] {
+            check_call(
+                "task_claim",
+                args,
+                &[
+                    (get, &held),
+                    (reclaim, r#"{"reclaimed":false}"#),
+                    (get, &now_state),
+                ],
+                &Says::Error(&says),
+            );
+        }
+    }
     for (reply, says) in [
         (
-            task("claimed", r#""bob""#, "4102444800"),
-            "held by bob until 4102444800",
+            task("claimed", r#""bob""#, "null"),
+            "held by bob with no lease",
         ),
-        (task("claimed", r#""bob""#, "null"), "held by bob"),
         (task("done", r#""bob""#, "null"), "already done"),
         (task("failed", r#""bob""#, "null"), "already failed"),
         (r#"{"task":null}"#.into(), "no task t1"),

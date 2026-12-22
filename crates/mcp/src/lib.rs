@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use harbormaster_client::{Client, Error, Note};
+use harbormaster_client::{Client, Error, Note, Task};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -132,9 +132,21 @@ fn note_json(n: &Note) -> Value {
     json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body})
 }
 
-fn task_json(t: &harbormaster_client::Task) -> Value {
+fn task_json(t: &Task) -> Value {
     json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
         "version": t.version, "lease_until": t.lease_until})
+}
+
+/// Why a task that a claim or takeover did not get is not available.
+fn why_refused(t: &Task) -> String {
+    let id = &t.id;
+    let by = t.owner.as_deref().unwrap_or("someone");
+    match (t.state.as_str(), t.lease_until) {
+        ("claimed", Some(until)) => format!("{id} is held by {by} until {until}"),
+        ("claimed", None) => format!("{id} is held by {by} with no lease"),
+        ("open", _) => format!("{id} was given back a moment ago; try again"),
+        (state, _) => format!("{id} is already {state}"),
+    }
 }
 
 /// Whether `id` is a string or an integer; 1.0 is an integer, 1.5 is not.
@@ -355,11 +367,7 @@ impl McpServer {
             }
             "task_get" => {
                 let id = str_arg(args, "id")?;
-                match self.client.get_task(&id).await {
-                    Ok(Some(t)) => Ok(task_json(&t)),
-                    Ok(None) => Err(format!("no task {id}")),
-                    Err(e) => Err(fail(&e)),
-                }
+                self.read_task(&id).await.map(|t| task_json(&t))
             }
             "task_claim" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
@@ -426,37 +434,41 @@ impl McpServer {
         }
     }
 
+    async fn read_task(&mut self, id: &str) -> Result<Task, String> {
+        match self.client.get_task(id).await {
+            Ok(Some(t)) => Ok(t),
+            Ok(None) => Err(format!("no task {id}")),
+            Err(e) => Err(fail(&e)),
+        }
+    }
+
+    /// Claims an open task, or asks the server to take over a leased one. Whether a
+    /// lease has ended is the server's to say: this machine's clock may be wrong.
     async fn claim(&mut self, id: &str, owner: &str, ttl: i64) -> ToolOutcome {
-        let task = match self.client.get_task(id).await {
-            Ok(Some(t)) => t,
-            Ok(None) => return Err(format!("no task {id}")),
-            Err(e) => return Err(fail(&e)),
-        };
+        let task = self.read_task(id).await?;
+        let version = task.version;
         let lease = match (task.state.as_str(), task.lease_until) {
-            ("done" | "failed", _) => return Err(format!("{id} is already {}", task.state)),
-            ("open", _) => self
-                .client
-                .claim_task_leased_until(id, owner, task.version, ttl)
-                .await
-                .map_err(|e| fail(&e))?,
-            (_, Some(until)) if now() >= until => self
-                .client
-                .reclaim_expired_until(id, owner, task.version, ttl)
-                .await
-                .map_err(|e| fail(&e))?,
-            _ => {
-                let by = task.owner.as_deref().unwrap_or("someone");
-                return Err(match task.lease_until {
-                    Some(until) => format!("{id} is held by {by} until {until}"),
-                    None => format!("{id} is held by {by} with no lease"),
-                });
+            ("open", _) => {
+                self.client
+                    .claim_task_leased_until(id, owner, version, ttl)
+                    .await
             }
-        };
+            ("claimed", Some(_)) => {
+                self.client
+                    .reclaim_expired_until(id, owner, version, ttl)
+                    .await
+            }
+            _ => return Err(why_refused(&task)),
+        }
+        .map_err(|e| fail(&e))?;
         if lease.granted {
             Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl,
-                "version": task.version + 1, "lease_until": lease.lease_until}))
-        } else {
+                "version": version + 1, "lease_until": lease.lease_until}))
+        } else if task.state == "open" {
             Err(format!("{id} was claimed by someone else first; try again"))
+        } else {
+            // The holder may have changed since the first read.
+            Err(why_refused(&self.read_task(id).await?))
         }
     }
 }
