@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crewlog::{PgStore, Store};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
-use sqlx::{ConnectOptions, Executor};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Executor};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -29,10 +29,14 @@ fn url_and_schema() -> Option<(String, String)> {
 }
 
 async fn store() -> Option<PgStore> {
+    store_and_schema().await.map(|(s, _, _)| s)
+}
+
+async fn store_and_schema() -> Option<(PgStore, String, String)> {
     let (url, schema) = url_and_schema()?;
     let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
     s.migrate().await.unwrap();
-    Some(s)
+    Some((s, url, schema))
 }
 
 macro_rules! contract {
@@ -110,5 +114,25 @@ async fn search_folds_non_ascii_case() {
             let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
             assert_eq!(ids, ["a", "b"]);
         }
+    }
+}
+
+/// No operation leaves a lease on an open task, so the row is changed by hand.
+#[tokio::test]
+async fn a_claim_replaces_a_lease_left_on_an_open_task() {
+    if let Some((s, url, schema)) = store_and_schema().await {
+        s.insert_task("t1", "x").await.unwrap();
+        let mut raw = PgConnection::connect(&url).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "UPDATE {schema}.tasks SET lease_until = 130 WHERE id = 't1'"
+        )))
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        let before = s.get_task("t1").await.unwrap().unwrap();
+        assert_eq!(before.lease_until, Some(130));
+        assert!(s.claim_task_leased("t1", "bob", 0, 100, 60).await.unwrap());
+        let after = s.get_task("t1").await.unwrap().unwrap();
+        assert_eq!(after.lease_until, Some(160));
     }
 }

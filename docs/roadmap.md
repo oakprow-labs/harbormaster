@@ -1,17 +1,31 @@
 # Roadmap
 
-Status: draft, 2026-12-21. harbormaster is a local coordination board for agent swarms, not long-term memory. What comes after 0.1.0, by crate. The checklist for 0.1.0 is [plan-0.1.0.md](plan-0.1.0.md); every milestone from 0.4.0 to 1.0.0 is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. 0.1.0 is the current release. Nothing here is a promise or a date. Each item that changes the data model, the wire format or the public API gets its own ADR first.
+Status: draft, 2026-12-22. harbormaster is a local coordination board for agent swarms, not long-term memory. What is planned, by crate. The release order was set by GP on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)); the checklist for the next release is [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md). Every feature not yet built, up to 1.0.0, is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. `0.1.0-alpha.1` is published ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)); `main` has more. The only date is the target for 0.2.0-alpha.1; nothing here is a promise. Each item that changes the data model, the wire format or the public API gets its own ADR first.
+
+## Release order
+
+| Step | What | Date |
+|---|---|---|
+| 0.2.0-alpha.1 | What is built today, for one machine, a default end time for every claim (ADR 0056), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs are planned, not done | December 24, 2026 |
+| 0.2.0-alpha.2 | The rest of the one-machine features: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI. A 12-hour soak runs before it | none yet |
+| Second machine, local | The same build running on a second machine, on Windows, with its own data, before anything connects | none yet |
+| 0.3.0 | One server for the organisation on a cloud machine, a second machine connecting to it, a token per machine, agents on both sharing one task list | none yet |
+| 1.0.0-alpha | When the formats are ready to be locked | none yet |
+
+Where 1.0.0-alpha falls against the tentative 0.4.0 to 0.9.0 milestones below is not decided.
+
+Tags, publishing and installs wait for GP each time.
 
 ## crewlog (the storage library)
 
 | Milestone | What | Why |
 |---|---|---|
-| 0.1.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md); every claim has an end, so a crashed agent does not keep its task for ever, [ADR 0056](adr/0056-every-claim-has-an-end.md)). Built; waits for turso 0.9.0 stable (the licence is set, ADR 0020) | the base |
-| 0.5.0 (tentative) | Indexes and an edges table | SPEC: each changes the data model, so each gets its own ADR first |
+| 0.2.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md)). Only an open task can be claimed, renewing and reclaiming name the claim's version, ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)). Every claim has an end, so a crashed agent does not keep its task for ever: 15 minutes if none is given, 7 days at most ([ADR 0056](adr/0056-every-claim-has-an-end.md)); only a claim stored without a lease by an older version never expires. Built | the base |
+| 0.5.0 (tentative) | Indexes (edges are graph phase G1, below, not part of this milestone) | SPEC: each changes the data model, so each gets its own ADR first |
 | 0.6.0 (tentative) | Vector search | same; its own ADR, and a licence check on any model or crate |
 | 0.7.0 (tentative) | A C ABI and bindings | SPEC open question; not before GP says |
 | 0.9.0 (tentative) | Release candidate for 1.0.0: API freeze, error and option shapes reviewed, docs complete | the public API must stay stable from 1.0.0 |
-| 1.0.0 | Stable API, published when GP decides | GP's call; nothing is published until then |
+| 1.0.0 | Stable API, published when GP decides | GP's call; no stable release until then |
 
 Why leases came first. One tool in this niche has leases: agentmemory has a `leases.ts` in its source (checked on GitHub, Apache-2.0, TypeScript); we did not check other tools for leases. We have the version check already, so leases add one column and one rule, not a new idea.
 
@@ -19,20 +33,29 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 
 | Milestone | What | Why |
 |---|---|---|
-| 0.1.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap; the lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim); a client library crate so callers do not hand-write JSON lines; a lightweight MCP server over the existing operations (few dependencies, short tool descriptions so it costs agents little context; ADRs 0021 and 0022); a small Claude Code skill that says when to claim and when to write notes (ADR 0023). All built; the MCP server still needs testing with Claude Code and one other harness | GP, 2026-12-21: everything ready ships in 0.1.0 |
-| 0.4.0 | Authentication (see [ADR 0016](adr/0016-authentication-proposal.md)) | the port can leave loopback only once callers are known; outside users are not the first need |
-| 0.8.0 (tentative) | Public-network listening (TLS and authentication from 0.4.0). Listening on a private mesh address with a CIDR allowlist is already possible ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) | SPEC non-goal for 0.1.0 |
+| 0.2.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap; the lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim); a client library crate so callers do not hand-write JSON lines; a lightweight MCP server over the existing operations (few dependencies, short tool descriptions so it costs agents little context; ADRs 0021 and 0022); a small Claude Code skill that says when to claim and when to write notes (ADR 0023). All built; the MCP server still needs testing with Claude Code and one other harness | GP, 2026-12-21: everything ready ships in the first release |
+| 0.2.0 | In alpha.2: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI | the rest of the one-machine features |
+| 0.3.0 | A token per machine, on one server for the organisation ([ADR 0016](adr/0016-authentication-proposal.md), proposed) | a second machine connects |
+| 0.4.0 | The rest of authentication (see [ADR 0016](adr/0016-authentication-proposal.md)) | outside users are not the first need. A private mesh address with a peer allowlist is possible before it ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) |
+| 0.8.0 (tentative) | Public-network listening (TLS and authentication from 0.3.0 and 0.4.0). Listening on a private mesh address with a CIDR allowlist is already possible ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) | SPEC non-goal for 0.2.0 |
 | 0.9.0 (tentative) | The same API freeze and review as crewlog's | one release train |
 | 1.0.0 | Stable wire format and API | GP's call |
 | after 1.0.0 | A web UI, clustering (SPEC non-goals); only if there is a need | not planned, no row |
 
 ## Graph layer (proposed)
-After cross-device sync, the reliability work and task listing. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code and no release number yet. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Each phase gets its own ADR first.
+Links between tasks are planned for 0.2.0-alpha.2 ([ADR 0054](adr/0054-release-order.md)). The rest comes after cross-device sync. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code yet, and no release number for the rest. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Claim-next-unblocked has no release yet. Each phase gets its own ADR first.
 
 ## Releases and the turso pin
-One release train: all four crates are tagged with the same milestone. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). `0.1.0` of both crates waits for turso 0.9.0 to be stable and the pin to be on it ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). crewlog does not depend on harbormaster, so it could ship first; both wait for the same two things (turso stable, and GP's licence pick). Nothing is published.
+One release train: all four crates are tagged with the same version. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). The licence is picked ([ADR 0020](adr/0020-licence.md)). `0.1.0-alpha.1` of the four crates is on crates.io.
 
 ## Cross-device sync (decided direction, 2026-12-21)
-One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Today: the mesh bind and peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). Proposed next, each with its own ADR: per-machine tokens on top of the mesh, task listing and a done state, fencing of a partitioned holder, backups, and the Postgres shared tier.
+One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Built, on `main`:
+- The mesh bind and peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md); `crates/harbormaster/tests/access.rs` tests what is refused, and no test binds a mesh address).
+- Task listing, `done`, `failed` and release ([ADR 0043](adr/0043-task-lifecycle.md); `crates/harbormaster/tests/server.rs`).
+- Fencing of a holder that lost its claim ([ADR 0044](adr/0044-fenced-notes.md); `a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_holder_learns_it` in `crates/harbormaster/tests/reliability.rs`).
+- Postgres as the shared backend, with the reliability suite on it ([ADR 0045](adr/0045-reliability-suite-on-postgres.md)).
+- An install runbook ([RUNBOOK.md](RUNBOOK.md)); not yet run on a real second machine.
 
-**Later phase: one larger Postgres for several organisations**, gated by row-level security on the organisation (`SET LOCAL app.current_org`). It lines up with the graph layer's isolation rules (the proposed graph layer, in review as its own PR); until then each organisation has its own server and database, and work is cross-repository within an organisation.
+Next, each with its own ADR: a backup command (0.2.0-alpha.2) and a token per machine on top of the mesh (0.3.0).
+
+**Later phase: one larger Postgres for several organisations**, gated by row-level security on the organisation (`SET LOCAL app.current_org`). It lines up with the graph layer's isolation rules ([GRAPH.md](GRAPH.md), proposed); until then each organisation has its own server and database, and work is cross-repository within an organisation.

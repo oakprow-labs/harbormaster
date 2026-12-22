@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="146" height="20" role="img">
-<title>Progress score: 67%</title>
+<title>Progress score: 65%</title>
 <rect width="102" height="20" rx="3" fill="#555"/>
 <rect x="98" width="48" height="20" rx="3" fill="#7a9a1f"/>
 <rect x="98" width="4" height="20" fill="#7a9a1f"/>
 <g fill="#fff" font-family="Verdana, DejaVu Sans, sans-serif" font-size="11">
 <text x="8" y="14">progress score</text>
-<text x="109" y="14">67%</text>
+<text x="109" y="14">65%</text>
 </g>
 </svg>

@@ -1,9 +1,12 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use crewlog::{DEFAULT_LEASE_SECS, Error, Note, Store, Task};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
@@ -208,12 +211,41 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
     })
 }
 
-async fn answer(q: &WriterQueue, line: &str) -> Value {
+/// The reply to `line`, and whether to close the connection after it: a line
+/// that is neither empty nor JSON means the peer speaks another protocol.
+async fn answer(q: &WriterQueue, line: &str) -> (Value, bool) {
     match serde_json::from_str::<Request>(line) {
-        Ok(req) => handle(q, req)
-            .await
-            .unwrap_or_else(|e| json!({"error": e.to_string()})),
-        Err(e) => json!({"error": format!("bad request: {e}")}),
+        Ok(req) => {
+            let reply = handle(q, req).await;
+            (
+                reply.unwrap_or_else(|e| json!({"error": e.to_string()})),
+                false,
+            )
+        }
+        Err(e) => {
+            let close = !line.is_empty() && serde_json::from_str::<IgnoredAny>(line).is_err();
+            (json!({"error": format!("bad request: {e}")}), close)
+        }
+    }
+}
+
+/// How long input is still read and discarded before a closing connection is dropped.
+const DRAIN: Duration = Duration::from_secs(1);
+
+/// Ends our side and discards what the peer still sends: dropping a socket with
+/// unread input resets it, which can lose the last reply.
+async fn close(
+    mut read: BufReader<OwnedReadHalf>,
+    mut write: OwnedWriteHalf,
+    mut stop: watch::Receiver<()>,
+) {
+    if write.shutdown().await.is_err() {
+        return;
+    }
+    let mut sink = tokio::io::sink();
+    tokio::select! {
+        _ = stop.changed() => {}
+        _ = tokio::time::timeout(DRAIN, tokio::io::copy_buf(&mut read, &mut sink)) => {}
     }
 }
 
@@ -279,10 +311,11 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
             line = read_line(&mut reader) => line,
         };
         let Ok(line) = line else { return };
-        let reply = match line {
+        let (reply, last) = match line {
             Line::Closed => return,
             Line::TooLong => {
-                json!({"error": format!("line too long (limit {MAX_LINE_BYTES} bytes)")})
+                let error = format!("line too long (limit {MAX_LINE_BYTES} bytes)");
+                (json!({"error": error}), false)
             }
             Line::Text(text) => answer(&q, &text).await,
         };
@@ -290,6 +323,9 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
         reply.push('\n');
         if write.write_all(reply.as_bytes()).await.is_err() {
             return;
+        }
+        if last {
+            return close(reader, write, stop).await;
         }
     }
 }
@@ -379,7 +415,7 @@ impl Server {
                     }
                     Err(e) => {
                         eprintln!("harbormaster: accept failed: {e}");
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 },
             }
@@ -390,7 +426,6 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use crewlog::{Store, connect};
     use tokio::time::timeout;

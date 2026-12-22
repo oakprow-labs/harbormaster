@@ -1,6 +1,6 @@
 # 0026. Everything ready ships in 0.1.0
 
-Status: accepted, 2026-12-21 (GP chose option 1)
+Status: accepted, 2026-12-21 (GP chose option 1). Its release versions are replaced by [ADR 0054](0054-release-order.md), 2026-12-22.
 
 ## Context
 The roadmap tagged claim leases 0.2.0 and the client library, MCP server and skill 0.3.0, while all of them are already on main, which carries `0.1.0-rc.1`. Nothing has been published at any version, so no release exists that lacks them.

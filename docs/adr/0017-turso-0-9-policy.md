@@ -1,6 +1,6 @@
 # 0017. Turso 0.9 policy and our own version numbers
 
-Status: accepted, 2026-12-20 (GP decided both points)
+Status: accepted, 2026-12-20 (GP decided both points). Its release versions are replaced by [ADR 0054](0054-release-order.md), 2026-12-22.
 
 ## Context
 ADR 0015 showed that supporting turso 0.8.4 would cap the Rust compiler at 1.99 and break current stable. GP then decided how the two crates relate to turso's releases.

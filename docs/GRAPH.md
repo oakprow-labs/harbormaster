@@ -1,6 +1,6 @@
 # Graph layer (proposed)
 
-Status: proposed, 2026-12-21. Not scheduled and not started. It follows cross-device sync, the reliability work and task listing. No code exists for it. Everything here is open to change; each phase gets its own ADR before code.
+Status: proposed, 2026-12-21. Not started. Links between tasks are planned for 0.2.0-alpha.2 ([ADR 0054](adr/0054-release-order.md)); the rest is not scheduled and follows cross-device sync. No code exists for it. Everything here is open to change; each phase gets its own ADR before code.
 
 ## Goal
 Replace token-heavy chat between agents with shared, queryable structure: tasks that block each other, symbols and specs that other work depends on, and a small tool surface an agent can read cheaply. Several organisations and repositories may share one deployment, so isolation is part of the design, not an add-on. Example names below (`org_a`, `org_b`, `repo_1`) are placeholders.
