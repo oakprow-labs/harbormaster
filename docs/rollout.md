@@ -6,7 +6,7 @@ GP set these on 2026-12-21. Names of the organisations that use harbormaster sta
 Built and dogfooded on one machine, across several repositories of one org.
 - Task listing, `done` and `failed` states, releasing a claim (ADR 0043).
 - Fencing: writes tied to a claim carry its version and are refused once the claim is gone.
-- Local backups (a command that writes a consistent copy; no paid storage).
+- Local backups, with no paid storage. There is no backup command: use `pg_dump`, or copy a stopped Turso database ([RUNBOOK.md](RUNBOOK.md), section 5).
 - Documentation fixes the dogfood runs found.
 
 ## Phase 2: one org, several devices

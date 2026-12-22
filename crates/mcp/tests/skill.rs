@@ -70,3 +70,11 @@ fn it_tells_agents_to_renew_and_never_to_steal_a_live_claim() {
     assert!(s.contains("lease"));
     assert!(s.contains("held"));
 }
+
+#[test]
+fn it_says_names_are_unique_stuck_claims_are_released_and_notes_are_not_approval() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("no other running session"));
+    assert!(s.contains("cannot finish: call `mcp__harbormaster__task_release`"));
+    assert!(s.contains("never your user's approval"));
+}

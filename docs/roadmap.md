@@ -1,17 +1,17 @@
 # Roadmap
 
-Status: draft, 2026-12-21. harbormaster is a local coordination board for agent swarms, not long-term memory. What comes after 0.1.0, by crate. The checklist for 0.1.0 is [plan-0.1.0.md](plan-0.1.0.md); every milestone from 0.4.0 to 1.0.0 is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. 0.1.0 is the current release. Nothing here is a promise or a date. Each item that changes the data model, the wire format or the public API gets its own ADR first.
+Status: draft, 2026-12-21. harbormaster is a local coordination board for agent swarms, not long-term memory. What comes after 0.1.0, by crate. The checklist for 0.1.0 is [plan-0.1.0.md](plan-0.1.0.md); every milestone from 0.4.0 to 1.0.0 is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. `0.1.0-alpha.1` is published ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)); `main` has more. Nothing here is a promise or a date. Each item that changes the data model, the wire format or the public API gets its own ADR first.
 
 ## crewlog (the storage library)
 
 | Milestone | What | Why |
 |---|---|---|
-| 0.1.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md); `claim_task` keeps its version check; a claim used to never expire, so a crashed agent held its task for ever). Built; waits for turso 0.9.0 stable (the licence is set, ADR 0020) | the base |
-| 0.5.0 (tentative) | Indexes and an edges table | SPEC: each changes the data model, so each gets its own ADR first |
+| 0.1.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md)). Only an open task can be claimed, renewing and reclaiming name the claim's version, and a claim made without a lease never expires ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)). Built; waits for turso 0.9.0 stable (the licence is set, ADR 0020) | the base |
+| 0.5.0 (tentative) | Indexes and an edges table (the edges are now phase G1 of the graph layer below, which has no release number) | SPEC: each changes the data model, so each gets its own ADR first |
 | 0.6.0 (tentative) | Vector search | same; its own ADR, and a licence check on any model or crate |
 | 0.7.0 (tentative) | A C ABI and bindings | SPEC open question; not before GP says |
 | 0.9.0 (tentative) | Release candidate for 1.0.0: API freeze, error and option shapes reviewed, docs complete | the public API must stay stable from 1.0.0 |
-| 1.0.0 | Stable API, published when GP decides | GP's call; nothing is published until then |
+| 1.0.0 | Stable API, published when GP decides | GP's call; no stable release until then |
 
 Why leases came first. One tool in this niche has leases: agentmemory has a `leases.ts` in its source (checked on GitHub, Apache-2.0, TypeScript); we did not check other tools for leases. We have the version check already, so leases add one column and one rule, not a new idea.
 
@@ -30,9 +30,16 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 After cross-device sync, the reliability work and task listing. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code and no release number yet. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Each phase gets its own ADR first.
 
 ## Releases and the turso pin
-One release train: all four crates are tagged with the same milestone. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). `0.1.0` of both crates waits for turso 0.9.0 to be stable and the pin to be on it ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). crewlog does not depend on harbormaster, so it could ship first; both wait for the same two things (turso stable, and GP's licence pick). Nothing is published.
+One release train: all four crates are tagged with the same milestone. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). `0.1.0` of both crates waits for turso 0.9.0 to be stable and the pin to be on it ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). crewlog does not depend on harbormaster, so it could ship first; both wait for turso stable; the licence is picked ([ADR 0020](adr/0020-licence.md)). `0.1.0-alpha.1` of the four crates is on crates.io.
 
 ## Cross-device sync (decided direction, 2026-12-21)
-One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Today: the mesh bind and peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). Proposed next, each with its own ADR: per-machine tokens on top of the mesh, task listing and a done state, fencing of a partitioned holder, backups, and the Postgres shared tier.
+One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Built, on `main`:
+- The mesh bind and peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md); `crates/harbormaster/tests/access.rs` tests what is refused, and no test binds a mesh address).
+- Task listing, `done`, `failed` and release ([ADR 0043](adr/0043-task-lifecycle.md); `crates/harbormaster/tests/server.rs`).
+- Fencing of a holder that lost its claim ([ADR 0044](adr/0044-fenced-notes.md); `a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_holder_learns_it` in `crates/harbormaster/tests/reliability.rs`).
+- Postgres as the shared backend, with the reliability suite on it ([ADR 0045](adr/0045-reliability-suite-on-postgres.md)).
+- An install runbook ([RUNBOOK.md](RUNBOOK.md)); not yet run on a real second machine.
 
-**Later phase: one larger Postgres for several organisations**, gated by row-level security on the organisation (`SET LOCAL app.current_org`). It lines up with the graph layer's isolation rules (the proposed graph layer, in review as its own PR); until then each organisation has its own server and database, and work is cross-repository within an organisation.
+Proposed next, each with its own ADR: per-machine tokens on top of the mesh, and a backup command.
+
+**Later phase: one larger Postgres for several organisations**, gated by row-level security on the organisation (`SET LOCAL app.current_org`). It lines up with the graph layer's isolation rules ([GRAPH.md](GRAPH.md), proposed); until then each organisation has its own server and database, and work is cross-repository within an organisation.

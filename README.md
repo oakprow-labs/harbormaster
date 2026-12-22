@@ -12,7 +12,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 </div>
 
 > [!WARNING]
-> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. `0.1.0-alpha.1` is on crates.io; try it on your own machine, not with data you cannot lose. Before upgrading harbormaster or turso, stop writing, wait one checkpoint interval (the server checkpoints every 60 seconds; `HARBORMASTER_CHECKPOINT_SECS` changes it) and check that the MVCC log, the `.db-log` file next to the database (the database path with its extension replaced by `.db-log`, so `crew.db` and `crew.sqlite` both give `crew.db-log`), is empty or gone. Plain, non-MVCC databases do not need this. The checkpoint is a `TRUNCATE` one, and a test checks that it empties the MVCC log.
+> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. `0.1.0-alpha.1` is on crates.io; try it on your own machine, not with data you cannot lose. Before upgrading harbormaster or turso, stop the server cleanly and back up: copy the database with its `-wal` file and its `.db-log` file (the database path with its extension replaced, so `crew.db` gives `crew.db-log`), those that exist. A server built from `main` checkpoints when stopped with Ctrl-C or `kill` and exits 0; `0.1.0-alpha.1` does not, so always copy all of them with it.
 
 ## What it is
 
@@ -82,7 +82,7 @@ The checklist for 0.1.0 is [docs/plan-0.1.0.md](docs/plan-0.1.0.md) and the mile
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC, claim leases ✅<br/>release waits for turso 0.9 stable 🔜"] --> c5["0.5.0 (tentative)<br/>indexes, edges 🔜"]
+        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC, claim leases ✅<br/>release waits for turso 0.9 stable 🔜"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
         c7 --> c9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
@@ -90,7 +90,7 @@ flowchart LR
     end
     subgraph harbormaster["harbormaster (server)"]
         h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>release waits for turso 0.9 stable 🔜"] --> h4["0.4.0<br/>auth 🔜"]
-        h4 --> h8["0.8.0 (tentative)<br/>non-loopback listening 🔜"]
+        h4 --> h8["0.8.0 (tentative)<br/>public-network listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         h9 --> h10["1.0.0 🔜"]
     end
