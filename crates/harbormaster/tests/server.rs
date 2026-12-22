@@ -1,10 +1,12 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 
 struct Client {
     reader: BufReader<tokio::net::tcp::OwnedReadHalf>,
@@ -211,10 +213,58 @@ async fn tasks_can_be_added_and_claimed_once() {
 #[tokio::test]
 async fn bad_input_gets_an_error_and_the_connection_stays_usable() {
     let mut c = start().await;
-    assert!(c.raw("not json").await["error"].is_string());
+    assert!(c.raw("").await["error"].is_string());
+    assert!(c.raw("[1]").await["error"].is_string());
     assert!(c.ask(json!({"op":"nope"})).await["error"].is_string());
     assert!(c.ask(json!({"op":"get_note"})).await["error"].is_string());
+    assert!(c.ask(json!({"op":"get_note","id":1})).await["error"].is_string());
     assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+}
+
+/// Sends `parts` as separate writes and returns all the server sends before it
+/// closes the connection. Fails on a reset, though loopback may not show one if
+/// the server stops reading early.
+async fn send_until_closed(addr: std::net::SocketAddr, parts: &[&str]) -> String {
+    let (mut read, mut write) = TcpStream::connect(addr).await.unwrap().into_split();
+    let parts: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+    tokio::spawn(async move {
+        for part in parts {
+            if write.write_all(part.as_bytes()).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::future::pending::<()>().await;
+    });
+    let mut replies = String::new();
+    timeout(Duration::from_secs(10), read.read_to_string(&mut replies))
+        .await
+        .expect("the server must close the connection")
+        .expect("the reply must arrive before the close");
+    replies
+}
+
+#[tokio::test]
+async fn an_http_request_gets_one_error_and_nothing_in_its_body_is_run() {
+    let mut c = start().await;
+    let addr = c.writer.peer_addr().unwrap();
+    let head = "POST / HTTP/1.1\r\n";
+    let headers = "Host: x\r\nContent-Type: text/plain\r\n\r\n";
+    let body = "{\"op\":\"insert_task\",\"id\":\"t\",\"title\":\"x\"}\n";
+    let whole = format!("{head}{headers}{body}");
+    let large = format!("{head}{headers}{}", body.repeat(100_000));
+    for parts in [&[whole.as_str()][..], &[head, headers, body], &[&large]] {
+        let replies = send_until_closed(addr, parts).await;
+        assert_eq!(replies.lines().count(), 1, "{replies}");
+        assert!(replies.contains("bad request"), "{replies}");
+    }
+    let long_target = format!("POST /{} HTTP/1.1\r\n", "a".repeat(LINE_LIMIT));
+    let replies = send_until_closed(addr, &[&long_target, headers, body]).await;
+    assert_eq!(replies.lines().count(), 2, "{replies}");
+    assert_eq!(
+        c.ask(json!({"op":"get_task","id":"t"})).await["task"],
+        Value::Null
+    );
 }
 
 #[tokio::test]
