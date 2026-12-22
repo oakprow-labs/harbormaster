@@ -1,6 +1,6 @@
 # 0008. Minimal server and writer queue
 
-Status: accepted, 2026-12-20
+Status: accepted, 2026-12-20; "a bad line leaves the connection usable" is changed by ADR 0053 (proposed)
 
 ## Context
 SPEC.md asks for a minimal server over a `Store` with one internal writer queue (ADR 0002, point 6) so plain-mode Turso sees one writer.
