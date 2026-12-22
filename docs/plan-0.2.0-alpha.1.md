@@ -17,7 +17,8 @@ Everyday use for our own work, on one machine. Shapes may still change after it,
 | A3 | Not JSON, then close (#64) | One error reply, then the connection closes ([ADR 0053](adr/0053-close-after-a-line-that-is-not-json.md)) | A0 | merged |
 | A4 | MCP without a server (#66) | Starts while the server is down; time limits on connecting and on each call | A2 | merged |
 | A7 | Default end time | Every claim gets an end time: 15 minutes if none is given, 7 days at most (ADR 0056) | A2 | in progress |
-| A6 | Release | Exact pins between our crates, release notes. No code changes | A1, A2, A7, the checks and the runs | not started |
+| A8 | Licence | A choice of two PolyForm licences; the release notes say so, and that `0.1.0-alpha.1` keeps its licence ([ADR 0057](adr/0057-polyform-licences.md)) | - | waits for GP |
+| A6 | Release | Exact pins between our crates, release notes. No code changes | A1, A2, A7, A8, the checks and the runs | not started |
 
 A2 cannot move to a later alpha: without it, a caller that passes the current version can take a task someone else still holds.
 
