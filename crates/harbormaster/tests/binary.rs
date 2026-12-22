@@ -21,7 +21,6 @@ fn wal_size(db: &str) -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(unix)]
 mod shutdown {
     use std::io::Read;
 
@@ -38,6 +37,69 @@ mod shutdown {
         stderr: BufReader<std::process::ChildStderr>,
         addr: String,
         path: String,
+        #[cfg(windows)]
+        ctrl_break: CtrlBreak,
+    }
+
+    /// A PowerShell that has `GenerateConsoleCtrlEvent` loaded before the server
+    /// starts, so that Ctrl+Break follows within milliseconds of being asked for.
+    /// Only Ctrl+Break can be aimed at one process group; Ctrl+C cannot.
+    #[cfg(windows)]
+    struct CtrlBreak {
+        _helper: Server,
+        stdin: std::process::ChildStdin,
+        stdout: BufReader<std::process::ChildStdout>,
+    }
+
+    #[cfg(windows)]
+    impl CtrlBreak {
+        /// An empty line must not reach the call: group 0 is every process on
+        /// the console, the test run included.
+        const SCRIPT: &str = r#"
+$kernel = Add-Type -Name Kernel -Namespace Harbormaster -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint type, uint group);'
+[Console]::Out.WriteLine('ready')
+while ($line = [Console]::In.ReadLine()) {
+    if (-not $kernel::GenerateConsoleCtrlEvent(1, [uint32]$line)) { exit 1 }
+    [Console]::Out.WriteLine('sent')
+}
+"#;
+
+        fn ready(name: &str) -> Self {
+            let script = std::env::temp_dir()
+                .join(format!("harbormaster-{name}-{}.ps1", std::process::id()));
+            std::fs::write(&script, Self::SCRIPT).unwrap();
+            let mut child = Command::new("powershell")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script)
+                // PowerShell 7, the default shell in CI, puts its own modules first
+                // here, and Windows PowerShell cannot load Add-Type from them.
+                .env_remove("PSModulePath")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let mut stdout = BufReader::new(child.stdout.take().unwrap());
+            let helper = Server(child);
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            let _ = std::fs::remove_file(&script);
+            assert_eq!(line.trim(), "ready");
+            Self {
+                _helper: helper,
+                stdin,
+                stdout,
+            }
+        }
+
+        fn send(&mut self, group: u32) {
+            use std::io::Write;
+
+            writeln!(self.stdin, "{group}").unwrap();
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "sent", "Ctrl+Break was not sent");
+        }
     }
 
     impl Running {
@@ -45,12 +107,18 @@ mod shutdown {
             let path =
                 std::env::temp_dir().join(format!("harbormaster-{name}-{}.db", std::process::id()));
             let path = path.to_str().unwrap().to_owned();
-            let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+            #[cfg(windows)]
+            let ctrl_break = CtrlBreak::ready(name);
+            let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
+            command
                 .args([&format!("turso://{path}"), "127.0.0.1:0"])
                 .env("HARBORMASTER_CHECKPOINT_SECS", "3600")
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
+                .stderr(Stdio::piped());
+            // Its own process group (CREATE_NEW_PROCESS_GROUP), so that
+            // Ctrl+Break reaches the server and not the test.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x200);
+            let mut child = command.spawn().unwrap();
             let mut stderr = BufReader::new(child.stderr.take().unwrap());
             let server = Server(child);
             let mut line = String::new();
@@ -61,6 +129,8 @@ mod shutdown {
                 stderr,
                 addr,
                 path,
+                #[cfg(windows)]
+                ctrl_break,
             }
         }
 
@@ -69,12 +139,21 @@ mod shutdown {
             (AsyncReader::new(r), w)
         }
 
+        #[cfg(unix)]
         fn signal(&self, signal: &str) {
             let sent = Command::new("kill")
                 .args([signal, &self.server.0.id().to_string()])
                 .status()
                 .unwrap();
             assert!(sent.success());
+        }
+
+        /// SIGTERM on Unix, Ctrl+Break on Windows.
+        fn ask_to_stop(&mut self) {
+            #[cfg(unix)]
+            self.signal("-TERM");
+            #[cfg(windows)]
+            self.ctrl_break.send(self.server.0.id());
         }
 
         async fn assert_clean_exit(&mut self) {
@@ -111,7 +190,7 @@ mod shutdown {
         serde_json::from_str(&reply).ok()
     }
 
-    async fn checkpoints_and_exits_on(signal: &str, name: &str) {
+    async fn checkpoints_and_exits(name: &str, stop: fn(&mut Running)) {
         let mut running = Running::start(name);
         let (mut reader, mut writer) = running.connect().await;
         for i in 0..20 {
@@ -120,7 +199,7 @@ mod shutdown {
         }
         assert!(wal_size(&running.path) > 0);
 
-        running.signal(signal);
+        stop(&mut running);
 
         running.assert_clean_exit().await;
         assert_eq!(wal_size(&running.path), 0);
@@ -130,14 +209,67 @@ mod shutdown {
         running.remove();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn sigterm_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits_on("-TERM", "term").await;
+        checkpoints_and_exits("term", Running::ask_to_stop).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sigint_checkpoints_once_and_exits_cleanly() {
+        checkpoints_and_exits("int", |running| running.signal("-INT")).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ctrl_break_checkpoints_once_and_exits_cleanly() {
+        checkpoints_and_exits("break", Running::ask_to_stop).await;
     }
 
     #[tokio::test]
-    async fn sigint_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits_on("-INT", "int").await;
+    async fn a_stop_sent_as_soon_as_it_listens_exits_cleanly() {
+        let mut running = Running::start("at-once");
+        running.ask_to_stop();
+        running.assert_clean_exit().await;
+        running.remove();
+    }
+
+    /// A client that does not read its replies keeps the server draining
+    /// while the second stop arrives.
+    #[tokio::test]
+    async fn a_second_stop_while_draining_is_ignored() {
+        let mut running = Running::start("twice");
+        let (mut reader, mut writer) = running.connect().await;
+        let note = json!({"op":"insert_note","id":"n","ts":1,"author":"a","kind":"k","body":"w".repeat(512 * 1024)});
+        writer
+            .write_all(format!("{note}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        reader.read_line(&mut reply).await.unwrap();
+        assert_eq!(reply.trim(), r#"{"ok":true}"#);
+        let get = format!("{}\n", json!({"op":"get_note","id":"n"}));
+        writer.write_all(get.repeat(64).as_bytes()).await.unwrap();
+        // Let the replies fill the socket buffers, so that the server waits in a write.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        running.ask_to_stop();
+        timeout(Duration::from_secs(8), async {
+            while TcpStream::connect(&running.addr).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the server must stop accepting");
+        let exited = running.server.0.try_wait().unwrap();
+        assert!(exited.is_none(), "nothing was left to drain: {exited:?}");
+        running.ask_to_stop();
+        drop((reader, writer));
+
+        running.assert_clean_exit().await;
+        assert_eq!(wal_size(&running.path), 0);
+        running.remove();
     }
 
     #[tokio::test]
@@ -165,7 +297,7 @@ mod shutdown {
             ids.push(acks.recv().await.unwrap());
         }
 
-        running.signal("-TERM");
+        running.ask_to_stop();
 
         running.assert_clean_exit().await;
         for client in clients {
@@ -180,6 +312,34 @@ mod shutdown {
             assert!(db.get_note(&id).await.unwrap().is_some(), "lost {id}");
         }
         running.remove();
+    }
+}
+
+#[test]
+fn a_second_server_on_one_turso_file_is_refused() {
+    let path = std::env::temp_dir().join(format!("harbormaster-two-{}.db", std::process::id()));
+    let p = path.to_str().unwrap().to_owned();
+    let start = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+            .args([&format!("turso://{p}"), "127.0.0.1:0"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        stderr.read_line(&mut line).unwrap();
+        (Server(child), line, stderr)
+    };
+
+    let (first, said, _first_log) = start();
+    assert!(said.contains("listening"), "{said}");
+    let (mut second, said, _second_log) = start();
+    assert!(said.contains("locked by another process"), "{said}");
+    assert_eq!(second.0.wait().unwrap().code(), Some(1), "{said}");
+
+    drop(first);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
 }
 
