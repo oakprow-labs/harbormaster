@@ -12,11 +12,12 @@ Everyday use for our own work, on one machine. Shapes may still change after it,
 | # | PR | What | Needs first | State on 2026-12-22 |
 |---|---|---|---|---|
 | A0 | #62, #63 | Update the expected replies for `lease_until` and merge | - | merged |
-| A1 | Docs match the code | Progress page, spec, usage, skill, and a runbook that can be followed | A0 | not merged |
-| A2 | Safe claims (#65) | Only an open task can be claimed; renew and takeover name the claim's version; the server alone decides when a lease has ended ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)) | A0 | open |
+| A1 | Docs match the code | Progress page, spec, usage, skill, and a runbook that can be followed | A0 | open (#67) |
+| A2 | Safe claims (#65) | Only an open task can be claimed; renew and takeover name the claim's version; the server alone decides when a lease has ended ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)) | A0 | open (#65) |
 | A3 | Not JSON, then close (#64) | One error reply, then the connection closes ([ADR 0053](adr/0053-close-after-a-line-that-is-not-json.md)) | A0 | merged |
-| A4 | MCP without a server (optional) | Starts while the server is down; time limits on connecting and on each call | A2 | not merged |
-| A6 | Release | Exact pins between our crates, release notes. No code changes | A1, A2, the checks and the runs | not started |
+| A4 | MCP without a server (optional) | Starts while the server is down; time limits on connecting and on each call | A2 | open (#66) |
+| A7 | Default end time | Every claim gets an end time: 15 minutes if none is given (ADR 0056) | A2 | in progress |
+| A6 | Release | Exact pins between our crates, release notes. No code changes | A1, A2, A7, the checks and the runs | not started |
 
 A4 moves to the next alpha if it is not approved in time. A2 cannot: without it, a caller that passes the current version can take a task someone else still holds.
 
@@ -25,7 +26,7 @@ A4 moves to the next alpha if it is not approved in time. A2 cannot: without it,
 - [ ] Old and new programs are tried together. Every mismatch is recorded, and none leaves a half-done write.
 - [ ] A Postgres dump restores into an empty database, and the server runs on it.
 - [ ] A Turso database copied after a clean stop opens with everything in it, plain and MVCC.
-- [ ] The soak test catches a double claim planted on purpose.
+- [ ] The checker of the team runs catches a double claim planted on purpose.
 
 ## Runs before the release
 Planned; none has run. One team of agents works across three repositories.
@@ -33,6 +34,17 @@ Planned; none has run. One team of agents works across three repositories.
 - [ ] A run of about 45 minutes with workers killed.
 - [ ] A run of about 45 minutes with the server restarted in the middle.
 - [ ] A 6-hour autonomous run.
+
+A run is planned to pass only if all of these hold:
+- No task was held by two workers.
+- Every acknowledged task and note is still there.
+- Every task ended, or its claim was picked up after its end time.
+- The server sent no error reply.
+- With workers killed: the takeovers happened.
+- With the server restarted: work went on after both stops.
+- The 6-hour run: claims ended and were picked up through the whole run, and the server's memory and open files did not keep growing. The database size is reported, not judged.
+
+A failed run is fixed and run again.
 
 These replace the 12-hour soak for this release. The 12-hour soak moves to before 0.2.0-alpha.2, and nothing may claim one for 0.2.0-alpha.1.
 
@@ -53,7 +65,7 @@ The order of releases is in [ADR 0054](adr/0054-release-order.md):
 2. The same build running locally on a second machine, on Windows, with its own data, before anything connects.
 3. **0.3.0**: one server for the organisation on a cloud machine, a second machine connecting to it, a token per machine, and agents on both sharing one task list.
 
-Not yet given a release: a status request and useful logs; a schema version in the database; claim the next task, and reopen a failed one; refuse unknown fields, error codes, one claim result, limits on list and search replies, a maximum lease and written compatibility rules; wait for a change instead of polling; a rehearsal of the runbook in CI, including a Postgres crash.
+Not yet given a release: a status request and useful logs; a schema version in the database; claim the next unblocked task (graph phase G1, [GRAPH.md](GRAPH.md)), and reopen a failed one; refuse unknown fields, error codes, one claim result, limits on list and search replies, a maximum lease and written compatibility rules; wait for a change instead of polling; a rehearsal of the runbook in CI, including a Postgres crash.
 
 Before we rely on it across machines, it also needs one session on a real second machine and one full working day on the installed programs.
 
