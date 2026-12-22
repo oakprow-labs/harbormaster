@@ -1,0 +1,240 @@
+//! Claims, renewals, reclaims and releases that hit one task at the same moment
+//! over separate connections: several stores on one Turso file (plain WAL and
+//! MVCC), or the connection pool of one Postgres store.
+
+use std::sync::Arc;
+
+use crewlog::{Error, PgStore, Store, Task, TursoStore};
+use tokio::sync::Barrier;
+
+const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
+const ROUNDS: usize = 25;
+
+/// Owner and version, then `now` and `ttl` where the call takes them.
+#[derive(Clone, Copy)]
+enum Op {
+    Claim(&'static str, i64),
+    ClaimLeased(&'static str, i64, i64, i64),
+    Renew(&'static str, i64, i64, i64),
+    Reclaim(&'static str, i64, i64, i64),
+    Release(&'static str, i64, i64),
+}
+
+/// Asks again while the database is busy: a busy error writes nothing.
+async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
+    loop {
+        let done = match op {
+            Op::Claim(who, v) => s.claim_task(id, who, v).await,
+            Op::ClaimLeased(who, v, now, ttl) => s.claim_task_leased(id, who, v, now, ttl).await,
+            Op::Renew(who, v, now, ttl) => s.renew_lease(id, who, v, now, ttl).await,
+            Op::Reclaim(who, v, now, ttl) => s.reclaim_expired(id, who, v, now, ttl).await,
+            Op::Release(who, v, now) => s.release_task(id, who, v, now).await,
+        };
+        if !matches!(done, Err(Error::Busy { .. })) {
+            return done.unwrap();
+        }
+    }
+}
+
+/// Runs each op on its own store, all released at the same moment.
+async fn race<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+    id: &str,
+    ops: [Op; OWNERS.len()],
+) -> Vec<bool> {
+    let start = Arc::new(Barrier::new(ops.len()));
+    let running: Vec<_> = ops
+        .into_iter()
+        .zip(stores)
+        .map(|(op, s)| {
+            let (start, s, id) = (Arc::clone(&start), Arc::clone(s), id.to_owned());
+            tokio::spawn(async move {
+                start.wait().await;
+                run(&*s, &id, op).await
+            })
+        })
+        .collect();
+    let mut won = Vec::new();
+    for r in running {
+        won.push(r.await.unwrap());
+    }
+    won
+}
+
+fn wins(won: &[bool]) -> usize {
+    won.iter().filter(|w| **w).count()
+}
+
+async fn the_task<S: Store>(stores: &[Arc<S>], id: &str) -> Task {
+    stores[0].get_task(id).await.unwrap().unwrap()
+}
+
+/// Every owner claims at `version`, the odd ones with a lease.
+fn claims(version: i64) -> [Op; OWNERS.len()] {
+    std::array::from_fn(|i| {
+        if i % 2 == 0 {
+            Op::Claim(OWNERS[i], version)
+        } else {
+            Op::ClaimLeased(OWNERS[i], version, 100, 30)
+        }
+    })
+}
+
+/// First for the open task, then for the held one at its current version.
+async fn many_claimers<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        stores[0].insert_task(&id, "contested").await.unwrap();
+        let won = race(stores, &id, claims(0)).await;
+        assert_eq!(wins(&won), 1, "{id}: {won:?}");
+        let t = the_task(stores, &id).await;
+        let winner = OWNERS[won.iter().position(|w| *w).unwrap()];
+        assert_eq!((t.owner.as_deref(), t.version), (Some(winner), 1));
+
+        assert_eq!(
+            wins(&race(stores, &id, claims(1)).await),
+            0,
+            "{id} was held"
+        );
+        assert_eq!(the_task(stores, &id).await, t);
+    }
+}
+
+/// One name throughout: the old holder renews in the last second it may, or in
+/// the second the lease ends, while five new sessions try to take over.
+async fn a_renewal_against_takeovers<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        let renew_at = if round % 5 == 0 { 130 } else { 129 };
+        stores[0].insert_task(&id, "contested").await.unwrap();
+        assert!(run(&*stores[0], &id, Op::ClaimLeased("ann", 0, 100, 30)).await);
+        let mut ops = [Op::Reclaim("ann", 1, 130, 30); OWNERS.len()];
+        ops[round % OWNERS.len()] = Op::Renew("ann", 1, renew_at, 500);
+        let won = race(stores, &id, ops).await;
+        assert_eq!(wins(&won), 1, "{id}: {won:?}");
+        let renewed = won[round % OWNERS.len()];
+        assert!(!(renewed && renew_at == 130), "{id} renewed too late");
+        let t = the_task(stores, &id).await;
+        let expected = if renewed {
+            (1, Some(629))
+        } else {
+            (2, Some(160))
+        };
+        assert_eq!((t.version, t.lease_until), expected, "{id}: {won:?}");
+    }
+}
+
+/// One name again: whatever the order, the old holder's renewals end up neither
+/// on the released task nor on the next session's claim.
+async fn a_release_against_renewals<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        stores[0].insert_task(&id, "contested").await.unwrap();
+        assert!(run(&*stores[0], &id, Op::ClaimLeased("ann", 0, 100, 30)).await);
+        let mut ops = [Op::Renew("ann", 1, 110, 500); OWNERS.len()];
+        ops[1] = Op::Release("ann", 1, 110);
+        ops[3] = Op::ClaimLeased("ann", 2, 110, 30);
+        let won = race(stores, &id, ops).await;
+        assert!(won[1], "{id}: the holder can always release");
+        let t = the_task(stores, &id).await;
+        let expected = if won[3] {
+            ("claimed", Some("ann"), 3, Some(140))
+        } else {
+            ("open", None, 2, None)
+        };
+        assert_eq!(
+            (
+                t.state.as_str(),
+                t.owner.as_deref(),
+                t.version,
+                t.lease_until
+            ),
+            expected,
+            "{id}: {won:?}"
+        );
+    }
+}
+
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("crewlog-race-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn db(&self) -> String {
+        self.0.join("crew.db").display().to_string()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn turso(tag: &str, mvcc: bool) -> (Scratch, Vec<Arc<TursoStore>>) {
+    let file = Scratch::new(tag);
+    let mut stores = Vec::new();
+    for _ in OWNERS {
+        let s = if mvcc {
+            TursoStore::open_mvcc(&file.db()).await
+        } else {
+            TursoStore::open(&file.db()).await
+        };
+        stores.push(Arc::new(s.unwrap()));
+    }
+    stores[0].migrate().await.unwrap();
+    (file, stores)
+}
+
+/// A fresh schema, with the skip rule of `pg_store.rs`.
+async fn postgres(tag: &str) -> Option<Vec<Arc<PgStore>>> {
+    let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+        assert!(
+            std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+            "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+        );
+        eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+        return None;
+    };
+    let schema = format!("race_{}_{tag}", std::process::id());
+    let s = Arc::new(PgStore::open_in_schema(&url, &schema).await.unwrap());
+    s.migrate().await.unwrap();
+    Some(vec![s; OWNERS.len()])
+}
+
+macro_rules! on_every_backend {
+    ($($race:ident),* $(,)?) => {
+        mod plain_wal {$(
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $race() {
+                let (_file, stores) = super::turso(concat!("wal-", stringify!($race)), false).await;
+                super::$race(&stores).await;
+            }
+        )*}
+        mod mvcc {$(
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $race() {
+                let (_file, stores) = super::turso(concat!("mvcc-", stringify!($race)), true).await;
+                super::$race(&stores).await;
+            }
+        )*}
+        mod postgres {$(
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $race() {
+                if let Some(stores) = super::postgres(stringify!($race)).await {
+                    super::$race(&stores).await;
+                }
+            }
+        )*}
+    };
+}
+
+on_every_backend!(
+    many_claimers,
+    a_renewal_against_takeovers,
+    a_release_against_renewals,
+);
