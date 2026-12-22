@@ -45,13 +45,13 @@ The second line is the MCP client's configuration, not a shell command. [docs/US
 
 Early alpha (`0.1.0-alpha.1`). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). Next is `0.2.0-alpha.1`, planned for December 24, 2026.
 
-Current focus: `0.2.0-alpha.1` and the runs planned before it ([the plan](docs/plan-0.2.0-alpha.1.md)). The current release is `0.1.0-alpha.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
+Current focus: `0.2.0-alpha.1`, with a default end time for every claim, and the runs planned before it ([the plan](docs/plan-0.2.0-alpha.1.md)). The current release is `0.1.0-alpha.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
 </p>
 
-**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it. The 0.2.0 milestone covers both alphas; its missing tiles are features of `0.2.0-alpha.2`.
+**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it. The 0.2.0 milestone covers both alphas; its missing tiles are the default end time for claims, due in `0.2.0-alpha.1`, and the features of `0.2.0-alpha.2`.
 
 <p align="center">
   <a href="docs/PROGRESS.md">
