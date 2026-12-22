@@ -85,6 +85,20 @@ pg_dump --format=custom harbormaster > /var/backups/harbormaster-$(date +%F).dum
 
 Test a restore (`pg_restore --dbname=...` into a scratch database) before relying on it. Upgrading harbormaster: stop the service, install the new binary, start it; the server migrates the schema on start. A crash of the server loses no acknowledged note (the reliability suite checks this on Postgres).
 
+### Upgrading from `0.1.0-alpha.1`
+Stop every `0.1.0-alpha.1` server on the database first: one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed:
+
+```sh
+printf '%s\n' '{"op":"list_tasks","state":"claimed"}' | timeout 2 nc 100.64.0.10 7878
+```
+
+For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
+
+```
+{"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}
+{"op":"release_task","id":"t2","owner":"oakprow","version":1}
+```
+
 ## 6. Known limits
 - No authentication or per-machine identity yet; per-machine tokens are a proposal.
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.

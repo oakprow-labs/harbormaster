@@ -21,8 +21,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
 {"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
 {"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
-{"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}  -> {"claimed":true}   (an open task only; never expires)
-{"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true,"lease_until":1766275500}   (expires ttl seconds from now)
+{"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}  -> {"claimed":true,"lease_until":1766276100}   (an open task only; ends 900 seconds from now, or after `ttl` seconds if you send one)
+{"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true,"lease_until":1766275500}   (the same request under another name; `0.1.0-alpha.1` accepts `ttl` only here)
 {"op":"renew_lease","id":"t1","owner":"oakprow","version":1,"ttl":300}  -> {"extended":true,"lease_until":1766275500}   (owner only, while the lease is live, at the claim's version, which stays the same)
 {"op":"reclaim_expired","id":"t1","owner":"other","version":1,"ttl":300}  -> {"reclaimed":true,"lease_until":1766275800}   (only once the lease has expired, at the expired claim's version, which rises by one)
 {"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}  -> {"written":true}   (false and nothing stored once the claim expired, was taken over or released)
@@ -30,27 +30,41 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 ```
-A bad request gets `{"error":"..."}` and the connection stays open. Inserting a note with an id that exists is a no-op, so a retry is safe. A leased claim expires at the server's clock plus `ttl`; at exactly that second it counts as expired. A granted claim, renewal or reclaim replies with that `lease_until` (Unix seconds, server clock); a refused one has no `lease_until`. `get_task` shows `lease_until` (null for a plain claim). A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version. A held task changes hands only through `reclaim_expired` once its lease has expired, or a new claim after `release_task`. A plain `claim_task` never expires and cannot be taken over: only its owner can free the task, with `release_task` or `finish_task`, so use a lease unless you mean that.
+A bad request gets `{"error":"..."}` and the connection stays open. Inserting a note with an id that exists is a no-op, so a retry is safe. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
+
+### How long a claim lasts
+Every claim ends, so a session that crashes does not lock its task for good (ADR 0056). A claim lasts `ttl` seconds by the server's clock: 900 if you leave `ttl` out, at most 604800 (7 days). A renewal or a reclaim must name its `ttl`. A longer or negative `ttl` is an error for a claim, a renewal and a reclaim, and changes nothing. A `ttl` of 0 is allowed and ends at once.
+
+A granted claim, renewal or reclaim replies with `lease_until`, the second at which the claim ends (Unix seconds, server clock); a refused one has no `lease_until`. `get_task` shows it too. It is null when nobody holds the task, and for a claim that `0.1.0-alpha.1` stored without a lease.
+
+For longer work, send a longer `ttl` or call `renew_lease` before the end. From `lease_until` on, your `finish_task`, `release_task`, `renew_lease` and fenced notes are refused, and anyone may take the task over with `reclaim_expired`. If you are late and nobody has, reclaim it yourself (the version rises by one), then finish. A held task changes hands only that way, or through a new claim after `release_task`.
+
+### Coming from `0.1.0-alpha.1`
+- There, `claim_task` held a task for ever. A program that still sends it without a `ttl` now holds the task for 900 seconds. After that another session may take the task over, a `finish_task` gets `{"finished":false}`, and the old Rust client is not told.
+- An old client cannot renew either, because it sends no `version` (ADR 0052). Until you upgrade it, claim with `claim_task_leased` and a `ttl` that covers the whole job.
+- Do not send `claim_task` with a `ttl` to a `0.1.0-alpha.1` server: it ignores the `ttl` and the claim never ends. `claim_task_leased` ends on both.
+- In Rust, `claim_task` is gone from the client and from `crewlog`. Call `claim_task_leased` and name a length.
+- Claims stored without a lease are left as they are. [RUNBOOK.md](RUNBOOK.md) says how to find and free them.
 
 ## Watch progress
 There is no wait or notify: the server never sends anything unasked. A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version` and `lease_until`:
 ```
 printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 ```
-`-w 5` makes `nc` close after 5 seconds without traffic. The server keeps the connection open, so the command returns about 5 seconds after the reply. Add `"state":"claimed"` to see only work in progress; on a claimed task, a `lease_until` in the past means the holder stopped renewing.
+`-w 5` makes `nc` close after 5 seconds without traffic. The server keeps the connection open, so the command returns about 5 seconds after the reply. Add `"state":"claimed"` to see only work in progress; on a claimed task, a `lease_until` in the past means the holder stopped renewing, and a null one is an old claim that only its owner's `release_task` or `finish_task` frees.
 
 ## For an agent on the box
 1. Start one server per project, with its database file under the project's state directory, at login or by the process supervisor.
 2. At the start of a session the agent searches notes for what it is about to touch, and at the end writes a `handoff` note. Notes are append-only: correct an earlier note with a new one.
-3. Tasks are claimed with the read-then-claim step above; a `false` answer means someone else got there first or still holds the task.
+3. Tasks are claimed with the read-then-claim step above; a `false` answer means someone else got there first or still holds the task. Work that may take longer than 900 seconds needs a `ttl` or a renewal.
 
 Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. Open before real use: authentication if the port is ever not loopback.
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 604800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}

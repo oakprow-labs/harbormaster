@@ -6,7 +6,7 @@ Status: draft, 2026-12-21. harbormaster is a local coordination board for agent 
 
 | Milestone | What | Why |
 |---|---|---|
-| 0.1.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md); `claim_task` keeps its version check; a claim used to never expire, so a crashed agent held its task for ever). Built; waits for turso 0.9.0 stable (the licence is set, ADR 0020) | the base |
+| 0.1.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md); every claim has an end, so a crashed agent does not keep its task for ever, [ADR 0056](adr/0056-every-claim-has-an-end.md)). Built; waits for turso 0.9.0 stable (the licence is set, ADR 0020) | the base |
 | 0.5.0 (tentative) | Indexes and an edges table | SPEC: each changes the data model, so each gets its own ADR first |
 | 0.6.0 (tentative) | Vector search | same; its own ADR, and a licence check on any model or crate |
 | 0.7.0 (tentative) | A C ABI and bindings | SPEC open question; not before GP says |
