@@ -13,7 +13,7 @@ Everyday use for our own work, on one machine. Shapes may still change after it,
 |---|---|---|---|
 | A0 | #62, #63 | Update the expected replies for `lease_until` and merge | - |
 | A1 | Docs match the code | Progress page, spec, usage, skill, and a runbook that can be followed | A0 |
-| A2 | Safe claims | Proposed: only an open task can be claimed; renew and takeover name the claim's version; the server alone decides when a lease has ended | A0 |
+| A2 | Safe claims | Only an open task can be claimed; renew and takeover name the claim's version; the server alone decides when a lease has ended ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)) | A0 |
 | A3 | Not JSON, then close (optional) | One error reply, then the connection closes | A0 |
 | A4 | MCP without a server (optional) | Starts while the server is down; time limits on connecting and on each call | A2 |
 | A6 | Release | Version ADR, exact pins between our crates, release notes. No code changes | A1, A2 and the checks |
@@ -36,7 +36,7 @@ A failed check stops the release. After the soak, only versions, pins and docs m
 3. Upgrade the server and every `harbormaster-mcp` together.
 4. Start the server, then the sessions.
 
-If A2 lands as proposed, a `0.1.0-alpha.1` client can no longer renew or take over a claim on the new server. Do not open the database with `0.1.0-alpha.1` again: that version can claim a finished task.
+With A2 (ADR 0052), a `0.1.0-alpha.1` client can no longer renew or take over a claim on the new server. Do not open the database with `0.1.0-alpha.1` again: that version can claim a finished task.
 
 ## After the tag
 Each is its own PR, or a few. The order may change.
