@@ -36,7 +36,7 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `
 | `state` | TEXT, not null | `open`, `claimed`, then `done` or `failed` ([ADR 0043](adr/0043-task-lifecycle.md)) |
 | `owner` | TEXT | NULL until claimed |
 | `version` | integer, not null | starts at 0, +1 on each claim, reclaim and release |
-| `lease_until` | integer | unix seconds at which a leased claim expires; NULL without a lease ([ADR 0019](adr/0019-claim-leases.md)) |
+| `lease_until` | integer | unix seconds at which the claim ends; NULL when nobody holds the task, and for a claim stored without a lease by `0.1.0-alpha.1` or older ([ADR 0019](adr/0019-claim-leases.md)) |
 
 No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
 
@@ -49,10 +49,10 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `search_notes_pattern(pattern) -> Vec<Note>`: a SQL `LIKE` pattern for the whole body, ignoring case as `search_notes` does; `%` any run, `_` one character, `\` escapes. A separate, explicit operation, never the default (ADR 0011).
 - `insert_task(id, title)`: starts as `open`, owner NULL, version 0; a repeated id is an error.
 - `get_task(id) -> Option<Task>`; `list_tasks(state) -> Vec<Task>`: in id order, all of them or those in one state.
-- `claim_task(id, owner, expected_version) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1, lease_until=NULL WHERE id=? AND version=? AND state='open'`; one row updated means the claim won, so of two claimers with the same version only one gets `true`. Only an open task can be claimed (ADR 0052). This claim never expires: only its owner can free the task, with `finish_task` or `release_task`.
-- `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: the same claim with a lease that ends at `now + ttl`.
+- `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1, lease_until=? WHERE id=? AND version=? AND state='open'`, where `lease_until` is `now + ttl`; one row updated means the claim won, so of two claimers with the same version only one gets `true`. Only an open task can be claimed (ADR 0052). There is no other way to claim, so every claim ends (ADR 0056).
 - `renew_lease(id, owner, version, now, ttl) -> bool`: moves the end of the owner's live lease (`now < lease_until`) to `now + ttl`. `version` must be the claim's version, which stays the same.
 - `reclaim_expired(id, owner, version, now, ttl) -> bool`: gives a task whose lease has ended (`now >= lease_until`) to `owner` with a new lease. `version` must be the ended claim's version, which rises by one.
+- In these three a `ttl` over `MAX_LEASE_SECS` (28800, 8 hours) is `Error::Config` and nothing changes. `DEFAULT_LEASE_SECS` (900) is the length for a caller that names none.
 - `finish_task(id, owner, version, now, outcome) -> bool`: ends a live claim as `done` or `failed`. Both are final.
 - `release_task(id, owner, version, now) -> bool`: the task is `open` and unowned again, and its version rises.
 - `insert_note_fenced(note, task_id, owner, version, now) -> bool`: writes the note only while the claim at that version is live ([ADR 0044](adr/0044-fenced-notes.md)).
@@ -71,15 +71,16 @@ Every backend passes the same tests.
 8. Leases: a claim expires at exactly `lease_until`; only the owner renews, and only while the lease is live; reclaim works only after expiry.
 9. Finish, release and fenced notes are refused for another owner, an older version or an expired lease.
 10. Errors: `Busy { attempts }` when retries run out, `Backend(msg)` otherwise; new variants may be added.
+11. An abandoned claim can be taken over from the second it ends. A lease over 8 hours is refused and changes nothing. A stored claim with no lease is left as it is, and only its owner can free it.
 
 ## Turso backend
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.
 
 ## Postgres backend
-`sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task` is the single conditional `UPDATE` above, which is atomic in Postgres. The pool waits at most 5 seconds for a connection. Tested against a temporary localhost-only Postgres with dummy data, removed afterwards; CI runs Postgres 18.7 and 19.0.
+`sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task_leased` is the single conditional `UPDATE` above, which is atomic in Postgres. The pool waits at most 5 seconds for a connection. Tested against a temporary localhost-only Postgres with dummy data, removed afterwards; CI runs Postgres 18.7 and 19.0.
 
 ## Server (minimal)
-Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases. It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.2.0 unless GP says so.
+Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases. On the wire `claim_task` takes an optional `ttl`, 900 seconds when left out, and `claim_task_leased` is a second name for it (ADR 0056). It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.2.0 unless GP says so.
 
 ## Later
 The planned milestones, by crate, are in [roadmap.md](roadmap.md). Open: a C ABI and bindings (above), authentication ([ADR 0016](adr/0016-authentication-proposal.md), proposed). Claim leases ([ADR 0019](adr/0019-claim-leases.md)), the MCP server ([ADR 0022](adr/0022-mcp-server.md)) and the Claude Code skill ([ADR 0023](adr/0023-claude-code-skill.md)) are built.

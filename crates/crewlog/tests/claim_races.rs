@@ -13,7 +13,6 @@ const ROUNDS: usize = 25;
 /// Owner and version, then `now` and `ttl` where the call takes them.
 #[derive(Clone, Copy)]
 enum Op {
-    Claim(&'static str, i64),
     ClaimLeased(&'static str, i64, i64, i64),
     Renew(&'static str, i64, i64, i64),
     Reclaim(&'static str, i64, i64, i64),
@@ -24,7 +23,6 @@ enum Op {
 async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
     loop {
         let done = match op {
-            Op::Claim(who, v) => s.claim_task(id, who, v).await,
             Op::ClaimLeased(who, v, now, ttl) => s.claim_task_leased(id, who, v, now, ttl).await,
             Op::Renew(who, v, now, ttl) => s.renew_lease(id, who, v, now, ttl).await,
             Op::Reclaim(who, v, now, ttl) => s.reclaim_expired(id, who, v, now, ttl).await,
@@ -69,15 +67,9 @@ async fn the_task<S: Store>(stores: &[Arc<S>], id: &str) -> Task {
     stores[0].get_task(id).await.unwrap().unwrap()
 }
 
-/// Every owner claims at `version`, the odd ones with a lease.
+/// Every owner claims at `version`.
 fn claims(version: i64) -> [Op; OWNERS.len()] {
-    std::array::from_fn(|i| {
-        if i % 2 == 0 {
-            Op::Claim(OWNERS[i], version)
-        } else {
-            Op::ClaimLeased(OWNERS[i], version, 100, 30)
-        }
-    })
+    OWNERS.map(|who| Op::ClaimLeased(who, version, 100, 30))
 }
 
 /// First for the open task, then for the held one at its current version.

@@ -3,18 +3,15 @@ mod common;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crewlog::{PgStore, Store};
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Executor};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// Each test gets its own schema so tests never see each other's rows.
 /// Without `HARBORMASTER_TEST_PG_URL` the tests pass quietly, unless
 /// `HARBORMASTER_REQUIRE_PG` is set (CI sets it), when they fail.
-async fn store() -> Option<PgStore> {
-    store_and_schema().await.map(|(s, _, _)| s)
-}
-
-async fn store_and_schema() -> Option<(PgStore, String, String)> {
+fn url_and_schema() -> Option<(String, String)> {
     let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
         assert!(
             std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
@@ -28,6 +25,15 @@ async fn store_and_schema() -> Option<(PgStore, String, String)> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::SeqCst)
     );
+    Some((url, schema))
+}
+
+async fn store() -> Option<PgStore> {
+    store_and_schema().await.map(|(s, _, _)| s)
+}
+
+async fn store_and_schema() -> Option<(PgStore, String, String)> {
+    let (url, schema) = url_and_schema()?;
     let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
     s.migrate().await.unwrap();
     Some((s, url, schema))
@@ -53,13 +59,13 @@ contract!(
     claim_follows_the_version,
     claim_of_unknown_task_is_false,
     a_leased_claim_sets_the_expiry,
-    a_plain_claim_has_no_lease,
-    a_plain_claim_clears_an_earlier_lease,
     a_held_task_cannot_be_claimed_and_nothing_changes,
     renew_lease_extends_only_the_owners_live_lease,
     a_lease_expires_exactly_at_its_end,
     a_wrong_version_neither_renews_nor_reclaims,
     an_old_holder_with_the_same_name_cannot_renew,
+    an_abandoned_claim_can_be_taken_over_when_the_default_ends,
+    a_lease_longer_than_the_limit_is_refused_and_changes_nothing,
     an_open_task_cannot_be_reclaimed,
     a_negative_ttl_on_renew_leaves_an_already_expired_lease,
     a_negative_ttl_on_reclaim_gives_an_expired_lease,
@@ -80,6 +86,20 @@ contract!(
     a_fenced_note_retry_is_idempotent,
 );
 
+#[tokio::test]
+async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner() {
+    let Some((url, schema)) = url_and_schema() else {
+        return;
+    };
+    let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    s.migrate().await.unwrap();
+    let options: PgConnectOptions = url.parse().unwrap();
+    let in_schema = options.options([("search_path", &schema)]);
+    let mut old: PgConnection = in_schema.connect().await.unwrap();
+    old.execute(common::CLAIMS_WITH_NO_LEASE).await.unwrap();
+    common::a_stored_claim_with_no_lease_is_freed_only_by_its_owner(&s).await;
+}
+
 /// Unlike Turso, Postgres folds letters outside ASCII, by the database's locale
 /// (ADR 0050). CI and `scripts/pg-local.sh` use UTF-8 locales that do.
 #[tokio::test]
@@ -99,7 +119,7 @@ async fn search_folds_non_ascii_case() {
 
 /// No operation leaves a lease on an open task, so the row is changed by hand.
 #[tokio::test]
-async fn a_plain_claim_clears_a_lease_left_on_an_open_task() {
+async fn a_claim_replaces_a_lease_left_on_an_open_task() {
     if let Some((s, url, schema)) = store_and_schema().await {
         s.insert_task("t1", "x").await.unwrap();
         let mut raw = PgConnection::connect(&url).await.unwrap();
@@ -111,8 +131,8 @@ async fn a_plain_claim_clears_a_lease_left_on_an_open_task() {
         .unwrap();
         let before = s.get_task("t1").await.unwrap().unwrap();
         assert_eq!(before.lease_until, Some(130));
-        assert!(s.claim_task("t1", "bob", 0).await.unwrap());
+        assert!(s.claim_task_leased("t1", "bob", 0, 100, 60).await.unwrap());
         let after = s.get_task("t1").await.unwrap().unwrap();
-        assert_eq!(after.lease_until, None);
+        assert_eq!(after.lease_until, Some(160));
     }
 }

@@ -1,6 +1,6 @@
 # 0049. Lease replies say when the lease ends
 
-Status: proposed, 2026-12-21.
+Status: proposed, 2026-12-21. Since ADR 0056 a granted `claim_task` reply carries `lease_until` too.
 
 ## Context
 A worker that claimed or renewed a task had to call `get_task` to learn when its lease ends.

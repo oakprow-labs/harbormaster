@@ -42,7 +42,8 @@ pub struct Task {
     pub owner: Option<String>,
     /// Starts at 0, +1 per claim.
     pub version: i64,
-    /// Unix seconds at which a leased claim expires; `None` for a claim that never does.
+    /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
+    /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
     pub lease_until: Option<i64>,
 }
 
@@ -99,15 +100,10 @@ pub trait Store {
     fn insert_task(&self, id: &str, title: &str) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
     /// Claims an open task if its version is still `expected_version`; true means this
-    /// call won. The claim never expires: only its owner can free the task, with
-    /// `finish_task` or `release_task` (ADR 0052).
-    fn claim_task(
-        &self,
-        id: &str,
-        owner: &str,
-        expected_version: i64,
-    ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Like `claim_task`, and the claim expires at `now + ttl` (ADR 0019).
+    /// call won (ADR 0052). The claim ends at `now + ttl`, so a claimer that crashes does
+    /// not keep the task (ADR 0056); [`DEFAULT_LEASE_SECS`](crate::DEFAULT_LEASE_SECS) is
+    /// the usual length. A `ttl` over [`MAX_LEASE_SECS`](crate::MAX_LEASE_SECS) is
+    /// `Error::Config`, here and in `renew_lease` and `reclaim_expired`.
     fn claim_task_leased(
         &self,
         id: &str,

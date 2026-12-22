@@ -207,14 +207,11 @@ async fn tasks_are_sent_and_read_as_documented() {
 
 #[tokio::test]
 async fn claims_and_leases_are_sent_and_read_as_documented() {
-    let claim = r#"{"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}"#;
     let leased =
         r#"{"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}"#;
     let renew = r#"{"op":"renew_lease","id":"t1","owner":"oakprow","version":1,"ttl":300}"#;
     let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"other","version":1,"ttl":300}"#;
     let (mut c, server) = scripted(vec![
-        documented(claim, r#"{"claimed":true}"#),
-        (claim, r#"{"claimed":false}"#),
         documented(leased, r#"{"claimed":true,"lease_until":1766275500}"#),
         (leased, r#"{"claimed":false}"#),
         documented(renew, r#"{"extended":true,"lease_until":1766275500}"#),
@@ -223,9 +220,6 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
         (reclaim, r#"{"reclaimed":false}"#),
     ])
     .await;
-    for want in [true, false] {
-        assert_eq!(c.claim_task("t1", "oakprow", 0).await.unwrap(), want);
-    }
     for want in [true, false] {
         let got = c.claim_task_leased("t1", "oakprow", 0, 300).await.unwrap();
         assert_eq!(got, want);

@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{Error, Note, Store, Task};
+use crewlog::{DEFAULT_LEASE_SECS, Error, Note, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -49,16 +49,14 @@ enum Request {
     GetTask {
         id: String,
     },
+    /// `claim_task_leased` is the name under which `0.1.0-alpha.1` accepts a `ttl`.
+    #[serde(alias = "claim_task_leased")]
     ClaimTask {
         id: String,
         owner: String,
         expected_version: i64,
-    },
-    ClaimTaskLeased {
-        id: String,
-        owner: String,
-        expected_version: i64,
-        ttl: i64,
+        #[serde(default)]
+        ttl: Option<i64>,
     },
     RenewLease {
         id: String,
@@ -167,16 +165,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             id,
             owner,
             expected_version,
-        } => {
-            json!({"claimed": q.claim_task(&id, &owner, expected_version).await?})
-        }
-        Request::ClaimTaskLeased {
-            id,
-            owner,
-            expected_version,
             ttl,
         } => {
-            let (ttl, now) = (checked_ttl(ttl)?, now());
+            let (ttl, now) = (checked_ttl(ttl.unwrap_or(DEFAULT_LEASE_SECS))?, now());
             let claimed = q
                 .claim_task_leased(&id, &owner, expected_version, now, ttl)
                 .await?;

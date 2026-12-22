@@ -75,7 +75,7 @@ async fn a_database_made_before_leases_gains_the_column_and_keeps_its_tasks() {
 
 /// No operation leaves a lease on an open task, so the row is written by hand.
 #[tokio::test]
-async fn a_plain_claim_clears_a_lease_left_on_an_open_task() {
+async fn a_claim_replaces_a_lease_left_on_an_open_task() {
     for (name, mode) in [("stale", "wal"), ("stale-mvcc", "mvcc")] {
         let file = path(name);
         {
@@ -105,8 +105,11 @@ async fn a_plain_claim_clears_a_lease_left_on_an_open_task() {
         s.migrate().await.unwrap();
         let before = s.get_task("t1").await.unwrap().unwrap();
         assert_eq!(before.lease_until, Some(130), "{mode}");
-        assert!(s.claim_task("t1", "bob", 0).await.unwrap(), "{mode}");
+        assert!(
+            s.claim_task_leased("t1", "bob", 0, 100, 60).await.unwrap(),
+            "{mode}"
+        );
         let after = s.get_task("t1").await.unwrap().unwrap();
-        assert_eq!(after.lease_until, None, "{mode}");
+        assert_eq!(after.lease_until, Some(160), "{mode}");
     }
 }

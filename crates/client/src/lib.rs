@@ -91,7 +91,8 @@ pub struct Task {
     pub state: String,
     pub owner: Option<String>,
     pub version: i64,
-    /// Unix seconds at which a leased claim expires; `None` if it never does.
+    /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
+    /// a claim that a `0.1.0-alpha.1` or older server stored without a lease.
     pub lease_until: Option<i64>,
 }
 
@@ -244,22 +245,10 @@ impl Client {
             .await
     }
 
-    /// Claims an open task if its version is `expected_version`. The claim never expires:
-    /// only its owner can free the task, by finishing or releasing it.
-    pub async fn claim_task(
-        &mut self,
-        id: &str,
-        owner: &str,
-        expected_version: i64,
-    ) -> Result<bool, Error> {
-        self.field(
-            json!({"op": "claim_task", "id": id, "owner": owner, "expected_version": expected_version}),
-            "claimed",
-        )
-        .await
-    }
-
-    /// Like [`claim_task`](Self::claim_task), with a lease of `ttl` seconds.
+    /// Claims an open task if its version is `expected_version`, for `ttl` seconds by the
+    /// server's clock (0 to 28800, which is 8 hours). For longer work call
+    /// [`renew_lease`](Self::renew_lease) before the claim ends: from that second on,
+    /// anyone may take the task over and [`finish_task`](Self::finish_task) is refused.
     pub async fn claim_task_leased(
         &mut self,
         id: &str,

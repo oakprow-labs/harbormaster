@@ -8,7 +8,6 @@ type Reply<T> = oneshot::Sender<Result<T, Error>>;
 enum Job {
     InsertNote(Note, Reply<()>),
     InsertTask(String, String, Reply<()>),
-    ClaimTask(String, String, i64, Reply<bool>),
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
     RenewLease(String, String, i64, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, i64, Reply<bool>),
@@ -41,9 +40,6 @@ impl WriterQueue {
                     Job::InsertNote(n, r) => drop(r.send(worker.insert_note(&n).await)),
                     Job::InsertTask(id, title, r) => {
                         drop(r.send(worker.insert_task(&id, &title).await));
-                    }
-                    Job::ClaimTask(id, owner, v, r) => {
-                        drop(r.send(worker.claim_task(&id, &owner, v).await));
                     }
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
                         drop(r.send(worker.claim_task_leased(&id, &owner, v, now, ttl).await));
@@ -109,16 +105,6 @@ impl WriterQueue {
 
     pub async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
         self.submit(|r| Job::InsertTask(id.to_owned(), title.to_owned(), r))
-            .await
-    }
-
-    pub async fn claim_task(
-        &self,
-        id: &str,
-        owner: &str,
-        expected_version: i64,
-    ) -> Result<bool, Error> {
-        self.submit(|r| Job::ClaimTask(id.to_owned(), owner.to_owned(), expected_version, r))
             .await
     }
 

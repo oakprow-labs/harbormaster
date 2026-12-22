@@ -28,13 +28,13 @@ contract!(
     claim_follows_the_version,
     claim_of_unknown_task_is_false,
     a_leased_claim_sets_the_expiry,
-    a_plain_claim_has_no_lease,
-    a_plain_claim_clears_an_earlier_lease,
     a_held_task_cannot_be_claimed_and_nothing_changes,
     renew_lease_extends_only_the_owners_live_lease,
     a_lease_expires_exactly_at_its_end,
     a_wrong_version_neither_renews_nor_reclaims,
     an_old_holder_with_the_same_name_cannot_renew,
+    an_abandoned_claim_can_be_taken_over_when_the_default_ends,
+    a_lease_longer_than_the_limit_is_refused_and_changes_nothing,
     an_open_task_cannot_be_reclaimed,
     a_negative_ttl_on_renew_leaves_an_already_expired_lease,
     a_negative_ttl_on_reclaim_gives_an_expired_lease,
@@ -68,6 +68,23 @@ async fn data_survives_reopening() {
     s.migrate().await.unwrap();
     assert_eq!(s.count_notes().await.unwrap(), 1);
     let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner() {
+    let path = std::env::temp_dir().join(format!("crewlog-no-lease-{}", std::process::id()));
+    let p = path.to_str().unwrap();
+    TursoStore::open(p).await.unwrap().migrate().await.unwrap();
+    {
+        let db = turso::Builder::new_local(p).build().await.unwrap();
+        let old = db.connect().unwrap();
+        old.execute(common::CLAIMS_WITH_NO_LEASE, ()).await.unwrap();
+    }
+    let s = TursoStore::open(p).await.unwrap();
+    common::a_stored_claim_with_no_lease_is_freed_only_by_its_owner(&s).await;
+    for suffix in ["", "-wal"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
 }
 
 /// Turso folds ASCII letters only (ADR 0050).

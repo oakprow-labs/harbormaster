@@ -1,6 +1,6 @@
 # 0021. Client library
 
-Status: accepted (provisional crate name), 2026-12-21. Part of 0.3.0 (roadmap); the MCP server builds on it.
+Status: accepted (provisional crate name), 2026-12-21. Part of 0.3.0 (roadmap); the MCP server builds on it. ADR 0056 removes `claim_task` from the client.
 
 ## Context
 The only interface is newline-delimited JSON over loopback TCP. Every caller hand-writes JSON lines and parses replies. The MCP server (next) and any Rust agent need one tested implementation of that protocol.

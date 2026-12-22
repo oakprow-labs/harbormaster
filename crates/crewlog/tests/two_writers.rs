@@ -29,7 +29,10 @@ async fn race(a: Arc<TursoStore>, b: Arc<TursoStore>) {
     for round in 0..20 {
         let id = format!("t{round}");
         a.insert_task(&id, "contested").await.unwrap();
-        let (ra, rb) = tokio::join!(a.claim_task(&id, "a", 0), b.claim_task(&id, "b", 0));
+        let (ra, rb) = tokio::join!(
+            a.claim_task_leased(&id, "a", 0, 0, 30),
+            b.claim_task_leased(&id, "b", 0, 0, 30)
+        );
         let wins = [ra.unwrap(), rb.unwrap()];
         assert_eq!(
             wins.iter().filter(|w| **w).count(),

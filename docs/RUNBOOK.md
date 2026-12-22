@@ -123,7 +123,7 @@ printf '{"op":"count_notes"}\n' | timeout 2 nc 100.64.0.10 7878
 A reply of `{"count":N}` means the server can read the database (it does not test a write). The server keeps the connection open, so `timeout` ends the check; look at the reply, not the exit status. A peer outside the allowlist is closed at once with no reply.
 
 ### Free a stuck claim
-A claim with no lease (`claim_task`, including claims made by older versions) never expires. If its holder is gone, free it by hand. First read the holder's name and the claim's current version:
+A claim stored without a lease, by `0.1.0-alpha.1` or older, never expires. If its holder is gone, free it by hand. First read the holder's name and the claim's current version:
 
 ```sh
 printf '{"op":"list_tasks","state":"claimed"}\n' | timeout 2 nc 100.64.0.10 7878
@@ -191,6 +191,16 @@ Copying all three after a clean stop does no harm. To restore, stop the server, 
 Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
 
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
+
+### Upgrading from `0.1.0-alpha.1`
+Stop every `0.1.0-alpha.1` server on the database first: one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
+
+For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
+
+```
+{"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}
+{"op":"release_task","id":"t2","owner":"oakprow","version":1}
+```
 
 ## 7. Known limits
 - No authentication or per-machine identity yet; per-machine tokens are planned for 0.3.0 (ADR 0016, proposed).
