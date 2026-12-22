@@ -232,6 +232,52 @@ async fn a_claim_with_a_bad_length_is_an_error_and_the_task_stays_open() {
 }
 
 #[tokio::test]
+async fn a_renewal_or_takeover_over_the_limit_is_an_error_and_changes_nothing() {
+    let mut c = start().await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let ask = |op: &str, owner: &str, ttl: i64| json!({"op":op,"id":"t1","owner":owner,"version":1,"ttl":ttl});
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0,"ttl":60}))
+        .await;
+
+    let held = c.ask(get.clone()).await;
+    let r = c.ask(ask("renew_lease", "ann", 28_801)).await;
+    assert!(r["error"].is_string(), "{r}");
+    assert_eq!(c.ask(get.clone()).await, held);
+    let r = c.ask(ask("renew_lease", "ann", 28_800)).await;
+    assert_eq!(r["extended"], true, "{r}");
+
+    let r = c.ask(ask("renew_lease", "ann", 0)).await;
+    assert_eq!(r["extended"], true, "{r}");
+    let expired = c.ask(get.clone()).await;
+    let r = c.ask(ask("reclaim_expired", "bob", 28_801)).await;
+    assert!(r["error"].is_string(), "{r}");
+    assert_eq!(c.ask(get).await, expired);
+    let r = c.ask(ask("reclaim_expired", "bob", 28_800)).await;
+    assert_eq!(r["reclaimed"], true, "{r}");
+}
+
+/// The claim is made at the store, so that the test can date it in the past.
+#[tokio::test]
+async fn renewals_may_carry_a_claim_past_8_hours_in_total() {
+    let db = database().await;
+    db.insert_task("t1", "x").await.unwrap();
+    let start = unix_now() - 1_000;
+    let claimed = db.claim_task_leased("t1", "ann", 0, start, 28_800).await;
+    assert!(claimed.unwrap());
+
+    let mut c = Client::connect(serve(db).await).await;
+    for _ in 0..2 {
+        let r = c
+            .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","version":1,"ttl":28_800}))
+            .await;
+        assert_eq!(r["extended"], true, "{r}");
+        assert!(r["lease_until"].as_i64().unwrap() >= start + 29_800, "{r}");
+    }
+}
+
+#[tokio::test]
 async fn a_claim_of_zero_seconds_locks_nothing() {
     let mut c = start().await;
     c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))

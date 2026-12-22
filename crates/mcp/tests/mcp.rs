@@ -1,20 +1,28 @@
 use std::sync::Arc;
 
-use crewlog::{DEFAULT_LEASE_SECS, MAX_LEASE_SECS, Store, connect};
+use crewlog::{DEFAULT_LEASE_SECS, Db, MAX_LEASE_SECS, Store, connect};
 use harbormaster::{Server, WriterQueue};
 use harbormaster_client::Client;
 use harbormaster_mcp::McpServer;
 use serde_json::{Value, json};
 
-async fn start_server() -> std::net::SocketAddr {
+async fn database() -> Arc<Db> {
     let db = connect("turso://:memory:").await.unwrap();
     db.migrate().await.unwrap();
-    let server = Server::bind("127.0.0.1:0", WriterQueue::new(Arc::new(db)))
+    Arc::new(db)
+}
+
+async fn serve(db: Arc<Db>) -> std::net::SocketAddr {
+    let server = Server::bind("127.0.0.1:0", WriterQueue::new(db))
         .await
         .unwrap();
     let addr = server.local_addr();
     tokio::spawn(server.serve());
     addr
+}
+
+async fn start_server() -> std::net::SocketAddr {
+    serve(database().await).await
 }
 
 async fn mcp() -> McpServer {
@@ -544,6 +552,62 @@ async fn a_lease_longer_than_the_limit_is_a_tool_error_that_names_it() {
             let described = ttl["description"].as_str().unwrap_or_default();
             assert!(described.contains(&secs.to_string()), "{name}: {ttl}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_takeover_longer_than_the_limit_is_a_tool_error_and_changes_nothing() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let get = || tool("task_get", json!({"id": id}));
+    let claim = |owner: &str, ttl: i64| {
+        tool(
+            "task_claim",
+            json!({"id": id, "owner": owner, "ttl_seconds": ttl}),
+        )
+    };
+
+    assert!(!is_error(&call(&mut m, claim("a", 0)).await));
+    let expired = text(&call(&mut m, get()).await);
+    let r = call(&mut m, claim("b", MAX_LEASE_SECS + 1)).await;
+    assert!(is_error(&r), "{r}");
+    let limit = MAX_LEASE_SECS.to_string();
+    assert!(text(&r).as_str().unwrap().contains(&limit), "{r}");
+    assert_eq!(text(&call(&mut m, get()).await), expired);
+    assert!(!is_error(&call(&mut m, claim("b", MAX_LEASE_SECS)).await));
+}
+
+/// The claim is made at the store, so that the test can date it in the past.
+#[tokio::test]
+async fn task_renew_may_carry_a_claim_past_8_hours_in_total() {
+    let db = database().await;
+    db.insert_task("t1", "x").await.unwrap();
+    let start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        - 1_000;
+    let claimed = db
+        .claim_task_leased("t1", "a", 0, start, MAX_LEASE_SECS)
+        .await;
+    assert!(claimed.unwrap());
+
+    let addr = serve(db).await;
+    let mut m = McpServer::new(Client::connect(addr).await.unwrap());
+    let renew = || {
+        tool(
+            "task_renew",
+            json!({"id":"t1","owner":"a","version":1,"ttl_seconds":MAX_LEASE_SECS}),
+        )
+    };
+    for _ in 0..2 {
+        let r = call(&mut m, renew()).await;
+        assert!(!is_error(&r), "{r}");
+        let until = text(&r)["lease_until"].as_i64().unwrap();
+        assert!(until >= start + MAX_LEASE_SECS + 1_000, "{r}");
     }
 }
 
