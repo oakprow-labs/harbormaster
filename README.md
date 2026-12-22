@@ -82,14 +82,14 @@ The order is `0.2.0-alpha.1`, `0.2.0-alpha.2`, a second machine running the same
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.2.0 (next)<br/>Store, Turso, Postgres, MVCC, claim leases with a default end ✅<br/>alpha.1 release ✅"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
+        c1["0.2.0 (alphas)<br/>Store, Turso, Postgres, MVCC, claim leases with a default end ✅<br/>alpha.1 release ✅"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
         c7 --> c9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.2.0 (next)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 release ✅<br/>alpha.2: backup command, worker limit, task briefs, task links, Windows check 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
+        h1["0.2.0 (alphas)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 release ✅<br/>alpha.2: backup command, worker limit, task briefs, task links, Windows check 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
         h3 --> h4["0.4.0<br/>rest of authentication 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>public-network listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
@@ -113,7 +113,7 @@ harbormaster is source available; neither of its licences is an OSI-approved lic
 - [PolyForm Small Business 1.0.0](LICENSE-SMALL-BUSINESS.md): use for the benefit of your company is permitted if your company has, in the licence's words, "fewer than 100 total individuals working as employees and independent contractors, and less than 1,000,000 USD (2019) total revenue in the prior tax year". The licence adjusts the revenue figure for inflation and defines "your company" to include related organizations.
 - [PolyForm Noncommercial 1.0.0](LICENSE-NONCOMMERCIAL.md): any noncommercial purpose is permitted. The text also names personal uses and noncommercial organizations.
 
-If neither covers your use, you need separate terms from the copyright owner. The licence texts decide; this summary does not change them. [NOTICE](NOTICE) holds the notice line to pass on with copies.
+If neither covers your use, you need separate terms from the copyright owner; companies can get in touch at team@oakprow.com. The licence texts decide; this summary does not change them. [NOTICE](NOTICE) holds the notice line to pass on with copies.
 
 `0.1.0-alpha.1`, and every commit before this licence change that carried the Apache License 2.0 with Anti-Hypocrite Exclusion, stay under [that licence](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE).
 
