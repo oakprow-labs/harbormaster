@@ -82,7 +82,9 @@ async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner() {
     }
     let s = TursoStore::open(p).await.unwrap();
     common::a_stored_claim_with_no_lease_is_freed_only_by_its_owner(&s).await;
-    let _ = std::fs::remove_file(&path);
+    for suffix in ["", "-wal"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
 }
 
 /// Turso folds ASCII letters only (ADR 0050).
