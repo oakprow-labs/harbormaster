@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crewlog::{Error, Note, PgStore, Store};
-use sqlx::Connection;
 use sqlx::postgres::PgConnection;
+use sqlx::{AssertSqlSafe, Connection};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -23,7 +23,7 @@ struct Schema {
 }
 
 impl Schema {
-    fn new() -> Option<Self> {
+    async fn new() -> Option<Self> {
         let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
             assert!(
                 std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
@@ -34,6 +34,13 @@ impl Schema {
         };
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let name = format!("hold_{}_{n}", std::process::id());
+        let mut raw = PgConnection::connect(&url).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS {name} CASCADE"
+        )))
+        .execute(&mut raw)
+        .await
+        .unwrap();
         Some(Self { url, name })
     }
 
@@ -91,7 +98,9 @@ fn assert_in_use(result: Result<(), Error>) {
 
 #[tokio::test]
 async fn a_second_holder_is_refused_after_ten_seconds_and_cannot_write() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let first = schema.held_store().await;
     let second = schema.store().await;
 
@@ -110,7 +119,9 @@ async fn a_second_holder_is_refused_after_ten_seconds_and_cannot_write() {
 
 #[tokio::test]
 async fn an_upgrade_is_refused_after_ten_seconds_while_another_store_holds_the_database() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let holder = schema.store().await;
     holder.hold().await.unwrap();
     let other = schema.store().await;
@@ -138,7 +149,9 @@ async fn an_upgrade_is_refused_after_ten_seconds_while_another_store_holds_the_d
 
 #[tokio::test]
 async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let first = schema.held_store().await;
     let second = schema.store().await;
     let (held, ()) = tokio::join!(second.hold(), async {
@@ -151,7 +164,7 @@ async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
 
 #[tokio::test]
 async fn two_schemas_of_one_database_have_a_holder_each() {
-    let (Some(a), Some(b)) = (Schema::new(), Schema::new()) else {
+    let (Some(a), Some(b)) = (Schema::new().await, Schema::new().await) else {
         return;
     };
     let (_first, _second) = (a.held_store().await, b.held_store().await);
@@ -161,7 +174,9 @@ async fn two_schemas_of_one_database_have_a_holder_each() {
 
 #[tokio::test]
 async fn holding_twice_is_harmless() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.held_store().await;
     let before = schema.holder().await;
     s.hold().await.unwrap();
@@ -170,7 +185,9 @@ async fn holding_twice_is_harmless() {
 
 #[tokio::test]
 async fn a_store_that_never_asked_takes_no_lock() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.store().await;
     s.migrate().await.unwrap();
     s.insert_note(&note("n")).await.unwrap();
@@ -179,7 +196,9 @@ async fn a_store_that_never_asked_takes_no_lock() {
 
 #[tokio::test]
 async fn the_write_after_a_cut_takes_the_lock_again() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.held_store().await;
     let before = schema.holder().await.unwrap();
     schema.cut(before).await;
@@ -193,7 +212,9 @@ async fn the_write_after_a_cut_takes_the_lock_again() {
 
 #[tokio::test]
 async fn a_write_after_a_cut_is_refused_if_another_holder_came() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let first = schema.held_store().await;
     schema.cut(schema.holder().await.unwrap()).await;
     let second = schema.held_store().await;
@@ -204,7 +225,9 @@ async fn a_write_after_a_cut_is_refused_if_another_holder_came() {
 
 #[tokio::test]
 async fn a_refused_statement_keeps_the_lock() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.held_store().await;
     let before = schema.holder().await;
     s.insert_task("t", "x").await.unwrap();

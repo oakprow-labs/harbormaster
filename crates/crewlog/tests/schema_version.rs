@@ -2,10 +2,11 @@
 //! half needs `HARBORMASTER_TEST_PG_URL`, as `pg_store.rs` does.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use crewlog::{Error, Note, PgStore, Store, TursoStore};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
-use sqlx::{AssertSqlSafe, ConnectOptions, Row};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Row};
 
 /// The number this build writes, spelled out so that a change to it is noticed.
 const CURRENT: i64 = 1;
@@ -308,6 +309,40 @@ async fn postgres_refuses_a_newer_number_and_changes_nothing() {
             assert_eq!(schema.version_rows().await, [(1, found)]);
         }
     }
+}
+
+/// A program that only reads one of the tables is enough to keep an upgrade waiting.
+#[tokio::test]
+async fn a_postgres_upgrade_that_cannot_lock_the_tables_in_ten_seconds_changes_nothing() {
+    let Some(schema) = PgSchema::new("busy").await else {
+        return;
+    };
+    schema.sql(&ALPHA_PG).await;
+    schema.sql(&ALPHA_ROWS).await;
+    let before = schema.columns().await;
+    let mut reader = schema.raw().await;
+    let mut open = reader.begin().await.unwrap();
+    sqlx::query("SELECT id FROM tasks")
+        .fetch_all(&mut *open)
+        .await
+        .unwrap();
+
+    let s = schema.store().await;
+    let asked = Instant::now();
+    let e = s.migrate().await.unwrap_err();
+    let waited = asked.elapsed();
+
+    assert!(matches!(e, Error::Backend(_)), "{e:?}");
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+    assert_eq!(schema.columns().await, before);
+    alpha_rows_are_all_there(&s).await;
+
+    open.rollback().await.unwrap();
+    s.migrate().await.unwrap();
+    assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
 }
 
 /// Another program's table of the same name, in a schema that is searched later.
