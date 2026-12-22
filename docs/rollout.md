@@ -6,7 +6,7 @@ GP set these on 2026-12-21; the release order was added on 2026-12-22 ([ADR 0054
 Built and dogfooded on one machine, across several repositories of one org. Planned as 0.2.0-alpha.1 (target December 24, 2026) and 0.2.0-alpha.2 (no date yet).
 - Task listing, `done` and `failed` states, releasing a claim (ADR 0043).
 - Fencing: writes tied to a claim carry its version and are refused once the claim is gone.
-- Every claim ends: after 900 seconds if no length is given, 7 days at most (ADR 0056).
+- Every claim ends: after 900 seconds if no length is given, 8 hours at most (ADR 0056).
 - Local backups, with no paid storage. There is no backup command: use `pg_dump`, or copy a stopped Turso database ([RUNBOOK.md](RUNBOOK.md), section 5). A backup command is planned for 0.2.0-alpha.2.
 - Documentation fixes the dogfood runs found.
 - For 0.2.0-alpha.2: a limit on workers per repository, tasks with a brief and an addressee, links between tasks, and a Windows check in CI.

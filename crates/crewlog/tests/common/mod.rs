@@ -280,7 +280,7 @@ pub async fn an_abandoned_claim_can_be_taken_over_when_the_default_ends<S: Store
 
 /// A claim, a renewal and a takeover, each just over the limit and then at it.
 pub async fn a_lease_longer_than_the_limit_is_refused_and_changes_nothing<S: Store>(s: &S) {
-    assert_eq!(MAX_LEASE_SECS, 7 * 24 * 60 * 60);
+    assert_eq!(MAX_LEASE_SECS, 8 * 60 * 60);
     let too_long = [MAX_LEASE_SECS + 1, i64::MAX];
     s.insert_task("t1", "x").await.unwrap();
 
@@ -294,7 +294,7 @@ pub async fn a_lease_longer_than_the_limit_is_refused_and_changes_nothing<S: Sto
     assert!(r.await.unwrap());
 
     let before = s.get_task("t1").await.unwrap();
-    assert_eq!(before.as_ref().unwrap().lease_until, Some(604_900));
+    assert_eq!(before.as_ref().unwrap().lease_until, Some(28_900));
     for ttl in too_long {
         let r = s.renew_lease("t1", "ann", 1, 200, ttl).await;
         assert!(matches!(r, Err(Error::Config(_))), "renew {ttl}: {r:?}");
@@ -304,16 +304,16 @@ pub async fn a_lease_longer_than_the_limit_is_refused_and_changes_nothing<S: Sto
     assert!(r.await.unwrap());
 
     let before = s.get_task("t1").await.unwrap();
-    assert_eq!(before.as_ref().unwrap().lease_until, Some(605_000));
+    assert_eq!(before.as_ref().unwrap().lease_until, Some(29_000));
     for ttl in too_long {
-        let r = s.reclaim_expired("t1", "bob", 1, 605_000, ttl).await;
+        let r = s.reclaim_expired("t1", "bob", 1, 29_000, ttl).await;
         assert!(matches!(r, Err(Error::Config(_))), "reclaim {ttl}: {r:?}");
     }
     assert_eq!(s.get_task("t1").await.unwrap(), before);
-    let r = s.reclaim_expired("t1", "bob", 1, 605_000, MAX_LEASE_SECS);
+    let r = s.reclaim_expired("t1", "bob", 1, 29_000, MAX_LEASE_SECS);
     assert!(r.await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
-    assert_eq!((t.version, t.lease_until), (2, Some(1_209_800)));
+    assert_eq!((t.version, t.lease_until), (2, Some(57_800)));
 }
 
 pub async fn an_open_task_cannot_be_reclaimed<S: Store>(s: &S) {

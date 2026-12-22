@@ -52,7 +52,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1, lease_until=? WHERE id=? AND version=? AND state='open'`, where `lease_until` is `now + ttl`; one row updated means the claim won, so of two claimers with the same version only one gets `true`. Only an open task can be claimed (ADR 0052). There is no other way to claim, so every claim ends (ADR 0056).
 - `renew_lease(id, owner, version, now, ttl) -> bool`: moves the end of the owner's live lease (`now < lease_until`) to `now + ttl`. `version` must be the claim's version, which stays the same.
 - `reclaim_expired(id, owner, version, now, ttl) -> bool`: gives a task whose lease has ended (`now >= lease_until`) to `owner` with a new lease. `version` must be the ended claim's version, which rises by one.
-- In these three a `ttl` over `MAX_LEASE_SECS` (604800, 7 days) is `Error::Config` and nothing changes. `DEFAULT_LEASE_SECS` (900) is the length for a caller that names none.
+- In these three a `ttl` over `MAX_LEASE_SECS` (28800, 8 hours) is `Error::Config` and nothing changes. `DEFAULT_LEASE_SECS` (900) is the length for a caller that names none.
 - `finish_task(id, owner, version, now, outcome) -> bool`: ends a live claim as `done` or `failed`. Both are final.
 - `release_task(id, owner, version, now) -> bool`: the task is `open` and unowned again, and its version rises.
 - `insert_note_fenced(note, task_id, owner, version, now) -> bool`: writes the note only while the claim at that version is live ([ADR 0044](adr/0044-fenced-notes.md)).
@@ -71,7 +71,7 @@ Every backend passes the same tests.
 8. Leases: a claim expires at exactly `lease_until`; only the owner renews, and only while the lease is live; reclaim works only after expiry.
 9. Finish, release and fenced notes are refused for another owner, an older version or an expired lease.
 10. Errors: `Busy { attempts }` when retries run out, `Backend(msg)` otherwise; new variants may be added.
-11. An abandoned claim can be taken over from the second it ends. A lease over 7 days is refused and changes nothing. A stored claim with no lease is left as it is, and only its owner can free it.
+11. An abandoned claim can be taken over from the second it ends. A lease over 8 hours is refused and changes nothing. A stored claim with no lease is left as it is, and only its owner can free it.
 
 ## Turso backend
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.

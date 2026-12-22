@@ -20,7 +20,7 @@ Tags, publishing and installs wait for GP each time.
 
 | Milestone | What | Why |
 |---|---|---|
-| 0.2.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md)). Only an open task can be claimed, renewing and reclaiming name the claim's version ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)). Every claim has an end, so a crashed agent does not keep its task for ever: 15 minutes if none is given, 7 days at most ([ADR 0056](adr/0056-every-claim-has-an-end.md)); only a claim stored without a lease by an older version never expires. Built | the base |
+| 0.2.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md)). Only an open task can be claimed, renewing and reclaiming name the claim's version ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)). Every claim has an end, so a crashed agent does not keep its task for ever: 15 minutes if none is given, 8 hours at most ([ADR 0056](adr/0056-every-claim-has-an-end.md)); only a claim stored without a lease by an older version never expires. Built | the base |
 | 0.5.0 (tentative) | Indexes (edges are graph phase G1, below, not part of this milestone) | SPEC: each changes the data model, so each gets its own ADR first |
 | 0.6.0 (tentative) | Vector search | same; its own ADR, and a licence check on any model or crate |
 | 0.7.0 (tentative) | A C ABI and bindings | SPEC open question; not before GP says |

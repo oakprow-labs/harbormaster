@@ -54,8 +54,8 @@ pub(crate) fn contains_pattern(keyword: &str) -> String {
 /// How long a claim lasts, in seconds, when the caller names no length.
 pub const DEFAULT_LEASE_SECS: i64 = 900;
 
-/// The longest a claim, a renewal or a takeover may last, in seconds (7 days).
-pub const MAX_LEASE_SECS: i64 = 604_800;
+/// The longest a claim, a renewal or a takeover may last, in seconds (8 hours).
+pub const MAX_LEASE_SECS: i64 = 28_800;
 
 /// The second at which a lease of `ttl` seconds taken at `now` ends.
 pub(crate) fn lease_end(now: i64, ttl: i64) -> Result<i64, Error> {

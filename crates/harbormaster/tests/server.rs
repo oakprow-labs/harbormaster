@@ -217,7 +217,7 @@ async fn a_claim_with_a_bad_length_is_an_error_and_the_task_stays_open() {
     for op in ["claim_task", "claim_task_leased"] {
         for ttl in [
             json!(-1),
-            json!(604_801),
+            json!(28_801),
             json!(i64::MAX),
             json!("60"),
             json!(1.5),

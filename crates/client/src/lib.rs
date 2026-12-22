@@ -246,7 +246,7 @@ impl Client {
     }
 
     /// Claims an open task if its version is `expected_version`, for `ttl` seconds by the
-    /// server's clock (0 to 604800, which is 7 days). For longer work call
+    /// server's clock (0 to 28800, which is 8 hours). For longer work call
     /// [`renew_lease`](Self::renew_lease) before the claim ends: from that second on,
     /// anyone may take the task over and [`finish_task`](Self::finish_task) is refused.
     pub async fn claim_task_leased(
