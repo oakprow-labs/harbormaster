@@ -74,7 +74,7 @@ WantedBy=multi-user.target
 
 The server exits if the mesh address does not exist yet. `Restart=on-failure` with `StartLimitIntervalSec=0` makes systemd keep trying until it does.
 
-Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 seconds, and systemd starts it again. Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one.
+Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 to 15 seconds, and systemd starts it again. Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one.
 
 ```sh
 sudo systemctl daemon-reload
