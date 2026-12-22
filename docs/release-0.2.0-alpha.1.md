@@ -18,14 +18,16 @@ Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, ea
 - `claim_task` without a `ttl` held a task for ever. It now holds it for 900 seconds.
 - A claim, renewal or takeover longer than 8 hours is an error.
 - A task someone holds, or a finished one, can no longer be claimed.
+- The server closes the connection after a line that is not JSON. `0.1.0-alpha.1` kept it open.
 - Renewing and taking over need the claim's `version`. A `0.1.0-alpha.1` client or `harbormaster-mcp` can do neither.
-- Rust: `claim_task` is gone; call `claim_task_leased` and name a length. `renew_lease` and `reclaim_expired` take a `version`. Your own `Store` implementation needs the new methods.
+- Rust: `claim_task` is gone; call `claim_task_leased` and name a length. `renew_lease` and `reclaim_expired` take a `version`. Your own `Store` implementation drops `claim_task`, takes the `version` in its lease methods, and needs the new methods.
 
 ## Upgrade from 0.1.0-alpha.1
 1. Stop everything: all sessions, every `harbormaster-mcp`, and every server on the database.
 2. Back up. For Turso, copy every database file: the `.db` with its `-wal` file and its `.db-log` file, those that exist. For Postgres, use `pg_dump`.
 3. Upgrade the server, the clients and `harbormaster-mcp` together.
-4. Start the server, then restart `harbormaster-mcp` (restart your sessions).
+4. If you use the Claude Code skill, copy `skills/harbormaster/SKILL.md` again: the old one renews without a `version`.
+5. Start the server, then restart `harbormaster-mcp` (restart your sessions).
 
 Never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. If you have to go back, restore the backup. Run `pg_restore` only into an empty database. [RUNBOOK.md](RUNBOOK.md) has the backup and restore commands.
 
