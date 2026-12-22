@@ -49,7 +49,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `search_notes_pattern(pattern) -> Vec<Note>`: a SQL `LIKE` pattern for the whole body, ignoring case as `search_notes` does; `%` any run, `_` one character, `\` escapes. A separate, explicit operation, never the default (ADR 0011).
 - `insert_task(id, title)`: starts as `open`, owner NULL, version 0; a repeated id is an error.
 - `get_task(id) -> Option<Task>`; `list_tasks(state) -> Vec<Task>`: in id order, all of them or those in one state.
-- `claim_task(id, owner, expected_version) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1 WHERE id=? AND version=?`; one row updated means the claim won, so of two claimers with the same version only one gets `true`.
+- `claim_task(id, owner, expected_version) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1 WHERE id=? AND version=? AND state IN ('open','claimed')`; one row updated means the claim won, so of two claimers with the same version only one gets `true`.
 - `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: the same, and the claim expires at `now + ttl`.
 - `renew_lease(id, owner, now, ttl) -> bool`: moves the owner's live lease to `now + ttl`.
 - `reclaim_expired(id, owner, now, ttl) -> bool`: gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a new lease.
@@ -88,4 +88,4 @@ The milestones after 0.1.0, by crate, are in [roadmap.md](roadmap.md). Open: a C
 fmt, clippy `-D warnings`, tests written first, CI green, signed commits, GP co-author on every commit, gpullela reviewer on every PR, advisor review before 0.1.0.
 
 ## Versioning
-`0.0.x` now, `0.1.0-rc.N` once both backends work on a turso pre-release, `0.1.0` after turso 0.9.0 is stable and the pin is on it (ADR 0003). `0.1.0-alpha.1` is on crates.io ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)).
+`0.1.0-alpha.1` is on crates.io ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). Then `0.1.0-rc.N` once both backends work on a turso pre-release, `0.1.0` after turso 0.9.0 is stable and the pin is on it (ADR 0003).

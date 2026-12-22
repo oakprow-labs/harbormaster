@@ -3,7 +3,7 @@
 For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run Claude Code sessions that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
 
 ## What has been run
-On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. CI tests Postgres 18.7 and 19.0.
+On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
 
 **Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the SSH tunnel and its key options, the host firewall, the mesh, and a second machine.
 
@@ -38,7 +38,7 @@ sudo -u postgres createdb --owner harbormaster harbormaster
 
 The database URL is then `postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql`. Keep Postgres off every non-local interface (`listen_addresses = 'localhost'`). The server creates its tables on start and adds new columns itself on upgrade.
 
-If you must use a password, never put it in the URL: the URL is on the server's command line, where any local user can read it with `ps`. Set it with `sudo -u postgres createuser --pwprompt harbormaster` in place of the `createuser` line above, use `postgres://harbormaster@127.0.0.1:5432/harbormaster` as the URL, and add `PGPASSWORD=...` to the root-only environment file below. The `sudo -u harbormaster pg_dump` and `pg_restore` lines in section 5 still use the local socket, so keep `peer` authentication for it or give them the password in that user's `~/.pgpass`.
+If you must use a password, never put it in the URL: the URL is on the server's command line, where any local user can read it with `ps`. Set it with `sudo -u postgres createuser --pwprompt harbormaster` in place of the `createuser` line above, use `postgres://harbormaster@127.0.0.1:5432/harbormaster` as the URL, and add `PGPASSWORD=...` to the root-only environment file below. The `sudo -u harbormaster pg_dump` and `pg_restore` lines in section 5 use the local socket, so keep `peer` authentication for it (the default).
 
 ## 2. The server
 Run it as that user, bound to the hub's mesh address. List the addresses that may connect, the hub's own included: without it, sessions and checks on the hub are closed with no reply.
@@ -100,7 +100,7 @@ On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, wit
 restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="/bin/false" ssh-ed25519 AAAA... machine-name
 ```
 
-`restrict` turns everything off, `port-forwarding` turns forwarding back on, `permitopen` limits it to the server's port, `permitlisten` leaves no usable reverse forward and `command` refuses a shell or a command. `permitopen` does not cover forwarding to Unix sockets, so give that user no access to anything through one, or set `AllowStreamLocalForwarding no` for it in `sshd_config`.
+`restrict` turns everything off, `port-forwarding` turns forwarding back on, `permitopen` limits it to the server's port, `permitlisten` leaves no usable reverse forward and `command` refuses a shell or a command. Neither `permitopen` nor `permitlisten` covers forwarding of Unix sockets, in either direction, so also set `AllowStreamLocalForwarding no` for that user (a `Match User tunnel` block in `sshd_config`).
 
 On the other machine run `ssh -N -L 7878:127.0.0.1:7878 tunnel@hub`, then use `127.0.0.1:7878` in `.mcp.json`. When a tunnel closes, the call fails and `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A link that stops carrying data without closing can leave a call waiting: add `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` so `ssh` gives up on it.
 
@@ -150,12 +150,18 @@ sudo systemctl start harbormaster
 ```
 
 ### Turso
-A server can use a Turso file in place of Postgres (`turso:///var/lib/harbormaster/crew.db`, `?mvcc` for MVCC). Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` and check how it exited (`systemctl show -p ExecMainStatus harbormaster`):
+A server can use a Turso file in place of Postgres (`turso:///var/lib/harbormaster/crew.db`, `?mvcc` for MVCC). The server does not create the directory, so make it first:
+
+```sh
+sudo install -d -o harbormaster -g harbormaster -m 700 /var/lib/harbormaster
+```
+
+Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` and check how it exited (`systemctl show -p ExecMainStatus harbormaster`):
 
 - Exit 0: the final checkpoint ran. Copy the database file.
 - Anything else, or a kill: copy the database, its `-wal` file (`crew.db-wal`) and its `.db-log` file (`crew.db-log`: the extension replaced) together, those that exist. Recent writes may be only in them.
 
-Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names and start it.
+Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names, make them owned by `harbormaster` again (`sudo chown harbormaster:harbormaster /var/lib/harbormaster/crew.db*`) and start it. The server cannot open a file it may not write.
 
 ## 6. Upgrades
 Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
