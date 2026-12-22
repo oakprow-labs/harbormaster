@@ -27,6 +27,20 @@ pub async fn connect(url: &str) -> Result<Db, Error> {
 }
 
 impl Db {
+    /// Keeps every other holder off this database for as long as this `Db` lives.
+    /// Call it once, before [`migrate`](Store::migrate) and any write.
+    ///
+    /// On Postgres it asks for up to 10 seconds, then gives [`Error::NotHeld`]. If the
+    /// connection that holds the database is lost, the next write takes the lock again
+    /// first, or fails with the same error and writes nothing. Only stores that call
+    /// `hold` keep each other out. On Turso it does nothing.
+    pub async fn hold(&self) -> Result<(), Error> {
+        match self {
+            Db::Turso(_) => Ok(()),
+            Db::Postgres(s) => s.hold().await,
+        }
+    }
+
     /// Checkpoints a Turso database every `interval` until the returned handle
     /// is dropped or the database is. On Postgres the schedule does nothing.
     /// Holds only a weak reference, so it never keeps the database alive.

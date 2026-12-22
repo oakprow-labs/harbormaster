@@ -39,15 +39,32 @@ async fn store_and_schema() -> Option<(PgStore, String, String)> {
     Some((s, url, schema))
 }
 
+/// The whole contract, on a plain store and on one that holds the database.
 macro_rules! contract {
-    ($($name:ident),* $(,)?) => {$(
-        #[tokio::test]
-        async fn $name() {
-            if let Some(s) = store().await {
-                common::$name(&s).await;
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[tokio::test]
+            async fn $name() {
+                if let Some(s) = store().await {
+                    common::$name(&s).await;
+                }
             }
+        )*
+
+        mod while_holding {
+            use super::*;
+
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    if let Some(s) = store().await {
+                        s.hold().await.unwrap();
+                        common::$name(&s).await;
+                    }
+                }
+            )*
         }
-    )*};
+    };
 }
 
 contract!(

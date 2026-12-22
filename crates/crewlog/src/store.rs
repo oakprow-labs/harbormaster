@@ -57,6 +57,10 @@ pub enum Error {
     Config(String),
     /// A valid request for something this build does not have yet.
     Unsupported(String),
+    /// The store was told to hold its database ([`Db::hold`](crate::Db::hold)) and could
+    /// not: another server has it, or it could not be locked again after a lost
+    /// connection. Nothing was written, and the caller should stop writing.
+    NotHeld(String),
     /// Any other backend failure.
     Backend(String),
 }
@@ -67,6 +71,7 @@ impl std::fmt::Display for Error {
             Error::Busy { attempts } => write!(f, "database busy after {attempts} attempts"),
             Error::Config(msg) => write!(f, "bad configuration: {msg}"),
             Error::Unsupported(msg) => write!(f, "not supported: {msg}"),
+            Error::NotHeld(msg) => f.write_str(msg),
             Error::Backend(msg) => write!(f, "storage error: {msg}"),
         }
     }
