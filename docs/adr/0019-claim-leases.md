@@ -1,6 +1,6 @@
 # 0019. Claim leases
 
-Status: accepted, 2026-12-21. GP asked for the work and confirmed the names, with `heartbeat` renamed to `renew_lease`. ADR 0052 (proposed) updates the claim, renew and reclaim rules.
+Status: accepted, 2026-12-21. GP asked for the work and confirmed the names, with `heartbeat` renamed to `renew_lease`. ADR 0052 updates the claim, renew and reclaim rules.
 
 ## Context
 A claim never expires today, so an agent that crashes holds its task for ever. The roadmap puts leases at 0.2.0. GP has not answered whether `claim_task` should keep taking over an already claimed task when the version matches.

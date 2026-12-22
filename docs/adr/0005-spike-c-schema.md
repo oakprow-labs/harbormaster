@@ -1,6 +1,6 @@
 # 0005. Data model: the spike C schema
 
-Status: accepted, 2026-12-20 (supersedes the provisional entry fields in ADR 0004). ADR 0052 (proposed) updates the claiming rule.
+Status: accepted, 2026-12-20 (supersedes the provisional entry fields in ADR 0004). ADR 0052 updates the claiming rule.
 
 ## Context
 ADR 0004 used a guess (`id`, `body`, `claimed_by`). GP chose the schema from the spike that was tested hard before: two tables, `notes` and `tasks`.
