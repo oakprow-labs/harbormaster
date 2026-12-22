@@ -1,6 +1,6 @@
 # 0013. Fixes from the advisor review before 0.1.0-rc.1
 
-Status: accepted, 2026-12-20
+Status: accepted, 2026-12-20. ADR 0052 answers the `claim_task` question.
 
 ## Context
 The review of the repo against SPEC.md and the plan (P11) found four things that did not meet the spec. Each was confirmed against the code and fixed with its test written first.

@@ -60,11 +60,13 @@ enum Request {
     RenewLease {
         id: String,
         owner: String,
+        version: i64,
         ttl: i64,
     },
     ReclaimExpired {
         id: String,
         owner: String,
+        version: i64,
         ttl: i64,
     },
     ListTasks {
@@ -177,14 +179,24 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
                 .await?;
             lease_json("claimed", claimed, now, ttl)
         }
-        Request::RenewLease { id, owner, ttl } => {
+        Request::RenewLease {
+            id,
+            owner,
+            version,
+            ttl,
+        } => {
             let (ttl, now) = (checked_ttl(ttl)?, now());
-            let extended = q.renew_lease(&id, &owner, now, ttl).await?;
+            let extended = q.renew_lease(&id, &owner, version, now, ttl).await?;
             lease_json("extended", extended, now, ttl)
         }
-        Request::ReclaimExpired { id, owner, ttl } => {
+        Request::ReclaimExpired {
+            id,
+            owner,
+            version,
+            ttl,
+        } => {
             let (ttl, now) = (checked_ttl(ttl)?, now());
-            let reclaimed = q.reclaim_expired(&id, &owner, now, ttl).await?;
+            let reclaimed = q.reclaim_expired(&id, &owner, version, now, ttl).await?;
             lease_json("reclaimed", reclaimed, now, ttl)
         }
         Request::ListTasks { state } => {

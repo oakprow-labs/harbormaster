@@ -88,24 +88,32 @@ async fn a_lease_is_claimed_renewed_and_reclaimed_once_expired() {
         .lease_until
         .unwrap();
     assert!(until > now(), "the lease runs into the future");
-    assert!(c.renew_lease("t1", "a", 7200).await.unwrap());
+    assert!(c.renew_lease("t1", "a", 1, 7200).await.unwrap());
     assert!(
-        !c.renew_lease("t1", "b", 7200).await.unwrap(),
+        !c.renew_lease("t1", "b", 1, 7200).await.unwrap(),
         "only the owner renews"
     );
     assert!(
-        !c.reclaim_expired("t1", "b", 60).await.unwrap(),
+        !c.reclaim_expired("t1", "b", 1, 60).await.unwrap(),
         "a live lease cannot be reclaimed"
     );
 
     c.insert_task("t2", "y").await.unwrap();
     assert!(c.claim_task_leased("t2", "a", 0, 0).await.unwrap());
     assert!(
-        c.reclaim_expired("t2", "b", 60).await.unwrap(),
+        !c.reclaim_expired("t2", "b", 0, 60).await.unwrap(),
+        "stale version"
+    );
+    assert!(
+        c.reclaim_expired("t2", "b", 1, 60).await.unwrap(),
         "ttl 0 is expired at once"
     );
     let t = c.get_task("t2").await.unwrap().unwrap();
-    assert_eq!(t.owner.as_deref(), Some("b"));
+    assert_eq!((t.owner.as_deref(), t.version), (Some("b"), 2));
+    assert!(
+        !c.renew_lease("t2", "b", 1, 60).await.unwrap(),
+        "stale version"
+    );
 }
 
 #[tokio::test]
@@ -119,17 +127,17 @@ async fn lease_calls_can_return_when_the_lease_ends() {
     assert_eq!(claim.lease_until, stored);
     assert!(stored.unwrap() > now());
 
-    let renewed = c.renew_lease_until("t1", "a", 0).await.unwrap();
+    let renewed = c.renew_lease_until("t1", "a", 1, 0).await.unwrap();
     let stored = c.get_task("t1").await.unwrap().unwrap().lease_until;
     assert!(renewed.granted);
     assert_eq!(renewed.lease_until, stored);
 
-    let taken = c.reclaim_expired_until("t1", "b", 60).await.unwrap();
+    let taken = c.reclaim_expired_until("t1", "b", 1, 60).await.unwrap();
     let stored = c.get_task("t1").await.unwrap().unwrap().lease_until;
     assert!(taken.granted);
     assert_eq!(taken.lease_until, stored);
 
-    let refused = c.renew_lease_until("t1", "a", 60).await.unwrap();
+    let refused = c.renew_lease_until("t1", "a", 1, 60).await.unwrap();
     assert!(!refused.granted);
     assert_eq!(refused.lease_until, None);
 }

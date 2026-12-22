@@ -83,15 +83,15 @@ async fn a_leased_claim_can_be_extended_by_its_owner_and_taken_over_once_it_expi
         "lease {lease} for now {now}"
     );
     let r = c
-        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":60}))
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","version":1,"ttl":60}))
         .await;
     assert_eq!(r["reclaimed"], false);
     let r = c
-        .ask(json!({"op":"renew_lease","id":"t1","owner":"bob","ttl":60}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"bob","version":1,"ttl":60}))
         .await;
     assert_eq!(r["extended"], false);
     let r = c
-        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":7200}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","version":1,"ttl":7200}))
         .await;
     assert_eq!(r["extended"], true);
 }
@@ -104,11 +104,11 @@ async fn a_lease_of_zero_seconds_is_expired_at_once_and_can_be_reclaimed() {
     c.ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":0}))
         .await;
     let r = c
-        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":60}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","version":1,"ttl":60}))
         .await;
     assert_eq!(r["extended"], false);
     let r = c
-        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":60}))
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","version":1,"ttl":60}))
         .await;
     assert_eq!(r["reclaimed"], true);
     let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
@@ -134,6 +134,26 @@ async fn a_negative_ttl_is_an_error_and_a_plain_claim_has_no_lease() {
 }
 
 #[tokio::test]
+async fn a_held_task_is_refused_at_its_current_version_until_it_is_released() {
+    let mut c = start().await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let plain = |v: i64| json!({"op":"claim_task","id":"t1","owner":"bob","expected_version":v});
+    let leased = |v: i64| json!({"op":"claim_task_leased","id":"t1","owner":"bob","expected_version":v,"ttl":60});
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let held = c.ask(get.clone()).await;
+    assert_eq!(held["task"]["version"], 1);
+    assert_eq!(c.ask(plain(1)).await, json!({"claimed": false}));
+    assert_eq!(c.ask(leased(1)).await, json!({"claimed": false}));
+    assert_eq!(c.ask(get).await, held);
+    c.ask(json!({"op":"release_task","id":"t1","owner":"ann","version":1}))
+        .await;
+    assert_eq!(c.ask(leased(2)).await["claimed"], true);
+}
+
+#[tokio::test]
 async fn claim_renew_and_reclaim_replies_say_when_the_lease_ends() {
     let mut c = start().await;
     c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
@@ -148,14 +168,14 @@ async fn claim_renew_and_reclaim_replies_say_when_the_lease_ends() {
     assert_eq!(r["lease_until"], t["task"]["lease_until"]);
 
     let r = c
-        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":0}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","version":1,"ttl":0}))
         .await;
     assert!(r["lease_until"].is_i64(), "{r}");
     let t = c.ask(get.clone()).await;
     assert_eq!(r["lease_until"], t["task"]["lease_until"]);
 
     let r = c
-        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":i64::MAX}))
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","version":1,"ttl":i64::MAX}))
         .await;
     assert_eq!(r["lease_until"], i64::MAX);
     let t = c.ask(get).await;
@@ -174,13 +194,42 @@ async fn a_refused_lease_request_has_no_lease_until() {
         .await;
     assert_eq!(r, json!({"claimed": false}));
     let r = c
-        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":60}))
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","version":0,"ttl":60}))
         .await;
     assert_eq!(r, json!({"extended": false}));
     let r = c
-        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":60}))
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","version":0,"ttl":60}))
         .await;
     assert_eq!(r, json!({"reclaimed": false}));
+}
+
+/// A `0.1.0-alpha.1` client sends neither request with a version.
+#[tokio::test]
+async fn renew_and_reclaim_need_the_claims_own_version() {
+    let mut c = start().await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let renew = |v: i64| json!({"op":"renew_lease","id":"t1","owner":"ann","version":v,"ttl":0});
+    let reclaim =
+        |v: i64| json!({"op":"reclaim_expired","id":"t1","owner":"ann","version":v,"ttl":60});
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":60}))
+        .await;
+    let held = c.ask(get.clone()).await;
+    assert_eq!(c.ask(renew(0)).await, json!({"extended": false}));
+    for op in ["renew_lease", "reclaim_expired"] {
+        let r = c
+            .ask(json!({"op":op,"id":"t1","owner":"ann","ttl":60}))
+            .await;
+        assert!(r["error"].as_str().unwrap().contains("version"), "{r}");
+    }
+    assert_eq!(c.ask(get.clone()).await, held);
+
+    assert_eq!(c.ask(renew(1)).await["extended"], true);
+    assert_eq!(c.ask(reclaim(0)).await, json!({"reclaimed": false}));
+    assert_eq!(c.ask(reclaim(1)).await["reclaimed"], true);
+    assert_eq!(c.ask(renew(1)).await, json!({"extended": false}));
+    assert_eq!(c.ask(get).await["task"]["version"], 2);
 }
 
 #[tokio::test]
@@ -314,8 +363,8 @@ async fn a_negative_ttl_is_an_error_for_renew_and_reclaim_and_changes_nothing() 
     c.ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":0}))
         .await;
     for req in [
-        json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":-1}),
-        json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":-1}),
+        json!({"op":"renew_lease","id":"t1","owner":"ann","version":1,"ttl":-1}),
+        json!({"op":"reclaim_expired","id":"t1","owner":"bob","version":1,"ttl":-1}),
     ] {
         let r = c.ask(req).await;
         assert!(r["error"].as_str().unwrap().contains("ttl"), "{r}");

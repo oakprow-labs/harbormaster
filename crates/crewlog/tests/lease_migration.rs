@@ -67,7 +67,7 @@ async fn a_database_made_before_leases_gains_the_column_and_keeps_its_tasks() {
     s.insert_task("new", "x").await.unwrap();
     assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
     assert!(
-        !s.reclaim_expired("old", "bob", i64::MAX - 1, 30)
+        !s.reclaim_expired("old", "bob", 1, i64::MAX - 1, 30)
             .await
             .unwrap()
     );

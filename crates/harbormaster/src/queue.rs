@@ -10,8 +10,8 @@ enum Job {
     InsertTask(String, String, Reply<()>),
     ClaimTask(String, String, i64, Reply<bool>),
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
-    RenewLease(String, String, i64, i64, Reply<bool>),
-    Reclaim(String, String, i64, i64, Reply<bool>),
+    RenewLease(String, String, i64, i64, i64, Reply<bool>),
+    Reclaim(String, String, i64, i64, i64, Reply<bool>),
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
@@ -48,11 +48,11 @@ impl WriterQueue {
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
                         drop(r.send(worker.claim_task_leased(&id, &owner, v, now, ttl).await));
                     }
-                    Job::RenewLease(id, owner, now, ttl, r) => {
-                        drop(r.send(worker.renew_lease(&id, &owner, now, ttl).await));
+                    Job::RenewLease(id, owner, version, now, ttl, r) => {
+                        drop(r.send(worker.renew_lease(&id, &owner, version, now, ttl).await));
                     }
-                    Job::Reclaim(id, owner, now, ttl, r) => {
-                        drop(r.send(worker.reclaim_expired(&id, &owner, now, ttl).await));
+                    Job::Reclaim(id, owner, version, now, ttl, r) => {
+                        drop(r.send(worker.reclaim_expired(&id, &owner, version, now, ttl).await));
                     }
                     Job::Finish(id, owner, version, now, outcome, r) => {
                         drop(
@@ -147,10 +147,11 @@ impl WriterQueue {
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
-        self.submit(|r| Job::RenewLease(id.to_owned(), owner.to_owned(), now, ttl, r))
+        self.submit(|r| Job::RenewLease(id.to_owned(), owner.to_owned(), version, now, ttl, r))
             .await
     }
 
@@ -158,10 +159,11 @@ impl WriterQueue {
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
-        self.submit(|r| Job::Reclaim(id.to_owned(), owner.to_owned(), now, ttl, r))
+        self.submit(|r| Job::Reclaim(id.to_owned(), owner.to_owned(), version, now, ttl, r))
             .await
     }
 

@@ -171,6 +171,6 @@ The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the ser
 ## 7. Known limits
 - No authentication or per-machine identity yet; per-machine tokens are a proposal (ADR 0016).
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
-- The server sets and checks lease times. `harbormaster-mcp` also reads its own clock before it takes over an expired claim, so a slow clock delays a takeover.
+- The server sets and checks lease times by its own clock; the clocks of client machines play no part.
 - Neither the client nor `harbormaster-mcp` limits how long a call may take.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.
