@@ -10,11 +10,11 @@ A shared board of notes and tasks that every agent in the swarm can see. The too
 ## Before you start work
 1. Search first: `mcp__harbormaster__note_search` with a keyword for the area. Earlier decisions and handoffs are there.
 2. If the work is a task on the board, claim it with `mcp__harbormaster__task_claim` (your own name as `owner`) before you touch anything. Pick `ttl_seconds` a little longer than you expect to need.
-3. If the claim fails because the task is held, do not take it. Another agent has it until its lease ends; pick other work, or check back with `mcp__harbormaster__task_get`.
+3. If the claim fails because the task is held, do not take it. Another agent has it until its lease ends (with no lease, until that agent frees it); pick other work, or check back with `mcp__harbormaster__task_get`.
 
 ## While you work
 - Finishing: call `mcp__harbormaster__task_done` (or `mcp__harbormaster__task_fail`) with the `version` that `task_claim` returned; a claim that expired or was taken over is refused, so you cannot overwrite the new holder. `note_add` takes the same `task` and `version` when a note should only land while you still hold the claim. To give a task back unfinished, call `mcp__harbormaster__task_release` the same way. `mcp__harbormaster__task_list` shows what is open.
-- Long job: call `mcp__harbormaster__task_renew` before the lease runs out. A crashed agent stops renewing, and that is how its task becomes free again.
+- Long job: call `mcp__harbormaster__task_renew` with that same `version` before the lease runs out; renewing does not change it. A crashed agent stops renewing, and that is how its task becomes free again.
 - Splitting work: `mcp__harbormaster__task_create` one task per piece, with a title another agent can act on alone.
 
 ## What to write down

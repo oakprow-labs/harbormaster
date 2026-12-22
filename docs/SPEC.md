@@ -45,7 +45,10 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case (Turso: ASCII letters only; Postgres: the database's locale; ADR 0050); `%`, `_` and `\` are ordinary characters.
 - `search_notes_pattern(pattern) -> Vec<Note>`: a SQL `LIKE` pattern for the whole body, ignoring case as `search_notes` does; `%` any run, `_` one character, `\` escapes. A separate, explicit operation, never the default (ADR 0011).
 - `insert_task(id, title)`: starts as `open`, owner NULL, version 0.
-- `claim_task(id, owner, expected_version) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1 WHERE id=? AND version=?`; one row updated means the claim won, so of two claimers with the same version only one gets `true`.
+- `claim_task(id, owner, expected_version) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1, lease_until=NULL WHERE id=? AND version=? AND state='open'`; one row updated means the claim won, so of two claimers with the same version only one gets `true`. Only an open task can be claimed (ADR 0052). This claim never expires: only its owner can free the task, with `finish_task` or `release_task`.
+- `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: the same claim with a lease that ends at `now + ttl`.
+- `renew_lease(id, owner, version, now, ttl) -> bool`: moves the end of the owner's live lease (`now < lease_until`) to `now + ttl`. `version` must be the claim's version, which stays the same.
+- `reclaim_expired(id, owner, version, now, ttl) -> bool`: gives a task whose lease has ended (`now >= lease_until`) to `owner` with a new lease. `version` must be the ended claim's version, which rises by one.
 
 `connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
 
@@ -55,8 +58,8 @@ Every backend passes the same tests.
 2. Inserting the same note twice leaves one note.
 3. `get_note` returns what was inserted, `None` for an unknown id; `count_notes` matches.
 4. `search_notes` finds a keyword in `body`, ignoring ASCII case on every backend, oldest first, and treats `%`, `_` and `\` literally; `search_notes_pattern` applies `LIKE` wildcards and `\` escapes to the whole body.
-5. A new task is `open`, owner NULL, version 0; the first claim with version 0 returns true and sets owner, state `claimed`, version 1; a second claim with version 0 returns false.
-6. Concurrent claims of one task: exactly one true.
+5. A new task is `open`, owner NULL, version 0; the first claim with version 0 returns true and sets owner, state `claimed`, version 1; a second claim with version 0 returns false, and so does one at the current version until the task is released.
+6. Concurrent claims of one task: exactly one true. A renewal and takeovers at the end of a lease: exactly one true.
 7. Data survives closing and reopening.
 8. Errors: `Busy { attempts }` when retries run out, `Backend(msg)` otherwise; new variants may be added.
 
