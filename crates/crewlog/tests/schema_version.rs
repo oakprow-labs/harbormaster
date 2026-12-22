@@ -195,6 +195,18 @@ async fn turso_refuses_a_newer_number_and_changes_nothing() {
     }
 }
 
+/// A database at the current number is only read, so nothing is made again.
+#[tokio::test]
+async fn turso_leaves_a_current_database_alone() {
+    for file in TursoFile::both("current") {
+        file.store().await.migrate().await.unwrap();
+        file.sql(&["DROP TABLE notes"]).await;
+        let s = file.store().await;
+        s.migrate().await.unwrap();
+        assert!(s.count_notes().await.is_err());
+    }
+}
+
 struct PgSchema {
     url: String,
     name: String,
@@ -286,6 +298,40 @@ async fn postgres_databases_of_the_alphas_keep_every_row() {
         alpha_rows_are_all_there(&s).await;
     }
     assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
+}
+
+#[tokio::test]
+async fn postgres_leaves_a_current_database_alone() {
+    let Some(schema) = PgSchema::new("current").await else {
+        return;
+    };
+    schema.store().await.migrate().await.unwrap();
+    schema.sql(&["DROP TABLE notes"]).await;
+    let s = schema.store().await;
+    s.migrate().await.unwrap();
+    assert!(s.count_notes().await.is_err());
+}
+
+#[tokio::test]
+async fn a_postgres_database_from_before_leases_gains_the_column_and_keeps_its_tasks() {
+    let Some(schema) = PgSchema::new("before_leases").await else {
+        return;
+    };
+    schema
+        .sql(&[
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL,
+             owner TEXT, version BIGINT NOT NULL)",
+            "INSERT INTO tasks VALUES ('old', 'kept', 'claimed', 'ann', 1)",
+        ])
+        .await;
+    let s = schema.store().await;
+    s.migrate().await.unwrap();
+    let t = s.get_task("old").await.unwrap().unwrap();
+    assert_eq!((t.title.as_str(), t.state.as_str()), ("kept", "claimed"));
+    assert_eq!((t.owner.as_deref(), t.version), (Some("ann"), 1));
+    assert_eq!(t.lease_until, None);
+    s.insert_task("new", "x").await.unwrap();
+    assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
 }
 
 #[tokio::test]

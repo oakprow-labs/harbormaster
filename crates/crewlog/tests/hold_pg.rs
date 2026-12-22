@@ -147,6 +147,29 @@ async fn an_upgrade_is_refused_after_ten_seconds_while_another_store_holds_the_d
     );
 }
 
+/// The upgrade's 10 second limit on locks ends with it.
+#[tokio::test]
+async fn a_write_after_an_upgrade_may_wait_longer_than_ten_seconds() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut busy = raw.begin().await.unwrap();
+    let lock = format!("LOCK TABLE {}.notes IN SHARE MODE", schema.name);
+    sqlx::query(AssertSqlSafe(lock))
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+
+    let note = Note::new("n", 1, "ann", "k", "x");
+    let (written, ()) = tokio::join!(s.insert_note(&note), async {
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        busy.rollback().await.unwrap();
+    });
+    written.unwrap();
+}
+
 #[tokio::test]
 async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
     let Some(schema) = Schema::new().await else {

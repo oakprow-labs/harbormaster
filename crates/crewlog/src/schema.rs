@@ -298,6 +298,28 @@ mod tests {
         }
     }
 
+    /// These steps fail if they run twice.
+    #[tokio::test]
+    async fn a_postgres_upgrade_runs_only_the_steps_that_are_missing() {
+        const STEPS: [Step; 3] = [
+            &[TABLE],
+            &["CREATE TABLE extra (id TEXT PRIMARY KEY)"],
+            &["ALTER TABLE extra ADD COLUMN more TEXT"],
+        ];
+        let Some(pg) = Pg::new("up").await else {
+            return;
+        };
+        let s = pg.store().await;
+        for known in 1..=3 {
+            s.upgrade(&STEPS[..known]).await.unwrap();
+            assert_eq!(pg.number().await, i64::try_from(known).unwrap());
+        }
+        assert_refused(s.upgrade(&STEPS[..2]).await);
+        pg.sql(format!("SELECT more FROM {}.extra", pg.schema))
+            .await;
+        pg.drop_schema().await;
+    }
+
     /// The step takes the tables in the opposite order to a fenced note.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_postgres_upgrade_and_fenced_notes_do_not_deadlock() {
