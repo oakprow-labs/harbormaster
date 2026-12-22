@@ -82,9 +82,10 @@ struct Conn {
 impl Conn {
     fn open(addr: &str) -> std::io::Result<Self> {
         let s = TcpStream::connect(addr)?;
-        s.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let reader = s.try_clone()?;
+        reader.set_read_timeout(Some(Duration::from_secs(20)))?;
         Ok(Self {
-            reader: BufReader::new(s.try_clone()?),
+            reader: BufReader::new(reader),
             writer: s,
         })
     }
@@ -413,7 +414,8 @@ fn pump(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool, frozen: &Atomi
 
 fn short_conn(addr: &str) -> Conn {
     let c = Conn::open(addr).unwrap();
-    c.writer
+    c.reader
+        .get_ref()
         .set_read_timeout(Some(Duration::from_millis(800)))
         .unwrap();
     c
