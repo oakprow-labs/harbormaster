@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewlog::{Store, connect};
+use crewlog::{Db, Store, connect};
 use harbormaster::{Server, WriterQueue};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -33,16 +33,31 @@ impl Client {
     }
 }
 
-async fn start() -> Client {
+async fn database() -> Arc<Db> {
     let db = connect("turso://:memory:").await.unwrap();
     db.migrate().await.unwrap();
-    let server = Server::bind("127.0.0.1:0", WriterQueue::new(Arc::new(db)))
+    Arc::new(db)
+}
+
+async fn serve(db: Arc<Db>) -> std::net::SocketAddr {
+    let server = Server::bind("127.0.0.1:0", WriterQueue::new(db))
         .await
         .unwrap();
     let addr = server.local_addr();
     assert!(addr.ip().is_loopback());
     tokio::spawn(server.serve());
-    Client::connect(addr).await
+    addr
+}
+
+async fn start() -> Client {
+    Client::connect(serve(database().await).await).await
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 #[tokio::test]
@@ -74,10 +89,7 @@ async fn a_leased_claim_can_be_extended_by_its_owner_and_taken_over_once_it_expi
     assert_eq!(r["claimed"], true);
     let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
     let lease = t["task"]["lease_until"].as_i64().unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = unix_now();
     assert!(
         (now + 3598..=now + 3602).contains(&lease),
         "lease {lease} for now {now}"
@@ -117,7 +129,7 @@ async fn a_lease_of_zero_seconds_is_expired_at_once_and_can_be_reclaimed() {
 }
 
 #[tokio::test]
-async fn a_negative_ttl_is_an_error_and_a_plain_claim_has_no_lease() {
+async fn a_negative_ttl_is_an_error() {
     let mut c = start().await;
     c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
         .await;
@@ -127,10 +139,109 @@ async fn a_negative_ttl_is_an_error_and_a_plain_claim_has_no_lease() {
         )
         .await;
     assert!(r["error"].as_str().unwrap().contains("ttl"), "{r}");
-    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+}
+
+/// The first request is the one docs/USAGE.md shows, and what `0.1.0-alpha.1` sends.
+#[tokio::test]
+async fn a_claim_that_names_no_length_gets_the_default() {
+    let shown = r#"{"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}"#;
+    assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    let mut c = start().await;
+    for (id, claim, length) in [
+        ("t1", shown, 900),
+        (
+            "t2",
+            r#"{"op":"claim_task","id":"t2","owner":"ann","expected_version":0,"ttl":null}"#,
+            900,
+        ),
+        (
+            "t3",
+            r#"{"op":"claim_task_leased","id":"t3","owner":"ann","expected_version":0}"#,
+            900,
+        ),
+        (
+            "t4",
+            r#"{"op":"claim_task","id":"t4","owner":"ann","expected_version":0,"ttl":60}"#,
+            60,
+        ),
+    ] {
+        c.ask(json!({"op":"insert_task","id":id,"title":"x"})).await;
+        let before = unix_now();
+        let r = c.raw(claim).await;
+        let after = unix_now();
+        assert_eq!(r["claimed"], true, "{claim}: {r}");
+        let until = r["lease_until"].as_i64().unwrap();
+        assert!(
+            (before + length..=after + length).contains(&until),
+            "{claim}: {r}"
+        );
+        let t = c.ask(json!({"op":"get_task","id":id})).await;
+        assert_eq!(t["task"]["lease_until"], until);
+    }
+}
+
+/// The takeover is asked of the store, so that the test can choose the time.
+#[tokio::test]
+async fn a_claimer_that_goes_away_keeps_the_task_only_until_the_default_ends() {
+    let db = database().await;
+    db.insert_task("t1", "x").await.unwrap();
+    let addr = serve(Arc::clone(&db)).await;
+    let mut gone = Client::connect(addr).await;
+    let r = gone
+        .ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
         .await;
-    let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
-    assert_eq!(t["task"]["lease_until"], Value::Null);
+    let end = r["lease_until"].as_i64().unwrap();
+    drop(gone);
+
+    let early = db.reclaim_expired("t1", "bob", 1, end - 1, 60).await;
+    assert!(!early.unwrap());
+    let in_time = db.reclaim_expired("t1", "bob", 1, end, 60).await;
+    assert!(in_time.unwrap());
+
+    let mut back = Client::connect(addr).await;
+    let r = back
+        .ask(json!({"op":"finish_task","id":"t1","owner":"ann","version":1,"outcome":"done"}))
+        .await;
+    assert_eq!(r, json!({"finished": false}));
+}
+
+#[tokio::test]
+async fn a_claim_with_a_bad_length_is_an_error_and_the_task_stays_open() {
+    let mut c = start().await;
+    let get = json!({"op":"get_task","id":"t1"});
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let open = c.ask(get.clone()).await;
+    for op in ["claim_task", "claim_task_leased"] {
+        for ttl in [
+            json!(-1),
+            json!(604_801),
+            json!(i64::MAX),
+            json!("60"),
+            json!(1.5),
+        ] {
+            let r = c
+                .ask(json!({"op":op,"id":"t1","owner":"ann","expected_version":0,"ttl":ttl}))
+                .await;
+            assert!(r["error"].is_string(), "{op} {ttl}: {r}");
+        }
+    }
+    assert_eq!(c.ask(get).await, open);
+}
+
+#[tokio::test]
+async fn a_claim_of_zero_seconds_locks_nothing() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let r = c
+        .ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0,"ttl":0}))
+        .await;
+    assert_eq!(r["claimed"], true);
+    let r = c
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","version":1,"ttl":60}))
+        .await;
+    assert_eq!(r["reclaimed"], true);
 }
 
 #[tokio::test]
