@@ -89,7 +89,7 @@ Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code c
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["100.64.0.10:7878"]}}}
 ```
 
-Start the server first: `harbormaster-mcp` exits if it cannot connect when the session starts.
+`harbormaster-mcp` starts and lists its tools even when the server is not up; calls fail until the server answers.
 
 Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
@@ -109,7 +109,9 @@ restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",
 
 `restrict` turns everything off, `port-forwarding` turns forwarding back on, `permitopen` limits it to the server's port, `permitlisten` leaves no usable reverse forward and `command` refuses a shell or a command. Neither `permitopen` nor `permitlisten` covers forwarding of Unix sockets, in either direction, so also set `AllowStreamLocalForwarding no` for that user (a `Match User tunnel` block in `sshd_config`).
 
-On the other machine run `ssh -N -L 7878:127.0.0.1:7878 tunnel@hub`, then use `127.0.0.1:7878` in `.mcp.json`. When a tunnel closes, the call fails and `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A link that stops carrying data without closing can leave a call waiting: add `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` so `ssh` gives up on it.
+On the other machine run `ssh -N -L 7878:127.0.0.1:7878 tunnel@hub`, then use `127.0.0.1:7878` in `.mcp.json`. A tunnel that drops fails the call at once, and one that hangs fails it after 30 seconds (5 if it was still connecting); `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A write that got no answer may have gone through, so check the board before repeating it. Add `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` to the `ssh` command so that it gives up on a link that has stopped carrying data without closing.
+
+A session may start before the hub or the tunnel is up: the tools are listed, and calls fail until the server answers. With no tunnel up, or with no tunnel in use and the server down, a call says "cannot reach harbormaster". With the tunnel up but the server down, `ssh` accepts the connection and then closes it, so a call says "the server closed the connection", or gives an error that starts with "io:" (a reset).
 
 ## 4. Check it works
 From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick check is one request:
