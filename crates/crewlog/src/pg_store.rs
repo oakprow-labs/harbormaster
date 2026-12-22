@@ -205,7 +205,7 @@ impl Store for PgStore {
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
                  lease_until = NULL WHERE id = ? AND version = ?
-                 AND state IN ('open', 'claimed')",
+                 AND state = 'open'",
                 |q| q.bind(owner).bind(id).bind(expected_version),
             )
             .await?;
@@ -224,7 +224,7 @@ impl Store for PgStore {
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
                  lease_until = ? WHERE id = ? AND version = ?
-                 AND state IN ('open', 'claimed')",
+                 AND state = 'open'",
                 |q| {
                     q.bind(owner)
                         .bind(now.saturating_add(ttl))

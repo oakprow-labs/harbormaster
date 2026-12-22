@@ -134,6 +134,26 @@ async fn a_negative_ttl_is_an_error_and_a_plain_claim_has_no_lease() {
 }
 
 #[tokio::test]
+async fn a_held_task_is_refused_at_its_current_version_until_it_is_released() {
+    let mut c = start().await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let plain = |v: i64| json!({"op":"claim_task","id":"t1","owner":"bob","expected_version":v});
+    let leased = |v: i64| json!({"op":"claim_task_leased","id":"t1","owner":"bob","expected_version":v,"ttl":60});
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let held = c.ask(get.clone()).await;
+    assert_eq!(held["task"]["version"], 1);
+    assert_eq!(c.ask(plain(1)).await, json!({"claimed": false}));
+    assert_eq!(c.ask(leased(1)).await, json!({"claimed": false}));
+    assert_eq!(c.ask(get).await, held);
+    c.ask(json!({"op":"release_task","id":"t1","owner":"ann","version":1}))
+        .await;
+    assert_eq!(c.ask(leased(2)).await["claimed"], true);
+}
+
+#[tokio::test]
 async fn claim_renew_and_reclaim_replies_say_when_the_lease_ends() {
     let mut c = start().await;
     c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))

@@ -144,20 +144,34 @@ pub async fn a_plain_claim_has_no_lease<S: Store>(s: &S) {
     );
 }
 
-pub async fn a_plain_claim_clears_an_earlier_lease<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
-    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
-    assert!(s.claim_task("t1", "bob", 1).await.unwrap());
-    let t = s.get_task("t1").await.unwrap().unwrap();
-    assert_eq!(
-        (t.owner.as_deref(), t.version, t.lease_until),
-        (Some("bob"), 2, None)
-    );
+/// Not by its own holder either, nor once the lease has ended: that is what
+/// `reclaim_expired` is for.
+pub async fn a_held_task_cannot_be_claimed_and_nothing_changes<S: Store>(s: &S) {
+    s.insert_task("plain", "x").await.unwrap();
+    s.insert_task("leased", "x").await.unwrap();
+    assert!(s.claim_task("plain", "ann", 0).await.unwrap());
     assert!(
-        !s.reclaim_expired("t1", "cat", i64::MAX - 1, 30)
+        s.claim_task_leased("leased", "ann", 0, 100, 30)
             .await
             .unwrap()
     );
+    for id in ["plain", "leased"] {
+        let held = s.get_task(id).await.unwrap();
+        for who in ["bob", "ann"] {
+            assert!(!s.claim_task(id, who, 1).await.unwrap());
+            for now in [129, 130, 131] {
+                assert!(!s.claim_task_leased(id, who, 1, now, 30).await.unwrap());
+            }
+        }
+        assert_eq!(s.get_task(id).await.unwrap(), held);
+        assert!(s.release_task(id, "ann", 1, 129).await.unwrap());
+    }
+    assert!(
+        s.claim_task_leased("plain", "bob", 2, 129, 30)
+            .await
+            .unwrap()
+    );
+    assert!(s.claim_task("leased", "bob", 2).await.unwrap());
 }
 
 pub async fn renew_lease_extends_only_the_owners_live_lease<S: Store>(s: &S) {

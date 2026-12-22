@@ -371,7 +371,7 @@ impl Store for TursoStore {
             .run(
                 "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
                  lease_until = NULL WHERE id = ?2 AND version = ?3
-                 AND state IN ('open', 'claimed')",
+                 AND state = 'open'",
                 vec![s(owner), s(id), Value::Integer(expected_version)],
             )
             .await?;
@@ -390,7 +390,7 @@ impl Store for TursoStore {
             .run(
                 "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
                  lease_until = ?4 WHERE id = ?2 AND version = ?3
-                 AND state IN ('open', 'claimed')",
+                 AND state = 'open'",
                 vec![
                     s(owner),
                     s(id),

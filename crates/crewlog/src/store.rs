@@ -98,7 +98,9 @@ pub trait Store {
     /// Adds an open, unowned task at version 0.
     fn insert_task(&self, id: &str, title: &str) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
-    /// Claims the task if its version is still `expected_version`; true means this call won.
+    /// Claims an open task if its version is still `expected_version`; true means this
+    /// call won. The claim never expires: only its owner can free the task, with
+    /// `finish_task` or `release_task` (ADR 0052).
     fn claim_task(
         &self,
         id: &str,
