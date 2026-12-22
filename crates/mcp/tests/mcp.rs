@@ -116,7 +116,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
 #[tokio::test]
 async fn modern_discover_and_list_carry_the_result_type() {
     let mut m = mcp().await;
-    let meta = json!({MODERN: "2026-07-28"});
+    let meta = json!({MODERN: "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
     let d = call(
         &mut m,
         json!({"jsonrpc":"2.0","id":"d","method":"server/discover","params":{"_meta":meta}}),

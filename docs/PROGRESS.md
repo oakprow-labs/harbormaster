@@ -47,7 +47,7 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | crewlog | Vector search (tentative) | missing | 0.6.0 | needs its own ADR first; no code |
 | crewlog | C ABI and bindings (tentative) | missing | 0.7.0 | SPEC open question; no code |
 | harbormaster | Lease operations over the wire | verified | 0.1.0 | `harbormaster/tests/server.rs`: leased claim, renew_lease, reclaim after a zero-second lease, negative ttl refused, and the server's own clock sets the expiry |
-| harbormaster | Lightweight MCP server | unchecked | 0.1.0 | `crates/mcp`, ADR 0022; tests drive both protocol eras against the real server, so they check harbormaster against itself |
+| harbormaster | Lightweight MCP server | verified | 0.1.0 | `crates/mcp/tests/spec.rs`: the binary over stdio, using no harbormaster code. Discovery, tool list and error codes against the published MCP specification of 2026-07-28, and the handshake of the four legacy revisions; [ADR 0051](adr/0051-mcp-follows-the-2026-07-28-schema.md) lists the known deviations. Each tool's request and reply against lines written by hand in the form USAGE.md gives (the test does not read the file), played by a fake server. Reconnecting is tested only in `tests/mcp.rs`, against a hand-written fake and through the library, not the binary |
 | harbormaster | Authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | harbormaster | Non-loopback listening (tentative) | missing | 0.8.0 | needs authentication first; no code |
 | harbormaster | API freeze and 1.0.0 review (tentative) | missing | 1.0.0 | 0.9.0 is the release candidate; nothing is published before GP decides |

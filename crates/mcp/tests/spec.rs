@@ -1,0 +1,620 @@
+//! Checks the `harbormaster-mcp` binary from outside, using no harbormaster code.
+//!
+//! What MCP clients see is checked against the published Model Context Protocol
+//! specification, revision 2026-07-28 and its legacy revisions
+//! (<https://modelcontextprotocol.io/specification/2026-07-28>, read 2026-12-21).
+//! What the harbormaster server sees is checked against lines written by hand in
+//! the form `docs/USAGE.md` gives, played by a scripted fake with `std` sockets.
+//! The file itself is not read, so a later change to it is not noticed here.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+const WAIT: Duration = Duration::from_secs(20);
+const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ExampleClient","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+
+/// Answers one connection's requests with `replies`, in order, and returns the
+/// requests it read once the connection closes.
+fn fake_backend(replies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<Value>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut replies = replies.into_iter();
+        let mut seen = Vec::new();
+        for line in BufReader::new(socket.try_clone().unwrap()).lines() {
+            seen.push(serde_json::from_str(&line.unwrap()).unwrap());
+            let reply = replies
+                .next()
+                .unwrap_or_else(|| r#"{"error":"not in the script"}"#.into());
+            writeln!(socket, "{reply}").unwrap();
+        }
+        seen
+    });
+    (addr, seen)
+}
+
+struct Mcp {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: Receiver<String>,
+    backend: JoinHandle<Vec<Value>>,
+}
+
+impl Mcp {
+    fn start(replies: &[&str]) -> Self {
+        let (addr, backend) = fake_backend(replies.iter().map(ToString::to_string).collect());
+        let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
+            .arg(addr.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, stdout) = channel();
+        std::thread::spawn(move || {
+            for line in out.lines() {
+                let _ = tx.send(line.unwrap());
+            }
+        });
+        Self {
+            child,
+            stdin,
+            stdout,
+            backend,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.stdin, "{line}").unwrap();
+    }
+
+    fn ask(&mut self, line: &str) -> Value {
+        self.send(line);
+        let reply = self
+            .stdout
+            .recv_timeout(WAIT)
+            .unwrap_or_else(|e| panic!("no reply to {line}: {e}"));
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    /// Closes stdin, checks a clean exit with nothing left on stdout, and
+    /// returns the requests the backend saw.
+    fn finish(mut self) -> Vec<Value> {
+        drop(self.stdin);
+        assert!(self.child.wait().unwrap().success());
+        assert_eq!(self.stdout.iter().collect::<Vec<_>>(), [""; 0]);
+        self.backend.join().unwrap()
+    }
+}
+
+/// Compares with a literal in which `<id>` stands for one generated id, the
+/// same everywhere, and `<now>` for the current Unix time.
+fn assert_matches(actual: &Value, literal: &str, id: &mut Option<String>) {
+    let mut actual = actual.clone();
+    if literal.contains("<id>") {
+        let got = actual["id"].as_str().expect("a string id").to_owned();
+        assert!(!got.is_empty());
+        assert_eq!(*id.get_or_insert_with(|| got.clone()), got);
+        actual["id"] = json!("<id>");
+    }
+    if literal.contains("<now>") {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let age = now.as_secs() as i64 - actual["ts"].as_i64().expect("an integer ts");
+        assert!((0..60).contains(&age), "ts is {age} s old");
+        actual["ts"] = json!("<now>");
+    }
+    let expected: Value = serde_json::from_str(literal).unwrap();
+    assert_eq!(actual, expected);
+}
+
+enum Says<'a> {
+    Json(&'a str),
+    Error(&'a str),
+}
+
+/// Calls `tool` once and checks both sides: `wire` is the (request, reply)
+/// lines the backend must see, `says` what the MCP client must be told.
+fn check_call(tool: &str, arguments: &str, wire: &[(&str, &str)], says: &Says<'_>) {
+    let replies: Vec<&str> = wire.iter().map(|(_, reply)| *reply).collect();
+    let mut mcp = Mcp::start(&replies);
+    let reply = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{{META},"name":"{tool}","arguments":{arguments}}}}}"#
+    ));
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{tool}: no text in {reply}"));
+    let is_error = matches!(says, Says::Error(_));
+    assert_eq!(
+        reply,
+        json!({"jsonrpc":"2.0","id":7,"result":{
+            "resultType":"complete","content":[{"type":"text","text":text}],"isError":is_error}}),
+        "{tool} {arguments}"
+    );
+    let seen = mcp.finish();
+    assert_eq!(seen.len(), wire.len(), "{tool} {arguments}: {seen:?}");
+    let mut id = None;
+    for (request, (literal, _)) in seen.iter().zip(wire) {
+        assert_matches(request, literal, &mut id);
+    }
+    match says {
+        Says::Json(literal) => {
+            assert_matches(&serde_json::from_str(text).unwrap(), literal, &mut id);
+        }
+        Says::Error(part) => assert!(text.contains(part), "{tool} {arguments}: {text}"),
+    }
+}
+
+#[test]
+fn legacy_clients_get_the_handshake_of_their_revision() {
+    for (asked, answered) in [
+        ("2024-11-05", "2024-11-05"),
+        ("2025-03-26", "2025-03-26"),
+        ("2025-06-18", "2025-06-18"),
+        ("2025-11-25", "2025-11-25"),
+        ("1900-01-01", "2025-11-25"),
+    ] {
+        let mut mcp = Mcp::start(&[]);
+        let mut reply = mcp.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{asked}","capabilities":{{"roots":{{"listChanged":true}}}},"clientInfo":{{"name":"ExampleClient","version":"1.0.0"}}}}}}"#
+        ));
+        assert!(reply["result"]["serverInfo"]["version"].is_string());
+        reply["result"]["serverInfo"]["version"] = json!("");
+        assert_eq!(
+            reply,
+            json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":answered,
+                "capabilities":{"tools":{}},
+                "serverInfo":{"name":"harbormaster-mcp","version":""}}})
+        );
+        mcp.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        assert_eq!(
+            mcp.ask(r#"{"jsonrpc":"2.0","id":"123","method":"ping"}"#),
+            json!({"jsonrpc":"2.0","id":"123","result":{}}),
+            "the notification got no reply, the ping an empty result"
+        );
+        let list = mcp.ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let keys: Vec<&String> = list["result"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["tools"], "no fields of the modern revision");
+        mcp.finish();
+    }
+}
+
+/// "Implementations MUST support receiving JSON-RPC batches" (2025-03-26, Base Protocol).
+#[test]
+fn a_batch_gets_one_array_of_replies() {
+    let mut mcp = Mcp::start(&[]);
+    assert_eq!(
+        mcp.ask(
+            r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"ping"}]"#
+        ),
+        json!([{"jsonrpc":"2.0","id":1,"result":{}},{"jsonrpc":"2.0","id":2,"result":{}}])
+    );
+    mcp.finish();
+}
+
+/// `DiscoverResult` requires `ttlMs` and `cacheScope` as well as the versions.
+#[test]
+fn discover_returns_every_required_field() {
+    let mut mcp = Mcp::start(&[]);
+    let mut reply = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":"discover-1","method":"server/discover","params":{{{META}}}}}"#
+    ));
+    assert!(reply["result"]["ttlMs"].is_u64(), "{reply}");
+    reply["result"]["ttlMs"] = json!(0);
+    let info = &mut reply["result"]["_meta"]["io.modelcontextprotocol/serverInfo"];
+    assert!(info["version"].is_string());
+    info["version"] = json!("");
+    assert_eq!(
+        reply,
+        json!({"jsonrpc":"2.0","id":"discover-1","result":{
+            "resultType":"complete","supportedVersions":["2026-07-28"],
+            "capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"public",
+            "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"harbormaster-mcp","version":""}}}})
+    );
+    mcp.finish();
+}
+
+#[test]
+fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
+    let mut mcp = Mcp::start(&[]);
+    let request =
+        format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{META}}}}}"#);
+    let reply = mcp.ask(&request);
+    assert_eq!(reply, mcp.ask(&request), "the order is deterministic");
+    let result = &reply["result"];
+    assert_eq!(result["resultType"], "complete");
+    assert!(result["ttlMs"].is_u64(), "ttlMs is required");
+    assert_eq!(result["cacheScope"], "public");
+    assert!(result.get("nextCursor").is_none(), "one page");
+
+    let schemas: Vec<(&str, String, Value)> = result["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let schema = &t["inputSchema"];
+            assert_eq!(schema["type"], "object");
+            let args: Vec<String> = schema["properties"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(name, p)| format!("{name}:{}", p["type"].as_str().unwrap()))
+                .collect();
+            (
+                t["name"].as_str().unwrap(),
+                args.join(" "),
+                schema["required"].clone(),
+            )
+        })
+        .collect();
+    let finish = "id:string owner:string version:integer";
+    let lease = "id:string owner:string ttl_seconds:integer";
+    let expected = [
+        (
+            "note_add",
+            "author:string body:string kind:string task:string version:integer",
+            json!(["author", "kind", "body"]),
+        ),
+        ("note_get", "id:string", json!(["id"])),
+        ("note_search", "keyword:string", json!(["keyword"])),
+        ("task_create", "title:string", json!(["title"])),
+        ("task_claim", lease, json!(["id", "owner"])),
+        ("task_renew", lease, json!(["id", "owner", "ttl_seconds"])),
+        ("task_get", "id:string", json!(["id"])),
+        ("task_list", "state:string", json!([])),
+        ("task_done", finish, json!(["id", "owner", "version"])),
+        ("task_fail", finish, json!(["id", "owner", "version"])),
+        ("task_release", finish, json!(["id", "owner", "version"])),
+    ]
+    .map(|(name, args, required)| (name, args.to_owned(), required));
+    assert_eq!(schemas, expected);
+    mcp.finish();
+}
+
+/// The error of the specification's Versioning page. Its example also lists
+/// 2025-11-25; this server lists only what it accepts in `_meta` (ADR 0051).
+#[test]
+fn an_unsupported_version_is_refused_with_the_supported_ones() {
+    let mut mcp = Mcp::start(&[]);
+    assert_eq!(
+        mcp.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{}}}}}"#,
+            META.replace("2026-07-28", "1900-01-01")
+        )),
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"Unsupported protocol version",
+            "data":{"supported":["2026-07-28"],"requested":"1900-01-01"}}})
+    );
+    mcp.finish();
+}
+
+/// "A request missing any required field is malformed; the server MUST reject it
+/// with JSON-RPC error code -32602", and the other codes of the Base Protocol page.
+#[test]
+fn malformed_requests_get_the_code_the_specification_gives() {
+    const VERSION: &str = r#""io.modelcontextprotocol/protocolVersion":"2026-07-28""#;
+    const CAPABILITIES: &str = r#""io.modelcontextprotocol/clientCapabilities":{}"#;
+    let list =
+        |meta: &str| format!(r#""id":1,"method":"tools/list","params":{{"_meta":{{{meta}}}}}"#);
+    let call =
+        |params: &str| format!(r#""id":1,"method":"tools/call","params":{{{META}{params}}}"#);
+    let mut mcp = Mcp::start(&[]);
+    for (fields, id, code) in [
+        (list(VERSION), json!(1), -32602),
+        (list(CAPABILITIES), json!(1), -32602),
+        (
+            list(&format!(
+                r#"{VERSION},"io.modelcontextprotocol/clientCapabilities":[]"#
+            )),
+            json!(1),
+            -32602,
+        ),
+        (
+            list(&format!(
+                r#""io.modelcontextprotocol/protocolVersion":20260728,{CAPABILITIES}"#
+            )),
+            json!(1),
+            -32602,
+        ),
+        (
+            r#""id":1,"method":"server/discover""#.into(),
+            json!(1),
+            -32602,
+        ),
+        (call(""), json!(1), -32602),
+        (
+            call(r#","name":"invalid_tool_name","arguments":{}"#),
+            json!(1),
+            -32602,
+        ),
+        (
+            call(r#","name":"task_list","arguments":"open""#),
+            json!(1),
+            -32602,
+        ),
+        (
+            format!(r#""id":"a","method":"resources/list","params":{{{META}}}"#),
+            json!("a"),
+            -32601,
+        ),
+        (r#""id":null,"method":"ping""#.into(), json!(null), -32600),
+        (r#""id":{},"method":"ping""#.into(), json!(null), -32600),
+        (r#""id":1.5,"method":"ping""#.into(), json!(null), -32600),
+        (r#""id":-0.5,"method":"ping""#.into(), json!(null), -32600),
+        (r#""id":3"#.into(), json!(3), -32600),
+    ] {
+        let reply = mcp.ask(&format!(r#"{{"jsonrpc":"2.0",{fields}}}"#));
+        assert_eq!(
+            (&reply["id"], &reply["error"]["code"]),
+            (&id, &json!(code)),
+            "{fields}: {reply}"
+        );
+        assert!(reply["error"]["message"].is_string());
+        assert!(reply.get("result").is_none());
+    }
+    let reply = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"#);
+    assert_eq!(reply["error"]["code"], -32700);
+    assert_eq!(mcp.finish(), [json!(null); 0], "nothing reached the server");
+}
+
+/// "Requests MUST include a string or integer ID" (Base Protocol, every revision).
+/// JSON Schema counts 1.0 as an integer.
+#[test]
+fn string_and_integer_ids_are_echoed() {
+    let mut mcp = Mcp::start(&[]);
+    for id in [r#""1.5""#, r#""""#, "0", "-1", "1.0", "9007199254740993"] {
+        let want: Value = serde_json::from_str(id).unwrap();
+        assert_eq!(
+            mcp.ask(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#)),
+            json!({"jsonrpc":"2.0","id":want,"result":{}})
+        );
+    }
+    mcp.finish();
+}
+
+#[test]
+fn note_tools_send_the_documented_lines() {
+    const NOTE: &str = r#"{"id":"n1","ts":1766275200,"author":"ann","kind":"decision","body":"use plain WAL\nnot MVCC \u00fc"}"#;
+    check_call(
+        "note_add",
+        r#"{"author":"ann","kind":"decision","body":"use \"plain\" WAL\nnot MVCC \u00fc"}"#,
+        &[(
+            r#"{"op":"insert_note","id":"<id>","ts":"<now>","author":"ann","kind":"decision","body":"use \"plain\" WAL\nnot MVCC ü"}"#,
+            r#"{"ok":true}"#,
+        )],
+        &Says::Json(r#"{"id":"<id>"}"#),
+    );
+    let fenced = r#"{"op":"insert_note_fenced","id":"<id>","ts":"<now>","author":"ann","kind":"observation","body":"b","task":"t1","owner":"ann","version":3}"#;
+    let args = r#"{"author":"ann","kind":"observation","body":"b","task":"t1","version":3}"#;
+    check_call(
+        "note_add",
+        args,
+        &[(fenced, r#"{"written":true}"#)],
+        &Says::Json(r#"{"id":"<id>"}"#),
+    );
+    check_call(
+        "note_add",
+        args,
+        &[(fenced, r#"{"written":false}"#)],
+        &Says::Error("no live claim on t1"),
+    );
+    let get = r#"{"op":"get_note","id":"n1"}"#;
+    check_call(
+        "note_get",
+        r#"{"id":"n1"}"#,
+        &[(get, &format!(r#"{{"note":{NOTE}}}"#))],
+        &Says::Json(NOTE),
+    );
+    check_call(
+        "note_get",
+        r#"{"id":"n1"}"#,
+        &[(get, r#"{"note":null}"#)],
+        &Says::Error("no note n1"),
+    );
+    check_call(
+        "note_search",
+        r#"{"keyword":"plain WAL"}"#,
+        &[(
+            r#"{"op":"search_notes","keyword":"plain WAL"}"#,
+            &format!(r#"{{"notes":[{NOTE}]}}"#),
+        )],
+        &Says::Json(&format!("[{NOTE}]")),
+    );
+}
+
+#[test]
+fn task_tools_send_the_documented_lines() {
+    const TASK: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    check_call(
+        "task_create",
+        r#"{"title":"fix CI"}"#,
+        &[(
+            r#"{"op":"insert_task","id":"<id>","title":"fix CI"}"#,
+            r#"{"ok":true}"#,
+        )],
+        &Says::Json(r#"{"id":"<id>"}"#),
+    );
+    check_call(
+        "task_get",
+        r#"{"id":"t1"}"#,
+        &[(get, &format!(r#"{{"task":{TASK}}}"#))],
+        &Says::Json(TASK),
+    );
+    check_call(
+        "task_get",
+        r#"{"id":"t1"}"#,
+        &[(get, r#"{"task":null}"#)],
+        &Says::Error("no task t1"),
+    );
+    check_call(
+        "task_list",
+        r#"{"state":"open"}"#,
+        &[(
+            r#"{"op":"list_tasks","state":"open"}"#,
+            &format!(r#"{{"tasks":[{TASK}]}}"#),
+        )],
+        &Says::Json(&format!(r#"{{"tasks":[{TASK}]}}"#)),
+    );
+    let renew = r#"{"op":"renew_lease","id":"t1","owner":"ann","ttl":300}"#;
+    let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
+    check_call(
+        "task_renew",
+        args,
+        &[(renew, r#"{"extended":true,"lease_until":1766275500}"#)],
+        &Says::Json(r#"{"renewed":true,"lease_until":1766275500}"#),
+    );
+    check_call(
+        "task_renew",
+        args,
+        &[(renew, r#"{"extended":false}"#)],
+        &Says::Error("no live lease on t1"),
+    );
+    let args = r#"{"id":"t1","owner":"ann","version":3}"#;
+    for (tool, wire, field, state) in [
+        (
+            "task_done",
+            r#"{"op":"finish_task","id":"t1","owner":"ann","version":3,"outcome":"done"}"#,
+            "finished",
+            "done",
+        ),
+        (
+            "task_fail",
+            r#"{"op":"finish_task","id":"t1","owner":"ann","version":3,"outcome":"failed"}"#,
+            "finished",
+            "failed",
+        ),
+        (
+            "task_release",
+            r#"{"op":"release_task","id":"t1","owner":"ann","version":3}"#,
+            "released",
+            "open",
+        ),
+    ] {
+        check_call(
+            tool,
+            args,
+            &[(wire, &format!(r#"{{"{field}":true}}"#))],
+            &Says::Json(&format!(r#"{{"state":"{state}"}}"#)),
+        );
+        check_call(
+            tool,
+            args,
+            &[(wire, &format!(r#"{{"{field}":false}}"#))],
+            &Says::Error("no live claim on t1"),
+        );
+    }
+}
+
+/// USAGE.md: read the task first, then claim with its version; take over only
+/// once the lease has expired. The leases ended in 2025 or end in 2100.
+#[test]
+fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = |state: &str, owner: &str, lease: &str| {
+        format!(
+            r#"{{"task":{{"id":"t1","title":"x","state":"{state}","owner":{owner},"version":4,"lease_until":{lease}}}}}"#
+        )
+    };
+    let open = task("open", "null", "null");
+    let claim =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300}"#;
+    let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
+    let won =
+        r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500}"#;
+    check_call(
+        "task_claim",
+        args,
+        &[
+            (get, &open),
+            (claim, r#"{"claimed":true,"lease_until":1766275500}"#),
+        ],
+        &Says::Json(won),
+    );
+    check_call(
+        "task_claim",
+        args,
+        &[(get, &open), (claim, r#"{"claimed":false}"#)],
+        &Says::Error("someone else"),
+    );
+    check_call(
+        "task_claim",
+        r#"{"id":"t1","owner":"ann"}"#,
+        &[
+            (get, &open),
+            (
+                r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":900}"#,
+                r#"{"claimed":true,"lease_until":1766276100}"#,
+            ),
+        ],
+        &Says::Json(
+            r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5,"lease_until":1766276100}"#,
+        ),
+    );
+    check_call(
+        "task_claim",
+        args,
+        &[
+            (get, &task("claimed", r#""bob""#, "1766275200")),
+            (
+                r#"{"op":"reclaim_expired","id":"t1","owner":"ann","ttl":300}"#,
+                r#"{"reclaimed":true,"lease_until":1766275500}"#,
+            ),
+        ],
+        &Says::Json(won),
+    );
+    for (reply, says) in [
+        (
+            task("claimed", r#""bob""#, "4102444800"),
+            "held by bob until 4102444800",
+        ),
+        (task("claimed", r#""bob""#, "null"), "held by bob"),
+        (task("done", r#""bob""#, "null"), "already done"),
+        (task("failed", r#""bob""#, "null"), "already failed"),
+        (r#"{"task":null}"#.into(), "no task t1"),
+        (r#"{"error":"disk full"}"#.into(), "disk full"),
+    ] {
+        check_call("task_claim", args, &[(get, &reply)], &Says::Error(says));
+    }
+}
+
+/// "Servers MUST validate all tool inputs"; a validation error is a tool
+/// result the model can read, and nothing is sent to the server.
+#[test]
+fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
+    for (tool, arguments, names) in [
+        ("note_get", "{}", "id"),
+        ("note_add", r#"{"author":"a","kind":"k","body":1}"#, "body"),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","task":5,"version":1}"#,
+            "task",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","task":"t1"}"#,
+            "version",
+        ),
+        (
+            "task_claim",
+            r#"{"id":"t1","owner":"a","ttl_seconds":-1}"#,
+            "ttl_seconds",
+        ),
+        ("task_renew", r#"{"id":"t1","owner":"a"}"#, "ttl_seconds"),
+        ("task_list", r#"{"state":"lost"}"#, "state"),
+        (
+            "task_done",
+            r#"{"id":"t1","owner":"a","version":"1"}"#,
+            "version",
+        ),
+    ] {
+        check_call(tool, arguments, &[], &Says::Error(&format!("`{names}`")));
+    }
+}
