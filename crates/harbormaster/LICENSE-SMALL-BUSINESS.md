@@ -1,0 +1,1 @@
+../../LICENSE-SMALL-BUSINESS.md
