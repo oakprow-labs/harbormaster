@@ -10,6 +10,7 @@ Nothing built or tested this workspace on Windows.
 - The gate does not wait for it, so a failure there does not block a merge.
 - It is a separate file because `release.yml` publishes only if the whole `ci.yml` run succeeded.
 - Postgres is not tested on Windows.
+- The reliability suite starts the server directly, not through `sh`, so that its kill reaches the server on every system. The full-disk test needs `ulimit` and stays Unix-only.
 - `.gitattributes` checks every text file out with LF line endings. With `core.autocrlf=true`, the usual Windows setting, `skill.rs` failed on CRLF.
 
 ## Rejected
