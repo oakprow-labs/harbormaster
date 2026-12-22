@@ -3,6 +3,7 @@ mod common;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crewlog::{PgStore, Store};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -10,6 +11,10 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// Without `HARBORMASTER_TEST_PG_URL` the tests pass quietly, unless
 /// `HARBORMASTER_REQUIRE_PG` is set (CI sets it), when they fail.
 async fn store() -> Option<PgStore> {
+    store_and_schema().await.map(|(s, _, _)| s)
+}
+
+async fn store_and_schema() -> Option<(PgStore, String, String)> {
     let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
         assert!(
             std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
@@ -25,7 +30,7 @@ async fn store() -> Option<PgStore> {
     );
     let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
     s.migrate().await.unwrap();
-    Some(s)
+    Some((s, url, schema))
 }
 
 macro_rules! contract {
@@ -50,8 +55,11 @@ contract!(
     a_leased_claim_sets_the_expiry,
     a_plain_claim_has_no_lease,
     a_plain_claim_clears_an_earlier_lease,
+    a_held_task_cannot_be_claimed_and_nothing_changes,
     renew_lease_extends_only_the_owners_live_lease,
     a_lease_expires_exactly_at_its_end,
+    a_wrong_version_neither_renews_nor_reclaims,
+    an_old_holder_with_the_same_name_cannot_renew,
     an_open_task_cannot_be_reclaimed,
     a_negative_ttl_on_renew_leaves_an_already_expired_lease,
     a_negative_ttl_on_reclaim_gives_an_expired_lease,
@@ -86,5 +94,25 @@ async fn search_folds_non_ascii_case() {
             let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
             assert_eq!(ids, ["a", "b"]);
         }
+    }
+}
+
+/// No operation leaves a lease on an open task, so the row is changed by hand.
+#[tokio::test]
+async fn a_plain_claim_clears_a_lease_left_on_an_open_task() {
+    if let Some((s, url, schema)) = store_and_schema().await {
+        s.insert_task("t1", "x").await.unwrap();
+        let mut raw = PgConnection::connect(&url).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "UPDATE {schema}.tasks SET lease_until = 130 WHERE id = 't1'"
+        )))
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        let before = s.get_task("t1").await.unwrap().unwrap();
+        assert_eq!(before.lease_until, Some(130));
+        assert!(s.claim_task("t1", "bob", 0).await.unwrap());
+        let after = s.get_task("t1").await.unwrap().unwrap();
+        assert_eq!(after.lease_until, None);
     }
 }

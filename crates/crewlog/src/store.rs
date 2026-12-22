@@ -98,7 +98,9 @@ pub trait Store {
     /// Adds an open, unowned task at version 0.
     fn insert_task(&self, id: &str, title: &str) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
-    /// Claims the task if its version is still `expected_version`; true means this call won.
+    /// Claims an open task if its version is still `expected_version`; true means this
+    /// call won. The claim never expires: only its owner can free the task, with
+    /// `finish_task` or `release_task` (ADR 0052).
     fn claim_task(
         &self,
         id: &str,
@@ -114,19 +116,23 @@ pub trait Store {
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Extends `owner`'s live lease to `now + ttl`; false if it is not theirs or has expired.
+    /// Extends `owner`'s live lease to `now + ttl`; false if it is not theirs, has
+    /// expired, or `version` is not the claim's version, which stays the same.
     fn renew_lease(
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a new lease.
+    /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a
+    /// new lease, if `version` is the expired claim's version. The version rises by one.
     fn reclaim_expired(
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;

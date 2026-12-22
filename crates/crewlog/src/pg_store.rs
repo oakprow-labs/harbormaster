@@ -205,7 +205,7 @@ impl Store for PgStore {
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
                  lease_until = NULL WHERE id = ? AND version = ?
-                 AND state IN ('open', 'claimed')",
+                 AND state = 'open'",
                 |q| q.bind(owner).bind(id).bind(expected_version),
             )
             .await?;
@@ -224,7 +224,7 @@ impl Store for PgStore {
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
                  lease_until = ? WHERE id = ? AND version = ?
-                 AND state IN ('open', 'claimed')",
+                 AND state = 'open'",
                 |q| {
                     q.bind(owner)
                         .bind(now.saturating_add(ttl))
@@ -236,16 +236,24 @@ impl Store for PgStore {
         Ok(changed == 1)
     }
 
-    async fn renew_lease(&self, id: &str, owner: &str, now: i64, ttl: i64) -> Result<bool, Error> {
+    async fn renew_lease(
+        &self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        now: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
         let changed = self
             .run(
                 "UPDATE tasks SET lease_until = ?
-                 WHERE id = ? AND owner = ? AND state = 'claimed'
+                 WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
                  AND lease_until IS NOT NULL AND lease_until > ?",
                 |q| {
                     q.bind(now.saturating_add(ttl))
                         .bind(id)
                         .bind(owner)
+                        .bind(version)
                         .bind(now)
                 },
             )
@@ -257,18 +265,20 @@ impl Store for PgStore {
         &self,
         id: &str,
         owner: &str,
+        version: i64,
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?
-                 WHERE id = ? AND state = 'claimed'
+                 WHERE id = ? AND version = ? AND state = 'claimed'
                  AND lease_until IS NOT NULL AND lease_until <= ?",
                 |q| {
                     q.bind(owner)
                         .bind(now.saturating_add(ttl))
                         .bind(id)
+                        .bind(version)
                         .bind(now)
                 },
             )

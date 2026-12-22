@@ -244,7 +244,8 @@ impl Client {
             .await
     }
 
-    /// Claims the task if its version is `expected_version`; the claim never expires.
+    /// Claims an open task if its version is `expected_version`. The claim never expires:
+    /// only its owner can free the task, by finishing or releasing it.
     pub async fn claim_task(
         &mut self,
         id: &str,
@@ -287,9 +288,16 @@ impl Client {
         .await
     }
 
-    /// Extends the owner's live lease to `ttl` seconds from now.
-    pub async fn renew_lease(&mut self, id: &str, owner: &str, ttl: i64) -> Result<bool, Error> {
-        self.renew_lease_until(id, owner, ttl)
+    /// Extends the owner's live lease to `ttl` seconds from now; `version` is the
+    /// claim's version, which stays the same.
+    pub async fn renew_lease(
+        &mut self,
+        id: &str,
+        owner: &str,
+        version: i64,
+        ttl: i64,
+    ) -> Result<bool, Error> {
+        self.renew_lease_until(id, owner, version, ttl)
             .await
             .map(|l| l.granted)
     }
@@ -299,23 +307,26 @@ impl Client {
         &mut self,
         id: &str,
         owner: &str,
+        version: i64,
         ttl: i64,
     ) -> Result<Lease, Error> {
         self.lease(
-            json!({"op": "renew_lease", "id": id, "owner": owner, "ttl": ttl}),
+            json!({"op": "renew_lease", "id": id, "owner": owner, "version": version, "ttl": ttl}),
             "extended",
         )
         .await
     }
 
-    /// Takes over a claim whose lease has expired.
+    /// Takes over a claim whose lease has expired; `version` is that claim's version,
+    /// and the new claim's is one higher.
     pub async fn reclaim_expired(
         &mut self,
         id: &str,
         owner: &str,
+        version: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
-        self.reclaim_expired_until(id, owner, ttl)
+        self.reclaim_expired_until(id, owner, version, ttl)
             .await
             .map(|l| l.granted)
     }
@@ -325,10 +336,11 @@ impl Client {
         &mut self,
         id: &str,
         owner: &str,
+        version: i64,
         ttl: i64,
     ) -> Result<Lease, Error> {
         self.lease(
-            json!({"op": "reclaim_expired", "id": id, "owner": owner, "ttl": ttl}),
+            json!({"op": "reclaim_expired", "id": id, "owner": owner, "version": version, "ttl": ttl}),
             "reclaimed",
         )
         .await

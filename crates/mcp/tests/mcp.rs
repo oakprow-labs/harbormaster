@@ -219,12 +219,14 @@ async fn a_task_is_created_claimed_with_a_lease_and_held_against_others() {
     )
     .await;
     assert!(is_error(&other), "a live claim is held against others");
+    let held = format!("{id} is held by a until {}", t["lease_until"]);
+    assert_eq!(text(&other), held.as_str());
     assert!(!is_error(
         &call(
             &mut m,
             tool(
                 "task_renew",
-                json!({"id": id, "owner":"a","ttl_seconds":7200})
+                json!({"id": id, "owner":"a","version":1,"ttl_seconds":7200})
             )
         )
         .await
@@ -234,7 +236,7 @@ async fn a_task_is_created_claimed_with_a_lease_and_held_against_others() {
             &mut m,
             tool(
                 "task_renew",
-                json!({"id": id, "owner":"b","ttl_seconds":7200})
+                json!({"id": id, "owner":"b","version":1,"ttl_seconds":7200})
             )
         )
         .await
@@ -312,11 +314,18 @@ async fn a_bad_argument_is_a_tool_error_the_model_can_correct() {
     assert!(is_error(&wrong_type));
     let negative = call(
         &mut m,
-        tool("task_renew", json!({"id":"x","owner":"a","ttl_seconds":-1})),
+        tool(
+            "task_renew",
+            json!({"id":"x","owner":"a","version":1,"ttl_seconds":-1}),
+        ),
     )
     .await;
     assert!(is_error(&negative));
-    let no_ttl = call(&mut m, tool("task_renew", json!({"id":"x","owner":"a"}))).await;
+    let no_ttl = call(
+        &mut m,
+        tool("task_renew", json!({"id":"x","owner":"a","version":1})),
+    )
+    .await;
     assert!(is_error(&no_ttl));
 }
 
@@ -512,7 +521,10 @@ async fn task_claim_and_task_renew_say_when_the_lease_ends() {
     let t = text(&call(&mut m, get()).await);
     assert_eq!(c["lease_until"], t["lease_until"]);
 
-    let renew = tool("task_renew", json!({"id": id, "owner":"a","ttl_seconds":0}));
+    let renew = tool(
+        "task_renew",
+        json!({"id": id, "owner":"a","version":1,"ttl_seconds":0}),
+    );
     let r = text(&call(&mut m, renew).await);
     assert!(r["lease_until"].is_i64(), "{r}");
     let t = text(&call(&mut m, get()).await);
@@ -522,6 +534,31 @@ async fn task_claim_and_task_renew_say_when_the_lease_ends() {
     assert!(taken["lease_until"].is_i64(), "{taken}");
     let t = text(&call(&mut m, get()).await);
     assert_eq!(taken["lease_until"], t["lease_until"]);
+}
+
+#[tokio::test]
+async fn an_old_session_with_the_same_name_cannot_renew_the_new_ones_claim() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let claim = |ttl: i64| {
+        tool(
+            "task_claim",
+            json!({"id": id, "owner":"a","ttl_seconds":ttl}),
+        )
+    };
+    let renew = |version: &Value| {
+        tool(
+            "task_renew",
+            json!({"id": id, "owner":"a","version":version,"ttl_seconds":60}),
+        )
+    };
+    let old = text(&call(&mut m, claim(0)).await)["version"].clone();
+    let new = text(&call(&mut m, claim(60)).await)["version"].clone();
+    assert!(is_error(&call(&mut m, renew(&old)).await));
+    assert!(!is_error(&call(&mut m, renew(&new)).await));
 }
 
 #[tokio::test]

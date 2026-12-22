@@ -210,8 +210,8 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
     let claim = r#"{"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}"#;
     let leased =
         r#"{"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}"#;
-    let renew = r#"{"op":"renew_lease","id":"t1","owner":"oakprow","ttl":300}"#;
-    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"other","ttl":300}"#;
+    let renew = r#"{"op":"renew_lease","id":"t1","owner":"oakprow","version":1,"ttl":300}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"other","version":1,"ttl":300}"#;
     let (mut c, server) = scripted(vec![
         documented(claim, r#"{"claimed":true}"#),
         (claim, r#"{"claimed":false}"#),
@@ -231,10 +231,13 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
         assert_eq!(got, want);
     }
     for want in [true, false] {
-        assert_eq!(c.renew_lease("t1", "oakprow", 300).await.unwrap(), want);
+        assert_eq!(c.renew_lease("t1", "oakprow", 1, 300).await.unwrap(), want);
     }
     for want in [true, false] {
-        assert_eq!(c.reclaim_expired("t1", "other", 300).await.unwrap(), want);
+        assert_eq!(
+            c.reclaim_expired("t1", "other", 1, 300).await.unwrap(),
+            want
+        );
     }
     finish(c, server);
 }
