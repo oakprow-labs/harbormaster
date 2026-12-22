@@ -96,23 +96,33 @@ async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
     let p = path.to_str().unwrap();
     TursoStore::open(p).await.unwrap().migrate().await.unwrap();
     let id = "i".repeat(2000);
+    let released = "r".repeat(2000);
     let owner = "an\0n";
     {
         let db = turso::Builder::new_local(p).build().await.unwrap();
         let old = db.connect().unwrap();
-        old.execute(
-            "INSERT INTO tasks (id, title, state, owner, version, lease_until)
-             VALUES (?1, 'x', 'claimed', ?2, 1, 100)",
-            [id.as_str(), owner],
-        )
-        .await
-        .unwrap();
+        for task in [&id, &released] {
+            old.execute(
+                "INSERT INTO tasks (id, title, state, owner, version, lease_until)
+                 VALUES (?1, 'x', 'claimed', ?2, 1, 100)",
+                [task.as_str(), owner],
+            )
+            .await
+            .unwrap();
+        }
     }
     let s = TursoStore::open(p).await.unwrap();
     let stored = s.get_task(&id).await.unwrap().unwrap();
     assert_eq!(stored.owner.as_deref(), Some(owner));
     assert!(s.renew_lease(&id, owner, 1, 10, 100).await.unwrap());
+    let fenced = common::note("fenced", 15, "under an old claim");
+    assert!(
+        s.insert_note_fenced(&fenced, &id, owner, 1, 15)
+            .await
+            .unwrap()
+    );
     assert!(s.finish_task(&id, owner, 1, 20, "done").await.unwrap());
+    assert!(s.release_task(&released, owner, 1, 20).await.unwrap());
     for suffix in ["", "-wal"] {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
