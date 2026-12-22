@@ -159,7 +159,7 @@ On the PC, with the tunnel up on 7879, in a checkout of this repository at the s
 py -3 scripts\tunnel_trial.py --addr 127.0.0.1:7879 STEP
 ```
 
-The script runs two sessions (`trial-a`, `trial-b`), each its own `harbormaster-mcp`. It writes every call and its answer to `tunnel-trial.jsonl`, then checks the board: each acknowledged write is there, and no note is there twice. A write that got no answer may be there or not. It prints `PASS` or `FAIL` and exits non-zero on a failure. It refuses a board holding any task it did not make. Do not point it at a real board: what it writes stays.
+The script runs two sessions (`trial-a`, `trial-b`), each its own `harbormaster-mcp`. It writes every call and its answer to `tunnel-trial.jsonl`, then checks the board: each acknowledged write is there (a renewed claim that is still held ends no earlier than the last renewal said), and no note is there twice. A write that got no answer may be there or not. It prints `PASS` or `FAIL` and exits non-zero on a failure. It refuses a board holding any task it did not make. Do not point it at a real board: what it writes stays.
 
 **The trial passes only if every row below passes.** After a `FAIL`, do not go on to section 4.
 
@@ -212,6 +212,8 @@ A tunnel that drops fails the call at once; one that hangs fails it after 30 sec
 | `task_claim` | `task_get` | do not work on it, even under your name: nobody got the `version`. Claim again after `lease_until` |
 | `task_renew` | `task_get` | a later `lease_until` means it worked |
 | `task_done`, `task_fail`, `task_release` | `task_get` | the state shows it |
+
+After the link is back, wait a little and look again before repeating a `task_create` or a `note_add`: a write the old connection still carried can land after your first look, and repeating it stores it twice.
 
 A claim lasts 900 seconds unless you ask for more, and the time runs while the PC sleeps or is cut off. Once it has ended, the old holder can no longer finish: claim the task again.
 

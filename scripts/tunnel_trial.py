@@ -67,6 +67,7 @@ def check(records, ask):
             return None
         return reply
 
+    leases = {}
     for record in records:
         tool, args, reply = record["tool"], record["args"], record["reply"]
         acknowledged = record["outcome"] == "ok"
@@ -79,6 +80,12 @@ def check(records, ask):
                 failures.append(f"note {args['body']!r} is stored {copies} times")
             elif acknowledged and copies == 0:
                 failures.append(f"note {args['body']!r} was acknowledged and is gone")
+        elif tool == "task_renew":
+            claim = (args["id"], args["version"])
+            if acknowledged:
+                leases[claim] = reply["lease_until"]
+            else:
+                leases.pop(claim, None)
         elif acknowledged and tool == "task_create":
             read("task_get", {"id": reply["id"]})
         elif acknowledged and tool in ("task_claim", "task_done", "task_fail", "task_release"):
@@ -95,6 +102,11 @@ def check(records, ask):
                 lost = state != reply["state"]
             if lost:
                 failures.append(f"{tool} of {args['id']} was acknowledged, but the board says {task}")
+    for (task_id, version), until in leases.items():
+        task = read("task_get", {"id": task_id})
+        if task and task["state"] == "claimed" and task["version"] == version:
+            if task["lease_until"] is not None and task["lease_until"] < until:
+                failures.append(f"task_renew of {task_id} to {until} was acknowledged, but the board says {task}")
     return failures
 
 
@@ -323,10 +335,11 @@ class Trial:
             return
         self.say("the claim had reached the board; nobody has its version, so it waits for the lease")
         outcome, reply = b.call("task_claim", {"id": task, "owner": b.name, "ttl_seconds": LONG_TTL})
-        held = time.monotonic() - start
         if outcome != "ok":
+            self.say(f"refused: {reply}")
             b, reply = a, {"version": self.claim_after_lease(a, task)}
-        elif held < self.ttl - 1:
+        held = time.monotonic() - start
+        if held < self.ttl - 1:
             raise StepFailed(f"taken over after {held:.0f}s, before the {self.ttl}s lease ended")
         b.must("task_done", self.held(b, task, reply["version"]))
 
