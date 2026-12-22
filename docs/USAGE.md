@@ -37,6 +37,8 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 ### How long a claim lasts
 Every claim ends, so a session that crashes does not lock its task for good (ADR 0056). A claim lasts `ttl` seconds by the server's clock: 900 if you leave `ttl` out, at most 604800 (7 days). A renewal or a reclaim must name its `ttl`. A longer or negative `ttl` is an error for a claim, a renewal and a reclaim, and changes nothing. A `ttl` of 0 is allowed and ends at once.
 
+The server ignores a field it does not know, so a claim with a misspelled `ttl` gets 900 seconds. The `lease_until` in the reply shows when the claim really ends.
+
 A granted claim, renewal or reclaim replies with `lease_until`, the second at which the claim ends (Unix seconds, server clock); a refused one has no `lease_until`. `get_task` shows it too. It is null when nobody holds the task, and for a claim that `0.1.0-alpha.1` stored without a lease.
 
 For longer work, send a longer `ttl` or call `renew_lease` before the end. From `lease_until` on, your `finish_task`, `release_task`, `renew_lease` and fenced notes are refused, and anyone may take the task over with `reclaim_expired`. If you are late and nobody has, reclaim it yourself (the version rises by one), then finish. A held task changes hands only that way, or through a new claim after `release_task`.
