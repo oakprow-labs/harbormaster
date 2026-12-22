@@ -144,6 +144,8 @@ pub async fn a_plain_claim_has_no_lease<S: Store>(s: &S) {
     );
 }
 
+/// Through a release, which already clears the lease. The claim's own clearing is
+/// tested by `a_plain_claim_clears_a_lease_left_on_an_open_task`.
 pub async fn a_plain_claim_clears_an_earlier_lease<S: Store>(s: &S) {
     s.insert_task("t1", "x").await.unwrap();
     assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
