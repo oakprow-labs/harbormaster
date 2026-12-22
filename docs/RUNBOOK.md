@@ -65,7 +65,9 @@ Install `harbormaster-mcp` and add it to the project's `.mcp.json` (or the user'
 
 Install the skill (`skills/harbormaster/SKILL.md`) where Claude Code reads skills, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
-Until the mesh is up, test over an SSH tunnel: on the hub keep the server on loopback (`127.0.0.1:7878`), and on the other machine run `ssh -N -L 7878:127.0.0.1:7878 user@hub`, then use `127.0.0.1:7878` in `.mcp.json`. A tunnel that drops fails the call; `harbormaster-mcp` reconnects on the next tool call once the tunnel is back.
+Until the mesh is up, test over an SSH tunnel: on the hub keep the server on loopback (`127.0.0.1:7878`), and on the other machine run `ssh -N -L 7878:127.0.0.1:7878 user@hub`, then use `127.0.0.1:7878` in `.mcp.json`. A tunnel that drops fails the call at once, and one that hangs fails it after 30 seconds (5 if it was still connecting); `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A write that got no answer may have gone through, so check the board before repeating it.
+
+A session may start before the hub or the tunnel is up: the tools are listed, and calls fail until the server answers. With no tunnel up, or with no tunnel in use and the server down, a call says "cannot reach harbormaster". With the tunnel up but the server down, `ssh` accepts the connection and then closes it, so a call says "the server closed the connection", or gives an error that starts with "io:" (a reset).
 
 ## 4. Check it works
 From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick liveness check is a TCP connect plus one request:

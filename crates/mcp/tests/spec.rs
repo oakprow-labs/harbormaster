@@ -8,7 +8,7 @@
 //! The file itself is not read, so a later change to it is not noticed here.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
@@ -45,6 +45,7 @@ struct Mcp {
     child: Child,
     stdin: ChildStdin,
     stdout: Receiver<String>,
+    addr: SocketAddr,
     backend: JoinHandle<Vec<Value>>,
 }
 
@@ -69,6 +70,7 @@ impl Mcp {
             child,
             stdin,
             stdout,
+            addr,
             backend,
         }
     }
@@ -92,6 +94,8 @@ impl Mcp {
         drop(self.stdin);
         assert!(self.child.wait().unwrap().success());
         assert_eq!(self.stdout.iter().collect::<Vec<_>>(), [""; 0]);
+        // The binary connects on its first tool call. If it made none, this ends the backend's wait.
+        drop(TcpStream::connect(self.addr));
         self.backend.join().unwrap()
     }
 }

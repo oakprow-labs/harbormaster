@@ -3,12 +3,20 @@
 //! It answers both protocol eras: the `initialize` handshake of 2025-11-25 and earlier,
 //! and the per-request metadata of 2026-07-28. It keeps no session state.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harbormaster_client::{Client, Error, Note, Task};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
+
+/// How long a tool call waits for a connection to the harbormaster server.
+pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+/// How long a tool call waits for its answers once connected, over all the
+/// requests it makes.
+pub const CALL_LIMIT: Duration = Duration::from_secs(30);
 
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -30,6 +38,8 @@ const TOOL_NAMES: [&str; 11] = [
     "task_fail",
     "task_release",
 ];
+/// The tools that write nothing, so that a call without an answer is safe to repeat.
+const READ_ONLY_TOOLS: [&str; 4] = ["note_get", "note_search", "task_get", "task_list"];
 const DEFAULT_TTL: i64 = 900;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -185,38 +195,84 @@ fn fail(e: &Error) -> String {
     e.to_string()
 }
 
-/// One MCP server over one harbormaster connection.
+fn no_answer(tool: &str) -> String {
+    let advice = if READ_ONLY_TOOLS.contains(&tool) {
+        "It only reads, so it is safe to repeat"
+    } else {
+        "The write may have gone through, so check the board before repeating it"
+    };
+    format!("harbormaster did not answer {tool} within {CALL_LIMIT:?}. {advice}")
+}
+
+async fn open(addr: SocketAddr) -> Result<Client, Error> {
+    timeout(CONNECT_LIMIT, Client::connect(addr))
+        .await
+        .unwrap_or_else(|_| {
+            Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("no connection within {CONNECT_LIMIT:?}"),
+            )))
+        })
+}
+
+/// One MCP server over at most one harbormaster connection at a time.
 pub struct McpServer {
-    client: Client,
-    addr: Option<std::net::SocketAddr>,
+    /// `None` before the first connection, during a call, and after a call that
+    /// left the connection out of step.
+    client: Option<Client>,
+    addr: Option<SocketAddr>,
 }
 
 impl McpServer {
     /// Connects to the harbormaster server at `addr` and reconnects by
     /// itself when the connection is lost or left out of step.
-    pub async fn connect(addr: std::net::SocketAddr) -> Result<Self, Error> {
+    pub async fn connect(addr: SocketAddr) -> Result<Self, Error> {
         Ok(Self {
-            client: Client::connect(addr).await?,
+            client: Some(open(addr).await?),
             addr: Some(addr),
         })
+    }
+
+    /// Like [`McpServer::connect`], but the first tool call opens the connection,
+    /// so the harbormaster server need not be up yet.
+    pub fn connect_lazy(addr: SocketAddr) -> Self {
+        Self {
+            client: None,
+            addr: Some(addr),
+        }
     }
 
     /// Wraps an open connection. It cannot be reopened: once it is lost,
     /// tool calls fail. Prefer [`McpServer::connect`].
     pub fn new(client: Client) -> Self {
-        Self { client, addr: None }
+        Self {
+            client: Some(client),
+            addr: None,
+        }
     }
 
-    async fn reconnect_if_needed(&mut self) -> Result<(), String> {
-        let Some(addr) = self.addr else {
-            return Ok(());
-        };
-        if !self.client.is_usable() {
-            self.client = Client::connect(addr)
+    /// Takes the open connection, or opens one. The caller puts it back only
+    /// when every reply has been read, so a late one is never taken for the
+    /// answer to a later request.
+    async fn take_client(&mut self) -> Result<Client, String> {
+        match (self.client.take(), self.addr) {
+            (Some(client), _) => Ok(client),
+            (None, Some(addr)) => open(addr)
                 .await
-                .map_err(|e| format!("cannot reach harbormaster at {addr}: {e}"))?;
+                .map_err(|e| format!("cannot reach harbormaster at {addr}: {e}")),
+            (None, None) => Err(fail(&Error::Interrupted)),
         }
-        Ok(())
+    }
+
+    /// Runs one tool within the limits. It is never run twice: a call that got no
+    /// answer may have been applied (ADR 0038).
+    async fn run_limited(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
+        let mut client = self.take_client().await?;
+        let outcome = timeout(CALL_LIMIT, Self::run_tool(&mut client, name, args))
+            .await
+            .map_err(|_| no_answer(name))?;
+        self.client = Some(client).filter(Client::is_usable);
+        outcome
     }
 
     /// Handles one line of JSON-RPC; `None` when nothing is owed a reply
@@ -305,14 +361,10 @@ impl McpServer {
         if !TOOL_NAMES.contains(&name) {
             return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
         }
-        let outcome = match self.reconnect_if_needed().await {
-            Ok(()) => self.run_tool(name, args).await,
-            Err(e) => Err(e),
-        };
-        Ok(tool_result(outcome))
+        Ok(tool_result(self.run_limited(name, args).await))
     }
 
-    async fn run_tool(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
+    async fn run_tool(client: &mut Client, name: &str, args: &Map<String, Value>) -> ToolOutcome {
         match name {
             "note_add" => {
                 let (author, kind, body) = (
@@ -324,8 +376,7 @@ impl McpServer {
                 if args.get("task").is_some_and(|t| !t.is_null()) {
                     let task = str_arg(args, "task")?;
                     let version = version_arg(args)?;
-                    return match self
-                        .client
+                    return match client
                         .insert_note_fenced(&note, &task, &author, version)
                         .await
                     {
@@ -334,7 +385,7 @@ impl McpServer {
                         Err(e) => Err(fail(&e)),
                     };
                 }
-                self.client
+                client
                     .insert_note(&note)
                     .await
                     .map(|()| json!({"id": note.id}))
@@ -342,7 +393,7 @@ impl McpServer {
             }
             "note_get" => {
                 let id = str_arg(args, "id")?;
-                match self.client.get_note(&id).await {
+                match client.get_note(&id).await {
                     Ok(Some(n)) => Ok(note_json(&n)),
                     Ok(None) => Err(format!("no note {id}")),
                     Err(e) => Err(fail(&e)),
@@ -350,7 +401,7 @@ impl McpServer {
             }
             "note_search" => {
                 let keyword = str_arg(args, "keyword")?;
-                self.client
+                client
                     .search_notes(&keyword)
                     .await
                     .map(|ns| Value::Array(ns.iter().map(note_json).collect()))
@@ -359,7 +410,7 @@ impl McpServer {
             "task_create" => {
                 let title = str_arg(args, "title")?;
                 let id = new_id("t");
-                self.client
+                client
                     .insert_task(&id, &title)
                     .await
                     .map(|()| json!({"id": id}))
@@ -367,22 +418,18 @@ impl McpServer {
             }
             "task_get" => {
                 let id = str_arg(args, "id")?;
-                self.read_task(&id).await.map(|t| task_json(&t))
+                Self::read_task(client, &id).await.map(|t| task_json(&t))
             }
             "task_claim" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let ttl = ttl_arg(args, Some(DEFAULT_TTL))?;
-                self.claim(&id, &owner, ttl).await
+                Self::claim(client, &id, &owner, ttl).await
             }
             "task_renew" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let ttl = ttl_arg(args, None)?;
                 let version = version_arg(args)?;
-                match self
-                    .client
-                    .renew_lease_until(&id, &owner, version, ttl)
-                    .await
-                {
+                match client.renew_lease_until(&id, &owner, version, ttl).await {
                     Ok(l) if l.granted => {
                         Ok(json!({"renewed": true, "lease_until": l.lease_until}))
                     }
@@ -401,7 +448,7 @@ impl McpServer {
                             .ok_or("`state` must be open, claimed, done or failed")?,
                     ),
                 };
-                self.client
+                client
                     .list_tasks(state)
                     .await
                     .map(|ts| json!({"tasks": ts.iter().map(task_json).collect::<Vec<_>>()}))
@@ -415,7 +462,7 @@ impl McpServer {
                 } else {
                     ("failed", "failed")
                 };
-                match self.client.finish_task(&id, &owner, version, outcome).await {
+                match client.finish_task(&id, &owner, version, outcome).await {
                     Ok(true) => Ok(json!({"state": label})),
                     Ok(false) => Err(not_your_claim(&owner, &id, version)),
                     Err(e) => Err(fail(&e)),
@@ -424,7 +471,7 @@ impl McpServer {
             "task_release" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let version = version_arg(args)?;
-                match self.client.release_task(&id, &owner, version).await {
+                match client.release_task(&id, &owner, version).await {
                     Ok(true) => Ok(json!({"state": "open"})),
                     Ok(false) => Err(not_your_claim(&owner, &id, version)),
                     Err(e) => Err(fail(&e)),
@@ -434,8 +481,8 @@ impl McpServer {
         }
     }
 
-    async fn read_task(&mut self, id: &str) -> Result<Task, String> {
-        match self.client.get_task(id).await {
+    async fn read_task(client: &mut Client, id: &str) -> Result<Task, String> {
+        match client.get_task(id).await {
             Ok(Some(t)) => Ok(t),
             Ok(None) => Err(format!("no task {id}")),
             Err(e) => Err(fail(&e)),
@@ -444,20 +491,16 @@ impl McpServer {
 
     /// Claims an open task, or asks the server to take over a leased one. Whether a
     /// lease has ended is the server's to say: this machine's clock may be wrong.
-    async fn claim(&mut self, id: &str, owner: &str, ttl: i64) -> ToolOutcome {
-        let task = self.read_task(id).await?;
+    async fn claim(client: &mut Client, id: &str, owner: &str, ttl: i64) -> ToolOutcome {
+        let task = Self::read_task(client, id).await?;
         let version = task.version;
         let lease = match (task.state.as_str(), task.lease_until) {
             ("open", _) => {
-                self.client
+                client
                     .claim_task_leased_until(id, owner, version, ttl)
                     .await
             }
-            ("claimed", Some(_)) => {
-                self.client
-                    .reclaim_expired_until(id, owner, version, ttl)
-                    .await
-            }
+            ("claimed", Some(_)) => client.reclaim_expired_until(id, owner, version, ttl).await,
             _ => return Err(why_refused(&task)),
         }
         .map_err(|e| fail(&e))?;
@@ -468,7 +511,7 @@ impl McpServer {
             Err(format!("{id} was claimed by someone else first; try again"))
         } else {
             // The holder may have changed since the first read.
-            Err(why_refused(&self.read_task(id).await?))
+            Err(why_refused(&Self::read_task(client, id).await?))
         }
     }
 }
