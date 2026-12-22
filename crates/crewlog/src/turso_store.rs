@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use turso::{Connection, Database, Row, Value};
 
+use crate::schema::{self, Step};
 use crate::{Error, Note, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -26,6 +27,11 @@ const SCHEMA: [&str; 2] = [
         lease_until INTEGER
     )",
 ];
+
+const STEPS: [Step; 1] = [&["CREATE TABLE IF NOT EXISTS schema_version (
+        id INTEGER PRIMARY KEY,
+        version INTEGER NOT NULL
+    )"]];
 
 /// Handle to a background checkpoint loop; dropping it stops the loop.
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
@@ -252,7 +258,7 @@ impl TursoStore {
         .await
     }
 
-    async fn rows<T>(
+    pub(crate) async fn rows<T>(
         &self,
         sql: &str,
         params: Vec<Value>,
@@ -270,7 +276,62 @@ impl TursoStore {
         .await
     }
 
-    async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {
+    pub(crate) async fn schema_number(&self) -> Result<i64, Error> {
+        let tables = self
+            .rows(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version'",
+                vec![],
+                |r| int(r.get_value(0)?),
+            )
+            .await?;
+        if tables == [0] {
+            return Ok(0);
+        }
+        let numbers = self
+            .rows(
+                "SELECT version FROM schema_version WHERE id = 1",
+                vec![],
+                |r| int(r.get_value(0)?),
+            )
+            .await?;
+        Ok(numbers.first().copied().unwrap_or(0))
+    }
+
+    pub(crate) async fn upgrade(&self, steps: &[Step]) -> Result<(), Error> {
+        let plan = self.upgrade_plan(steps).await?;
+        self.apply(steps, &plan).await
+    }
+
+    /// The statements that bring this database up to date. Each can run again, and the
+    /// number comes last, so an upgrade that was cut off is completed by the next one.
+    pub(crate) async fn upgrade_plan(&self, steps: &[Step]) -> Result<Vec<String>, Error> {
+        let missing = schema::missing(steps, self.schema_number().await?)?;
+        if missing.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut plan = SCHEMA.map(str::to_owned).to_vec();
+        let columns = self
+            .rows("PRAGMA table_info(tasks)", vec![], |r| {
+                text(r.get_value(1)?)
+            })
+            .await?;
+        if !columns.is_empty() && !columns.iter().any(|c| c == "lease_until") {
+            plan.push("ALTER TABLE tasks ADD COLUMN lease_until INTEGER".into());
+        }
+        plan.extend(missing.iter().copied().flatten().map(|&sql| sql.to_owned()));
+        plan.push(schema::write_number(steps));
+        Ok(plan)
+    }
+
+    pub(crate) async fn apply(&self, steps: &[Step], plan: &[String]) -> Result<(), Error> {
+        for sql in plan {
+            self.run(sql, vec![]).await?;
+        }
+        // A newer build may have upgraded the database in the meantime.
+        schema::missing(steps, self.schema_number().await?).map(drop)
+    }
+
+    pub(crate) async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {
         self.retrying(|| self.conn.execute(sql, params.clone()))
             .await
     }
@@ -282,19 +343,7 @@ fn s(v: &str) -> Value {
 
 impl Store for TursoStore {
     async fn migrate(&self) -> Result<(), Error> {
-        for sql in SCHEMA {
-            self.run(sql, vec![]).await?;
-        }
-        let columns = self
-            .rows("PRAGMA table_info(tasks)", vec![], |r| {
-                text(r.get_value(1)?)
-            })
-            .await?;
-        if !columns.iter().any(|c| c == "lease_until") {
-            self.run("ALTER TABLE tasks ADD COLUMN lease_until INTEGER", vec![])
-                .await?;
-        }
-        Ok(())
+        self.upgrade(&STEPS).await
     }
 
     async fn insert_note(&self, n: &Note) -> Result<(), Error> {

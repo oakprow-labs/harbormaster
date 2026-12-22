@@ -59,7 +59,8 @@ pub enum Error {
     Unsupported(String),
     /// The store was told to hold its database ([`Db::hold`](crate::Db::hold)) and could
     /// not: another server has it, or it could not be locked again after a lost
-    /// connection. Nothing was written, and the caller should stop writing.
+    /// connection. [`Store::migrate`] gives it too, when another server has the database
+    /// it should upgrade. Nothing was written, and the caller should stop writing.
     NotHeld(String),
     /// Any other backend failure.
     Backend(String),
@@ -81,7 +82,12 @@ impl std::error::Error for Error {}
 
 /// The operations every backend provides.
 pub trait Store {
-    /// Creates the tables if they are missing.
+    /// Creates the tables if they are missing, brings an older database up to date and
+    /// writes its schema number. A database with a number from a newer version is left
+    /// as it is and gives `Error::Unsupported` (ADR 0059).
+    ///
+    /// On Postgres an upgrade takes the lock of [`Db::hold`](crate::Db::hold) until it is
+    /// done, and gives `Error::NotHeld` if another store keeps it for 10 seconds.
     fn migrate(&self) -> impl Future<Output = Result<(), Error>> + Send;
     /// Appends a note; a repeated id is ignored.
     fn insert_note(&self, note: &Note) -> impl Future<Output = Result<(), Error>> + Send;

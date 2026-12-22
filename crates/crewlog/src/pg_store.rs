@@ -6,9 +6,12 @@ use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Row};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
+use crate::schema::{self, Step};
 use crate::{Error, Note, Store, Task, numbered_placeholders};
 
-const SCHEMA: [&str; 3] = [
+/// Tables from before the schema had a number. The lock is taken in the order a fenced
+/// note takes its own, so an upgrade and a writer cannot deadlock.
+const SCHEMA: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS notes (
         id TEXT PRIMARY KEY,
         ts BIGINT NOT NULL,
@@ -24,8 +27,16 @@ const SCHEMA: [&str; 3] = [
         version BIGINT NOT NULL,
         lease_until BIGINT
     )",
+    "LOCK TABLE notes, tasks IN ACCESS EXCLUSIVE MODE",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
+
+const STEPS: [Step; 1] = [&["CREATE TABLE IF NOT EXISTS schema_version (
+        id INTEGER PRIMARY KEY,
+        version BIGINT NOT NULL
+    )"]];
+
+const IN_USE: &str = "another harbormaster server is using this database";
 
 /// First half of the advisory lock's key, "HARB" in ASCII. It must never change:
 /// two versions that ask for different locks do not keep each other out.
@@ -34,6 +45,8 @@ const LOCK_CLASS: i32 = i32::from_be_bytes(*b"HARB");
 /// it until Postgres has finished that statement.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_RETRY: Duration = Duration::from_millis(250);
+/// Postgres's code for a `lock_timeout` that ran out.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
 const PING_WAIT: Duration = Duration::from_secs(5);
 
 /// Store backed by Postgres through a `sqlx` connection pool.
@@ -143,9 +156,7 @@ impl PgStore {
             loop {
                 match self.try_lock().await {
                     Ok(Some(conn)) => return conn,
-                    Ok(None) => {
-                        reason = "another harbormaster server is using this database".into();
-                    }
+                    Ok(None) => reason = IN_USE.into(),
                     Err(e) => reason = format!("cannot lock the database: {e}"),
                 }
                 sleep(LOCK_RETRY).await;
@@ -170,6 +181,16 @@ impl PgStore {
             None => Err(sqlx::Error::Configuration(
                 "the schema in the database URL does not exist".into(),
             )),
+        }
+    }
+
+    pub(crate) async fn upgrade(&self, steps: &[Step]) -> Result<(), Error> {
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            upgrade(self.locked(&mut holder).await?, steps).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            upgrade(&mut conn, steps).await
         }
     }
 
@@ -206,14 +227,79 @@ impl PgStore {
     }
 }
 
+/// The number in the schema this store uses, never one from further down the search path.
+async fn schema_number(conn: &mut PgConnection) -> Result<i64, Error> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables
+         WHERE schemaname = current_schema() AND tablename = 'schema_version')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(backend)?;
+    if !exists {
+        return Ok(0);
+    }
+    let number = sqlx::query_scalar("SELECT version FROM schema_version WHERE id = 1")
+        .fetch_optional(conn)
+        .await
+        .map_err(backend)?;
+    Ok(number.unwrap_or(0))
+}
+
+async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
+    if schema::missing(steps, schema_number(conn).await?)?.is_empty() {
+        return Ok(());
+    }
+    // At a stricter level the second read of the number could be older than the lock.
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await
+        .map_err(backend)?;
+    execute(
+        &mut tx,
+        format!("SET LOCAL lock_timeout = '{}s'", LOCK_WAIT.as_secs()),
+    )
+    .await?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock($1, (
+           SELECT oid::int4 FROM pg_namespace WHERE nspname = current_schema()))",
+    )
+    .bind(LOCK_CLASS)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| match e.as_database_error().and_then(|e| e.code()) {
+        Some(code) if code == LOCK_NOT_AVAILABLE => Error::NotHeld(IN_USE.into()),
+        _ => backend(e),
+    })?;
+    let missing = schema::missing(steps, schema_number(&mut tx).await?)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for sql in SCHEMA {
+        execute(&mut tx, sql.into()).await?;
+    }
+    for step in missing {
+        for &sql in *step {
+            execute(&mut tx, sql.into()).await?;
+        }
+    }
+    execute(&mut tx, schema::write_number(steps)).await?;
+    tx.commit().await.map_err(backend)
+}
+
+async fn execute(conn: &mut PgConnection, sql: String) -> Result<(), Error> {
+    sqlx::query(AssertSqlSafe(sql))
+        .execute(conn)
+        .await
+        .map(drop)
+        .map_err(backend)
+}
+
 type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
 impl Store for PgStore {
     async fn migrate(&self) -> Result<(), Error> {
-        for sql in SCHEMA {
-            self.run(sql, |q| q).await?;
-        }
-        Ok(())
+        self.upgrade(&STEPS).await
     }
 
     async fn insert_note(&self, n: &Note) -> Result<(), Error> {

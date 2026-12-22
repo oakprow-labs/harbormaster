@@ -109,6 +109,34 @@ async fn a_second_holder_is_refused_after_ten_seconds_and_cannot_write() {
 }
 
 #[tokio::test]
+async fn an_upgrade_is_refused_after_ten_seconds_while_another_store_holds_the_database() {
+    let Some(schema) = Schema::new() else { return };
+    let holder = schema.store().await;
+    holder.hold().await.unwrap();
+    let other = schema.store().await;
+
+    let asked = Instant::now();
+    assert_in_use(other.migrate().await);
+    let waited = asked.elapsed();
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+    assert!(
+        other.count_notes().await.is_err(),
+        "no table may be created"
+    );
+
+    holder.migrate().await.unwrap();
+    let asked = Instant::now();
+    other.migrate().await.unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "a current database needs no lock"
+    );
+}
+
+#[tokio::test]
 async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
     let Some(schema) = Schema::new() else { return };
     let first = schema.held_store().await;

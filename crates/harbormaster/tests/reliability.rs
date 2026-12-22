@@ -594,6 +594,29 @@ fn a_second_server_on_one_postgres_database_is_refused() {
 }
 
 #[test]
+fn a_server_refuses_a_database_with_a_newer_schema() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("newer-schema");
+    drop(Server::start(&url, ""));
+    let schema = schema_name("newer-schema");
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args([&url, "127.0.0.1:0"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.starts_with("harbormaster: not supported: this database has schema 99;"),
+        "{said}"
+    );
+}
+
+#[test]
 fn two_servers_in_two_schemas_of_one_postgres_database_both_run() {
     if postgres().is_none() {
         return;

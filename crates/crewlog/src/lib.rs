@@ -29,6 +29,7 @@ pub fn numbered_placeholders(sql: &str) -> String {
 
 mod db;
 mod pg_store;
+mod schema;
 mod store;
 mod turso_store;
 
