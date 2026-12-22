@@ -144,6 +144,23 @@ pub async fn a_plain_claim_has_no_lease<S: Store>(s: &S) {
     );
 }
 
+pub async fn a_plain_claim_clears_an_earlier_lease<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
+    assert!(s.release_task("t1", "ann", 1, 110).await.unwrap());
+    assert!(s.claim_task("t1", "bob", 2).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (t.owner.as_deref(), t.version, t.lease_until),
+        (Some("bob"), 3, None)
+    );
+    assert!(
+        !s.reclaim_expired("t1", "cat", 3, i64::MAX - 1, 30)
+            .await
+            .unwrap()
+    );
+}
+
 /// Not by its own holder either, nor once the lease has ended: that is what
 /// `reclaim_expired` is for.
 pub async fn a_held_task_cannot_be_claimed_and_nothing_changes<S: Store>(s: &S) {
