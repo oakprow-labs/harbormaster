@@ -468,8 +468,8 @@ fn task_tools_send_the_documented_lines() {
     check_call(
         "task_renew",
         args,
-        &[(renew, r#"{"extended":true}"#)],
-        &Says::Json(r#"{"renewed":true}"#),
+        &[(renew, r#"{"extended":true,"lease_until":1766275500}"#)],
+        &Says::Json(r#"{"renewed":true,"lease_until":1766275500}"#),
     );
     check_call(
         "task_renew",
@@ -527,11 +527,15 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
     let claim =
         r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300}"#;
     let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
-    let won = r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5}"#;
+    let won =
+        r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500}"#;
     check_call(
         "task_claim",
         args,
-        &[(get, &open), (claim, r#"{"claimed":true}"#)],
+        &[
+            (get, &open),
+            (claim, r#"{"claimed":true,"lease_until":1766275500}"#),
+        ],
         &Says::Json(won),
     );
     check_call(
@@ -547,10 +551,12 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
             (get, &open),
             (
                 r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":900}"#,
-                r#"{"claimed":true}"#,
+                r#"{"claimed":true,"lease_until":1766276100}"#,
             ),
         ],
-        &Says::Json(r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5}"#),
+        &Says::Json(
+            r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5,"lease_until":1766276100}"#,
+        ),
     );
     check_call(
         "task_claim",
@@ -559,7 +565,7 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
             (get, &task("claimed", r#""bob""#, "1766275200")),
             (
                 r#"{"op":"reclaim_expired","id":"t1","owner":"ann","ttl":300}"#,
-                r#"{"reclaimed":true}"#,
+                r#"{"reclaimed":true,"lease_until":1766275500}"#,
             ),
         ],
         &Says::Json(won),
