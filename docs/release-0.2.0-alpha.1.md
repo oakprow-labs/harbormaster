@@ -55,11 +55,11 @@ This version is source available, under your choice of [PolyForm Small Business 
 `0.1.0-alpha.1`, and every commit before this change that carried the Apache License 2.0 with Anti-Hypocrite Exclusion, stay under [that licence](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE).
 
 ## Runs before the release
-TODO-RUNS: normal run of about 45 minutes: date, commit, result.
+Three runs on December 22, 2026 used a server built from commit `aeebdd1`; in code, this release differs from it only in version numbers and the exact pins between our crates. In each, a team of agents worked across three repositories for about 45 minutes. The real tasks ended after 13 to 20 minutes, and scripted clients carried the load to the end.
 
-TODO-RUNS: run of about 45 minutes with workers killed: date, commit, result.
-
-TODO-RUNS: run of about 45 minutes with the server restarted twice (once stopped cleanly, once killed): date, commit, result.
+- **Normal run:** passed. All 9 tasks done, and no task was held by two workers.
+- **Workers killed:** passed. Four workers were killed holding a task; each task was taken over after its claim ended, and finished. An earlier kill run did not pass, because the test machine's own build queue kept a dead worker's slot, not because of the server; that was fixed and the run repeated.
+- **Server restarted:** passed. Stopped cleanly once and killed once, with claims live; nothing acknowledged was lost and work went on. Workers saw dropped connections and retried.
 
 TODO-RUNS: 6-hour autonomous run: date, commit, result, and the database size.
 

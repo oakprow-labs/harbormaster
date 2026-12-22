@@ -23,17 +23,19 @@ Everyday use for our own work, on one machine. Shapes may still change after it,
 A2 cannot move to a later alpha: without it, a caller that passes the current version can take a task someone else still holds.
 
 ## Checks on the release candidate (A5, no PR)
-- [ ] Data written by `0.1.0-alpha.1` opens unchanged on Turso (plain and MVCC) and Postgres.
-- [ ] Old and new programs are tried together. Every mismatch is recorded, and none leaves a half-done write.
-- [ ] A Postgres dump restores into an empty database, and the server runs on it.
-- [ ] A Turso database copied after a clean stop opens with everything in it, plain and MVCC.
-- [ ] The checker of the team runs catches a double claim planted on purpose.
+Run on December 22, 2026 with the server and `harbormaster-mcp` built from commit `aeebdd1`; the old side is the published `0.1.0-alpha.1`.
+
+- [x] Data written by `0.1.0-alpha.1` opens unchanged on Turso (plain and MVCC) and Postgres. Passed: every row equal, also on Turso after the old server was killed with its log not checkpointed.
+- [x] Old and new programs are tried together. Every mismatch is recorded, and none leaves a half-done write. Passed: client and MCP server in both directions, on Turso (plain) and Postgres; mismatches recorded, and no failed call wrote anything.
+- [x] A Postgres dump restores into an empty database, and the server runs on it. Passed with dumps of data written by the old and by the new server.
+- [x] A Turso database copied after a clean stop opens with everything in it, plain and MVCC. Passed with all the database files copied.
+- [x] The checker of the team runs catches a double claim planted on purpose. Passed in a short rehearsal with scripted workers: the run failed, as it should.
 
 ## Runs before the release
-Planned; none has run. One team of agents works across three repositories.
-- [ ] A normal run of about 45 minutes.
-- [ ] A run of about 45 minutes with workers killed.
-- [ ] A run of about 45 minutes with the server restarted twice: once stopped cleanly, once killed.
+Three of the four have run and passed, on December 22, 2026, on a server built from commit `aeebdd1`; in code, the release differs from it only in version numbers and the exact pins between our crates. The 6-hour run has no result yet. One team of agents works across three repositories.
+- [x] A normal run of about 45 minutes. Passed: 9 of 9 tasks done, no task held by two workers. The real tasks ended after about 14 minutes; scripted clients carried the load to the end.
+- [x] A run of about 45 minutes with workers killed. Passed: four killed workers' tasks were taken over and finished. The real tasks ended after about 20 minutes. An earlier attempt did not pass because the test machine's own build queue kept a dead worker's slot, not because of the server; fixed and run again.
+- [x] A run of about 45 minutes with the server restarted twice: once stopped cleanly, once killed. Passed: nothing acknowledged was lost and work went on after both stops. The real tasks ended after 13 minutes.
 - [ ] A 6-hour autonomous run.
 
 A run is planned to pass only if all of these hold:
