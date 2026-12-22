@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewlog::{Store, connect};
+use crewlog::{DEFAULT_LEASE_SECS, MAX_LEASE_SECS, Store, connect};
 use harbormaster::{Server, WriterQueue};
 use harbormaster_client::Client;
 use harbormaster_mcp::McpServer;
@@ -496,9 +496,55 @@ async fn a_claim_without_ttl_seconds_gets_a_900_second_lease() {
     let c = call(&mut m, tool("task_claim", json!({"id": id, "owner":"a"}))).await;
     assert!(!is_error(&c), "{c}");
     assert_eq!(text(&c)["ttl_seconds"], 900);
+    assert_eq!(DEFAULT_LEASE_SECS, 900, "the server's default is the same");
     let t = text(&call(&mut m, tool("task_get", json!({"id": id}))).await);
     let lease = t["lease_until"].as_i64().unwrap();
     assert!((before + 900..=before + 905).contains(&lease), "{lease}");
+}
+
+#[tokio::test]
+async fn a_lease_longer_than_the_limit_is_a_tool_error_that_names_it() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let too_long = MAX_LEASE_SECS + 1;
+    let limit = MAX_LEASE_SECS.to_string();
+
+    let claim = |ttl: i64| {
+        tool(
+            "task_claim",
+            json!({"id": id, "owner":"a","ttl_seconds":ttl}),
+        )
+    };
+    let r = call(&mut m, claim(too_long)).await;
+    assert!(is_error(&r), "{r}");
+    assert!(text(&r).as_str().unwrap().contains(&limit), "{r}");
+    assert!(!is_error(&call(&mut m, claim(MAX_LEASE_SECS)).await));
+
+    let renew = tool(
+        "task_renew",
+        json!({"id": id, "owner":"a","version":1,"ttl_seconds":too_long}),
+    );
+    let r = call(&mut m, renew).await;
+    assert!(is_error(&r), "{r}");
+    assert!(text(&r).as_str().unwrap().contains(&limit), "{r}");
+
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let tools = call(&mut m, list).await["result"]["tools"].clone();
+    for (name, says) in [
+        ("task_claim", vec![DEFAULT_LEASE_SECS, MAX_LEASE_SECS]),
+        ("task_renew", vec![MAX_LEASE_SECS]),
+    ] {
+        let mut tools = tools.as_array().unwrap().iter();
+        let t = tools.find(|t| t["name"] == name).unwrap();
+        let ttl = &t["inputSchema"]["properties"]["ttl_seconds"];
+        for secs in says {
+            let described = ttl["description"].as_str().unwrap_or_default();
+            assert!(described.contains(&secs.to_string()), "{name}: {ttl}");
+        }
+    }
 }
 
 #[tokio::test]
