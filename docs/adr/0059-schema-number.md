@@ -25,9 +25,9 @@ On Turso the statements run one by one, each safe to repeat, and the number is w
 - Steps that undo an upgrade. Copy the database first instead.
 
 ## Consequences
-- `0.1.0-alpha.1` does not read the number and opens any database. Stop every old server before an upgrade and do not go back to it.
+- No version before this change reads the number: `0.1.0-alpha.1` and `0.2.0-alpha.1` open any database, also a newer one. Stop all of them before an upgrade and never start one on an upgraded database.
 - A current database is not repaired: if someone drops a table by hand, `migrate` does not create it again.
-- An upgrade on Postgres waits up to 10 seconds for each lock, and writes wait while it runs.
+- An upgrade on Postgres waits up to 10 seconds for each lock, and reads and writes wait while it runs. If the lock on `notes` or `tasks` is not free in time, `migrate` gives `Error::Backend` and changes nothing.
 - `migrate` can now give `Error::Unsupported` and `Error::NotHeld`. No signature changes.
 
 Tests: `crewlog/tests/schema_version.rs`, `crewlog/tests/hold_pg.rs`, the unit tests in `crewlog/src/schema.rs`, where an older and a newer build meet on one database, and the real server in `harbormaster/tests/reliability.rs`.

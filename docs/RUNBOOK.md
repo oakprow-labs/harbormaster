@@ -192,12 +192,14 @@ Copying all three after a clean stop does no harm. To restore, stop the server, 
 ## 6. Upgrades
 Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
 
-The database keeps the number of its schema (ADR 0059). A server that is older than the database changes nothing and exits 1 with "this database has schema 2; this harbormaster knows up to 1; use a newer one" (with the real numbers): install the newer version, or restore the backup. `0.1.0-alpha.1` does not check the number, so never start it on an upgraded database.
+The database keeps the number of its schema (ADR 0059). A server that is older than the database changes nothing and exits 1 with "this database has schema 2; this harbormaster knows up to 1; use a newer one" (with the real numbers): install the newer version, or restore the backup.
+
+No version up to `0.2.0-alpha.1` checks the number or takes the lock of ADR 0058, so `0.1.0-alpha.1` and `0.2.0-alpha.1` open an upgraded database without an error. Stop all of them before the upgrade and never start one on an upgraded database. To go back to one, first restore the backup made before the upgrade.
 
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ### Upgrading from `0.1.0-alpha.1`
-Stop every `0.1.0-alpha.1` server on the database first. It does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
+Stop every `0.1.0-alpha.1` server on the database first. Like `0.2.0-alpha.1`, it does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
 
 For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
 
