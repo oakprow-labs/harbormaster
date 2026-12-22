@@ -25,4 +25,4 @@ harbormaster was under the Apache License 2.0 with Anti-Hypocrite Exclusion (ADR
 - A checkout without symlink support holds the link target as text. Do not publish from one.
 - `CONTRIBUTING.md` gains no inbound terms: outside pull requests are still closed. The inbound clause that came with the Apache text is gone.
 
-Revisit: if GP wants to offer other terms, or before outside contributions open (they need inbound terms first); change the licence files, `NOTICE`, the workspace `license` field, `deny.toml` and the README in a new ADR. Copies already received under a version of these licences keep it, so only later commits and releases can change.
+Revisit: if GP wants to offer other terms, or before outside contributions open (they need inbound terms first); change the licence files, `NOTICE`, the workspace `license` field, `deny.toml` and the README in a new ADR. A later change does not reach copies already received, so only later commits and releases can change.
