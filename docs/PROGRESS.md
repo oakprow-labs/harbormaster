@@ -51,7 +51,7 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | harbormaster | Authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | harbormaster | Non-loopback listening (tentative) | missing | 0.8.0 | needs authentication first; no code |
 | harbormaster | API freeze and 1.0.0 review (tentative) | missing | 1.0.0 | 0.9.0 is the release candidate; nothing is published before GP decides |
-| client | Client library | unchecked | 0.1.0 | `crates/client`, ADR 0021; its tests run against the real server, so they check harbormaster against itself |
+| client | Client library | verified | 0.1.0 | `crates/client/tests/wire.rs`: a hand-written server that shares no harbormaster code compares every operation's request, as JSON, with a fixed line and answers with fixed lines; decoded values, errors and cut-off replies are checked by hand. Ten of the fifteen operations are also looked up in `docs/USAGE.md`; `get_note`, `search_notes`, `search_notes_pattern`, `get_task` and `list_tasks` are compared only with lines in the test. `tests/client.rs` runs against the real server. `wire.rs` calls only the `bool` lease methods, which drop `lease_until`; the `_until` methods that return it are checked only in `tests/client.rs` |
 | client | Claude Code skill | unchecked | 0.1.0 | `skills/harbormaster/SKILL.md`, ADR 0023; a test keeps it in step with the MCP tools, but nothing measures whether agents follow it |
 | docs | Spec, plan and ADRs | unchecked | 0.1.0 | no test reads them |
 | docs | Progress map and roadmap | unchecked | 0.1.0 | `scripts/test_progress_map.py` checks the map's scoring against hand values, but nothing checks the Mermaid roadmap or the README |
