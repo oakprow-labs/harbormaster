@@ -67,10 +67,17 @@ On Postgres, use `pg_dump`. On Turso, stop the server first and never copy the f
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 604800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. It connects when it starts and exits if the server is not there; after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md)). For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 604800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
+
+`harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
+
+- "cannot reach harbormaster at ...": nothing was sent. The next call tries again.
+- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_list` or `task_get`. A tool that only reads can simply be called again.
+- "the server closed the connection", or an error that starts with "io:": the link broke during the call, so a write may have gone through here too.
+- A `task_claim` that timed out may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended.
 
 A Claude Code skill that tells agents when to claim, renew and write notes is in `skills/harbormaster/SKILL.md` (ADR 0023); copy it to `.claude/skills/harbormaster/` to use it.
