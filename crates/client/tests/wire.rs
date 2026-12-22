@@ -335,3 +335,27 @@ async fn a_reply_cut_off_before_its_newline_is_closed_not_an_answer() {
         assert!(matches!(next, Err(Error::Interrupted)), "{next:?}");
     }
 }
+
+#[tokio::test]
+async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open() {
+    let insert = r#"{"op":"insert_task","id":"t1","title":"x"}"#;
+    let (mut c, server) = scripted(vec![
+        (insert, r#"{"error":"no zero bytes","code":"invalid"}"#),
+        (insert, r#"{"error":"later","code":"a_word_from_later"}"#),
+        (insert, r#"{"error":"odd","code":7}"#),
+        (insert, r#"{"ok":true}"#),
+    ])
+    .await;
+    for (word, text) in [("invalid", "no zero bytes"), ("a_word_from_later", "later")] {
+        let err = c.insert_task("t1", "x").await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { code, message } if code == word && message == text),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), format!("server: {text}"));
+    }
+    let err = c.insert_task("t1", "x").await.unwrap_err();
+    assert!(matches!(&err, Error::Server(m) if m == "odd"), "{err:?}");
+    c.insert_task("t1", "x").await.unwrap();
+    finish(c, server);
+}

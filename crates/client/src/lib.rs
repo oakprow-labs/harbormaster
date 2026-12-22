@@ -19,8 +19,12 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 pub enum Error {
     /// The socket failed.
     Io(std::io::Error),
-    /// The server answered `{"error": ...}`; the connection stays usable.
+    /// The server answered `{"error": ...}` with no `code`; the connection stays usable.
     Server(String),
+    /// The server answered `{"error": ..., "code": ...}`: asking again will not
+    /// help. `code` is a word such as `invalid`, and a newer server may send words
+    /// this client does not know. The connection stays usable.
+    Refused { code: String, message: String },
     /// The reply was not the JSON the operation expects.
     Protocol(String),
     /// The server closed the connection before sending a whole reply line.
@@ -34,7 +38,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(e) => write!(f, "io: {e}"),
-            Self::Server(e) => write!(f, "server: {e}"),
+            Self::Server(e) | Self::Refused { message: e, .. } => write!(f, "server: {e}"),
             Self::Protocol(e) => write!(f, "protocol: {e}"),
             Self::Closed => write!(f, "the server closed the connection"),
             Self::Interrupted => write!(f, "an earlier call was interrupted; connect again"),
@@ -147,9 +151,14 @@ impl Client {
         let value: Value =
             serde_json::from_str(&reply).map_err(|e| Error::Protocol(e.to_string()))?;
         if let Some(err) = value.get("error") {
-            return Err(Error::Server(
-                err.as_str().map_or_else(|| err.to_string(), str::to_owned),
-            ));
+            let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
+            return Err(match value.get("code").and_then(Value::as_str) {
+                Some(code) => Error::Refused {
+                    code: code.to_owned(),
+                    message,
+                },
+                None => Error::Server(message),
+            });
         }
         Ok(value)
     }
