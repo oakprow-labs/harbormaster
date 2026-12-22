@@ -21,6 +21,8 @@ The server listens on loopback only and has no authentication (SPEC non-goal for
 2. Next, in 0.4.0, JWT verification against a configured issuer and its JWKS, with `jsonwebtoken` (MIT) as the only new dependency. harbormaster does not depend on any one provider: Better Auth, Rauthy, Keycloak and the others all work through the same check, which answers "an auth that works with everything".
 3. Rejected: embedding or calling Better Auth directly (it is TypeScript, so it would add a runtime to a Rust server); building our own user store and login flow (the part that is easy to get wrong); Zitadel (AGPL).
 
+Note (2026-12-22): the Options row describes one secret per agent. For 0.3.0 the decision is one per machine ([ADR 0054](0054-release-order.md)), so agents on a machine share its token.
+
 ## Consequences and open questions
 Tokens carry who the caller is; what each caller may do (read only, claim, write) is a separate decision, for 0.4.0. Revisit: if callers on one box never leave loopback, step 1 may be enough and step 2 can wait. This is a proposal for GP; nothing is decided until he accepts it.
 

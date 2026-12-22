@@ -6,11 +6,13 @@ Status: draft, 2026-12-22. harbormaster is a local coordination board for agent 
 
 | Step | What | Date |
 |---|---|---|
-| 0.2.0-alpha.1 | What is built today, for one machine, plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs are planned, not done | December 24, 2026 |
+| 0.2.0-alpha.1 | What is built today, for one machine, a default end time for every claim (ADR 0056, in progress), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs are planned, not done | December 24, 2026 |
 | 0.2.0-alpha.2 | The rest of the one-machine features: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI. A 12-hour soak runs before it | none yet |
 | Second machine, local | The same build running on a second machine, on Windows, with its own data, before anything connects | none yet |
 | 0.3.0 | One server for the organisation on a cloud machine, a second machine connecting to it, a token per machine, agents on both sharing one task list | none yet |
 | 1.0.0-alpha | When the formats are ready to be locked | none yet |
+
+Where 1.0.0-alpha falls against the tentative 0.4.0 to 0.9.0 milestones below is not decided.
 
 Tags, publishing and installs wait for GP each time.
 
@@ -18,8 +20,8 @@ Tags, publishing and installs wait for GP each time.
 
 | Milestone | What | Why |
 |---|---|---|
-| 0.2.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md)). Only an open task can be claimed, renewing and reclaiming name the claim's version, and a claim made without a lease never expires ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)). Built | the base |
-| 0.5.0 (tentative) | Indexes and an edges table (links between tasks moved up to 0.2.0-alpha.2; the rest of the graph layer below has no release number) | SPEC: each changes the data model, so each gets its own ADR first |
+| 0.2.0 | Store trait on Turso and Postgres, MVCC opt-in, checkpoints, literal and pattern search, and claim leases (a claim carries an expiry, the owner extends it by renewing it, and an expired claim can be reclaimed; [ADR 0019](adr/0019-claim-leases.md)). Only an open task can be claimed, renewing and reclaiming name the claim's version, and a claim made without a lease never expires ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)). Built. Still to come in 0.2.0-alpha.1: every claim gets an end time, 15 minutes if none is given (ADR 0056, in progress) | the base |
+| 0.5.0 (tentative) | Indexes (edges are graph phase G1, below, not part of this milestone) | SPEC: each changes the data model, so each gets its own ADR first |
 | 0.6.0 (tentative) | Vector search | same; its own ADR, and a licence check on any model or crate |
 | 0.7.0 (tentative) | A C ABI and bindings | SPEC open question; not before GP says |
 | 0.9.0 (tentative) | Release candidate for 1.0.0: API freeze, error and option shapes reviewed, docs complete | the public API must stay stable from 1.0.0 |
@@ -34,14 +36,14 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 | 0.2.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap; the lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim); a client library crate so callers do not hand-write JSON lines; a lightweight MCP server over the existing operations (few dependencies, short tool descriptions so it costs agents little context; ADRs 0021 and 0022); a small Claude Code skill that says when to claim and when to write notes (ADR 0023). All built; the MCP server still needs testing with Claude Code and one other harness | GP, 2026-12-21: everything ready ships in the first release |
 | 0.2.0 | In alpha.2: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI | the rest of the one-machine features |
 | 0.3.0 | A token per machine, on one server for the organisation ([ADR 0016](adr/0016-authentication-proposal.md), proposed) | a second machine connects |
-| 0.4.0 | The rest of authentication (see [ADR 0016](adr/0016-authentication-proposal.md)) | the port can leave loopback only once callers are known; outside users are not the first need |
+| 0.4.0 | The rest of authentication (see [ADR 0016](adr/0016-authentication-proposal.md)) | outside users are not the first need. A private mesh address with a peer allowlist is possible before it ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) |
 | 0.8.0 (tentative) | Public-network listening (TLS and authentication from 0.3.0 and 0.4.0). Listening on a private mesh address with a CIDR allowlist is already possible ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) | SPEC non-goal for 0.2.0 |
 | 0.9.0 (tentative) | The same API freeze and review as crewlog's | one release train |
 | 1.0.0 | Stable wire format and API | GP's call |
 | after 1.0.0 | A web UI, clustering (SPEC non-goals); only if there is a need | not planned, no row |
 
 ## Graph layer (proposed)
-Links between tasks are planned for 0.2.0-alpha.2 ([ADR 0054](adr/0054-release-order.md)). The rest comes after cross-device sync. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code yet, and no release number for the rest. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Each phase gets its own ADR first.
+Links between tasks are planned for 0.2.0-alpha.2 ([ADR 0054](adr/0054-release-order.md)). The rest comes after cross-device sync. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code yet, and no release number for the rest. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Claim-next-unblocked has no release yet. Each phase gets its own ADR first.
 
 ## Releases and the turso pin
 One release train: all four crates are tagged with the same version. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). The licence is picked ([ADR 0020](adr/0020-licence.md)). `0.1.0-alpha.1` of the four crates is on crates.io.
