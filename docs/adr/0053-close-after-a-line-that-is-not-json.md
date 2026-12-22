@@ -1,6 +1,6 @@
 # 0053. Close the connection after a line that is not JSON
 
-Status: proposed, 2026-12-22 (GP decides). Changes one line of ADR 0008.
+Status: accepted, 2026-12-22. Changes one line of ADR 0008.
 
 ## Context
 ADR 0008 keeps the connection usable after any bad line. So an HTTP request sent to the port gets an error for each header line, and then a valid operation in its body is run. A web page can make a browser on the same machine send such a request to a loopback port.

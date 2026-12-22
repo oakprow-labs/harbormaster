@@ -222,7 +222,8 @@ async fn bad_input_gets_an_error_and_the_connection_stays_usable() {
 }
 
 /// Sends `parts` as separate writes and returns all the server sends before it
-/// closes the connection, which must be a clean end of stream, not a reset.
+/// closes the connection. Fails on a reset, though loopback may not show one if
+/// the server stops reading early.
 async fn send_until_closed(addr: std::net::SocketAddr, parts: &[&str]) -> String {
     let (mut read, mut write) = TcpStream::connect(addr).await.unwrap().into_split();
     let parts: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
