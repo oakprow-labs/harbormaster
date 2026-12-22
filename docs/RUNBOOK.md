@@ -3,7 +3,7 @@
 For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run Claude Code sessions that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
 
 ## What has been run
-On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
+On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. The request that frees a stuck claim (section 4) was run against a server on loopback with a Turso file. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
 
 **Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the SSH tunnel and its key options, the host firewall, the mesh, and a second machine.
 
@@ -80,7 +80,7 @@ sudo systemctl enable --now harbormaster
 journalctl -u harbormaster
 ```
 
-Also block the port with the host firewall for anything but the mesh interface. The allowlist already drops other peers, but a closed port is a second gate.
+Also block the port with the host firewall for anything but the mesh interface and the loopback interface. Sessions and checks on the hub, even ones that use the mesh address, go over loopback, and so does the SSH tunnel. The allowlist already drops other peers, but a closed port is a second gate.
 
 ## 3. Each machine
 Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
@@ -94,7 +94,14 @@ Start the server first: `harbormaster-mcp` exits if it cannot connect when the s
 Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
 ### Before the mesh is up: an SSH tunnel
-On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, with `127.0.0.1/32` in `HARBORMASTER_ALLOW`). Give each machine's key only the one forwarded port, not a login. Create a user for tunnels that owns nothing, and put one line per machine in its `~/.ssh/authorized_keys`:
+On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, with `127.0.0.1/32` in `HARBORMASTER_ALLOW`). Give each machine's key only the one forwarded port, not a login. Create a user for tunnels, with a home directory, no password and a `nologin` shell:
+
+```sh
+sudo useradd --create-home --shell /usr/sbin/nologin tunnel
+sudo install -d -o tunnel -g tunnel -m 700 /home/tunnel/.ssh
+```
+
+Put one line per machine in `/home/tunnel/.ssh/authorized_keys` (owned by `tunnel`, mode 600):
 
 ```
 restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="/bin/false" ssh-ed25519 AAAA... machine-name
@@ -113,8 +120,23 @@ printf '{"op":"count_notes"}\n' | timeout 2 nc 100.64.0.10 7878
 
 A reply of `{"count":N}` means the server can read the database (it does not test a write). The server keeps the connection open, so `timeout` ends the check; look at the reply, not the exit status. A peer outside the allowlist is closed at once with no reply.
 
+### Free a stuck claim
+A claim with no lease (`claim_task`, including claims made by older versions) never expires. If its holder is gone, free it by hand. First read the holder's name and the claim's current version:
+
+```sh
+printf '{"op":"list_tasks","state":"claimed"}\n' | timeout 2 nc 100.64.0.10 7878
+```
+
+A claim with `"lease_until":null` has no lease. Make sure its holder has really stopped, then release it with that `owner` and `version`:
+
+```sh
+printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' | timeout 2 nc 100.64.0.10 7878
+```
+
+`{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released; claim the task again (`task_claim` takes it over).
+
 ## 5. Backups
-harbormaster keeps no state outside its database.
+harbormaster keeps no state outside its database. Keep dumps and copies on a second disk or another machine: a backup on the same disk as the database is lost with it.
 
 ### Postgres
 Dumps can be taken while the server runs:
@@ -171,6 +193,5 @@ The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the ser
 ## 7. Known limits
 - No authentication or per-machine identity yet; per-machine tokens are a proposal (ADR 0016).
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
-- The server sets and checks lease times by its own clock; the clocks of client machines play no part.
 - Neither the client nor `harbormaster-mcp` limits how long a call may take.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.
