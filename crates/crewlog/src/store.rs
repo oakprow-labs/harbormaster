@@ -107,7 +107,9 @@ pub trait Store {
         owner: &str,
         expected_version: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Like `claim_task`, and the claim expires at `now + ttl` (ADR 0019).
+    /// Like `claim_task`, and the claim expires at `now + ttl` (ADR 0019). A `ttl`
+    /// over [`MAX_LEASE_SECS`](crate::MAX_LEASE_SECS) is `Error::Config`, here and in
+    /// `renew_lease` and `reclaim_expired`.
     fn claim_task_leased(
         &self,
         id: &str,

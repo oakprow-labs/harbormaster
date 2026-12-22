@@ -220,17 +220,13 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
                  lease_until = ? WHERE id = ? AND version = ?
                  AND state = 'open'",
-                |q| {
-                    q.bind(owner)
-                        .bind(now.saturating_add(ttl))
-                        .bind(id)
-                        .bind(expected_version)
-                },
+                |q| q.bind(owner).bind(until).bind(id).bind(expected_version),
             )
             .await?;
         Ok(changed == 1)
@@ -244,18 +240,13 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
                 "UPDATE tasks SET lease_until = ?
                  WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
                  AND lease_until IS NOT NULL AND lease_until > ?",
-                |q| {
-                    q.bind(now.saturating_add(ttl))
-                        .bind(id)
-                        .bind(owner)
-                        .bind(version)
-                        .bind(now)
-                },
+                |q| q.bind(until).bind(id).bind(owner).bind(version).bind(now),
             )
             .await?;
         Ok(changed == 1)
@@ -269,18 +260,13 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?
                  WHERE id = ? AND version = ? AND state = 'claimed'
                  AND lease_until IS NOT NULL AND lease_until <= ?",
-                |q| {
-                    q.bind(owner)
-                        .bind(now.saturating_add(ttl))
-                        .bind(id)
-                        .bind(version)
-                        .bind(now)
-                },
+                |q| q.bind(owner).bind(until).bind(id).bind(version).bind(now),
             )
             .await?;
         Ok(changed == 1)

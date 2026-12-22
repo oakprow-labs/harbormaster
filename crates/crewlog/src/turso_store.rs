@@ -386,6 +386,7 @@ impl Store for TursoStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
@@ -395,7 +396,7 @@ impl Store for TursoStore {
                     s(owner),
                     s(id),
                     Value::Integer(expected_version),
-                    Value::Integer(now.saturating_add(ttl)),
+                    Value::Integer(until),
                 ],
             )
             .await?;
@@ -410,13 +411,14 @@ impl Store for TursoStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
                 "UPDATE tasks SET lease_until = ?1
                  WHERE id = ?2 AND owner = ?3 AND version = ?4 AND state = 'claimed'
                  AND lease_until IS NOT NULL AND lease_until > ?5",
                 vec![
-                    Value::Integer(now.saturating_add(ttl)),
+                    Value::Integer(until),
                     s(id),
                     s(owner),
                     Value::Integer(version),
@@ -435,6 +437,7 @@ impl Store for TursoStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2
@@ -442,7 +445,7 @@ impl Store for TursoStore {
                  AND lease_until IS NOT NULL AND lease_until <= ?5",
                 vec![
                     s(owner),
-                    Value::Integer(now.saturating_add(ttl)),
+                    Value::Integer(until),
                     s(id),
                     Value::Integer(version),
                     Value::Integer(now),

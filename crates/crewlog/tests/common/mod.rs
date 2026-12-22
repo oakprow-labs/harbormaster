@@ -1,4 +1,4 @@
-use crewlog::{Note, Store};
+use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, Note, Store};
 
 pub fn note(id: &str, ts: i64, body: &str) -> Note {
     Note::new(id, ts, "tester", "observation", body)
@@ -250,6 +250,72 @@ pub async fn an_old_holder_with_the_same_name_cannot_renew<S: Store>(s: &S) {
     assert!(!s.renew_lease("t1", "ann", 2, 134, 500).await.unwrap());
 }
 
+/// Ann claims without naming a length and crashes. She is late from the second the
+/// claim ends, whether or not anyone has taken over.
+pub async fn an_abandoned_claim_can_be_taken_over_when_the_default_ends<S: Store>(s: &S) {
+    s.insert_task("t1", "x").await.unwrap();
+    assert!(
+        s.claim_task_leased("t1", "ann", 0, 1_000, DEFAULT_LEASE_SECS)
+            .await
+            .unwrap()
+    );
+    let held = s.get_task("t1").await.unwrap();
+    assert_eq!(held.as_ref().unwrap().lease_until, Some(1_900));
+    assert!(!s.reclaim_expired("t1", "bob", 1, 1_899, 30).await.unwrap());
+
+    assert!(!s.finish_task("t1", "ann", 1, 1_900, "done").await.unwrap());
+    assert!(!s.renew_lease("t1", "ann", 1, 1_900, 30).await.unwrap());
+    assert!(!s.release_task("t1", "ann", 1, 1_900).await.unwrap());
+    assert!(
+        !s.insert_note_fenced(&note("n1", 1, "late"), "t1", "ann", 1, 1_900)
+            .await
+            .unwrap()
+    );
+    assert_eq!(s.get_task("t1").await.unwrap(), held);
+
+    assert!(s.reclaim_expired("t1", "bob", 1, 1_900, 30).await.unwrap());
+    assert!(!s.finish_task("t1", "ann", 1, 1_901, "done").await.unwrap());
+    assert!(s.finish_task("t1", "bob", 2, 1_901, "done").await.unwrap());
+}
+
+/// A claim, a renewal and a takeover, each just over the limit and then at it.
+pub async fn a_lease_longer_than_the_limit_is_refused_and_changes_nothing<S: Store>(s: &S) {
+    assert_eq!(MAX_LEASE_SECS, 7 * 24 * 60 * 60);
+    let too_long = [MAX_LEASE_SECS + 1, i64::MAX];
+    s.insert_task("t1", "x").await.unwrap();
+
+    let before = s.get_task("t1").await.unwrap();
+    for ttl in too_long {
+        let r = s.claim_task_leased("t1", "ann", 0, 100, ttl).await;
+        assert!(matches!(r, Err(Error::Config(_))), "claim {ttl}: {r:?}");
+    }
+    assert_eq!(s.get_task("t1").await.unwrap(), before);
+    let r = s.claim_task_leased("t1", "ann", 0, 100, MAX_LEASE_SECS);
+    assert!(r.await.unwrap());
+
+    let before = s.get_task("t1").await.unwrap();
+    assert_eq!(before.as_ref().unwrap().lease_until, Some(604_900));
+    for ttl in too_long {
+        let r = s.renew_lease("t1", "ann", 1, 200, ttl).await;
+        assert!(matches!(r, Err(Error::Config(_))), "renew {ttl}: {r:?}");
+    }
+    assert_eq!(s.get_task("t1").await.unwrap(), before);
+    let r = s.renew_lease("t1", "ann", 1, 200, MAX_LEASE_SECS);
+    assert!(r.await.unwrap());
+
+    let before = s.get_task("t1").await.unwrap();
+    assert_eq!(before.as_ref().unwrap().lease_until, Some(605_000));
+    for ttl in too_long {
+        let r = s.reclaim_expired("t1", "bob", 1, 605_000, ttl).await;
+        assert!(matches!(r, Err(Error::Config(_))), "reclaim {ttl}: {r:?}");
+    }
+    assert_eq!(s.get_task("t1").await.unwrap(), before);
+    let r = s.reclaim_expired("t1", "bob", 1, 605_000, MAX_LEASE_SECS);
+    assert!(r.await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.version, t.lease_until), (2, Some(1_209_800)));
+}
+
 pub async fn an_open_task_cannot_be_reclaimed<S: Store>(s: &S) {
     s.insert_task("t1", "x").await.unwrap();
     assert!(!s.reclaim_expired("t1", "bob", 0, 1_000, 30).await.unwrap());
@@ -336,11 +402,11 @@ pub async fn finish_rejects_an_unknown_outcome<S: Store>(s: &S) {
     s.claim_task("t1", "ann", 0).await.unwrap();
     assert!(matches!(
         s.finish_task("t1", "ann", 1, 5, "claimed").await,
-        Err(crewlog::Error::Config(_))
+        Err(Error::Config(_))
     ));
     assert!(matches!(
         s.finish_task("t1", "ann", 1, 5, "").await,
-        Err(crewlog::Error::Config(_))
+        Err(Error::Config(_))
     ));
     assert_eq!(s.get_task("t1").await.unwrap().unwrap().state, "claimed");
 }
