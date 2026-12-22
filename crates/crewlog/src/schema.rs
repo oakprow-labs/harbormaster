@@ -202,7 +202,7 @@ mod tests {
     }
 
     impl Pg {
-        fn new(name: &str) -> Option<Self> {
+        async fn new(name: &str) -> Option<Self> {
             let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
                 assert!(
                     std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
@@ -212,7 +212,22 @@ mod tests {
                 return None;
             };
             let schema = unique(name);
-            Some(Self { url, schema })
+            let pg = Self { url, schema };
+            pg.drop_schema().await;
+            Some(pg)
+        }
+
+        async fn drop_schema(&self) {
+            let sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", self.schema);
+            self.sql(sql).await;
+        }
+
+        async fn sql(&self, sql: String) {
+            let mut raw = PgConnection::connect(&self.url).await.unwrap();
+            sqlx::query(AssertSqlSafe(sql))
+                .execute(&mut raw)
+                .await
+                .unwrap();
         }
 
         async fn store(&self) -> PgStore {
@@ -223,12 +238,8 @@ mod tests {
 
         /// Leaves the database as a build from before the number made it.
         async fn forget_number(&self) {
-            let mut raw = PgConnection::connect(&self.url).await.unwrap();
             let sql = format!("DROP TABLE {}.schema_version", self.schema);
-            sqlx::query(AssertSqlSafe(sql))
-                .execute(&mut raw)
-                .await
-                .unwrap();
+            self.sql(sql).await;
         }
 
         async fn number(&self) -> i64 {
@@ -244,7 +255,7 @@ mod tests {
     #[tokio::test]
     async fn two_builds_that_start_together_on_postgres_never_lower_the_number() {
         for _ in 0..40 {
-            let Some(pg) = Pg::new("together") else {
+            let Some(pg) = Pg::new("together").await else {
                 return;
             };
             let (older, newer) = (pg.store().await, pg.store().await);
@@ -254,6 +265,7 @@ mod tests {
                 assert_refused(old);
             }
             assert_eq!(pg.number().await, 2);
+            pg.drop_schema().await;
         }
     }
 
@@ -262,7 +274,9 @@ mod tests {
     #[tokio::test]
     async fn a_postgres_upgrade_reads_the_number_again_once_it_has_the_lock() {
         for level in ["read committed", "repeatable read", "serializable"] {
-            let Some(pg) = Pg::new("waited") else { return };
+            let Some(pg) = Pg::new("waited").await else {
+                return;
+            };
             let newer = pg.store().await;
             newer.hold().await.unwrap();
             let sep = if pg.url.contains('?') { '&' } else { '?' };
@@ -280,6 +294,7 @@ mod tests {
             });
             assert_refused(old);
             assert_eq!(pg.number().await, 2);
+            pg.drop_schema().await;
         }
     }
 
@@ -294,7 +309,9 @@ mod tests {
             ],
         ];
         for round in 0..12 {
-            let Some(pg) = Pg::new("writers") else { return };
+            let Some(pg) = Pg::new("writers").await else {
+                return;
+            };
             let s = Arc::new(pg.store().await);
             s.upgrade(&OLDER).await.unwrap();
             if round % 2 == 0 {
@@ -327,6 +344,7 @@ mod tests {
                 written += w.await.unwrap();
             }
             assert_eq!(s.count_notes().await.unwrap(), written);
+            pg.drop_schema().await;
         }
     }
 }

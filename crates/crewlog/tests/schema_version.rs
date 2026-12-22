@@ -210,7 +210,9 @@ impl PgSchema {
             return None;
         };
         let name = unique(name);
+        let drop = format!("DROP SCHEMA IF EXISTS {name} CASCADE");
         let schema = Self { url, name };
+        schema.sql(&[&drop]).await;
         schema.store().await;
         Some(schema)
     }
