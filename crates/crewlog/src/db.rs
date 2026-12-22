@@ -15,6 +15,9 @@ pub async fn connect(url: &str) -> Result<Db, Error> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| Error::Config(format!("missing scheme in {url:?}")))?;
+    if cfg!(windows) && matches!(scheme, "turso" | "sqlite") {
+        check_drive_letter(scheme, rest)?;
+    }
     match scheme {
         "turso" | "sqlite" => match rest.rsplit_once('?') {
             Some((path, "mvcc")) => Ok(Db::Turso(TursoStore::open_mvcc(path).await?)),
@@ -23,6 +26,18 @@ pub async fn connect(url: &str) -> Result<Db, Error> {
         },
         "postgres" | "postgresql" => Ok(Db::Postgres(PgStore::open(url).await?)),
         other => Err(Error::Config(format!("unknown scheme {other:?}"))),
+    }
+}
+
+/// `turso:///C:/...` is not a file on Windows: the path would start with a slash.
+fn check_drive_letter(scheme: &str, rest: &str) -> Result<(), Error> {
+    match rest.strip_prefix('/') {
+        Some(path) if matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) => {
+            Err(Error::Config(format!(
+                "a Windows path goes straight after the two slashes: {scheme}://{path}"
+            )))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -204,6 +219,44 @@ impl Store for Db {
                 s.insert_note_fenced(note, task_id, owner, version, now)
                     .await
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only Windows runs this check in `connect`, so it is tested here on every system.
+    #[test]
+    fn a_slash_before_a_drive_letter_is_refused_with_the_right_form() {
+        for (rest, right) in [
+            ("/C:/Users/a/crew.db", "turso://C:/Users/a/crew.db"),
+            (r"/c:\crew.db", r"turso://c:\crew.db"),
+            ("/D:/crew.db?mvcc", "turso://D:/crew.db?mvcc"),
+        ] {
+            let Err(Error::Config(said)) = check_drive_letter("turso", rest) else {
+                panic!("{rest} was accepted");
+            };
+            assert!(said.ends_with(right), "{said}");
+        }
+    }
+
+    #[test]
+    fn other_paths_pass_the_drive_letter_check() {
+        for rest in [
+            "C:/crew.db",
+            r"C:\crew.db",
+            "./crew.db",
+            ":memory:",
+            "/var/lib/crew.db",
+            "/C/crew.db",
+            "/1:/crew.db",
+            "/\u{e9}:/crew.db",
+            "/",
+            "",
+        ] {
+            assert!(check_drive_letter("turso", rest).is_ok(), "{rest}");
         }
     }
 }
