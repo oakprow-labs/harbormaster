@@ -1,8 +1,15 @@
+Required Notice: Copyright 2026 Gourav Pullela
+
 harbormaster
-Copyright 2026 Gourav Pullela
 
-This product is licensed under the Apache License, Version 2.0, with the
-Anti-Hypocrite Exclusion.
-See the LICENSE file for the full license text.
+harbormaster and its crates are source available under your choice of one of two licences
+(SPDX: PolyForm-Small-Business-1.0.0 OR PolyForm-Noncommercial-1.0.0):
 
-From the date this LICENSE is merged, new commits and contributions are under the Apache License 2.0 with Anti-Hypocrite Exclusion. Earlier commits and releases keep the licence they were published under.
+- PolyForm Small Business License 1.0.0: LICENSE-SMALL-BUSINESS.md,
+  https://polyformproject.org/licenses/small-business/1.0.0
+- PolyForm Noncommercial License 1.0.0: LICENSE-NONCOMMERCIAL.md,
+  https://polyformproject.org/licenses/noncommercial/1.0.0
+
+0.1.0-alpha.1, and every commit before this licence change that carried the Apache License 2.0
+with Anti-Hypocrite Exclusion, stay under that licence:
+https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE

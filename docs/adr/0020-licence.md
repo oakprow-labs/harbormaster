@@ -1,6 +1,6 @@
 # 0020. Licence: Apache License 2.0 with Anti-Hypocrite Exclusion
 
-Status: accepted by GP's decision of 2026-12-21; this PR waits for his approval.
+Status: superseded by [0057](0057-polyform-licences.md).
 
 ## Context
 harbormaster had no licence (ADR 0010: "no licence, nothing") and the pick was open. GP chose, for all Oakprow repositories, Apache License 2.0 with an exclusion: Apache-2.0 for everyone except Anthropic and any AI provider whose terms stop customers from building competing models, agents or applications. Anyone may still use any AI tool, including an excluded provider's, to work on the code.

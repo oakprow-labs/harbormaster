@@ -108,7 +108,14 @@ Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.m
 
 ## Licence
 
-[Apache License 2.0 with Anti-Hypocrite Exclusion](LICENSE): plain Apache-2.0 for everyone except the Excluded Providers the LICENSE names ([ADR 0020](docs/adr/0020-licence.md)).
+harbormaster is source available; neither of its licences is an OSI-approved licence. All four crates are offered under your choice of one of two [PolyForm Project](https://polyformproject.org/) licences, unmodified (`PolyForm-Small-Business-1.0.0 OR PolyForm-Noncommercial-1.0.0`):
+
+- [PolyForm Small Business 1.0.0](LICENSE-SMALL-BUSINESS.md): use for the benefit of your company is permitted if your company has, in the licence's words, "fewer than 100 total individuals working as employees and independent contractors, and less than 1,000,000 USD (2019) total revenue in the prior tax year". The licence adjusts the revenue figure for inflation and defines "your company" to include related organizations.
+- [PolyForm Noncommercial 1.0.0](LICENSE-NONCOMMERCIAL.md): any noncommercial purpose is permitted. The text also names personal uses and noncommercial organizations.
+
+If neither covers your use, you need separate terms from the copyright owner. The licence texts decide; this summary does not change them. [NOTICE](NOTICE) holds the notice line to pass on with copies.
+
+`0.1.0-alpha.1`, and every commit before this licence change that carried the Apache License 2.0 with Anti-Hypocrite Exclusion, stay under [that licence](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE). That includes the release the [install commands](#install) above name.
 
 ---
 

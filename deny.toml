@@ -1,7 +1,9 @@
 # cargo-deny configuration.
 # Keeps the dependency tree permissively licensed (free for commercial use,
 # no copyleft that would reach our code), the same rule and allow list as
-# rcad-kernel's. Our own crates are publish = false, so `private` ignores them.
+# rcad-kernel's. Our own four crates are publishable, so `private` does not skip
+# them. They are source available under PolyForm (ADR 0057), which `exceptions`
+# allows for them alone: no dependency may use it.
 
 [licenses]
 allow = [
@@ -13,6 +15,13 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+]
+# One side of each crate's "Small Business OR Noncommercial" is enough.
+exceptions = [
+    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "crewlog" },
+    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "harbormaster" },
+    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "harbormaster-client" },
+    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "harbormaster-mcp" },
 ]
 confidence-threshold = 0.93
 private = { ignore = true }
