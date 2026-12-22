@@ -215,11 +215,11 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
     let (mut c, server) = scripted(vec![
         documented(claim, r#"{"claimed":true}"#),
         (claim, r#"{"claimed":false}"#),
-        documented(leased, r#"{"claimed":true}"#),
+        documented(leased, r#"{"claimed":true,"lease_until":1766275500}"#),
         (leased, r#"{"claimed":false}"#),
-        documented(renew, r#"{"extended":true}"#),
+        documented(renew, r#"{"extended":true,"lease_until":1766275500}"#),
         (renew, r#"{"extended":false}"#),
-        documented(reclaim, r#"{"reclaimed":true}"#),
+        documented(reclaim, r#"{"reclaimed":true,"lease_until":1766275800}"#),
         (reclaim, r#"{"reclaimed":false}"#),
     ])
     .await;
