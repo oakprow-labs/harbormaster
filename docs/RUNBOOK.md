@@ -195,5 +195,5 @@ The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the ser
 ## 7. Known limits
 - No authentication or per-machine identity yet; per-machine tokens are a proposal (ADR 0016).
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
-- Neither the client nor `harbormaster-mcp` limits how long a call may take.
+- `harbormaster-mcp` gives up after 5 seconds connecting and 30 seconds on a call (ADR 0055); the client library has no time limit of its own.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.

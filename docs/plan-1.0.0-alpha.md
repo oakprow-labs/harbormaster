@@ -13,7 +13,7 @@ Everyday use for our own work, on one machine. Shapes may still change after it,
 |---|---|---|---|
 | A0 | #62, #63 | Update the expected replies for `lease_until` and merge | - |
 | A1 | Docs match the code | Progress page, spec, usage, skill, and a runbook that can be followed | A0 |
-| A2 | Safe claims | Only an open task can be claimed; renew and takeover name the claim's version; the server alone decides when a lease has ended ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)) | A0 |
+| A2 | Safe claims (merged, #65) | Only an open task can be claimed; renew and takeover name the claim's version; the server alone decides when a lease has ended ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)) | A0 |
 | A3 | Not JSON, then close (merged, #64) | One error reply, then the connection closes ([ADR 0053](adr/0053-close-after-a-line-that-is-not-json.md)) | A0 |
 | A4 | MCP without a server (merged, #66) | Starts while the server is down; time limits on connecting and on each call | A2 |
 | A6 | Release | Version ADR, exact pins between our crates, release notes. No code changes | A1, A2 and the checks |
