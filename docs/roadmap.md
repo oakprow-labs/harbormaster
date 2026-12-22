@@ -6,7 +6,7 @@ Status: draft, 2026-12-22. harbormaster is a local coordination board for agent 
 
 | Step | What | Date |
 |---|---|---|
-| 0.2.0-alpha.1 | What is built today, for one machine, a default end time for every claim (ADR 0056), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs are planned, not done | December 24, 2026 |
+| 0.2.0-alpha.1 | What is built today, for one machine, a default end time for every claim (ADR 0056), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs passed on December 22, 2026 | December 24, 2026 |
 | 0.2.0-alpha.2 | The rest of the one-machine features: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI. A 12-hour soak runs before it | none yet |
 | Second machine, local | The same build running on a second machine, on Windows, with its own data, before anything connects | none yet |
 | 0.3.0 | One server for the organisation on a cloud machine, a second machine connecting to it, a token per machine, agents on both sharing one task list | none yet |

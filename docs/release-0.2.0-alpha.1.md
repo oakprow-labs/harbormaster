@@ -55,12 +55,15 @@ This version is source available, under your choice of [PolyForm Small Business 
 `0.1.0-alpha.1`, and every commit before this change that carried the Apache License 2.0 with Anti-Hypocrite Exclusion, stay under [that licence](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE).
 
 ## Runs before the release
-Three runs on December 22, 2026 used a server built from commit `aeebdd1`; in code, this release differs from it only in version numbers and the exact pins between our crates. In each, a team of agents worked across three repositories for about 45 minutes. The real tasks ended after 13 to 20 minutes, and scripted clients carried the load to the end.
+Four runs on December 22, 2026 used a server built from commit `aeebdd1` on Postgres; in code, this release differs from it only in version numbers and the exact pins between our crates. In each, a team of agents worked across three repositories. The first three lasted about 45 minutes: the real tasks ended after 13 to 20 minutes, and scripted clients carried the load to the end.
 
 - **Normal run:** passed. All 9 tasks done, and no task was held by two workers.
 - **Workers killed:** passed. Four workers were killed holding a task; each task was taken over after its claim ended, and finished. An earlier kill run did not pass, because the test machine's own build queue kept a dead worker's slot, not because of the server; that was fixed and the run repeated.
 - **Server restarted:** passed. Stopped cleanly once and killed once, with claims live; nothing acknowledged was lost and work went on. Workers saw dropped connections and retried.
+- **6 hours, autonomous:** passed. All 26 real tasks were done, the last after 4 hours 56 minutes; from then on only the scripted load ran. Of 4,053 claims, 1,488 were taken over after their end, all through the run, and no task was held by two workers. The database grew from 7.2 to 9.4 MiB with 1,568 tasks and 3,507 notes on it. Open files stayed level.
 
-TODO-RUNS: 6-hour autonomous run: date, commit, result, and the database size.
+**Memory in the 6-hour run:** the server used less than 29 MiB for the first hour and a half, peaked at 46 MiB, and averaged 34.7 MiB in both the middle and the last third. A separate test on the same day looked for a leak: four rounds of full load, each followed by a calm spell, with 6 to 9 times the requests of the 6-hour run. After every round memory came back to 12 to 14 MiB, so no leak was found.
+
+Memory does rise while large lists are read. A caller that asks for every task or every note gets all of them in one reply, and the server holds several copies while it builds it. With 3,000 tasks and about 6,600 notes, reading everything twice a second under load, the peak in that test was 78 MiB. There is no limit on the size of a list or search reply yet.
 
 There has been no 12-hour soak for this release.
