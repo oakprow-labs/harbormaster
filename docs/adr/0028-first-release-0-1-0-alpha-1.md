@@ -1,6 +1,6 @@
 # 0028. First release: 0.1.0-alpha.1, published as an experiment
 
-Status: proposed, 2026-12-21 (GP asked for an experimental early alpha for people to test, not a placeholder)
+Status: proposed, 2026-12-21 (GP asked for an experimental early alpha for people to test, not a placeholder). Its plan for later versions is replaced by [ADR 0054](0054-release-order.md), 2026-12-22.
 
 ## Context
 ADR 0017 held `0.1.0` until turso 0.9.0 is stable. GP chose to publish an alpha now. The four crates are `crewlog`, `harbormaster`, `harbormaster-client` and `harbormaster-mcp`; their names were free on crates.io on 2026-12-21. A dry-run (`cargo publish --workspace --dry-run`) passes, but crates.io also requires a description, which two crates lacked.
