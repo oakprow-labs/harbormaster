@@ -7,7 +7,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
-[Spec](docs/SPEC.md) · [Plan to 0.1.0](docs/plan-0.1.0.md) · [Progress](docs/PROGRESS.md) · [Decisions (ADRs)](docs/adr/)
+[Spec](docs/SPEC.md) · [Plan to 0.2.0-alpha.1](docs/plan-0.2.0-alpha.1.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Decisions (ADRs)](docs/adr/)
 
 </div>
 
@@ -43,15 +43,15 @@ The second line is the MCP client's configuration, not a shell command. [docs/US
 
 ## Status
 
-Early alpha (`0.1.0-alpha.1`). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). The `0.1.0` release waits for turso 0.9.0 to go stable; until then `0.1.0-rc.N` is the target.
+Early alpha (`0.1.0-alpha.1`). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). Next is `0.2.0-alpha.1`, planned for December 24, 2026.
 
-Current focus: feedback from people trying the alpha, then `0.1.0` once turso 0.9.0 is stable. The current release is `0.1.0-alpha.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
+Current focus: `0.2.0-alpha.1`, with a default end time for every claim, and the runs planned before it ([the plan](docs/plan-0.2.0-alpha.1.md)). The current release is `0.1.0-alpha.1`; how to run it is in [docs/USAGE.md](docs/USAGE.md).
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
 </p>
 
-**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it.
+**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it. The 0.2.0 milestone covers both alphas; its missing tiles are the default end time for claims, due in `0.2.0-alpha.1`, and the features of `0.2.0-alpha.2`.
 
 <p align="center">
   <a href="docs/PROGRESS.md">
@@ -77,19 +77,20 @@ States, as in rcad-kernel: verified (a test checks it against a reference indepe
 
 ## Roadmap
 
-The checklist for 0.1.0 is [docs/plan-0.1.0.md](docs/plan-0.1.0.md) and the milestones after it are in [docs/roadmap.md](docs/roadmap.md): ✅ done, 🚧 in progress, 🔜 planned.
+The order is `0.2.0-alpha.1` (December 24, 2026), `0.2.0-alpha.2`, a second machine running the same build locally, `0.3.0`, and later `1.0.0-alpha` when the formats are ready to be locked ([ADR 0054](docs/adr/0054-release-order.md)). The checklist for the next release is [docs/plan-0.2.0-alpha.1.md](docs/plan-0.2.0-alpha.1.md) and the milestones are in [docs/roadmap.md](docs/roadmap.md): ✅ done, 🚧 in progress, 🔜 planned.
 
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.1.0 (current)<br/>Store, Turso, Postgres, MVCC, claim leases ✅<br/>release waits for turso 0.9 stable 🔜"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
+        c1["0.2.0 (next)<br/>Store, Turso, Postgres, MVCC, claim leases ✅<br/>alpha.1 release 🚧"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
         c7 --> c9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.1.0 (current)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>release waits for turso 0.9 stable 🔜"] --> h4["0.4.0<br/>auth 🔜"]
+        h1["0.2.0 (next)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 release 🚧<br/>alpha.2: backup command, worker limit, task briefs, task links, Windows check 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
+        h3 --> h4["0.4.0<br/>rest of authentication 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>public-network listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         h9 --> h10["1.0.0 🔜"]
@@ -99,7 +100,7 @@ flowchart LR
     class c1,h1 current
 ```
 
-0.1.0 of both crates is built, tested and tagged `0.1.0-rc.1`; the release waits for turso 0.9.0 to be stable (the licence is picked: [ADR 0020](docs/adr/0020-licence.md)). crewlog does not depend on harbormaster, so it could ship first. Everything after 0.1.0 is planned, not started; the milestones marked tentative are guesses. The 0.1.0 boxes are highlighted.
+`0.1.0-alpha.1` is on crates.io. What it has, and more, is built on `main`; `0.2.0-alpha.1` is not tagged yet, and the runs planned before it have not run. The milestones marked tentative are guesses. The 0.2.0 boxes are highlighted.
 
 ## Working on it
 
