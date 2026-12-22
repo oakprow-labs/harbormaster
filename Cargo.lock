@@ -1067,6 +1067,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "harbormaster-dashboard"
+version = "0.1.0-alpha.1"
+
+[[package]]
 name = "harbormaster-mcp"
 version = "0.1.0-alpha.1"
 dependencies = [
