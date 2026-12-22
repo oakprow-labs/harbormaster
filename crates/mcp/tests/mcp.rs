@@ -116,7 +116,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
 #[tokio::test]
 async fn modern_discover_and_list_carry_the_result_type() {
     let mut m = mcp().await;
-    let meta = json!({MODERN: "2026-07-28"});
+    let meta = json!({MODERN: "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
     let d = call(
         &mut m,
         json!({"jsonrpc":"2.0","id":"d","method":"server/discover","params":{"_meta":meta}}),
@@ -490,6 +490,38 @@ async fn a_claim_without_ttl_seconds_gets_a_900_second_lease() {
     let t = text(&call(&mut m, tool("task_get", json!({"id": id}))).await);
     let lease = t["lease_until"].as_i64().unwrap();
     assert!((before + 900..=before + 905).contains(&lease), "{lease}");
+}
+
+#[tokio::test]
+async fn task_claim_and_task_renew_say_when_the_lease_ends() {
+    let mut m = mcp().await;
+    let id = text(&call(&mut m, tool("task_create", json!({"title":"x"}))).await)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let get = || tool("task_get", json!({"id": id}));
+    let claim = |owner: &str| {
+        tool(
+            "task_claim",
+            json!({"id": id, "owner": owner, "ttl_seconds": 60}),
+        )
+    };
+
+    let c = text(&call(&mut m, claim("a")).await);
+    assert!(c["lease_until"].is_i64(), "{c}");
+    let t = text(&call(&mut m, get()).await);
+    assert_eq!(c["lease_until"], t["lease_until"]);
+
+    let renew = tool("task_renew", json!({"id": id, "owner":"a","ttl_seconds":0}));
+    let r = text(&call(&mut m, renew).await);
+    assert!(r["lease_until"].is_i64(), "{r}");
+    let t = text(&call(&mut m, get()).await);
+    assert_eq!(r["lease_until"], t["lease_until"]);
+
+    let taken = text(&call(&mut m, claim("b")).await);
+    assert!(taken["lease_until"].is_i64(), "{taken}");
+    let t = text(&call(&mut m, get()).await);
+    assert_eq!(taken["lease_until"], t["lease_until"]);
 }
 
 #[tokio::test]

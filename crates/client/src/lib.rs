@@ -95,6 +95,16 @@ pub struct Task {
     pub lease_until: Option<i64>,
 }
 
+/// The answer to a request for a lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Lease {
+    pub granted: bool,
+    /// Unix seconds at which the granted lease expires; `None` if it was refused
+    /// or the server is too old to say.
+    pub lease_until: Option<i64>,
+}
+
 /// One connection to a harbormaster server.
 pub struct Client {
     reader: BufReader<OwnedReadHalf>,
@@ -154,6 +164,18 @@ impl Client {
             .map(Value::take)
             .ok_or_else(|| Error::Protocol(format!("reply has no `{key}`")))?;
         serde_json::from_value(v).map_err(|e| Error::Protocol(format!("`{key}`: {e}")))
+    }
+
+    async fn lease(&mut self, request: Value, key: &str) -> Result<Lease, Error> {
+        let reply = self.call(request).await?;
+        let granted = reply
+            .get(key)
+            .and_then(Value::as_bool)
+            .ok_or_else(|| Error::Protocol(format!("reply has no `{key}`")))?;
+        Ok(Lease {
+            granted,
+            lease_until: reply.get("lease_until").and_then(Value::as_i64),
+        })
     }
 
     async fn ok(&mut self, request: Value) -> Result<(), Error> {
@@ -244,7 +266,20 @@ impl Client {
         expected_version: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
-        self.field(
+        self.claim_task_leased_until(id, owner, expected_version, ttl)
+            .await
+            .map(|l| l.granted)
+    }
+
+    /// Like [`claim_task_leased`](Self::claim_task_leased), also returning when the lease ends.
+    pub async fn claim_task_leased_until(
+        &mut self,
+        id: &str,
+        owner: &str,
+        expected_version: i64,
+        ttl: i64,
+    ) -> Result<Lease, Error> {
+        self.lease(
             json!({"op": "claim_task_leased", "id": id, "owner": owner,
                 "expected_version": expected_version, "ttl": ttl}),
             "claimed",
@@ -254,7 +289,19 @@ impl Client {
 
     /// Extends the owner's live lease to `ttl` seconds from now.
     pub async fn renew_lease(&mut self, id: &str, owner: &str, ttl: i64) -> Result<bool, Error> {
-        self.field(
+        self.renew_lease_until(id, owner, ttl)
+            .await
+            .map(|l| l.granted)
+    }
+
+    /// Like [`renew_lease`](Self::renew_lease), also returning when the lease ends.
+    pub async fn renew_lease_until(
+        &mut self,
+        id: &str,
+        owner: &str,
+        ttl: i64,
+    ) -> Result<Lease, Error> {
+        self.lease(
             json!({"op": "renew_lease", "id": id, "owner": owner, "ttl": ttl}),
             "extended",
         )
@@ -268,7 +315,19 @@ impl Client {
         owner: &str,
         ttl: i64,
     ) -> Result<bool, Error> {
-        self.field(
+        self.reclaim_expired_until(id, owner, ttl)
+            .await
+            .map(|l| l.granted)
+    }
+
+    /// Like [`reclaim_expired`](Self::reclaim_expired), also returning when the new lease ends.
+    pub async fn reclaim_expired_until(
+        &mut self,
+        id: &str,
+        owner: &str,
+        ttl: i64,
+    ) -> Result<Lease, Error> {
+        self.lease(
             json!({"op": "reclaim_expired", "id": id, "owner": owner, "ttl": ttl}),
             "reclaimed",
         )

@@ -372,6 +372,13 @@ fn pump(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool, frozen: &Atomi
         match from.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
+                // The freeze may have come while this thread was in `read`.
+                while frozen.load(Ordering::Relaxed) && !cut.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if cut.load(Ordering::Relaxed) {
+                    continue;
+                }
                 if to.write_all(&buf[..n]).is_err() {
                     return;
                 }
@@ -411,6 +418,8 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
     assert_eq!(won["claimed"], true, "{won}");
 
     let mut a_short = short_conn(&link_a.addr);
+    // Let the link's threads reach their read, so the freeze is tested against them.
+    std::thread::sleep(Duration::from_millis(200));
     link_a.frozen.store(true, Ordering::Relaxed);
     assert!(
         a_short.ask(&json!({"op":"get_task","id":"t"})).is_err(),

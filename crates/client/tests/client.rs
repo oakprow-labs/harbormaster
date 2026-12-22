@@ -109,6 +109,50 @@ async fn a_lease_is_claimed_renewed_and_reclaimed_once_expired() {
 }
 
 #[tokio::test]
+async fn lease_calls_can_return_when_the_lease_ends() {
+    let mut c = start().await;
+    c.insert_task("t1", "x").await.unwrap();
+
+    let claim = c.claim_task_leased_until("t1", "a", 0, 3600).await.unwrap();
+    let stored = c.get_task("t1").await.unwrap().unwrap().lease_until;
+    assert!(claim.granted);
+    assert_eq!(claim.lease_until, stored);
+    assert!(stored.unwrap() > now());
+
+    let renewed = c.renew_lease_until("t1", "a", 0).await.unwrap();
+    let stored = c.get_task("t1").await.unwrap().unwrap().lease_until;
+    assert!(renewed.granted);
+    assert_eq!(renewed.lease_until, stored);
+
+    let taken = c.reclaim_expired_until("t1", "b", 60).await.unwrap();
+    let stored = c.get_task("t1").await.unwrap().unwrap().lease_until;
+    assert!(taken.granted);
+    assert_eq!(taken.lease_until, stored);
+
+    let refused = c.renew_lease_until("t1", "a", 60).await.unwrap();
+    assert!(!refused.granted);
+    assert_eq!(refused.lease_until, None);
+}
+
+#[tokio::test]
+async fn a_server_that_sends_no_lease_until_still_grants_the_lease() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let (r, mut w) = socket.into_split();
+        let mut lines = BufReader::new(r).lines();
+        lines.next_line().await.unwrap();
+        w.write_all(b"{\"claimed\":true}\n").await.unwrap();
+    });
+    let mut c = Client::connect(addr).await.unwrap();
+    let claim = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
+    assert!(claim.granted);
+    assert_eq!(claim.lease_until, None);
+}
+
+#[tokio::test]
 async fn a_negative_ttl_is_a_server_error() {
     let mut c = start().await;
     c.insert_task("t1", "x").await.unwrap();

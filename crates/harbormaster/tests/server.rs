@@ -134,6 +134,56 @@ async fn a_negative_ttl_is_an_error_and_a_plain_claim_has_no_lease() {
 }
 
 #[tokio::test]
+async fn claim_renew_and_reclaim_replies_say_when_the_lease_ends() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let get = json!({"op":"get_task","id":"t1"});
+
+    let r = c
+        .ask(json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":0,"ttl":3600}))
+        .await;
+    assert!(r["lease_until"].is_i64(), "{r}");
+    let t = c.ask(get.clone()).await;
+    assert_eq!(r["lease_until"], t["task"]["lease_until"]);
+
+    let r = c
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":0}))
+        .await;
+    assert!(r["lease_until"].is_i64(), "{r}");
+    let t = c.ask(get.clone()).await;
+    assert_eq!(r["lease_until"], t["task"]["lease_until"]);
+
+    let r = c
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":i64::MAX}))
+        .await;
+    assert_eq!(r["lease_until"], i64::MAX);
+    let t = c.ask(get).await;
+    assert_eq!(r["lease_until"], t["task"]["lease_until"]);
+}
+
+#[tokio::test]
+async fn a_refused_lease_request_has_no_lease_until() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let r = c
+        .ask(
+            json!({"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":7,"ttl":60}),
+        )
+        .await;
+    assert_eq!(r, json!({"claimed": false}));
+    let r = c
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","ttl":60}))
+        .await;
+    assert_eq!(r, json!({"extended": false}));
+    let r = c
+        .ask(json!({"op":"reclaim_expired","id":"t1","owner":"bob","ttl":60}))
+        .await;
+    assert_eq!(r, json!({"reclaimed": false}));
+}
+
+#[tokio::test]
 async fn tasks_can_be_added_and_claimed_once() {
     let mut c = start().await;
     assert_eq!(

@@ -58,7 +58,6 @@ contract!(
     concurrent_claims_have_one_winner,
     keyword_search_is_literal,
     keyword_search_ignores_case,
-    search_folds_ascii_case_only,
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
     list_tasks_orders_by_id_and_filters_by_state,
@@ -72,3 +71,20 @@ contract!(
     a_fenced_note_is_refused_after_takeover_release_or_finish,
     a_fenced_note_retry_is_idempotent,
 );
+
+/// Unlike Turso, Postgres folds letters outside ASCII, by the database's locale
+/// (ADR 0050). CI and `scripts/pg-local.sh` use UTF-8 locales that do.
+#[tokio::test]
+async fn search_folds_non_ascii_case() {
+    if let Some(s) = store().await {
+        s.insert_note(&common::note("a", 1, "ÄRGER")).await.unwrap();
+        s.insert_note(&common::note("b", 2, "ärger")).await.unwrap();
+        for found in [
+            s.search_notes("Ärger").await.unwrap(),
+            s.search_notes_pattern("äRG%").await.unwrap(),
+        ] {
+            let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
+            assert_eq!(ids, ["a", "b"]);
+        }
+    }
+}
