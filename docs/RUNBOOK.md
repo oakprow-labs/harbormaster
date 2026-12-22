@@ -1,40 +1,65 @@
 # Running a per-org harbormaster on a private mesh
 
-For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run Claude Code sessions that reach the server through `harbormaster-mcp`. There is no authentication in 0.1.0 (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
+For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run Claude Code sessions that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
+
+## What has been run
+On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. CI tests Postgres 18.7 and 19.0.
+
+**Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the SSH tunnel and its key options, the host firewall, the mesh, and a second machine.
 
 ## What you need
 - A Linux host for the server (the "hub"). It can be a small cloud machine.
-- Postgres on the hub (CI tests 18.7 and 19.0), listening on the local socket or loopback only.
-- Rust, to build `harbormaster` and `harbormaster-mcp` (or `cargo install harbormaster harbormaster-mcp` from crates.io).
+- Postgres on the hub, reached over its local socket.
+- Rust 1.95 or newer, to build `harbormaster` and `harbormaster-mcp`.
 - The mesh up, with the hub's mesh address known (for example `100.64.0.10`).
 
-## 1. Postgres
-Create a role and a database that only harbormaster uses:
+Install from a commit of this repository that you have chosen, on the hub and on every machine:
 
 ```sh
-sudo -u postgres createuser --pwprompt harbormaster
+cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster harbormaster-mcp
+```
+
+`--locked` builds the dependency versions that were tested. The `0.1.0-alpha.1` on crates.io is too old for this page: it listens on loopback only.
+
+On the hub, put the server where the unit below expects it:
+
+```sh
+sudo install -m 755 ~/.cargo/bin/harbormaster /usr/local/bin/harbormaster
+```
+
+## 1. Postgres
+Create a system user for the server, and a role and database of the same name. Postgres then knows the user by its local account (`peer` authentication, the default for the local socket on Debian and Ubuntu), so there is no password to store or leak:
+
+```sh
+sudo useradd --system --shell /usr/sbin/nologin harbormaster
+sudo -u postgres createuser harbormaster
 sudo -u postgres createdb --owner harbormaster harbormaster
 ```
 
-Keep Postgres off every non-local interface (`listen_addresses = 'localhost'`). Only the harbormaster process talks to it. The server creates its tables on start and adds new columns itself on upgrade.
+The database URL is then `postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql`. Keep Postgres off every non-local interface (`listen_addresses = 'localhost'`). The server creates its tables on start and adds new columns itself on upgrade.
+
+If you must use a password, never put it in the URL: the URL is on the server's command line, where any local user can read it with `ps`. Set it with `sudo -u postgres createuser --pwprompt harbormaster` in place of the `createuser` line above, use `postgres://harbormaster@127.0.0.1:5432/harbormaster` as the URL, and add `PGPASSWORD=...` to the root-only environment file below. The `sudo -u harbormaster pg_dump` and `pg_restore` lines in section 5 still use the local socket, so keep `peer` authentication for it or give them the password in that user's `~/.pgpass`.
 
 ## 2. The server
-Run it as an unprivileged user, bound to the hub's mesh address, with the mesh range allowed:
+Run it as that user, bound to the hub's mesh address. List the addresses that may connect, the hub's own included: without it, sessions and checks on the hub are closed with no reply.
 
 ```sh
-HARBORMASTER_ALLOW=100.64.0.0/10 \
-  harbormaster postgres://harbormaster:PASSWORD@localhost/harbormaster 100.64.0.10:7878
+# /etc/harbormaster.env (chmod 600, owned by root)
+HARBORMASTER_URL=postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql
+HARBORMASTER_ADDR=100.64.0.10:7878
+HARBORMASTER_ALLOW=100.64.0.10/32,100.64.0.21/32,100.64.0.22/32
 ```
 
-The address must be a private one (127/8, 10/8, 172.16/12, 192.168/16, 100.64/10, or their IPv6 equivalents). Wildcard and public addresses are refused. Narrow `HARBORMASTER_ALLOW` to the machines' own addresses (`100.64.0.21/32,100.64.0.22/32`) once you know them: on a WireGuard mesh a peer's source address is tied to its key, so that list names machines.
+The address must be a private one (127/8, 10/8, 172.16/12, 192.168/16, 100.64/10, or their IPv6 equivalents). Wildcard and public addresses are refused. On a WireGuard mesh a peer's source address is tied to its key, so a list of single addresses names machines.
 
-As a systemd unit (`/etc/systemd/system/harbormaster.service`), with the password in a root-only environment file:
+The unit, `/etc/systemd/system/harbormaster.service`:
 
 ```ini
 [Unit]
 Description=harbormaster
 After=network-online.target postgresql.service
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 User=harbormaster
@@ -47,46 +72,99 @@ RestartSec=2
 WantedBy=multi-user.target
 ```
 
+The server exits if the mesh address does not exist yet. `Restart=on-failure` with `StartLimitIntervalSec=0` makes systemd keep trying until it does.
+
 ```sh
-# /etc/harbormaster.env (chmod 600, owned by root)
-HARBORMASTER_URL=postgres://harbormaster:PASSWORD@localhost/harbormaster
-HARBORMASTER_ADDR=100.64.0.10:7878
-HARBORMASTER_ALLOW=100.64.0.0/10
+sudo systemctl daemon-reload
+sudo systemctl enable --now harbormaster
+journalctl -u harbormaster
 ```
 
 Also block the port with the host firewall for anything but the mesh interface. The allowlist already drops other peers, but a closed port is a second gate.
 
 ## 3. Each machine
-Install `harbormaster-mcp` and add it to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
+Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["100.64.0.10:7878"]}}}
 ```
 
-Install the skill (`skills/harbormaster/SKILL.md`) where Claude Code reads skills, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
+Start the server first: `harbormaster-mcp` exits if it cannot connect when the session starts.
 
-Until the mesh is up, test over an SSH tunnel: on the hub keep the server on loopback (`127.0.0.1:7878`), and on the other machine run `ssh -N -L 7878:127.0.0.1:7878 user@hub`, then use `127.0.0.1:7878` in `.mcp.json`. A tunnel that drops fails the call; `harbormaster-mcp` reconnects on the next tool call once the tunnel is back.
+Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
+
+### Before the mesh is up: an SSH tunnel
+On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, with `127.0.0.1/32` in `HARBORMASTER_ALLOW`). Give each machine's key only the one forwarded port, not a login. Create a user for tunnels that owns nothing, and put one line per machine in its `~/.ssh/authorized_keys`:
+
+```
+restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="/bin/false" ssh-ed25519 AAAA... machine-name
+```
+
+`restrict` turns everything off, `port-forwarding` turns forwarding back on, `permitopen` limits it to the server's port, `permitlisten` leaves no usable reverse forward and `command` refuses a shell or a command. `permitopen` does not cover forwarding to Unix sockets, so give that user no access to anything through one, or set `AllowStreamLocalForwarding no` for it in `sshd_config`.
+
+On the other machine run `ssh -N -L 7878:127.0.0.1:7878 tunnel@hub`, then use `127.0.0.1:7878` in `.mcp.json`. When a tunnel closes, the call fails and `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A link that stops carrying data without closing can leave a call waiting: add `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` so `ssh` gives up on it.
 
 ## 4. Check it works
-From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick liveness check is a TCP connect plus one request:
+From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick check is one request:
 
 ```sh
 printf '{"op":"count_notes"}\n' | timeout 2 nc 100.64.0.10 7878
 ```
 
-A reply of `{"count":N}` means the server and database are up. The server keeps the connection open, so `timeout` ends the check; look at the reply, not the exit status. A peer outside the allowlist is closed at once with no reply.
+A reply of `{"count":N}` means the server can read the database (it does not test a write). The server keeps the connection open, so `timeout` ends the check; look at the reply, not the exit status. A peer outside the allowlist is closed at once with no reply.
 
-## 5. Backups and upgrades
-Back up the Postgres database; harbormaster keeps no other state. A nightly dump to a second disk is enough to start:
+## 5. Backups
+harbormaster keeps no state outside its database.
+
+### Postgres
+Dumps can be taken while the server runs:
 
 ```sh
-pg_dump --format=custom harbormaster > /var/backups/harbormaster-$(date +%F).dump
+sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
+sudo -u harbormaster pg_dump --format=custom --file=/var/backups/harbormaster/$(date +%F).dump harbormaster
 ```
 
-Test a restore (`pg_restore --dbname=...` into a scratch database) before relying on it. Upgrading harbormaster: stop the service, install the new binary, start it; the server migrates the schema on start. A crash of the server loses no acknowledged note (the reliability suite checks this on Postgres).
+Run the second line nightly from cron or a systemd timer. In a crontab, write `%` as `\%`.
 
-## 6. Known limits
-- No authentication or per-machine identity yet; per-machine tokens are a proposal.
+Test a restore into a scratch database before relying on it:
+
+```sh
+sudo -u postgres createdb --owner harbormaster harbormaster_restore
+sudo -u harbormaster pg_restore --exit-on-error --dbname=harbormaster_restore /var/backups/harbormaster/DATE.dump
+```
+
+Start a second server on it, on another loopback port, and check the reply to `count_notes`:
+
+```sh
+sudo -u harbormaster harbormaster 'postgres://harbormaster@localhost/harbormaster_restore?host=/var/run/postgresql' 127.0.0.1:7879
+```
+
+Then stop it with Ctrl-C and drop the scratch database (`sudo -u postgres dropdb harbormaster_restore`). To restore for real:
+
+```sh
+sudo systemctl stop harbormaster
+sudo -u postgres dropdb harbormaster
+sudo -u postgres createdb --owner harbormaster harbormaster
+sudo -u harbormaster pg_restore --exit-on-error --dbname=harbormaster /var/backups/harbormaster/DATE.dump
+sudo systemctl start harbormaster
+```
+
+### Turso
+A server can use a Turso file in place of Postgres (`turso:///var/lib/harbormaster/crew.db`, `?mvcc` for MVCC). Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` and check how it exited (`systemctl show -p ExecMainStatus harbormaster`):
+
+- Exit 0: the final checkpoint ran. Copy the database file.
+- Anything else, or a kill: copy the database, its `-wal` file (`crew.db-wal`) and its `.db-log` file (`crew.db-log`: the extension replaced) together, those that exist. Recent writes may be only in them.
+
+Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names and start it.
+
+## 6. Upgrades
+Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
+
+The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
+
+## 7. Known limits
+- No authentication or per-machine identity yet; per-machine tokens are a proposal (ADR 0016).
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
-- Leases use the server's clock only, so a machine with a wrong clock cannot extend or shorten a lease.
+- The server sets and checks lease times. `harbormaster-mcp` also reads its own clock before it takes over an expired claim, so a slow clock delays a takeover.
+- Neither the client nor `harbormaster-mcp` limits how long a call may take.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.
