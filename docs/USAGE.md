@@ -1,6 +1,6 @@
 # Using harbormaster ourselves (draft)
 
-Status: draft, 2026-12-22. This describes `main`, which has more than the published `0.1.0-alpha.1`.
+Status: draft, 2026-12-22. This describes `0.2.0-alpha.1`. What changed since `0.1.0-alpha.1` is in the [release notes](release-0.2.0-alpha.1.md).
 
 ## Run the server
 ```

@@ -89,4 +89,4 @@ The planned milestones, by crate, are in [roadmap.md](roadmap.md). Open: a C ABI
 fmt, clippy `-D warnings`, tests written first, CI green, signed commits, GP co-author on every commit, gpullela reviewer on every PR, advisor review before a release.
 
 ## Versioning
-`0.1.0-alpha.1` is on crates.io ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). Next are `0.2.0-alpha.1` (target December 24, 2026), `0.2.0-alpha.2` and `0.3.0`; `1.0.0-alpha` comes when the formats are ready to be locked ([ADR 0054](adr/0054-release-order.md)).
+The first release was `0.1.0-alpha.1` ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)); the current one is `0.2.0-alpha.1` ([release notes](release-0.2.0-alpha.1.md)). Next are `0.2.0-alpha.2` and `0.3.0`; `1.0.0-alpha` comes when the formats are ready to be locked ([ADR 0054](adr/0054-release-order.md)).

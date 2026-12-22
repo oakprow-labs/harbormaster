@@ -19,7 +19,7 @@ Install from a commit of this repository that you have chosen, on the hub and on
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster harbormaster-mcp
 ```
 
-`--locked` builds the dependency versions that were tested. The `0.1.0-alpha.1` on crates.io is too old for this page: it listens on loopback only.
+`--locked` builds the dependency versions that were tested. The released crates work too (`cargo install --locked harbormaster@0.2.0-alpha.1 harbormaster-mcp@0.2.0-alpha.1`). `0.1.0-alpha.1` is too old for this page: it listens on loopback only.
 
 On the hub, put the server where the unit below expects it:
 
@@ -193,7 +193,7 @@ Stop the server and every `harbormaster-mcp`, back up, install the new binaries 
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ### Upgrading from `0.1.0-alpha.1`
-Stop every `0.1.0-alpha.1` server on the database first: one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
+The [release notes](release-0.2.0-alpha.1.md) list what breaks. Upgrade the server, the clients and every `harbormaster-mcp` together, restart `harbormaster-mcp` after the server, and never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. Stop every `0.1.0-alpha.1` server on the database first: one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
 
 For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
 

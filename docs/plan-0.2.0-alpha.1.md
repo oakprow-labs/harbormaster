@@ -16,9 +16,9 @@ Everyday use for our own work, on one machine. Shapes may still change after it,
 | A2 | Safe claims (#65) | Only an open task can be claimed; renew and takeover name the claim's version; the server alone decides when a lease has ended ([ADR 0052](adr/0052-only-an-open-task-can-be-claimed.md)) | A0 | merged |
 | A3 | Not JSON, then close (#64) | One error reply, then the connection closes ([ADR 0053](adr/0053-close-after-a-line-that-is-not-json.md)) | A0 | merged |
 | A4 | MCP without a server (#66) | Starts while the server is down; time limits on connecting and on each call | A2 | merged |
-| A7 | Default end time | Every claim gets an end time: 15 minutes if none is given, 8 hours at most ([ADR 0056](adr/0056-every-claim-has-an-end.md)) | A2 | built, waiting for review |
+| A7 | Default end time | Every claim gets an end time: 15 minutes if none is given, 8 hours at most ([ADR 0056](adr/0056-every-claim-has-an-end.md)) | A2 | merged (#70) |
 | A8 | Licence (#69) | A choice of two PolyForm licences; the release notes say so, and that `0.1.0-alpha.1` keeps its licence ([ADR 0057](adr/0057-polyform-licences.md)) | - | merged |
-| A6 | Release | Exact pins between our crates, release notes. No code changes | A1, A2, A7, A8, the checks and the runs | not started |
+| A6 | Release | Exact pins between our crates, release notes. No code changes | A1, A2, A7, A8, the checks and the runs | in review |
 
 A2 cannot move to a later alpha: without it, a caller that passes the current version can take a task someone else still holds.
 
