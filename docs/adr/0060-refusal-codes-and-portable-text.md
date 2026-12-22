@@ -7,7 +7,7 @@ Status: accepted, 2026-12-22.
 - Turso stores text that Postgres does not: the character U+0000, and ids too long for an index entry. A claim by an owner with U+0000 in its name was accepted on Turso and refused by Postgres. A note cannot be edited and a finished task is final, so one such row would stay in the way of moving a board to Postgres.
 
 ## Decision
-- A refusal that asking again will not cure is `{"error": "<text>", "code": "<word>"}`, and the connection stays usable. The one word so far is `invalid`. Other errors have no `code`.
+- A refusal with a code is `{"error": "<text>", "code": "<word>"}`: asking again will not cure it, and the connection stays usable. The one word so far is `invalid`. Other errors have no `code`, and some of them are lasting too.
 - In Rust it is `Error::Refused { code, message }`, in `crewlog` and in the client. Both `Error` types are `#[non_exhaustive]`. A client must take a word it does not know as a plain error.
 - Both backends refuse, as `invalid` and before writing anything:
   - U+0000 in text that would be stored: a note's `id`, `author`, `kind` and `body`, a task's `id` and `title`, and the `owner` of a claim or takeover;

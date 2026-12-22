@@ -70,7 +70,7 @@ Every backend passes the same tests.
 7. Data survives closing and reopening.
 8. Leases: a claim expires at exactly `lease_until`; only the owner renews, and only while the lease is live; reclaim works only after expiry.
 9. Finish, release and fenced notes are refused for another owner, an older version or an expired lease.
-10. Errors: `Busy { attempts }` when retries run out, `Refused { code, message }` for a request that asking again will not cure, `Backend(msg)` for other backend failures; new variants may be added. Text with U+0000 that would be stored, and a new id over 1024 bytes, are refused as `invalid` and write nothing ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)).
+10. Errors: `Busy { attempts }` when retries run out, `Refused { code, message }` for a refusal with a code word, which asking again will not cure, `Backend(msg)` for other backend failures (some of them lasting too); new variants may be added. Text with U+0000 that would be stored, and a new id over 1024 bytes, are refused as `invalid` and write nothing ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)).
 11. An abandoned claim can be taken over from the second it ends. A lease over 8 hours is refused and changes nothing. A stored claim with no lease is left as it is, and only its owner can free it.
 
 ## Turso backend

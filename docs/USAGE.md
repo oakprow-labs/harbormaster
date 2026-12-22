@@ -33,7 +33,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 ### Refusals
-An error that asking again will not cure also has a `code`, a word for programs: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The only word so far is `invalid`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
+Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The only word so far is `invalid`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
 
 Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, a task's `id` or `title`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
