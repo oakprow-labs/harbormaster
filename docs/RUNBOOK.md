@@ -192,6 +192,8 @@ Copying all three after a clean stop does no harm. To restore, stop the server, 
 ## 6. Upgrades
 Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
 
+The database keeps the number of its schema (ADR 0059). A server that is older than the database changes nothing and exits 1 with "this database has schema 2; this harbormaster knows up to 1; use a newer one" (with the real numbers): install the newer version, or restore the backup. `0.1.0-alpha.1` does not check the number, so never start it on an upgraded database.
+
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ### Upgrading from `0.1.0-alpha.1`

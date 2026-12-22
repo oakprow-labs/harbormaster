@@ -38,11 +38,17 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `
 | `version` | integer, not null | starts at 0, +1 on each claim, reclaim and release |
 | `lease_until` | integer | unix seconds at which the claim ends; NULL when nobody holds the task, and for a claim stored without a lease by `0.1.0-alpha.1` or older ([ADR 0019](adr/0019-claim-leases.md)) |
 
+`schema_version`, one row with `id` 1 ([ADR 0059](adr/0059-schema-number.md)):
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | integer primary key | always 1 |
+| `version` | integer, not null | which changes to the tables this database has; now 1 |
+
 No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
-- `migrate()`: create the tables if missing.
+- `migrate()`: create the tables if missing, upgrade an older database and write its schema number. A database with a higher number than this version knows is `Error::Unsupported` and nothing changes (ADR 0059).
 - `insert_note(&Note)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op.
 - `get_note(id) -> Option<Note>`; `count_notes() -> i64`.
 - `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case (Turso: ASCII letters only; Postgres: the database's locale; ADR 0050); `%`, `_` and `\` are ordinary characters.
@@ -61,7 +67,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 
 ## Contract tests
 Every backend passes the same tests.
-1. `migrate` twice is harmless.
+1. `migrate` twice is harmless, keeps the rows of an older database, and refuses a newer one without changing it.
 2. Inserting the same note twice leaves one note.
 3. `get_note` returns what was inserted, `None` for an unknown id; `count_notes` matches.
 4. `search_notes` finds a keyword in `body`, ignoring ASCII case on every backend, oldest first, and treats `%`, `_` and `\` literally; `search_notes_pattern` applies `LIKE` wildcards and `\` escapes to the whole body.
