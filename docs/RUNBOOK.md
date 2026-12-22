@@ -74,6 +74,8 @@ WantedBy=multi-user.target
 
 The server exits if the mesh address does not exist yet. `Restart=on-failure` with `StartLimitIntervalSec=0` makes systemd keep trying until it does.
 
+Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 seconds, and systemd starts it again. Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one.
+
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now harbormaster
@@ -193,7 +195,7 @@ Stop the server and every `harbormaster-mcp`, back up, install the new binaries 
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ### Upgrading from `0.1.0-alpha.1`
-Stop every `0.1.0-alpha.1` server on the database first: one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
+Stop every `0.1.0-alpha.1` server on the database first. It does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
 
 For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
 
