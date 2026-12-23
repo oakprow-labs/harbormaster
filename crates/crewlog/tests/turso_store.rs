@@ -58,6 +58,8 @@ contract!(
     a_refused_call_or_a_note_leaves_the_task_unchanged,
     a_note_keeps_the_time_it_was_first_received,
     a_note_under_a_claim_keeps_its_task_and_time,
+    text_with_a_zero_byte_is_refused_and_changes_nothing,
+    an_id_of_1024_bytes_is_stored_and_1025_is_refused,
 );
 
 #[tokio::test]
@@ -89,6 +91,45 @@ async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner() {
     }
     let s = TursoStore::open(p).await.unwrap();
     common::a_stored_claim_with_no_lease_is_freed_only_by_its_owner(&s).await;
+    for suffix in ["", "-wal"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
+}
+
+/// Turso accepted these before they were refused, so the rows are written by hand.
+#[tokio::test]
+async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
+    let path = std::env::temp_dir().join(format!("crewlog-old-text-{}", std::process::id()));
+    let p = path.to_str().unwrap();
+    TursoStore::open(p).await.unwrap().migrate().await.unwrap();
+    let id = "i".repeat(2000);
+    let released = "r".repeat(2000);
+    let owner = "an\0n";
+    {
+        let db = turso::Builder::new_local(p).build().await.unwrap();
+        let old = db.connect().unwrap();
+        for task in [&id, &released] {
+            old.execute(
+                "INSERT INTO tasks (id, title, state, owner, version, lease_until)
+                 VALUES (?1, 'x', 'claimed', ?2, 1, 100)",
+                [task.as_str(), owner],
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let s = TursoStore::open(p).await.unwrap();
+    let stored = s.get_task(&id).await.unwrap().unwrap();
+    assert_eq!(stored.owner.as_deref(), Some(owner));
+    assert!(s.renew_lease(&id, owner, 1, 10, 100).await.unwrap());
+    let fenced = common::note("fenced", 15, "under an old claim");
+    assert!(
+        s.insert_note_fenced(&fenced, &id, owner, 1, 15)
+            .await
+            .unwrap()
+    );
+    assert!(s.finish_task(&id, owner, 1, 20, "done").await.unwrap());
+    assert!(s.release_task(&released, owner, 1, 20).await.unwrap());
     for suffix in ["", "-wal"] {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }

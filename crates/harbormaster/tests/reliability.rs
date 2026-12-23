@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crewlog::{PgStore, Store};
 use serde_json::{Value, json};
 
 struct Server {
@@ -21,12 +22,29 @@ struct Server {
 }
 
 impl Server {
-    fn start(url: &str, shell_prefix: &str) -> Self {
-        let mut child = Command::new("sh")
+    /// Starts the binary itself, so that a kill reaches the server.
+    fn start(url: &str) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
+        command.args([url, "127.0.0.1:0"]);
+        Self::spawn(command)
+    }
+
+    /// Starts the server with a file size limit, which only a shell can set.
+    /// `exec` leaves no shell between the test and the server.
+    #[cfg(unix)]
+    fn start_with_file_limit(url: &str, blocks: u64) -> Self {
+        let mut command = Command::new("sh");
+        command
             .arg("-c")
-            .arg(format!("{shell_prefix} exec \"$0\" \"$1\" 127.0.0.1:0",))
-            .arg(env!("CARGO_BIN_EXE_harbormaster"))
-            .arg(url)
+            .arg(format!(
+                "trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$1\" 127.0.0.1:0"
+            ))
+            .args([env!("CARGO_BIN_EXE_harbormaster"), url]);
+        Self::spawn(command)
+    }
+
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .env("HARBORMASTER_CHECKPOINT_SECS", "1")
             .stderr(Stdio::piped())
             .spawn()
@@ -65,9 +83,10 @@ struct Conn {
 impl Conn {
     fn open(addr: &str) -> std::io::Result<Self> {
         let s = TcpStream::connect(addr)?;
-        s.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let reader = s.try_clone()?;
+        reader.set_read_timeout(Some(Duration::from_secs(20)))?;
         Ok(Self {
-            reader: BufReader::new(s.try_clone()?),
+            reader: BufReader::new(reader),
             writer: s,
         })
     }
@@ -161,7 +180,7 @@ fn kill_9_during_writes_loses_no_acknowledged_note() {
     let acked = Arc::new(Mutex::new(BTreeSet::new()));
     let sent = Arc::new(Mutex::new(BTreeSet::new()));
     for cycle in 0..cycles {
-        let mut server = Server::start(&db, "");
+        let mut server = Server::start(&db);
         {
             let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
             check_notes(&server.addr, &a, &s);
@@ -195,7 +214,7 @@ fn kill_9_during_writes_loses_no_acknowledged_note() {
         stop.store(true, Ordering::Relaxed);
         writer.join().unwrap();
     }
-    let server = Server::start(&db, "");
+    let server = Server::start(&db);
     let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
     assert!(!a.is_empty(), "the writer never got an acknowledgement");
     check_notes(&server.addr, &a, &s);
@@ -204,7 +223,7 @@ fn kill_9_during_writes_loses_no_acknowledged_note() {
 #[test]
 fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
     let db = db_url("race");
-    let server = Server::start(&db, "");
+    let server = Server::start(&db);
     let tasks = env_u64("HM_RACE_TASKS", 150);
     let claimers = 12;
     let mut setup = Conn::open(&server.addr).unwrap();
@@ -256,7 +275,7 @@ fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
 #[test]
 fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly() {
     let db = db_url("restart");
-    let mut server = Server::start(&db, "");
+    let mut server = Server::start(&db);
     let mut c = Conn::open(&server.addr).unwrap();
     assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
     server.kill9();
@@ -264,12 +283,13 @@ fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly
         c.ask(&note("during", 2)).is_err(),
         "a dead server must not answer"
     );
-    let server = Server::start(&db, "");
+    let server = Server::start(&db);
     let mut fresh = Conn::open(&server.addr).unwrap();
     assert!(!fresh.ask(&json!({"op":"get_note","id":"before"})).unwrap()["note"].is_null());
     assert_eq!(fresh.ask(&note("after", 3)).unwrap()["ok"], true);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
     // A full data disk is exercised on the Turso file only; for Postgres it is
@@ -279,7 +299,7 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
     let mut acked = BTreeSet::new();
     let mut sent = BTreeSet::new();
     {
-        let mut server = Server::start(&url, "");
+        let mut server = Server::start(&url);
         let mut c = Conn::open(&server.addr).unwrap();
         for i in 0..20 {
             let id = format!("pre{i}");
@@ -290,7 +310,7 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
         server.kill9();
     }
     let limit_kb = std::fs::metadata(&db).map_or(0, |m| m.len() / 1024) + 64;
-    let mut limited = Server::start(&url, &format!("trap '' XFSZ; ulimit -f {}; ", limit_kb * 2));
+    let mut limited = Server::start_with_file_limit(&url, limit_kb * 2);
     let mut c = Conn::open(&limited.addr).unwrap();
     let mut failures = 0;
     for i in 0..4000 {
@@ -313,7 +333,7 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
         failures > 0,
         "the size limit never took effect; the test proved nothing"
     );
-    let server = Server::start(&url, "");
+    let server = Server::start(&url);
     check_notes(&server.addr, &acked, &sent);
     let mut c = Conn::open(&server.addr).unwrap();
     assert_eq!(
@@ -404,7 +424,8 @@ fn pump(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool, frozen: &Atomi
 
 fn short_conn(addr: &str) -> Conn {
     let c = Conn::open(addr).unwrap();
-    c.writer
+    c.reader
+        .get_ref()
         .set_read_timeout(Some(Duration::from_millis(800)))
         .unwrap();
     c
@@ -412,7 +433,7 @@ fn short_conn(addr: &str) -> Conn {
 
 #[test]
 fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_holder_learns_it() {
-    let server = Server::start(&db_url("partition"), "");
+    let server = Server::start(&db_url("partition"));
     let (link_a, link_b) = (Link::to(&server.addr), Link::to(&server.addr));
     let mut a = Conn::open(&link_a.addr).unwrap();
     let mut b = Conn::open(&link_b.addr).unwrap();
@@ -465,7 +486,7 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
 
 #[test]
 fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
-    let server = Server::start(&db_url("two-machines"), "");
+    let server = Server::start(&db_url("two-machines"));
     let links = [Link::to(&server.addr), Link::to(&server.addr)];
     let mut setup = Conn::open(&server.addr).unwrap();
     let tasks = 100;
@@ -503,7 +524,7 @@ fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
 
 #[test]
 fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
-    let server = Server::start(&db_url("heal"), "");
+    let server = Server::start(&db_url("heal"));
     let link = Link::to(&server.addr);
     let mut c = Conn::open(&link.addr).unwrap();
     assert_eq!(c.ask(&note("n1", 1)).unwrap()["ok"], true);
@@ -570,9 +591,85 @@ fn a_second_server_on_one_postgres_database_is_refused() {
         return;
     }
     let url = db_url("second-server");
-    let first = Server::start(&url, "");
+    let first = Server::start(&url);
+    assert_refused(&url);
+
+    let mut c = Conn::open(&first.addr).unwrap();
+    assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
+}
+
+/// `migrate` takes the same lock before it creates anything, so this holds in either
+/// order of `hold` and `migrate` in the server.
+#[tokio::test]
+async fn a_refused_server_has_not_touched_the_tables() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("refused-migrate");
+    let holder = PgStore::open(&url).await.unwrap();
+    holder.hold().await.unwrap();
+
+    assert_refused(&url);
+
+    let schema = schema_name("refused-migrate");
+    let tables = format!("SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'");
+    assert_eq!(psql(&base, &tables), "0");
+}
+
+/// The number is raised while the server waits for the lock, and the server refuses
+/// it: a number read before the lock was had is not the last word. `hold` and
+/// `migrate` both read it under the lock, so this does not pin their order.
+#[tokio::test]
+async fn a_server_that_waited_for_the_lock_reads_the_number_once_it_has_it() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("late-newer");
+    let holder = PgStore::open(&url).await.unwrap();
+    holder.hold().await.unwrap();
+    holder.migrate().await.unwrap();
+
+    let schema = schema_name("late-newer");
     let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
-        .args([&url, "127.0.0.1:0"])
+        .args([&format!("{url}&application_name={schema}"), "127.0.0.1:0"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut waiting = Server {
+        child,
+        addr: String::new(),
+    };
+    psql(
+        &base,
+        &format!(
+            "DO $$ BEGIN
+               FOR i IN 1..9000 LOOP
+                 PERFORM pg_stat_clear_snapshot();
+                 IF EXISTS (SELECT 1 FROM pg_stat_activity
+                   WHERE application_name = '{schema}'
+                   AND query LIKE '%pg_try_advisory_lock%') THEN RETURN; END IF;
+                 PERFORM pg_sleep(0.001);
+               END LOOP;
+               RAISE EXCEPTION 'the server never asked for the lock';
+             END $$"
+        ),
+    );
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+    drop(holder);
+
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.starts_with("harbormaster: not supported: this database has schema 99;"),
+        "{line}"
+    );
+    assert_eq!(exit_code(&mut waiting), Some(1));
+}
+
+/// Starts a server on `url` and expects it to exit because another one has the lock.
+fn assert_refused(url: &str) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args([url, "127.0.0.1:0"])
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -588,16 +685,13 @@ fn a_second_server_on_one_postgres_database_is_refused() {
         "harbormaster: another harbormaster server is using this database"
     );
     assert_eq!(exit_code(&mut second), Some(1));
-
-    let mut c = Conn::open(&first.addr).unwrap();
-    assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
 }
 
 #[test]
 fn a_server_refuses_a_database_with_a_newer_schema() {
     let Some(base) = postgres() else { return };
     let url = db_url("newer-schema");
-    drop(Server::start(&url, ""));
+    drop(Server::start(&url));
     let schema = schema_name("newer-schema");
     psql(
         &base,
@@ -617,11 +711,45 @@ fn a_server_refuses_a_database_with_a_newer_schema() {
 }
 
 #[test]
+fn a_server_that_takes_the_lock_back_stops_if_the_database_is_newer() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("newer-after-cut");
+    let mut server = Server::start(&url);
+    let mut c = Conn::open(&server.addr).unwrap();
+    assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
+
+    let schema = schema_name("newer-after-cut");
+    let cut = psql(
+        &base,
+        &format!(
+            "SELECT pg_terminate_backend(pid, 10000) FROM pg_locks
+             WHERE locktype = 'advisory' AND granted AND classid = 1212240450
+             AND objid = '{schema}'::regnamespace::oid"
+        ),
+    );
+    assert_eq!(cut, "t", "one connection must hold the lock");
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+
+    let refused = c.ask(&note("after", 2)).unwrap();
+    assert_ne!(refused["ok"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("this database has schema 99;"),
+        "{refused}"
+    );
+    assert_eq!(exit_code(&mut server), Some(1));
+    let stored = format!("SELECT count(*) FROM {schema}.notes");
+    assert_eq!(psql(&base, &stored), "1");
+}
+
+#[test]
 fn two_servers_in_two_schemas_of_one_postgres_database_both_run() {
     if postgres().is_none() {
         return;
     }
-    let servers = ["schema-a", "schema-b"].map(|name| Server::start(&db_url(name), ""));
+    let servers = ["schema-a", "schema-b"].map(|name| Server::start(&db_url(name)));
     for server in &servers {
         let mut c = Conn::open(&server.addr).unwrap();
         assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
@@ -632,7 +760,7 @@ fn two_servers_in_two_schemas_of_one_postgres_database_both_run() {
 #[test]
 fn a_server_whose_lock_connection_is_cut_takes_the_lock_again_and_writes() {
     let Some(base) = postgres() else { return };
-    let server = Server::start(&db_url("cut-lock"), "");
+    let server = Server::start(&db_url("cut-lock"));
     let mut c = Conn::open(&server.addr).unwrap();
     assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
     cut_lock_connection(&base, "cut-lock");
@@ -645,9 +773,9 @@ fn a_server_whose_lock_connection_is_cut_takes_the_lock_again_and_writes() {
 fn a_server_that_lost_the_database_to_another_exits_and_writes_nothing() {
     let Some(base) = postgres() else { return };
     let url = db_url("lost-lock");
-    let mut first = Server::start(&url, "");
+    let mut first = Server::start(&url);
     cut_lock_connection(&base, "lost-lock");
-    let second = Server::start(&url, "");
+    let second = Server::start(&url);
 
     let mut old = Conn::open(&first.addr).unwrap();
     if let Ok(reply) = old.ask(&note("late", 1)) {
@@ -666,7 +794,7 @@ fn a_server_that_lost_the_database_to_another_exits_and_writes_nothing() {
 fn after_kill_9_in_a_slow_write_a_new_server_starts_within_ten_seconds() {
     let Some(base) = postgres() else { return };
     let url = db_url("kill-slow");
-    let mut server = Server::start(&url, "");
+    let mut server = Server::start(&url);
     let schema = schema_name("kill-slow");
     let blocker = {
         let (base, schema) = (base.clone(), schema.clone());
@@ -695,7 +823,7 @@ fn after_kill_9_in_a_slow_write_a_new_server_starts_within_ten_seconds() {
     server.kill9();
 
     let killed = std::time::Instant::now();
-    let server = Server::start(&url, "");
+    let server = Server::start(&url);
     let took = killed.elapsed();
     assert!(
         (Duration::from_secs(1)..Duration::from_secs(10)).contains(&took),

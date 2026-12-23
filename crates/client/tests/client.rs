@@ -230,3 +230,15 @@ async fn a_call_dropped_mid_flight_poisons_the_client_instead_of_misreading_repl
         .expect("a poisoned client must fail at once, not wait");
     assert!(matches!(next, Err(Error::Interrupted)), "got {next:?}");
 }
+
+#[tokio::test]
+async fn text_that_cannot_be_stored_everywhere_is_refused() {
+    let mut c = start().await;
+    let err = c.insert_task("t1", "a\0b").await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "invalid"),
+        "{err:?}"
+    );
+    assert!(c.is_usable());
+    assert!(c.get_task("t1").await.unwrap().is_none());
+}

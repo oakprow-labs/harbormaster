@@ -80,6 +80,8 @@ contract!(
     a_refused_call_or_a_note_leaves_the_task_unchanged,
     a_note_keeps_the_time_it_was_first_received,
     a_note_under_a_claim_keeps_its_task_and_time,
+    text_with_a_zero_byte_is_refused_and_changes_nothing,
+    an_id_of_1024_bytes_is_stored_and_1025_is_refused,
 );
 
 #[tokio::test]

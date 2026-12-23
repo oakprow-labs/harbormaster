@@ -15,6 +15,9 @@ pub async fn connect(url: &str) -> Result<Db, Error> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| Error::Config(format!("missing scheme in {url:?}")))?;
+    if cfg!(windows) && matches!(scheme, "turso" | "sqlite") {
+        check_drive_letter(scheme, rest)?;
+    }
     match scheme {
         "turso" | "sqlite" => match rest.rsplit_once('?') {
             Some((path, "mvcc")) => Ok(Db::Turso(TursoStore::open_mvcc(path).await?)),
@@ -26,14 +29,28 @@ pub async fn connect(url: &str) -> Result<Db, Error> {
     }
 }
 
+/// `turso:///C:/...` is not a file on Windows: the path would start with a slash.
+fn check_drive_letter(scheme: &str, rest: &str) -> Result<(), Error> {
+    match rest.strip_prefix('/') {
+        Some(path) if matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) => {
+            Err(Error::Config(format!(
+                "a Windows path goes straight after the two slashes: {scheme}://{path}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Db {
     /// Keeps every other holder off this database for as long as this `Db` lives.
     /// Call it once, before [`migrate`](Store::migrate) and any write.
     ///
     /// On Postgres it asks for up to 10 seconds, then gives [`Error::NotHeld`]. If the
     /// connection that holds the database is lost, the next write takes the lock again
-    /// first, or fails with the same error and writes nothing. Only stores that call
-    /// `hold` keep each other out. On Turso it does nothing.
+    /// first, or fails with the same error and writes nothing. A database with a schema
+    /// number from a newer version is not held: this call, and a write that takes the
+    /// lock again, give [`Error::Unsupported`] and write nothing (ADR 0059). Only stores
+    /// that call `hold` keep each other out. On Turso it does nothing.
     pub async fn hold(&self) -> Result<(), Error> {
         match self {
             Db::Turso(_) => Ok(()),
@@ -224,6 +241,44 @@ impl Store for Db {
                 s.insert_note_fenced(note, task_id, owner, version, now)
                     .await
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only Windows runs this check in `connect`, so it is tested here on every system.
+    #[test]
+    fn a_slash_before_a_drive_letter_is_refused_with_the_right_form() {
+        for (rest, right) in [
+            ("/C:/Users/a/crew.db", "turso://C:/Users/a/crew.db"),
+            (r"/c:\crew.db", r"turso://c:\crew.db"),
+            ("/D:/crew.db?mvcc", "turso://D:/crew.db?mvcc"),
+        ] {
+            let Err(Error::Config(said)) = check_drive_letter("turso", rest) else {
+                panic!("{rest} was accepted");
+            };
+            assert!(said.ends_with(right), "{said}");
+        }
+    }
+
+    #[test]
+    fn other_paths_pass_the_drive_letter_check() {
+        for rest in [
+            "C:/crew.db",
+            r"C:\crew.db",
+            "./crew.db",
+            ":memory:",
+            "/var/lib/crew.db",
+            "/C/crew.db",
+            "/1:/crew.db",
+            "/\u{e9}:/crew.db",
+            "/",
+            "",
+        ] {
+            assert!(check_drive_letter("turso", rest).is_ok(), "{rest}");
         }
     }
 }
