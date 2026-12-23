@@ -197,10 +197,23 @@ impl Building {
             _ => {}
         }
         let lock = File::create(dir.join("lock")).map_err(cannot)?;
+        Self::with_lock(path, lock)
+    }
+
+    /// `lock` is the open lock file, which this locks.
+    fn with_lock(path: &Path, lock: File) -> Result<Self, Failure> {
+        let dir = building_dir(path);
+        let cannot = |e: io::Error| cannot_write(&dir, &e);
+        let running = || format!("another restore into {} is running", path.display());
         lock.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => running(),
             TryLockError::Error(e) => cannot(e),
         })?;
+        // The last restore may have removed the file after it was opened here, and another
+        // may have made a new one since.
+        if !is_named(&lock, &dir.join("lock")).map_err(cannot)? {
+            return Err(running().into());
+        }
         let building = Self {
             dir: dir.clone(),
             _lock: lock,
@@ -231,6 +244,25 @@ impl Drop for Building {
         let _ = fs::remove_file(self.dir.join("lock"));
         let _ = fs::remove_dir(&self.dir);
     }
+}
+
+/// Whether `file` is what `path` names now.
+#[cfg(unix)]
+fn is_named(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(named) => Ok((named.dev(), named.ino()) == (file.dev(), file.ino())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The standard library cannot compare two files here, so this only finds a removed one.
+#[cfg(not(unix))]
+fn is_named(_file: &File, path: &Path) -> io::Result<bool> {
+    path.try_exists()
 }
 
 fn make_private_dir(dir: &Path) -> io::Result<()> {
@@ -383,4 +415,31 @@ fn check_no_old_log(path: &Path) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A restore can open the lock file just before the one that has it ends and removes it.
+    #[test]
+    fn a_lock_file_that_was_removed_is_no_lock() {
+        let dir = std::env::temp_dir().join(format!("hm_old_lock_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("crew.db");
+        let first = Building::start(&path).unwrap();
+        let open = || File::open(building_dir(&path).join("lock")).unwrap();
+        let old = [open(), open()];
+        drop(first);
+        let [before, after] = old;
+        assert!(Building::with_lock(&path, before).is_err());
+
+        let next = Building::start(&path).unwrap();
+        fs::write(next.file(), "mine").unwrap();
+        let error = Building::with_lock(&path, after).err().unwrap();
+        assert!(error.to_string().contains("another restore"), "{error}");
+        assert_eq!(fs::read(next.file()).unwrap(), b"mine");
+        drop(next);
+        fs::remove_dir(&dir).unwrap();
+    }
 }
