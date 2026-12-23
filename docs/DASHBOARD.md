@@ -131,6 +131,8 @@ A task is in one section. Its row has the title, the id, the badges, the state, 
 | claim without an end | A version up to `0.1.0-alpha.1` stored the claim. It never ends by itself. | "Free a stuck claim" in [RUNBOOK.md](RUNBOOK.md), section 4. |
 | passed around: claimed or released ... times | 10 times or more. A claim and its release count as two, a takeover as one. While somebody holds the task, it stays in Working. | Search the notes for its id or title (`note_search`): it may be too big or unclear, or its sessions may crash. |
 
+After a restore ([RUNBOOK.md](RUNBOOK.md), section 5) the version of every unfinished task is a very large number ([ADR 0063](adr/0063-backup-file.md)). The page reads it as a count, so each such task has the "passed around" badge with that number, also if nobody ever claimed it, and an open one stands under Stuck.
+
 No badge does not mean that all is well:
 
 - **A question to a person is not shown.** A task that waits for your answer looks like any other.

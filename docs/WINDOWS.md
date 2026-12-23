@@ -17,6 +17,7 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | A server killed during writes keeps every write it confirmed | CI |
 | Closing the window, signing out, restarting Windows, a power cut, sleep | no |
 | `harbormaster-mcp` | CI, but not with Claude Code |
+| The `backup` and `restore` lines under "Back up" | no |
 | Copying the files as a backup | not on Windows |
 | The messages under "When something fails" | CI, except the ones about `aegis` and the port, which nobody has seen there |
 

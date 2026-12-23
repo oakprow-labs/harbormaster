@@ -102,6 +102,7 @@ One test puts a value in every column the database really has and looks for it i
 - Work done after the backup is gone. A task that was made after it and is made again by hand starts at version 0, so stop every session before a restore.
 - Text that Turso stored before ADR 0060, such as U+0000, is in the file and goes back into Turso. Postgres refuses that board and names the row.
 - If a finished task can ever be opened again, its version has to rise in a restore too.
+- The dashboard reads `version` as a count of claims and releases ([ADR 0079](0079-dashboard-page.md)). After a restore every unfinished task is marked as passed around, with the new version as the number, and an open one stands under Stuck. Open: the dashboard and the restore have to agree on what the number means.
 
 Tests: `crewlog/tests/snapshot.rs` and `restore.rs` on Turso, MVCC and Postgres; `harbormaster/tests/backup.rs` for the file; `harbormaster/tests/commands.rs` for the programs, killed at random moments.
 
