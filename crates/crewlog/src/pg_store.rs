@@ -1,9 +1,17 @@
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Row};
+use tokio::sync::Mutex;
+use tokio::time::{sleep, timeout};
+
+use crate::schema::{self, Step};
 use crate::{Error, Note, Store, Task, numbered_placeholders};
 
-const SCHEMA: [&str; 3] = [
+/// Tables from before the schema had a number. The lock is taken in the order a fenced
+/// note takes its own, so an upgrade and a writer cannot deadlock.
+const SCHEMA: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS notes (
         id TEXT PRIMARY KEY,
         ts BIGINT NOT NULL,
@@ -19,12 +27,36 @@ const SCHEMA: [&str; 3] = [
         version BIGINT NOT NULL,
         lease_until BIGINT
     )",
+    "LOCK TABLE notes, tasks IN ACCESS EXCLUSIVE MODE",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
+
+const STEPS: [Step; 1] = [&["CREATE TABLE IF NOT EXISTS schema_version (
+        id INTEGER PRIMARY KEY,
+        version BIGINT NOT NULL
+    )"]];
+
+const IN_USE: &str = "another harbormaster server is using this database";
+
+/// First half of the advisory lock's key, "HARB" in ASCII. It must never change:
+/// two versions that ask for different locks do not keep each other out.
+const LOCK_CLASS: i32 = i32::from_be_bytes(*b"HARB");
+/// How long to ask for the lock. A server killed in the middle of a statement keeps
+/// it until Postgres has finished that statement.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+const LOCK_RETRY: Duration = Duration::from_millis(250);
+/// Postgres's code for a `lock_timeout` that ran out.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+const PING_WAIT: Duration = Duration::from_secs(5);
 
 /// Store backed by Postgres through a `sqlx` connection pool.
 pub struct PgStore {
     pool: PgPool,
+    /// Set by [`hold`](PgStore::hold); from then on no write uses the pool.
+    holding: AtomicBool,
+    /// The connection that has the lock. `None` until it is first taken, and after
+    /// it was lost.
+    holder: Mutex<Option<PgConnection>>,
 }
 
 fn backend(e: sqlx::Error) -> Error {
@@ -82,11 +114,91 @@ impl PgStore {
     async fn with_options(opts: PgConnectOptions) -> Result<Self, Error> {
         let pool = PgPoolOptions::new()
             .max_connections(8)
-            .acquire_timeout(std::time::Duration::from_secs(5))
+            .acquire_timeout(Duration::from_secs(5))
             .connect_with(opts)
             .await
             .map_err(backend)?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            holding: AtomicBool::new(false),
+            holder: Mutex::new(None),
+        })
+    }
+
+    /// Keeps every other holder off these tables; see [`Db::hold`](crate::Db::hold).
+    ///
+    /// The lock belongs to one connection, and all later writes use that connection,
+    /// so a write cannot happen without the lock. The key is the schema the tables
+    /// are in: stores in two schemas of one database do not meet.
+    pub async fn hold(&self) -> Result<(), Error> {
+        self.holding.store(true, Ordering::SeqCst);
+        self.locked(&mut *self.holder.lock().await).await?;
+        Ok(())
+    }
+
+    /// The connection that has the lock, after taking the lock again if it was lost.
+    /// A newer version may have upgraded the database while no one had the lock, so a
+    /// lock that was just taken is kept only if this build knows the schema number.
+    async fn locked<'a>(
+        &self,
+        holder: &'a mut Option<PgConnection>,
+    ) -> Result<&'a mut PgConnection, Error> {
+        if let Some(mut conn) = holder.take()
+            && matches!(timeout(PING_WAIT, conn.ping()).await, Ok(Ok(())))
+        {
+            return Ok(holder.insert(conn));
+        }
+        let (conn, number) = self.take_lock().await?;
+        schema::missing(&STEPS, number)?;
+        Ok(holder.insert(conn))
+    }
+
+    /// Takes the lock and reads the schema number, both within [`LOCK_WAIT`].
+    async fn take_lock(&self) -> Result<(PgConnection, i64), Error> {
+        let mut reason = "cannot lock the database: no answer from Postgres".to_owned();
+        let asking = timeout(LOCK_WAIT, async {
+            let mut conn = loop {
+                match self.try_lock().await {
+                    Ok(Some(conn)) => break conn,
+                    Ok(None) => reason = IN_USE.into(),
+                    Err(e) => reason = format!("cannot lock the database: {e}"),
+                }
+                sleep(LOCK_RETRY).await;
+            };
+            reason = "cannot read the schema number: no answer from Postgres".into();
+            let number = schema_number(&mut conn).await?;
+            Ok((conn, number))
+        })
+        .await;
+        asking.map_err(|_| Error::NotHeld(reason))?
+    }
+
+    async fn try_lock(&self) -> Result<Option<PgConnection>, sqlx::Error> {
+        let mut conn = self.pool.connect_options().connect().await?;
+        let locked: Option<bool> = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock($1, (
+               SELECT oid::int4 FROM pg_namespace WHERE nspname = current_schema()))",
+        )
+        .bind(LOCK_CLASS)
+        .fetch_one(&mut conn)
+        .await?;
+        match locked {
+            Some(true) => Ok(Some(conn)),
+            Some(false) => Ok(None),
+            None => Err(sqlx::Error::Configuration(
+                "the schema in the database URL does not exist".into(),
+            )),
+        }
+    }
+
+    pub(crate) async fn upgrade(&self, steps: &[Step]) -> Result<(), Error> {
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            upgrade(self.locked(&mut holder).await?, steps).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            upgrade(&mut conn, steps).await
+        }
     }
 
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
@@ -111,28 +223,94 @@ impl PgStore {
         bind: impl FnOnce(Query<'_>) -> Query<'_>,
     ) -> Result<u64, Error> {
         let sql = numbered_placeholders(sql);
-        bind(sqlx::query(AssertSqlSafe(sql)))
-            .execute(&self.pool)
-            .await
-            .map(|r| r.rows_affected())
-            .map_err(backend)
+        let query = bind(sqlx::query(AssertSqlSafe(sql)));
+        let done = if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            query.execute(self.locked(&mut holder).await?).await
+        } else {
+            query.execute(&self.pool).await
+        };
+        done.map(|r| r.rows_affected()).map_err(backend)
     }
+}
+
+/// The number in the schema this store uses, never one from further down the search path.
+async fn schema_number(conn: &mut PgConnection) -> Result<i64, Error> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables
+         WHERE schemaname = current_schema() AND tablename = 'schema_version')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(backend)?;
+    if !exists {
+        return Ok(0);
+    }
+    let number = sqlx::query_scalar("SELECT version FROM schema_version WHERE id = 1")
+        .fetch_optional(conn)
+        .await
+        .map_err(backend)?;
+    Ok(number.unwrap_or(0))
+}
+
+async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
+    if schema::missing(steps, schema_number(conn).await?)?.is_empty() {
+        return Ok(());
+    }
+    // At a stricter level the second read of the number could be older than the lock.
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await
+        .map_err(backend)?;
+    execute(
+        &mut tx,
+        format!("SET LOCAL lock_timeout = '{}s'", LOCK_WAIT.as_secs()),
+    )
+    .await?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock($1, (
+           SELECT oid::int4 FROM pg_namespace WHERE nspname = current_schema()))",
+    )
+    .bind(LOCK_CLASS)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| match e.as_database_error().and_then(|e| e.code()) {
+        Some(code) if code == LOCK_NOT_AVAILABLE => Error::NotHeld(IN_USE.into()),
+        _ => backend(e),
+    })?;
+    let missing = schema::missing(steps, schema_number(&mut tx).await?)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for sql in SCHEMA {
+        execute(&mut tx, sql.into()).await?;
+    }
+    for step in missing {
+        for &sql in *step {
+            execute(&mut tx, sql.into()).await?;
+        }
+    }
+    execute(&mut tx, schema::write_number(steps)).await?;
+    tx.commit().await.map_err(backend)
+}
+
+async fn execute(conn: &mut PgConnection, sql: String) -> Result<(), Error> {
+    sqlx::query(AssertSqlSafe(sql))
+        .execute(conn)
+        .await
+        .map(drop)
+        .map_err(backend)
 }
 
 type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
 impl Store for PgStore {
     async fn migrate(&self) -> Result<(), Error> {
-        for sql in SCHEMA {
-            sqlx::query(sql)
-                .execute(&self.pool)
-                .await
-                .map_err(backend)?;
-        }
-        Ok(())
+        self.upgrade(&STEPS).await
     }
 
     async fn insert_note(&self, n: &Note) -> Result<(), Error> {
+        crate::check_note(n)?;
         self.run(
             "INSERT INTO notes (id, ts, author, kind, body) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (id) DO NOTHING",
@@ -175,6 +353,7 @@ impl Store for PgStore {
     }
 
     async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+        crate::check_task(id, title)?;
         self.run(
             "INSERT INTO tasks (id, title, state, owner, version) VALUES (?, ?, 'open', NULL, 0)",
             |q| q.bind(id).bind(title),
@@ -203,6 +382,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -243,6 +423,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -327,6 +508,7 @@ impl Store for PgStore {
         version: i64,
         now: i64,
     ) -> Result<bool, Error> {
+        crate::check_note(n)?;
         let changed = self
             .run(
                 "INSERT INTO notes (id, ts, author, kind, body)

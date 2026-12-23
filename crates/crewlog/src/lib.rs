@@ -29,6 +29,7 @@ pub fn numbered_placeholders(sql: &str) -> String {
 
 mod db;
 mod pg_store;
+mod schema;
 mod store;
 mod turso_store;
 
@@ -65,6 +66,48 @@ pub(crate) fn lease_end(now: i64, ttl: i64) -> Result<i64, Error> {
         )));
     }
     Ok(now.saturating_add(ttl))
+}
+
+/// The longest id of a new note or task, in bytes. A Postgres index cannot hold
+/// an id much longer than this.
+const MAX_ID_BYTES: usize = 1024;
+
+fn invalid(message: String) -> Error {
+    Error::Refused {
+        code: "invalid".into(),
+        message,
+    }
+}
+
+/// Postgres cannot store U+0000, so neither backend does.
+pub(crate) fn check_text(field: &str, value: &str) -> Result<(), Error> {
+    if value.contains('\0') {
+        return Err(invalid(format!("`{field}` must not contain U+0000")));
+    }
+    Ok(())
+}
+
+fn check_id(id: &str) -> Result<(), Error> {
+    check_text("id", id)?;
+    if id.len() > MAX_ID_BYTES {
+        return Err(invalid(format!(
+            "`id` must be at most {MAX_ID_BYTES} bytes, not {}",
+            id.len()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_note(note: &Note) -> Result<(), Error> {
+    check_id(&note.id)?;
+    check_text("author", &note.author)?;
+    check_text("kind", &note.kind)?;
+    check_text("body", &note.body)
+}
+
+pub(crate) fn check_task(id: &str, title: &str) -> Result<(), Error> {
+    check_id(id)?;
+    check_text("title", title)
 }
 
 pub(crate) fn check_outcome(outcome: &str) -> Result<(), Error> {

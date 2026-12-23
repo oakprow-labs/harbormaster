@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
@@ -19,8 +19,12 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 pub enum Error {
     /// The socket failed.
     Io(std::io::Error),
-    /// The server answered `{"error": ...}`; the connection stays usable.
+    /// The server answered `{"error": ...}` with no `code`; the connection stays usable.
     Server(String),
+    /// The server answered `{"error": ..., "code": ...}`: asking again will not
+    /// help. `code` is a word such as `invalid`, and a newer server may send words
+    /// this client does not know. The connection stays usable.
+    Refused { code: String, message: String },
     /// The reply was not the JSON the operation expects.
     Protocol(String),
     /// The server closed the connection before sending a whole reply line.
@@ -28,16 +32,26 @@ pub enum Error {
     /// An earlier call was dropped or failed before its reply was read, so
     /// replies can no longer be matched to requests. Open a new [`Client`].
     Interrupted,
+    /// A reply line was longer than the limit set with
+    /// [`Client::set_reply_limit`]. The rest of it is unread, so the connection
+    /// is unusable. The request was sent, so a write may have been applied.
+    ReplyTooLarge {
+        /// The limit in bytes.
+        limit: usize,
+    },
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(e) => write!(f, "io: {e}"),
-            Self::Server(e) => write!(f, "server: {e}"),
+            Self::Server(e) | Self::Refused { message: e, .. } => write!(f, "server: {e}"),
             Self::Protocol(e) => write!(f, "protocol: {e}"),
             Self::Closed => write!(f, "the server closed the connection"),
             Self::Interrupted => write!(f, "an earlier call was interrupted; connect again"),
+            Self::ReplyTooLarge { limit } => {
+                write!(f, "the reply is over the limit of {limit} bytes")
+            }
         }
     }
 }
@@ -111,6 +125,7 @@ pub struct Client {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
     awaiting_reply: bool,
+    reply_limit: Option<usize>,
 }
 
 impl Client {
@@ -121,7 +136,15 @@ impl Client {
             reader: BufReader::new(r),
             writer: w,
             awaiting_reply: false,
+            reply_limit: None,
         })
+    }
+
+    /// Sets the longest reply line this client reads, in bytes without the
+    /// newline; `None`, the default, is no limit. A longer reply is
+    /// [`Error::ReplyTooLarge`].
+    pub fn set_reply_limit(&mut self, limit: Option<usize>) {
+        self.reply_limit = limit;
     }
 
     /// False once a call was dropped or failed before its reply was read;
@@ -138,20 +161,47 @@ impl Client {
         let mut line = request.to_string();
         line.push('\n');
         self.writer.write_all(line.as_bytes()).await?;
-        let mut reply = String::new();
-        self.reader.read_line(&mut reply).await?;
-        if !reply.ends_with('\n') {
-            return Err(Error::Closed);
-        }
+        let reply = self.read_reply().await?;
         self.awaiting_reply = false;
         let value: Value =
             serde_json::from_str(&reply).map_err(|e| Error::Protocol(e.to_string()))?;
         if let Some(err) = value.get("error") {
-            return Err(Error::Server(
-                err.as_str().map_or_else(|| err.to_string(), str::to_owned),
-            ));
+            let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
+            return Err(match value.get("code").and_then(Value::as_str) {
+                Some(code) => Error::Refused {
+                    code: code.to_owned(),
+                    message,
+                },
+                None => Error::Server(message),
+            });
         }
         Ok(value)
+    }
+
+    async fn read_reply(&mut self) -> Result<String, Error> {
+        // One byte past the limit, for the newline of a reply exactly at it.
+        let most = self
+            .reply_limit
+            .and_then(|limit| u64::try_from(limit).ok())
+            .map_or(u64::MAX, |limit| limit.saturating_add(1));
+        let mut reply = Vec::new();
+        (&mut self.reader)
+            .take(most)
+            .read_until(b'\n', &mut reply)
+            .await?;
+        let whole = reply.ends_with(b"\n");
+        if let Some(limit) = self.reply_limit
+            && !whole
+            && reply.len() > limit
+        {
+            return Err(Error::ReplyTooLarge { limit });
+        }
+        let reply = String::from_utf8(reply)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error()))?;
+        if !whole {
+            return Err(Error::Closed);
+        }
+        Ok(reply)
     }
 
     async fn field<T: for<'de> Deserialize<'de>>(
