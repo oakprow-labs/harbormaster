@@ -103,8 +103,8 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
         {"name": "task_get", "description": "Read a task: its brief, repo, assignee, state, owner, version, lease expiry, when it was made and last changed.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
-        {"name": "task_list", "description": "List tasks in id order, optionally only those in one state.",
-         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}}), &[])},
+        {"name": "task_list", "description": "List tasks in id order, without their briefs; optionally only those in one state, of one repo or for one name.",
+         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}, "repo": {"type": "string"}, "for": {"type": "string", "description": "only tasks meant for this name; for pc/alice, those for pc and for pc/alice"}}), &[])},
         {"name": "task_done", "description": "Mark your claimed task done. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
         {"name": "task_fail", "description": "Mark your claimed task failed. Pass the version task_claim returned.",
@@ -121,7 +121,8 @@ fn str_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("`{key}` must be a string"))
 }
 
-/// An argument that may be left out. Empty is an error.
+/// An argument that may be left out. Empty is an error: a model that fills in every
+/// argument would otherwise filter a list down to nothing.
 fn optional_arg(args: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -147,7 +148,7 @@ fn session_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
 }
 
 /// Refuses an argument the tool does not have. A misspelled `brief` would otherwise be
-/// lost.
+/// lost, and a misspelled filter would show every task.
 fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !known.contains(&k.as_str())) {
         None => Ok(()),
@@ -156,6 +157,12 @@ fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
             known.join(", ")
         )),
     }
+}
+
+/// Whether a task for `assignee` is for `name`: `pc` is for `pc` and `pc/alice`, not `pc2`.
+fn is_for(assignee: &str, name: &str) -> bool {
+    name.strip_prefix(assignee)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, String> {
@@ -503,6 +510,7 @@ impl McpServer {
                 }
             }
             "task_list" => {
+                only_args(args, &["state", "repo", "for"])?;
                 let state = match args.get("state") {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(
@@ -511,11 +519,17 @@ impl McpServer {
                             .ok_or("`state` must be open, claimed, done or failed")?,
                     ),
                 };
-                client
-                    .list_tasks(state)
-                    .await
-                    .map(|ts| json!({"tasks": ts.iter().map(listed_json).collect::<Vec<_>>()}))
-                    .map_err(|e| fail(&e))
+                let repo = optional_arg(args, "repo")?;
+                let name = optional_arg(args, "for")?;
+                let mut tasks = client.list_tasks(state).await.map_err(|e| fail(&e))?;
+                if repo.is_some() {
+                    tasks.retain(|t| t.repo == repo);
+                }
+                if let Some(name) = name {
+                    tasks.retain(|t| t.assignee.as_deref().is_some_and(|a| is_for(a, &name)));
+                }
+                let rows: Vec<Value> = tasks.iter().map(listed_json).collect();
+                Ok(json!({"tasks": rows}))
             }
             "task_done" | "task_fail" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);

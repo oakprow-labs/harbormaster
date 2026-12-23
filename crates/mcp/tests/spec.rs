@@ -281,7 +281,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
             json!(["id", "owner", "version", "ttl_seconds"]),
         ),
         ("task_get", "id:string", json!(["id"])),
-        ("task_list", "state:string", json!([])),
+        (
+            "task_list",
+            "for:string repo:string state:string",
+            json!([]),
+        ),
         ("task_done", finish, json!(["id", "owner", "version"])),
         ("task_fail", finish, json!(["id", "owner", "version"])),
         ("task_release", finish, json!(["id", "owner", "version"])),
@@ -592,6 +596,54 @@ fn task_create_on_a_server_without_it_says_to_upgrade_and_sends_nothing_more() {
     );
 }
 
+/// The state goes to the server, as before. The other two are applied to its answer.
+#[test]
+fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
+    let row = |id: &str, repo: &str, assignee: &str| {
+        format!(
+            r#"{{"id":"{id}","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":{repo},"assignee":{assignee},"created_by":null,"created_at":null,"updated_at":null}}"#
+        )
+    };
+    let rows = [
+        ("t0", "null", "null"),
+        ("t1", r#""web""#, r#""pc""#),
+        ("t2", r#""web""#, r#""pc/alice""#),
+        ("t3", r#""web/api""#, r#""pc/alice""#),
+        ("t4", r#""Web""#, r#""pc/bob""#),
+        ("t5", r#""web""#, r#""pc2""#),
+        ("t6", r#""web""#, r#""PC""#),
+        ("t7", "null", r#""pc/alice/tests""#),
+    ];
+    let tasks = |ids: &[&str]| {
+        let rows = rows.iter().filter(|(id, ..)| ids.contains(id));
+        let rows: Vec<String> = rows.map(|(id, repo, name)| row(id, repo, name)).collect();
+        format!(r#"{{"tasks":[{}]}}"#, rows.join(","))
+    };
+    let all = tasks(&rows.map(|(id, ..)| id));
+    let list = r#"{"op":"list_tasks"}"#;
+    let open = r#"{"op":"list_tasks","state":"open"}"#;
+    for (args, sent, ids) in [
+        (
+            r#"{"repo":null,"for":null}"#,
+            list,
+            &["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"][..],
+        ),
+        (r#"{"repo":"web"}"#, list, &["t1", "t2", "t5", "t6"]),
+        (r#"{"repo":"we"}"#, list, &[]),
+        (r#"{"for":"pc"}"#, list, &["t1"]),
+        (r#"{"for":"pc/alice"}"#, list, &["t1", "t2", "t3"]),
+        (r#"{"for":"pc/alic"}"#, list, &["t1"]),
+        (r#"{"for":"pc2/alice"}"#, list, &["t5"]),
+        (
+            r#"{"state":"open","repo":"web","for":"pc/alice"}"#,
+            open,
+            &["t1", "t2"],
+        ),
+    ] {
+        check_call("task_list", args, &[(sent, &all)], &Says::Json(&tasks(ids)));
+    }
+}
+
 /// USAGE.md: read the task first, then claim with its version. The server alone
 /// says whether a lease has ended, so a takeover is asked for even when this
 /// machine's clock is slow and calls the lease live: the leases here ended in 2025
@@ -746,6 +798,9 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             "version",
         ),
         ("task_list", r#"{"state":"lost"}"#, "state"),
+        ("task_list", r#"{"repo":5}"#, "repo"),
+        ("task_list", r#"{"for":""}"#, "for"),
+        ("task_list", r#"{"assignee":"pc"}"#, "assignee"),
         ("task_create", r#"{"title":"x"}"#, "created_by"),
         (
             "task_create",
