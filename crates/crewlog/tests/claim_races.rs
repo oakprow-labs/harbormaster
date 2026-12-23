@@ -1,10 +1,10 @@
-//! Creates, claims, renewals, reclaims and releases that hit one task at the same moment
+//! Creates, claims, renewals, reclaims, releases and notes that hit one task at the same moment
 //! over separate connections: several stores on one Turso file (plain WAL and
 //! MVCC), or the connection pool of one Postgres store.
 
 use std::sync::Arc;
 
-use crewlog::{Error, NewTask, PgStore, Store, Task, TursoStore};
+use crewlog::{Error, NewTask, Note, PgStore, Store, Task, TursoStore};
 use tokio::sync::Barrier;
 
 const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
@@ -190,6 +190,60 @@ async fn many_creators<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
     assert_eq!(stores[0].list_tasks(None).await.unwrap().len(), ROUNDS);
 }
 
+/// Whether this call was told that the note is there.
+async fn put_on_task<S: Store>(s: &S, note: &Note, task: &str) -> bool {
+    loop {
+        match s.insert_note_on_task(note, task, 100).await {
+            Ok(()) => return true,
+            Err(Error::Refused { code, .. }) if code == "no_such_task" => return false,
+            Err(Error::Busy { .. }) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// One caller makes the task while five put three notes on it, two of them twice. A
+/// note is there if a caller was told so, and only then.
+async fn notes_against_the_creation_of_their_task<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+) {
+    for round in 0..ROUNDS {
+        let task = format!("t{round}");
+        let start = Arc::new(Barrier::new(stores.len()));
+        let running: Vec<_> = (0..stores.len())
+            .map(|i| {
+                let (start, s, task) = (Arc::clone(&start), Arc::clone(&stores[i]), task.clone());
+                let note = Note::new(format!("{task}-{}", i % 3), 1, "ann", "k", "x");
+                tokio::spawn(async move {
+                    start.wait().await;
+                    if i == 0 {
+                        assert_eq!(
+                            create(&*s, &NewTask::new(task, "x", "ann")).await,
+                            Some(true)
+                        );
+                        return None;
+                    }
+                    put_on_task(&*s, &note, &task).await.then_some(note.id)
+                })
+            })
+            .collect();
+        let mut told = Vec::new();
+        for r in running {
+            told.extend(r.await.unwrap());
+        }
+        told.sort_unstable();
+        told.dedup();
+        let listed = stores[0].list_notes(&task).await.unwrap();
+        let ids: Vec<_> = listed.into_iter().map(|n| n.id).collect();
+        assert_eq!(ids, told);
+        for i in 0..3 {
+            let id = format!("{task}-{i}");
+            let there = stores[0].get_note(&id).await.unwrap().is_some();
+            assert_eq!(there, told.contains(&id), "{id}");
+        }
+    }
+}
+
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -273,4 +327,5 @@ on_every_backend!(
     a_renewal_against_takeovers,
     a_release_against_renewals,
     many_creators,
+    notes_against_the_creation_of_their_task,
 );
