@@ -690,6 +690,40 @@ fn a_server_refuses_a_database_with_a_newer_schema() {
 }
 
 #[test]
+fn a_server_that_takes_the_lock_back_stops_if_the_database_is_newer() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("newer-after-cut");
+    let mut server = Server::start(&url, "");
+    let mut c = Conn::open(&server.addr).unwrap();
+    assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
+
+    let schema = schema_name("newer-after-cut");
+    let cut = psql(
+        &base,
+        &format!(
+            "SELECT pg_terminate_backend(pid, 10000) FROM pg_locks
+             WHERE locktype = 'advisory' AND granted AND classid = 1212240450
+             AND objid = '{schema}'::regnamespace::oid"
+        ),
+    );
+    assert_eq!(cut, "t", "one connection must hold the lock");
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+
+    let refused = c.ask(&note("after", 2)).unwrap();
+    assert_ne!(refused["ok"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("this database has schema 99;"),
+        "{refused}"
+    );
+    assert_eq!(exit_code(&mut server), Some(1));
+    let stored = format!("SELECT count(*) FROM {schema}.notes");
+    assert_eq!(psql(&base, &stored), "1");
+}
+
+#[test]
 fn two_servers_in_two_schemas_of_one_postgres_database_both_run() {
     if postgres().is_none() {
         return;

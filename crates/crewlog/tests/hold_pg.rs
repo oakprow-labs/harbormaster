@@ -246,6 +246,30 @@ async fn a_write_after_a_cut_is_refused_if_another_holder_came() {
     assert_eq!(second.count_notes().await.unwrap(), 0);
 }
 
+/// A newer server may have upgraded the database and stopped while the lock was lost.
+#[tokio::test]
+async fn a_write_after_a_cut_is_refused_if_the_database_is_newer() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    schema.cut(schema.holder().await.unwrap()).await;
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let raise = format!("UPDATE {}.schema_version SET version = 99", schema.name);
+    sqlx::query(AssertSqlSafe(raise))
+        .execute(&mut raw)
+        .await
+        .unwrap();
+
+    for id in ["first", "second"] {
+        let refused = s.insert_note(&note(id)).await;
+        assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
+    }
+    let refused = s.hold().await;
+    assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn a_refused_statement_keeps_the_lock() {
     let Some(schema) = Schema::new().await else {

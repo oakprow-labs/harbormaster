@@ -347,7 +347,7 @@ async fn postgres_refuses_a_newer_number_and_changes_nothing() {
 
             let s = schema.store().await;
             if hold {
-                s.hold().await.unwrap();
+                assert_too_new(s.hold().await, found);
             }
             assert_too_new(s.migrate().await, found);
 

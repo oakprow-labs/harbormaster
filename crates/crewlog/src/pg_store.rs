@@ -137,6 +137,8 @@ impl PgStore {
     }
 
     /// The connection that has the lock, after taking the lock again if it was lost.
+    /// A newer version may have upgraded the database while no one had the lock, so a
+    /// lock that was just taken is kept only if this build knows the schema number.
     async fn locked<'a>(
         &self,
         holder: &'a mut Option<PgConnection>,
@@ -146,7 +148,8 @@ impl PgStore {
         {
             return Ok(holder.insert(conn));
         }
-        let conn = self.take_lock().await?;
+        let mut conn = self.take_lock().await?;
+        schema::missing(&STEPS, schema_number(&mut conn).await?)?;
         Ok(holder.insert(conn))
     }
 
