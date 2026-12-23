@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -108,6 +108,24 @@ class Guard(unittest.TestCase):
         tt.require_throwaway(board({"t1": task("open", title="trial x")}))
         tt.require_throwaway(board())
 
+    def test_the_trial_mark_is_a_whole_word(self):
+        with self.assertRaises(tt.NotThrowaway):
+            tt.require_throwaway(board({"t1": task("open", title="trials of the new pump")}))
+
+
+class LinkErrors(unittest.TestCase):
+    def test_every_way_the_link_fails_counts_as_a_link_error(self):
+        for message in [
+            "cannot reach harbormaster at 127.0.0.1:7879: Connection refused",
+            "harbormaster did not answer claim_task within 30s. Look before repeating it.",
+            "the server closed the connection",
+            "io: Connection reset by peer",
+        ]:
+            self.assertTrue(tt.is_link_error("error", message), message)
+        self.assertTrue(tt.is_link_error("none", "harbormaster-mcp gave no reply"))
+        self.assertFalse(tt.is_link_error("error", REFUSED[1]))
+        self.assertFalse(tt.is_link_error("ok", {}))
+
 
 class FakeSession(tt.Session):
     def __init__(self, answer, name, record):
@@ -120,7 +138,7 @@ class FakeSession(tt.Session):
         return outcome, reply
 
     def kill(self):
-        pass
+        self.answer.calls.append(f"kill {self.name}")
 
     def close(self):
         pass
@@ -133,7 +151,7 @@ class Scripted:
         self.answers, self.calls = answers, []
 
     def __call__(self, session, tool, args):
-        self.calls.append(tool)
+        self.calls.append(f"{session} {tool}")
         for key in (f"{session[-1]}_{tool}", tool):
             if key in self.answers:
                 left = self.answers[key]
@@ -189,11 +207,107 @@ class Wiring(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 return tt.main()
 
+    def cut_step(self, step, answer):
+        return self.failures(step, answer, cut=lambda: None, restore=lambda: None)
+
+    def test_basic_wants_the_second_claim_and_the_late_finish_refused(self):
+        def answer(**changes):
+            answers = dict(
+                task_create=CREATED,
+                a_task_claim=[claimed(1)],
+                b_task_claim=[REFUSED, claimed(2)],
+                task_renew=[("ok", {"lease_until": 900})],
+                note_add=[("ok", {"id": "n1"})],
+                b_note_search=[("ok", [{"body": "trial handoff"}])],
+                a_task_done=[("ok", {"state": "done"}), REFUSED],
+                b_task_done=[("ok", {"state": "done"})],
+                task_release=[("ok", {"state": "open"})],
+                task_get=[("ok", task("done"))],
+            )
+            return Scripted(**answers | changes)
+
+        self.assertNotIn("should", self.failures("basic", answer()))
+        twice = answer(b_task_claim=[claimed(2)])
+        self.assertIn("task_claim should be refused", self.failures("basic", twice))
+        late = answer(a_task_done=[("ok", {"state": "done"})])
+        self.assertIn("task_done should be refused", self.failures("basic", late))
+
+    def test_cut_finish_wants_a_second_finish_refused(self):
+        answer = Scripted(
+            task_create=CREATED,
+            task_claim=[claimed(1)],
+            task_done=[LOST_LINK, ("ok", {"state": "done"})],
+            task_get=[("ok", task("done"))],
+        )
+        self.assertIn("task_done should be refused", self.cut_step("cut-finish", answer))
+
+    def test_the_killed_step_kills_the_session_before_the_takeover(self):
+        answer = Scripted(
+            task_create=CREATED,
+            a_task_claim=[claimed(1)],
+            b_task_claim=[REFUSED, claimed(2)],
+            a_task_done=[REFUSED],
+            a_note_add=[REFUSED],
+            b_task_done=[("ok", {"state": "done"})],
+            task_get=[("ok", task("done"))],
+        )
+        self.failures("killed", answer, ttl=0)
+        calls = answer.calls
+        self.assertLess(calls.index("trial-a task_claim"), calls.index("kill trial-a"))
+        self.assertLess(calls.index("kill trial-a"), calls.index("trial-b task_claim"))
+
+    def test_a_cut_that_the_call_got_through_fails_the_step(self):
+        answer = Scripted(task_create=CREATED, task_claim=[claimed(1)], note_add=[("ok", {"id": "n1"})])
+        self.assertIn("the cut did not take", self.cut_step("cut-note", answer))
+
+    def test_a_late_write_is_waited_for_after_the_restore(self):
+        events = []
+        answer = Scripted(task_create=CREATED, task_claim=[claimed(1)], note_add=[LOST_LINK])
+        trial = self.trial(answer, cut=lambda: None, restore=lambda: events.append("restore"))
+        trial.settle = 7
+        trial.cut_note = lambda a, b: (trial.call_over_a_cut_link(a, "note_add", NOTE), events.append("look"))
+        with mock.patch.object(tt.time, "sleep", events.append), redirect_stdout(io.StringIO()):
+            trial.run("cut-note")
+        self.assertEqual(events, ["restore", 7, "look"])
+
+    def test_a_note_that_reached_the_board_is_not_written_again(self):
+        for found, writes in (([{"body": "another"}], 1), ([], 2)):
+            answer = Scripted(
+                task_create=CREATED,
+                task_claim=[claimed(1)],
+                note_add=[LOST_LINK, ("ok", {"id": "n1"})],
+                note_search=[("ok", found)],
+                task_done=[("ok", {"state": "done"})],
+                task_get=[("ok", task("done"))],
+            )
+            self.cut_step("cut-note", answer)
+            self.assertEqual(answer.calls.count("trial-a note_add"), writes)
+
+    def test_each_call_goes_to_the_record_file(self):
+        trial = self.trial(Scripted(note_add=[("ok", {"id": "n1"})]))
+        trial.basic = lambda a, b: a.must("note_add", NOTE)
+        for _ in range(2):
+            trial.run("basic")
+        written = [json.loads(line) for line in self.record_path.read_text().splitlines()]
+        self.assertEqual([(r["session"], r["tool"], r["reply"]) for r in written], [("trial-a", "note_add", {"id": "n1"})] * 2)
+
+    def test_all_runs_every_step(self):
+        ran = []
+        with mock.patch.object(tt.Trial, "run", lambda trial, step: ran.append(step)):
+            self.assertEqual(self.main(Scripted(), "all"), 0)
+        self.assertEqual(ran, ["basic", "killed", "cut-claim", "cut-note", "cut-finish", "sleep"])
+
+    def test_cut_and_restore_are_only_taken_together(self):
+        for option in ("--cut", "--restore"):
+            with mock.patch.object(tt.Trial, "run", lambda *_: None), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.main(Scripted(), "basic", option, "true")
+
     def test_a_step_on_a_board_with_other_tasks_writes_nothing(self):
         answer = Scripted(task_list=[("ok", {"tasks": [task("open", title="fix the build")]})])
         with self.assertRaises(tt.NotThrowaway):
             self.trial(answer).run("basic")
-        self.assertEqual(answer.calls, ["task_list"])
+        self.assertEqual(answer.calls, ["trial-check task_list"])
         self.assertEqual(self.main(answer, "basic"), 2)
 
     def test_the_check_step_fails_on_a_lost_write(self):
