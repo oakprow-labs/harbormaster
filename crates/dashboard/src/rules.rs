@@ -7,8 +7,11 @@ use std::cmp::Reverse;
 pub const QUIET_SECONDS: i64 = 2 * 60 * 60;
 /// An open task is old this long after its last change: 3 days.
 pub const OLD_SECONDS: i64 = 3 * 24 * 60 * 60;
-/// A task is passed around from this version on.
+/// A task is passed around from this version on, up to [`NO_COUNT_VERSION`].
 pub const PASSED_AROUND_VERSION: i64 = 10;
+/// From this version on it is a time: a restore sets the version of an unfinished task to
+/// Unix milliseconds (ADR 0063), and no count gets this high.
+pub const NO_COUNT_VERSION: i64 = 1_000_000_000_000;
 /// How many failed, and how many done, tasks the page shows.
 pub const NEWEST_ENDED: usize = 50;
 /// How many ended tasks with an open question it shows besides those, in each section.
@@ -32,7 +35,8 @@ pub enum LastNote {
 pub struct Task<'a> {
     pub id: &'a str,
     pub state: &'a str,
-    /// Rises by one each time the task is claimed, taken over or released.
+    /// Rises by one each time the task is claimed, taken over or released, and in a
+    /// restore becomes a time. [`known_count`] tells the two apart.
     pub version: i64,
     /// When the claim ends; a claimed task without it has a claim that never does.
     pub lease_until: Option<i64>,
@@ -96,6 +100,11 @@ pub struct Placement {
     pub badges: Vec<Badge>,
 }
 
+/// How often a task at this version was claimed, taken over or released, if known.
+pub fn known_count(version: i64) -> Option<i64> {
+    (version < NO_COUNT_VERSION).then_some(version)
+}
+
 /// Places a task: it goes into the first section that fits, with every badge that
 /// applies. A limit is reached at exactly its second.
 pub fn place(task: &Task<'_>, now: i64) -> Placement {
@@ -130,17 +139,15 @@ pub fn place(task: &Task<'_>, now: i64) -> Placement {
                 | Badge::Old { .. }
         )
     });
-    let passed_around = (open || claimed) && task.version >= PASSED_AROUND_VERSION;
-    if passed_around {
-        badges.push(Badge::PassedAround {
-            times: task.version,
-        });
-    }
+    let passed_around = known_count(task.version)
+        .filter(|&times| (open || claimed) && times >= PASSED_AROUND_VERSION)
+        .map(|times| Badge::PassedAround { times });
+    badges.extend(passed_around);
 
     // Being passed around does not make a task stuck while someone holds it.
     let section = match task.state {
         "open" | "claimed" if waiting => Section::Waiting,
-        "open" | "claimed" if stuck || (passed_around && !live) => Section::Stuck,
+        "open" | "claimed" if stuck || (passed_around.is_some() && !live) => Section::Stuck,
         "claimed" => Section::Working,
         "open" => Section::Open,
         "failed" => Section::Failed,

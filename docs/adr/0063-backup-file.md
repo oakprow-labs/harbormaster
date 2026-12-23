@@ -71,6 +71,11 @@ All other fields come back exactly as they were.
 
 A session that was left running since the first restore could then write under a claim of the same task by the same owner's name. Stopping every session before a restore, as the runbook says, prevents it.
 
+### A raised version is not a count
+The dashboard ([ADR 0079](0079-dashboard-page.md)) reads the version as how often a task was claimed or released. From 10^12 on it is a time in milliseconds, which no count reaches. The page then says "not known" for the number and gives no "passed around" badge. That holds for every task that was unfinished in a restore, for good: later claims do not bring the count back. The server and the MCP tools never read it as a count.
+
+10^12 milliseconds is September 2001. Only a restore for which both clocks are earlier than that gives versions that look like counts.
+
 ### No column is forgotten
 One test puts a value in every column the database really has and looks for it in the snapshot. Another compares the fields of `Task` and `Note` with the keys in the file.
 
@@ -90,6 +95,8 @@ One test puts a value in every column the database really has and looks for it i
 - Restoring the versions exactly: an old holder could write again, as above. Raising them by a fixed amount fails when one file is restored twice.
 - Refusing a restore while this machine's clock is behind the file: it would block a repair for a clock that may be wrong on the lost machine. Revisit: a random part in the raised version would close the gap without a clock; the file would not change.
 - Ending every claim in a restore: it loses who held a task, and the raised version already stops the holder.
+- A column of its own that counts the claims: a new schema number for a hint on one page.
+- Showing the raised version as a count: every unfinished task would look passed around, and every open one would stand under Stuck.
 - Restoring into a board that has rows: ids can clash, and a half-merged board is hard to undo.
 - Making a new Turso file in place: of 200 restores into MVCC that were killed in their first 60 ms, 39 left files that the next restore could not open.
 - Refusing what such a kill leaves, with a message that says what to remove: it would be one more step by hand, in the middle of a repair.
@@ -102,10 +109,12 @@ One test puts a value in every column the database really has and looks for it i
 - Work done after the backup is gone. A task that was made after it and is made again by hand starts at version 0, so stop every session before a restore.
 - Text that Turso stored before ADR 0060, such as U+0000, is in the file and goes back into Turso. Postgres refuses that board and names the row.
 - If a finished task can ever be opened again, its version has to rise in a restore too.
-- The dashboard reads `version` as a count of claims and releases ([ADR 0079](0079-dashboard-page.md)). After a restore every unfinished task is marked as passed around, with the new version as the number, and an open one stands under Stuck. Open: the dashboard and the restore have to agree on what the number means.
+- After a restore the dashboard cannot tell that an unfinished task was passed around.
 
-Tests: `crewlog/tests/snapshot.rs` and `restore.rs` on Turso, MVCC and Postgres; `harbormaster/tests/backup.rs` for the file; `harbormaster/tests/commands.rs` for the programs, killed at random moments.
+Tests: `crewlog/tests/snapshot.rs` and `restore.rs` on Turso, MVCC and Postgres; `harbormaster/tests/backup.rs` for the file; `harbormaster/tests/commands.rs` for the programs, killed at random moments; `dashboard/tests/page.rs` for the page of a restored board.
 
 Sources: [PostgreSQL, transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html), [FNV](http://www.isthe.com/chongo/tech/comp/fnv/).
 
-Revisit: read the rows in parts, if boards outgrow memory. The file does not change.
+Revisit:
+- Read the rows in parts, if boards outgrow memory. The file does not change.
+- Give the claims a counter of their own, if restored boards need the "passed around" badge. It is a new column and a new schema number; files from before it can still be read.
