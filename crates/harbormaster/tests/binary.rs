@@ -38,35 +38,49 @@ mod shutdown {
         addr: String,
         path: String,
         #[cfg(windows)]
-        ctrl_break: CtrlBreak,
+        keys: Keys,
     }
 
-    /// A PowerShell that has `GenerateConsoleCtrlEvent` loaded before the server
-    /// starts, so that Ctrl+Break follows within milliseconds of being asked for.
-    /// Only Ctrl+Break can be aimed at one process group; Ctrl+C cannot.
+    /// A PowerShell that has the console functions loaded before the server
+    /// starts, so that a key follows within milliseconds of being asked for.
+    /// Only Ctrl+Break can be aimed at one process group. Ctrl+C reaches every
+    /// process on a console, so for it the server needs a console of its own.
     #[cfg(windows)]
-    struct CtrlBreak {
+    struct Keys {
         _helper: Server,
         stdin: std::process::ChildStdin,
         stdout: BufReader<std::process::ChildStdout>,
     }
 
     #[cfg(windows)]
-    impl CtrlBreak {
-        /// An empty line must not reach the call: group 0 is every process on
-        /// the console, the test run included.
+    impl Keys {
+        /// Group 0 is every process on the console, so Ctrl+C is sent only after
+        /// the helper has left the console of the test run for the server's.
         const SCRIPT: &str = r#"
-$kernel = Add-Type -Name Kernel -Namespace Harbormaster -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint type, uint group);'
+$kernel = Add-Type -Name Kernel -Namespace Harbormaster -PassThru -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint type, uint group);
+[DllImport("kernel32.dll")] public static extern bool FreeConsole();
+[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint process);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool ignore);
+'@
 [Console]::Out.WriteLine('ready')
 while ($line = [Console]::In.ReadLine()) {
-    if (-not $kernel::GenerateConsoleCtrlEvent(1, [uint32]$line)) { exit 1 }
+    $key, $id = $line.Split(' ')
+    if ($key -eq 'break') {
+        $sent = $kernel::GenerateConsoleCtrlEvent(1, [uint32]$id)
+    } else {
+        [void]$kernel::FreeConsole()
+        $sent = $kernel::AttachConsole([uint32]$id) -and
+            $kernel::SetConsoleCtrlHandler([IntPtr]::Zero, $true) -and
+            $kernel::GenerateConsoleCtrlEvent(0, 0)
+    }
+    if (-not $sent) { exit 1 }
     [Console]::Out.WriteLine('sent')
 }
 "#;
 
-        fn ready(name: &str) -> Self {
-            let script = std::env::temp_dir()
-                .join(format!("harbormaster-{name}-{}.ps1", std::process::id()));
+        fn ready(path: &str) -> Self {
+            let script = format!("{path}.ps1");
             std::fs::write(&script, Self::SCRIPT).unwrap();
             let mut child = Command::new("powershell")
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
@@ -92,46 +106,61 @@ while ($line = [Console]::In.ReadLine()) {
             }
         }
 
-        fn send(&mut self, group: u32) {
+        fn press(&mut self, key: &str, server: u32) {
             use std::io::Write;
 
-            writeln!(self.stdin, "{group}").unwrap();
+            writeln!(self.stdin, "{key} {server}").unwrap();
             let mut line = String::new();
             self.stdout.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "sent", "Ctrl+Break was not sent");
+            assert_eq!(line.trim(), "sent", "{key} was not sent");
         }
     }
 
     impl Running {
         fn start(name: &str) -> Self {
+            let path = Self::database(name);
+            let command = Self::command(&format!("turso://{path}"));
+            Self::spawn(path, command).listening()
+        }
+
+        fn database(name: &str) -> String {
             let path =
                 std::env::temp_dir().join(format!("harbormaster-{name}-{}.db", std::process::id()));
-            let path = path.to_str().unwrap().to_owned();
-            #[cfg(windows)]
-            let ctrl_break = CtrlBreak::ready(name);
+            path.to_str().unwrap().to_owned()
+        }
+
+        fn command(url: &str) -> Command {
             let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
             command
-                .args([&format!("turso://{path}"), "127.0.0.1:0"])
+                .args([url, "127.0.0.1:0"])
                 .env("HARBORMASTER_CHECKPOINT_SECS", "3600")
                 .stderr(Stdio::piped());
             // Its own process group (CREATE_NEW_PROCESS_GROUP), so that
             // Ctrl+Break reaches the server and not the test.
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut command, 0x200);
+            command
+        }
+
+        fn spawn(path: String, mut command: Command) -> Self {
+            #[cfg(windows)]
+            let keys = Keys::ready(&path);
             let mut child = command.spawn().unwrap();
-            let mut stderr = BufReader::new(child.stderr.take().unwrap());
-            let server = Server(child);
-            let mut line = String::new();
-            stderr.read_line(&mut line).unwrap();
-            let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
             Self {
-                server,
-                stderr,
-                addr,
+                stderr: BufReader::new(child.stderr.take().unwrap()),
+                server: Server(child),
+                addr: String::new(),
                 path,
                 #[cfg(windows)]
-                ctrl_break,
+                keys,
             }
+        }
+
+        fn listening(mut self) -> Self {
+            let mut line = String::new();
+            self.stderr.read_line(&mut line).unwrap();
+            self.addr = line.trim().rsplit(' ').next().unwrap().to_owned();
+            self
         }
 
         async fn connect(&self) -> (Lines, OwnedWriteHalf) {
@@ -153,7 +182,7 @@ while ($line = [Console]::In.ReadLine()) {
             #[cfg(unix)]
             self.signal("-TERM");
             #[cfg(windows)]
-            self.ctrl_break.send(self.server.0.id());
+            self.keys.press("break", self.server.0.id());
         }
 
         async fn assert_clean_exit(&mut self) {
@@ -190,8 +219,7 @@ while ($line = [Console]::In.ReadLine()) {
         serde_json::from_str(&reply).ok()
     }
 
-    async fn checkpoints_and_exits_on(name: &str, stop: fn(&mut Running)) {
-        let mut running = Running::start(name);
+    async fn checkpoints_and_exits_on(mut running: Running, stop: fn(&mut Running)) {
         let (mut reader, mut writer) = running.connect().await;
         for i in 0..20 {
             let reply = insert(&mut reader, &mut writer, &format!("n{i}")).await;
@@ -212,19 +240,33 @@ while ($line = [Console]::In.ReadLine()) {
     #[cfg(unix)]
     #[tokio::test]
     async fn sigterm_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits_on("term", Running::ask_to_stop).await;
+        checkpoints_and_exits_on(Running::start("term"), Running::ask_to_stop).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn sigint_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits_on("int", |running| running.signal("-INT")).await;
+        checkpoints_and_exits_on(Running::start("int"), |running| running.signal("-INT")).await;
     }
 
     #[cfg(windows)]
     #[tokio::test]
     async fn ctrl_break_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits_on("break", Running::ask_to_stop).await;
+        checkpoints_and_exits_on(Running::start("break"), Running::ask_to_stop).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ctrl_c_checkpoints_once_and_exits_cleanly() {
+        let path = Running::database("ctrl-c");
+        let mut command = Running::command(&format!("turso://{path}"));
+        // CREATE_NEW_CONSOLE, instead of the group that Ctrl+C would not reach.
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x10);
+        let running = Running::spawn(path, command).listening();
+        checkpoints_and_exits_on(running, |running| {
+            running.keys.press("c", running.server.0.id());
+        })
+        .await;
     }
 
     #[tokio::test]
