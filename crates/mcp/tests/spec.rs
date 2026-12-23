@@ -709,15 +709,22 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
     let open = task("open", "null", "null");
     let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
     let args = r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#;
-    let won = r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null}"#;
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    let none = r#"{"notes":[]}"#;
+    let won = |taken_over: bool| {
+        format!(
+            r#"{{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null,"taken_over":{taken_over},"notes":0}}"#
+        )
+    };
     check_call(
         "task_claim",
         args,
         &[
             (get, &open),
             (claim, r#"{"claimed":true,"lease_until":1766275500}"#),
+            (list, none),
         ],
-        &Says::Json(won),
+        &Says::Json(&won(false)),
     );
     check_call(
         "task_claim",
@@ -736,9 +743,10 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
                 r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":900,"shows_brief":true}"#,
                 r#"{"claimed":true,"lease_until":1766276100}"#,
             ),
+            (list, none),
         ],
         &Says::Json(
-            r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":900,"version":5,"lease_until":1766276100,"title":"x","repo":null,"brief":null}"#,
+            r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":900,"version":5,"lease_until":1766276100,"title":"x","repo":null,"brief":null,"taken_over":false,"notes":0}"#,
         ),
     );
     let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
@@ -750,8 +758,9 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
             &[
                 (get, &held),
                 (reclaim, r#"{"reclaimed":true,"lease_until":1766275500}"#),
+                (list, none),
             ],
-            &Says::Json(won),
+            &Says::Json(&won(true)),
         );
         // Refused, the task is read again: its holder may have changed.
         for (now_state, says) in [
@@ -801,21 +810,63 @@ fn task_claim_hands_over_the_title_repo_and_brief() {
     let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
     let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
     let args = r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#;
-    let won = r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"fix the login test","repo":"web","brief":"Run it 50 times.\nSay \"why\"."}"#;
-    for (before, request, reply) in [
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    for (before, request, reply, taken_over) in [
         (
             task("open", "null", "null"),
             claim,
             r#"{"claimed":true,"lease_until":1766275500}"#,
+            false,
         ),
         (
             task("claimed", r#""bob""#, "1766275200"),
             reclaim,
             r#"{"reclaimed":true,"lease_until":1766275500}"#,
+            true,
         ),
     ] {
-        let wire = [(get, before.as_str()), (request, reply)];
-        check_call("task_claim", args, &wire, &Says::Json(won));
+        let won = format!(
+            r#"{{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"fix the login test","repo":"web","brief":"Run it 50 times.\nSay \"why\".","taken_over":{taken_over},"notes":0}}"#
+        );
+        let wire = [
+            (get, before.as_str()),
+            (request, reply),
+            (list, r#"{"notes":[]}"#),
+        ];
+        check_call("task_claim", args, &wire, &Says::Json(&won));
+    }
+}
+
+/// The claim stands whatever the server says to the request for the notes.
+#[test]
+fn task_claim_counts_the_notes_and_says_null_if_it_cannot() {
+    const NOTE: &str = r#"{"id":"n1","ts":1,"author":"pc/bob","kind":"handoff","body":"b","task":"t1","received_at":1}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/bob","version":4,"lease_until":1766275200}}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
+    for (reply, notes) in [
+        (format!(r#"{{"notes":[{NOTE}]}}"#), "1"),
+        (format!(r#"{{"notes":[{NOTE},{NOTE},{NOTE}]}}"#), "3"),
+        (
+            r#"{"error":"bad request: unknown variant `list_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#.into(),
+            "null",
+        ),
+        (r#"{"error":"disk full"}"#.into(), "null"),
+        (r#"{"count":3}"#.into(), "null"),
+        ("not json".into(), "null"),
+    ] {
+        check_call(
+            "task_claim",
+            r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#,
+            &[
+                (get, task),
+                (reclaim, r#"{"reclaimed":true,"lease_until":1766275500}"#),
+                (r#"{"op":"list_notes","task":"t1"}"#, &reply),
+            ],
+            &Says::Json(&format!(
+                r#"{{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null,"taken_over":true,"notes":{notes}}}"#
+            )),
+        );
     }
 }
 

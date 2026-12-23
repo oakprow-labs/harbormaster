@@ -10,13 +10,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use harbormaster_client::{Client, Error, NewTask, Note, Task};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 /// How long a tool call waits for a connection to the harbormaster server.
 pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 /// How long a tool call waits for its answers once connected, over all the
 /// requests it makes.
 pub const CALL_LIMIT: Duration = Duration::from_secs(30);
+/// How long a claim that was granted waits for its task's notes, within `CALL_LIMIT`.
+const NOTES_LIMIT: Duration = Duration::from_secs(5);
 
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -102,7 +104,7 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"keyword": {"type": "string"}}), &["keyword"])},
         {"name": "task_create", "description": "Create an open task; returns its id. Say in `brief` what to do: it cannot be changed later.",
          "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
-        {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its title, repo and brief (what to do).",
+        {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its brief (what to do) and how many notes task_notes will show.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
@@ -340,9 +342,16 @@ impl McpServer {
     /// answer may have been applied (ADR 0038).
     async fn run_limited(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
         let mut client = self.take_client().await?;
-        let outcome = timeout(CALL_LIMIT, Self::run_tool(&mut client, name, args))
+        let deadline = Instant::now() + CALL_LIMIT;
+        let mut outcome = timeout_at(deadline, Self::run_tool(&mut client, name, args))
             .await
             .map_err(|_| no_answer(name))?;
+        if name == "task_claim"
+            && let Ok(claim) = &mut outcome
+        {
+            let deadline = deadline.min(Instant::now() + NOTES_LIMIT);
+            claim["notes"] = json!(Self::count_notes(&mut client, args, deadline).await);
+        }
         self.client = Some(client).filter(Client::is_usable);
         outcome
     }
@@ -615,6 +624,18 @@ impl McpServer {
         }
     }
 
+    /// How many notes the task has, for the reply to a claim; `None` if that is not known
+    /// by `deadline`. It cannot fail: only that reply has the version of the claim.
+    async fn count_notes(
+        client: &mut Client,
+        args: &Map<String, Value>,
+        deadline: Instant,
+    ) -> Option<usize> {
+        let id = str_arg(args, "id").ok()?;
+        let notes = timeout_at(deadline, client.list_notes(&id)).await.ok()?;
+        notes.ok().map(|notes| notes.len())
+    }
+
     /// Claims an open task, or asks the server to take over a leased one. Whether a
     /// lease has ended is the server's to say: this machine's clock may be wrong.
     ///
@@ -637,7 +658,8 @@ impl McpServer {
         if lease.granted {
             Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl,
                 "version": version + 1, "lease_until": lease.lease_until,
-                "title": task.title, "repo": task.repo, "brief": task.brief}))
+                "title": task.title, "repo": task.repo, "brief": task.brief,
+                "taken_over": task.state == "claimed"}))
         } else if task.state == "open" {
             Err(format!(
                 "{id} was claimed by someone else first; list the open tasks again and pick another one at random"

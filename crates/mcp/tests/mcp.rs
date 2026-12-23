@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewlog::{DEFAULT_LEASE_SECS, Db, MAX_LEASE_SECS, Store, connect};
+use crewlog::{DEFAULT_LEASE_SECS, Db, MAX_LEASE_SECS, Note, Store, connect};
 use harbormaster::{Server, WriterQueue};
 use harbormaster_client::{Client, NewTask};
 use harbormaster_mcp::McpServer;
@@ -961,6 +961,53 @@ async fn a_note_about_a_task_is_found_with_it_whoever_holds_it() {
     assert_eq!(text(&found), json!([]), "nothing was written");
     let r = call(&mut m, tool("task_notes", json!({"id":"nope"}))).await;
     assert!(is_error(&r), "{r}");
+}
+
+/// The first holder's claim is dated in the past at the store: it wrote a note, then crashed.
+#[tokio::test]
+async fn whoever_takes_a_task_over_is_told_so_and_finds_its_notes() {
+    let db = database().await;
+    db.insert_task("t1", "x", 0).await.unwrap();
+    db.insert_task("t2", "never held", 0).await.unwrap();
+    assert!(
+        db.claim_task_leased("t1", "pc/a", 0, 100, 60)
+            .await
+            .unwrap()
+    );
+    let left = Note::new("n1", 110, "pc/a", "handoff", "stopped at step 3");
+    let written = db.insert_note_fenced(&left, "t1", "pc/a", 1, 110).await;
+    assert!(written.unwrap());
+    let addr = serve(db).await;
+    let mut lead = McpServer::connect(addr).await.unwrap();
+    let mut worker = McpServer::connect(addr).await.unwrap();
+    let correction = json!({"author":"server/lead","kind":"decision",
+        "body":"Leave the old table alone.","about":"t1"});
+    let r = call(&mut lead, tool("note_add", correction)).await;
+    assert!(!is_error(&r), "{r}");
+
+    let claim = |id: &str| tool("task_claim", json!({"id":id,"owner":"pc/b"}));
+    let got = text(&call(&mut worker, claim("t1")).await);
+    assert_eq!(
+        (&got["taken_over"], &got["notes"], &got["version"]),
+        (&json!(true), &json!(2), &json!(2)),
+        "{got}"
+    );
+    let r = call(&mut worker, tool("task_notes", json!({"id":"t1"}))).await;
+    let notes = text(&r)["notes"].clone();
+    let read = |n: usize| (notes[n]["author"].as_str(), notes[n]["body"].as_str());
+    assert_eq!(read(0), (Some("pc/a"), Some("stopped at step 3")));
+    assert_eq!(
+        read(1),
+        (Some("server/lead"), Some("Leave the old table alone."))
+    );
+    assert_eq!(notes.as_array().unwrap().len(), 2);
+
+    let fresh = text(&call(&mut worker, claim("t2")).await);
+    assert_eq!(
+        (&fresh["taken_over"], &fresh["notes"]),
+        (&json!(false), &json!(0)),
+        "{fresh}"
+    );
 }
 
 #[tokio::test]

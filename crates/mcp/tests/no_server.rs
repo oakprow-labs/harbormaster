@@ -20,22 +20,26 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::time::{Instant, timeout};
 
 const FROZEN: &str = "";
+/// In place of a reply: the peer closes the connection.
+const HANGS_UP: &str = "hangs up";
 const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"a","kind":"k","body":"hello"}}"#;
 const OPEN: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
+const CLAIMED: &str = r#"{"claimed":true,"lease_until":4102444800}"#;
 const HELD: &str = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/a","version":1,"lease_until":4102444800}}"#;
 
 type Seen = Arc<Mutex<Vec<Value>>>;
 
 /// Serves `connections` one after the other. Each lists the bytes sent back for
 /// each request: a whole line, part of one, or nothing. The next connection is
-/// accepted only once the previous one has been closed by the other side.
+/// accepted only once the previous one has been closed, by the other side unless the
+/// script says `HANGS_UP`.
 async fn scripted(connections: Vec<Vec<String>>) -> (SocketAddr, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Seen::default();
     let log = Arc::clone(&seen);
     tokio::spawn(async move {
-        for replies in connections {
+        'connections: for replies in connections {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
             for reply in replies {
@@ -44,6 +48,9 @@ async fn scripted(connections: Vec<Vec<String>>) -> (SocketAddr, Seen) {
                 log.lock()
                     .unwrap()
                     .push(serde_json::from_str(&request).unwrap());
+                if reply == HANGS_UP {
+                    continue 'connections;
+                }
                 socket.write_all(reply.as_bytes()).await.unwrap();
             }
             let _ = socket.read_to_end(&mut Vec::new()).await;
@@ -86,8 +93,13 @@ async fn call(m: &mut McpServer, name: &str, args: Value) -> Result<String, Stri
     outcome(&m.handle_line(&request(name, &args)).await.expect("a reply"))
 }
 
-/// Makes a call that must fail exactly when `limit` has passed, and returns what it said.
-async fn call_frozen(m: &mut McpServer, name: &str, args: Value, limit: Duration) -> String {
+/// Makes a call that must end exactly when `limit` has passed.
+async fn call_timed(
+    m: &mut McpServer,
+    name: &str,
+    args: Value,
+    limit: Duration,
+) -> Result<String, String> {
     tokio::time::pause();
     let start = Instant::now();
     let said = call(m, name, args).await;
@@ -98,7 +110,14 @@ async fn call_frozen(m: &mut McpServer, name: &str, args: Value, limit: Duration
         (limit..limit + slack).contains(&took),
         "{name} took {took:?}"
     );
-    said.expect_err("a call on a frozen link fails")
+    said
+}
+
+/// Makes a call that must fail exactly when `limit` has passed, and returns what it said.
+async fn call_frozen(m: &mut McpServer, name: &str, args: Value, limit: Duration) -> String {
+    call_timed(m, name, args, limit)
+        .await
+        .expect_err("a call on a frozen link fails")
 }
 
 async fn read_note(m: &mut McpServer) -> Result<String, String> {
@@ -203,6 +222,60 @@ async fn a_claim_that_went_through_unanswered_is_not_handed_out_again_by_owner_n
 
     let said = call(&mut m, "task_claim", claim).await.unwrap_err();
     assert_eq!(said, "t1 is held by pc/a until 4102444800");
+}
+
+/// Nobody else can tell the agent the version of its claim, so the claim is reported.
+#[tokio::test]
+async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
+    for (reply, limit) in [
+        (FROZEN, Duration::from_secs(5)),
+        (r#"{"notes":["#, Duration::from_secs(5)),
+        (HANGS_UP, Duration::ZERO),
+    ] {
+        let (addr, seen) = scripted(vec![
+            vec![line(OPEN), line(CLAIMED), reply.into()],
+            vec![line(NOTE)],
+        ])
+        .await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let claim = json!({"id": "t1", "owner": "pc/a"});
+        let said = call_timed(&mut m, "task_claim", claim, limit).await;
+        let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+        assert_eq!(said["claimed"], true, "{said}");
+        assert_eq!(said["version"], 1, "{said}");
+        assert_eq!(said.get("notes"), Some(&Value::Null), "{said}");
+        assert_eq!(
+            ops(&seen),
+            ["get_task", "claim_task_leased", "list_notes"],
+            "the claim is not sent again"
+        );
+
+        let next = read_note(&mut m).await.unwrap();
+        assert!(next.contains("hello"), "{next}");
+    }
+}
+
+/// The request for the notes gets what the claim left of the 30 seconds, not 5 more.
+#[tokio::test]
+async fn a_slow_claim_and_its_notes_end_within_the_limit_of_one_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        for (reply, after) in [(line(OPEN), 0), (line(CLAIMED), 28), (FROZEN.into(), 0)] {
+            socket.read_line(&mut String::new()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(after)).await;
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+        let _ = socket.read_to_end(&mut Vec::new()).await;
+    });
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let claim = json!({"id": "t1", "owner": "pc/a"});
+    let said = call_timed(&mut m, "task_claim", claim, CALL_LIMIT).await;
+    let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+    assert_eq!(said["claimed"], true, "{said}");
+    assert_eq!(said.get("notes"), Some(&Value::Null), "{said}");
 }
 
 #[tokio::test]
