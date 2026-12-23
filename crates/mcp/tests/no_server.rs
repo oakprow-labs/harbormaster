@@ -227,11 +227,7 @@ async fn a_claim_that_went_through_unanswered_is_not_handed_out_again_by_owner_n
 /// Nobody else can tell the agent the version of its claim, so the claim is reported.
 #[tokio::test]
 async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
-    for (reply, limit) in [
-        (FROZEN, Duration::from_secs(5)),
-        (r#"{"notes":["#, Duration::from_secs(5)),
-        (HANGS_UP, Duration::ZERO),
-    ] {
+    for reply in [FROZEN, r#"{"notes":["#, HANGS_UP] {
         let (addr, seen) = scripted(vec![
             vec![line(OPEN), line(CLAIMED), reply.into()],
             vec![line(NOTE)],
@@ -239,7 +235,11 @@ async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
         .await;
         let mut m = McpServer::connect(addr).await.unwrap();
         let claim = json!({"id": "t1", "owner": "pc/a"});
-        let said = call_timed(&mut m, "task_claim", claim, limit).await;
+        let said = if reply == HANGS_UP {
+            call(&mut m, "task_claim", claim).await
+        } else {
+            call_timed(&mut m, "task_claim", claim, Duration::from_secs(5)).await
+        };
         let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
         assert_eq!(said["claimed"], true, "{said}");
         assert_eq!(said["version"], 1, "{said}");
