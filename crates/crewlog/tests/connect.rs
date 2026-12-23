@@ -73,6 +73,21 @@ async fn a_path_with_a_space_and_a_non_ascii_letter_opens() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn a_missing_folder_is_not_made_and_the_error_names_the_file() {
+    let folder = std::env::temp_dir().join(format!("crewlog-no-folder-{}", std::process::id()));
+    let file = folder.join("crew.db");
+    let path = file.to_str().unwrap();
+    for option in ["", "?mvcc"] {
+        let Err(Error::Backend(said)) = connect(&format!("turso://{path}{option}")).await else {
+            panic!("a database opened in a folder that does not exist");
+        };
+        assert!(said.contains(&format!("cannot open {path}: ")), "{said}");
+        assert!(said.ends_with("entity not found"), "{said}");
+    }
+    assert!(!folder.exists());
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn three_slashes_before_a_drive_letter_are_refused_and_create_no_file() {
@@ -82,6 +97,7 @@ async fn three_slashes_before_a_drive_letter_are_refused_and_create_no_file() {
     let Err(Error::Config(said)) = connect(&format!("turso:///{path}")).await else {
         panic!("turso:/// before a drive letter was accepted");
     };
-    assert!(said.ends_with(&format!("turso://{path}")), "{said}");
+    let right = format!("a Windows path goes straight after the two slashes: turso://{path}");
+    assert!(said.ends_with(&right), "{said}");
     assert!(!file.exists());
 }
