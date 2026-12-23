@@ -26,6 +26,9 @@ const FILE: &str = concat!(
     "\n",
 );
 const TAKEN_AT: i64 = 1_767_000_500;
+/// The highest version in a file: above it there would be no room for more claims, and
+/// some programs that read JSON would round it.
+const HIGHEST: i64 = 9_007_199_254_740_992;
 
 /// What `FILE` holds. The first task and the first note have every column set.
 fn board() -> Snapshot {
@@ -118,7 +121,7 @@ fn what_is_written_is_read_back() {
         odd.notes
             .push(Note::new(format!("n{i}"), i64::MIN, "", "", body));
         let mut task = Task::new(format!("t{i}"), body);
-        task.version = i64::MAX;
+        task.version = HIGHEST;
         odd.tasks.push(task);
     }
     for board in [Snapshot::default(), board(), odd] {
@@ -358,6 +361,34 @@ fn only_schema_2_is_read() {
     let (line, reason) = bad_line(&sealed(&[none], 0, 0));
     assert_eq!(line, 1);
     assert!(reason.starts_with("missing field `schema`"), "{reason}");
+}
+
+/// A restore makes a version of the time, so a time that gives too high a one is refused
+/// as well.
+#[test]
+fn a_version_or_time_that_leaves_no_room_for_claims_is_refused() {
+    let file = |taken_at: i64, version: i64| {
+        let header = format!(
+            r#"{{"backup":{{"format":1,"schema":2,"made_by":"9","taken_at":{taken_at}}}}}"#
+        );
+        let task =
+            format!(r#"{{"task":{{"id":"t","title":"x","state":"open","version":{version}}}}}"#);
+        sealed(&[&header, &task], 1, 0)
+    };
+    let latest = HIGHEST / 1000;
+    let backup = read(file(latest, HIGHEST)).unwrap();
+    assert_eq!(backup.taken_at, latest);
+    assert_eq!(backup.snapshot.tasks[0].version, HIGHEST);
+    for (taken_at, version, line, says) in [
+        (latest + 1, 0, 1, "`taken_at` is too high"),
+        (i64::MAX, 0, 1, "`taken_at` is too high"),
+        (5, HIGHEST + 1, 2, "`version` is too high"),
+        (5, i64::MAX, 2, "`version` is too high"),
+    ] {
+        let (found, reason) = bad_line(&file(taken_at, version));
+        assert_eq!(found, line, "{taken_at} {version}: {reason}");
+        assert!(reason.contains(says), "{reason}");
+    }
 }
 
 #[test]

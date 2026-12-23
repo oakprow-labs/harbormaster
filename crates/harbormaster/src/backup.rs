@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 const FORMAT: i64 = 1;
 /// The schema number from which there are backups (ADR 0062).
 const FIRST_SCHEMA: i64 = 2;
+/// The highest version of a task in a file: 2^53, as far as every reader of JSON counts
+/// exactly. Above the highest number the databases know there is no next claim. A restore
+/// makes a version of `taken_at` in milliseconds, so that has a limit too.
+const MAX_VERSION: i64 = 1 << 53;
 /// How every backup begins.
 const START: &[u8] = br#"{"backup":"#;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -330,6 +334,13 @@ fn parse(line: &[u8], number: usize, made_by: &str) -> Result<Line, Error> {
     })
 }
 
+fn too_high(line: usize, field: &str) -> Error {
+    Error::BadLine {
+        line,
+        reason: format!("`{field}` is too high"),
+    }
+}
+
 /// Reads a whole backup file and checks it. Nothing of a file that fails a check is
 /// returned.
 pub fn read(input: impl BufRead) -> Result<Backup, Error> {
@@ -359,6 +370,9 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let Line::Backup(header) = parse(&line, 1, &made_by)? else {
         return Err(Error::NotABackup);
     };
+    if header.taken_at > MAX_VERSION / 1000 {
+        return Err(too_high(1, "taken_at"));
+    }
 
     let mut snapshot = Snapshot::default();
     let mut task_ids = HashSet::new();
@@ -377,6 +391,9 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                 });
             }
             Line::Task(row) => {
+                if row.version > MAX_VERSION {
+                    return Err(too_high(number, "version"));
+                }
                 if !task_ids.insert(row.id.clone()) {
                     return Err(Error::RepeatedId {
                         line: number,
