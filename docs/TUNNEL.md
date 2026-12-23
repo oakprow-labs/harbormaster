@@ -74,7 +74,7 @@ Each name that is not found is something to install.
 > **Nothing in this box happens without the owner's yes.** Each item changes the PC.
 >
 > - **OpenSSH client**, a Windows feature, from an administrator PowerShell ([Microsoft's page](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)): `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`. The server feature is not needed.
-> - **`harbormaster-mcp`**, built from source: [Rust](https://rustup.rs) 1.95 or newer with the Visual Studio C++ build tools, then `cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-mcp`, with the same commit as the server. **Nobody has built it on Windows yet**; if it does not build, stop here.
+> - **`harbormaster-mcp`**, built from source: [Rust](https://rustup.rs) 1.95 or newer with the Visual Studio C++ build tools, then `cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-mcp`, with the same commit as the server. **It has not been run on a Windows PC yet**; an optional CI job builds and tests it on Windows ([ADR 0061](adr/0061-windows.md)). If it does not build, stop here.
 > - **Python 3**, for the trial script only ([python.org](https://www.python.org/downloads/windows/)).
 
 ### Make a key
