@@ -325,8 +325,10 @@ async fn a_claim_and_a_new_task_need_a_machine_and_a_session_in_the_name() {
     let addr = start_server().await;
     let mut m = McpServer::connect(addr).await.unwrap();
     let mut client = Client::connect(addr).await.unwrap();
-    let long = |bytes: usize| format!("pc/{}", "a".repeat(bytes - 3));
-    let (longest, too_long) = (long(200), long(201));
+    // 200 and 201 bytes, but far fewer characters.
+    let wide = "\u{fc}".repeat(98);
+    let (longest, too_long) = (format!("pc/a{wide}"), format!("pc/aa{wide}"));
+    assert_eq!((longest.len(), too_long.len()), (200, 201));
     for (n, (name, fits)) in [
         ("pc/alice", true),
         ("pc/alice/tests", true),
