@@ -24,7 +24,7 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 For an x64 PC. You install these yourself, in this order; all commands are for PowerShell.
 
 ### 1. Microsoft's C++ tools
-Download [Build Tools for Visual Studio 2026](https://aka.ms/vs/18/stable/vs_BuildTools.exe) (Microsoft's link, also on its [downloads page](https://visualstudio.microsoft.com/downloads/)). Microsoft gives no checksum for it, so look at its signature first. In the folder it is in:
+Download [Build Tools for Visual Studio](https://aka.ms/vs/stable/vs_BuildTools.exe) (Microsoft's link, from its [downloads page](https://visualstudio.microsoft.com/downloads/); on 2026-12-23 it gave the 2026 version). Microsoft gives no checksum for it, so look at its signature first. In the folder it is in:
 
 ```powershell
 Get-AuthenticodeSignature .\vs_BuildTools.exe | Format-List Status, SignerCertificate
@@ -37,7 +37,7 @@ Go on only if the status is `Valid` and the signer is Microsoft Corporation:
 ```
 
 - This opens the installer with three parts chosen: the C++ compiler, "C++ Clang Compiler for Windows" and the Windows SDK. **The Clang part is easy to miss and the server needs it:** `aegis`, a library that Turso uses, is built with `clang-cl` only ([ADR 0077](adr/0077-stop-while-starting-and-windows-tools.md)). `harbormaster-mcp` alone does not need it.
-- The licence is Microsoft's, and we have not checked it for your use. The [rustup book](https://rust-lang.github.io/rustup/installation/windows-msvc.html) says that Build Tools needs a Visual Studio licence you already have, and that Visual Studio Community is free for individuals, academic and open source use. Community works with the same three parts.
+- The licence is Microsoft's, and we have not checked it for your use. The [rustup book](https://rust-lang.github.io/rustup/installation/windows-msvc.html) says that Build Tools needs a Visual Studio licence you already have, and that Visual Studio Community is free for individuals, academic and open source use, "but not for other uses, such as in proprietary enterprise software". harbormaster is not under an open source licence, so ask Microsoft or your organisation which edition is right for you. Community has the same three parts.
 
 ### 2. Rust, 1.95 or newer
 ```powershell
