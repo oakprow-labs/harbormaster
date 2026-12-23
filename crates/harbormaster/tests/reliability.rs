@@ -471,17 +471,13 @@ fn failure_after(name: &str, fault: impl FnOnce(&Link)) -> std::io::Error {
     let c = Conn::open(&link.addr).unwrap();
     let wait = Some(Duration::from_secs(3));
     c.reader.get_ref().set_read_timeout(wait).unwrap();
-    let mut writer = Writer::start(c, "w", &Ids::default(), &Ids::default())
+    let writer = Writer::start(c, "w", &Ids::default(), &Ids::default())
         .next_ack()
         .unwrap();
     fault(&link);
-    // One more reply may have been on its way.
-    loop {
-        writer = match writer.next_ack() {
-            Ok(writer) => writer,
-            Err(failure) => return failure,
-        };
-    }
+    // One more reply may have been on its way, but not two.
+    let after = writer.next_ack().and_then(Writer::next_ack);
+    after.err().expect("replies still come after the fault")
 }
 
 #[test]
