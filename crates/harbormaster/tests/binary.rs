@@ -190,7 +190,7 @@ while ($line = [Console]::In.ReadLine()) {
         serde_json::from_str(&reply).ok()
     }
 
-    async fn checkpoints_and_exits(name: &str, stop: fn(&mut Running)) {
+    async fn checkpoints_and_exits_on(name: &str, stop: fn(&mut Running)) {
         let mut running = Running::start(name);
         let (mut reader, mut writer) = running.connect().await;
         for i in 0..20 {
@@ -212,19 +212,19 @@ while ($line = [Console]::In.ReadLine()) {
     #[cfg(unix)]
     #[tokio::test]
     async fn sigterm_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits("term", Running::ask_to_stop).await;
+        checkpoints_and_exits_on("term", Running::ask_to_stop).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn sigint_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits("int", |running| running.signal("-INT")).await;
+        checkpoints_and_exits_on("int", |running| running.signal("-INT")).await;
     }
 
     #[cfg(windows)]
     #[tokio::test]
     async fn ctrl_break_checkpoints_once_and_exits_cleanly() {
-        checkpoints_and_exits("break", Running::ask_to_stop).await;
+        checkpoints_and_exits_on("break", Running::ask_to_stop).await;
     }
 
     #[tokio::test]
