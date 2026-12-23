@@ -700,6 +700,96 @@ async fn a_note_reply_says_when_the_server_got_it_and_which_task_it_is_about() {
     }
 }
 
+/// The requests are the ones docs/USAGE.md shows.
+#[tokio::test]
+async fn a_note_can_be_put_on_a_task_without_a_claim_and_is_listed_with_the_others() {
+    let shown = r#"{"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}"#;
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    for request in [shown, list] {
+        assert!(include_str!("../../../docs/USAGE.md").contains(request));
+    }
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    assert_eq!(c.raw(list).await, json!({"notes": []}));
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let before = unix_now();
+    c.ask(json!({"op":"insert_note_fenced","id":"n2","ts":1766275300,"author":"ann","kind":"k","body":"x","task":"t1","owner":"ann","version":1}))
+        .await;
+    c.ask(json!({"op":"insert_note","id":"n1","ts":1,"author":"ann","kind":"k","body":"t1"}))
+        .await;
+    for _ in 0..2 {
+        assert_eq!(c.raw(shown).await, json!({"ok": true}));
+    }
+    let after = unix_now();
+
+    let listed = c.raw(list).await["notes"].take();
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+    for (i, id) in [(0_usize, "n3"), (1, "n2")] {
+        let n = c.ask(json!({"op":"get_note","id":id})).await["note"].take();
+        assert_eq!(listed[i], n);
+        assert_eq!(n["task"], "t1");
+        let received = n["received_at"].as_i64().unwrap();
+        assert!((before..=after).contains(&received), "{n}");
+    }
+    assert_eq!(listed[0]["author"], "server/lead");
+    assert_eq!(listed[0]["kind"], "decision");
+    assert_eq!(listed[0]["body"], "Leave the old table alone.");
+    assert_eq!(listed[0]["ts"], 1_766_275_200);
+}
+
+#[tokio::test]
+async fn a_note_on_a_task_that_does_not_exist_is_refused_with_the_code_no_such_task() {
+    let mut c = start().await;
+    let r = c
+        .ask(json!({"op":"insert_note_on_task","id":"n1","ts":1,"author":"a","kind":"k","body":"b","task":"t9"}))
+        .await;
+    assert_eq!(
+        r,
+        json!({"error": "there is no task t9", "code": "no_such_task"})
+    );
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+    let r = c.ask(json!({"op":"list_notes","task":"t9"})).await;
+    assert_eq!(r, json!({"notes": []}));
+}
+
+/// `owner` and `version` too: a sender that wants the check on its claim must not be
+/// told `ok` by the request that makes none (ADR 0076).
+#[tokio::test]
+async fn the_requests_for_a_tasks_notes_refuse_fields_they_do_not_know() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let note = json!({"op":"insert_note_on_task","id":"n1","ts":1,"author":"a","kind":"k","body":"b","task":"t1"});
+    let list = json!({"op":"list_notes","task":"t1"});
+    for (request, unknown, needed) in [
+        (
+            note,
+            &["owner", "version", "received_at", "tasks"][..],
+            &["id", "ts", "author", "kind", "body", "task"][..],
+        ),
+        (list, &["state", "id", "limit"], &["task"]),
+    ] {
+        for field in unknown {
+            let mut more = request.clone();
+            more[field] = 1.into();
+            let r = c.ask(more).await;
+            let text = r["error"].as_str().unwrap();
+            assert!(text.contains(&format!("unknown field `{field}`")), "{r}");
+            assert_eq!(r.get("code"), None, "{r}");
+        }
+        for field in needed {
+            let mut less = request.clone();
+            less.as_object_mut().unwrap().remove(*field);
+            let r = c.ask(less).await;
+            let text = r["error"].as_str().unwrap();
+            assert!(text.contains(&format!("missing field `{field}`")), "{r}");
+        }
+    }
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+}
+
 /// The task is made and claimed at the store, so that both are long past when the
 /// server renews and finishes it.
 #[tokio::test]
@@ -913,6 +1003,11 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
             json!({"op":"insert_note_fenced","id":"n2","ts":1,"author":"ann","kind":"k","body":"b",
                 "task":"held","owner":"ann","version":1}),
             &["task", "owner"],
+        ),
+        (
+            json!({"op":"insert_note_on_task","id":"n3","ts":1,"author":"ann","kind":"k","body":"b",
+                "task":"held"}),
+            &[],
         ),
         (json!({"op":"insert_task","id":"new","title":"x"}), &[]),
         (

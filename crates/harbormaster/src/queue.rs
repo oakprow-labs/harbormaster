@@ -16,6 +16,7 @@ enum Job {
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
+    NoteOnTask(Note, String, i64, Reply<()>),
     #[cfg(test)]
     Crash,
 }
@@ -80,6 +81,9 @@ impl WriterQueue {
                         r,
                         worker.insert_note_fenced(&n, &task, &owner, v, now).await,
                     ),
+                    Job::NoteOnTask(n, task, now, r) => {
+                        answer(r, worker.insert_note_on_task(&n, &task, now).await)
+                    }
                     #[cfg(test)]
                     Job::Crash => panic!("writer crash for a test"),
                 };
@@ -220,5 +224,15 @@ impl WriterQueue {
             )
         })
         .await
+    }
+
+    pub async fn insert_note_on_task(
+        &self,
+        note: &Note,
+        task_id: &str,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.submit(|r| Job::NoteOnTask(note.clone(), task_id.to_owned(), now, r))
+            .await
     }
 }
