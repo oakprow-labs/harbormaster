@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crewlog::PgStore;
+use crewlog::{PgStore, Store};
 use serde_json::{Value, json};
 
 struct Server {
@@ -578,7 +578,8 @@ fn a_second_server_on_one_postgres_database_is_refused() {
     assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
 }
 
-/// The schema stays empty only if the server takes the lock before it migrates.
+/// `migrate` takes the same lock before it creates anything, so this holds in either
+/// order of `hold` and `migrate` in the server.
 #[tokio::test]
 async fn a_refused_server_has_not_touched_the_tables() {
     let Some(base) = postgres() else { return };
@@ -591,6 +592,57 @@ async fn a_refused_server_has_not_touched_the_tables() {
     let schema = schema_name("refused-migrate");
     let tables = format!("SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'");
     assert_eq!(psql(&base, &tables), "0");
+}
+
+/// The server takes the lock before it reads the schema number, so a newer server
+/// cannot upgrade the database between that read and the lock.
+#[tokio::test]
+async fn a_server_that_waited_for_the_lock_reads_the_number_once_it_has_it() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("late-newer");
+    let holder = PgStore::open(&url).await.unwrap();
+    holder.hold().await.unwrap();
+    holder.migrate().await.unwrap();
+
+    let schema = schema_name("late-newer");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args([&format!("{url}&application_name={schema}"), "127.0.0.1:0"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut waiting = Server {
+        child,
+        addr: String::new(),
+    };
+    psql(
+        &base,
+        &format!(
+            "DO $$ BEGIN
+               FOR i IN 1..9000 LOOP
+                 PERFORM pg_stat_clear_snapshot();
+                 IF EXISTS (SELECT 1 FROM pg_stat_activity
+                   WHERE application_name = '{schema}'
+                   AND query LIKE '%pg_try_advisory_lock%') THEN RETURN; END IF;
+                 PERFORM pg_sleep(0.001);
+               END LOOP;
+               RAISE EXCEPTION 'the server never asked for the lock';
+             END $$"
+        ),
+    );
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+    drop(holder);
+
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.starts_with("harbormaster: not supported: this database has schema 99;"),
+        "{line}"
+    );
+    assert_eq!(exit_code(&mut waiting), Some(1));
 }
 
 /// Starts a server on `url` and expects it to exit because another one has the lock.
