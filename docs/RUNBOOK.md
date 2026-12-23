@@ -84,6 +84,8 @@ journalctl -u harbormaster
 
 Also block the port with the host firewall for anything but the mesh interface and the loopback interface. Sessions and checks on the hub, even ones that use the mesh address, go over loopback, and so does the SSH tunnel. The allowlist already drops other peers, but a closed port is a second gate.
 
+To see the tasks in a browser, run the dashboard beside the server: [DASHBOARD.md](DASHBOARD.md).
+
 ## 3. Each machine
 Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
 
