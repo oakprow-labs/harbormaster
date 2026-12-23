@@ -584,7 +584,7 @@ async fn a_takeover_longer_than_the_limit_is_a_tool_error_and_changes_nothing() 
 #[tokio::test]
 async fn task_renew_may_carry_a_claim_past_8_hours_in_total() {
     let db = database().await;
-    db.insert_task("t1", "x").await.unwrap();
+    db.insert_task("t1", "x", 0).await.unwrap();
     let start = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
