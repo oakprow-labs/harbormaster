@@ -557,9 +557,9 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
         )
     };
     let open = task("open", "null", "null");
-    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
-    let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
-    let won = r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
+    let args = r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#;
+    let won = r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null}"#;
     check_call(
         "task_claim",
         args,
@@ -579,19 +579,19 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
     );
     check_call(
         "task_claim",
-        r#"{"id":"t1","owner":"ann"}"#,
+        r#"{"id":"t1","owner":"pc/ann"}"#,
         &[
             (get, &open),
             (
-                r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":900,"shows_brief":true}"#,
+                r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":900,"shows_brief":true}"#,
                 r#"{"claimed":true,"lease_until":1766276100}"#,
             ),
         ],
         &Says::Json(
-            r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5,"lease_until":1766276100,"title":"x","repo":null,"brief":null}"#,
+            r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":900,"version":5,"lease_until":1766276100,"title":"x","repo":null,"brief":null}"#,
         ),
     );
-    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300,"shows_brief":true}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
     for until in ["1766275200", "4102444800"] {
         let held = task("claimed", r#""bob""#, until);
         check_call(
@@ -648,10 +648,10 @@ fn task_claim_hands_over_the_title_repo_and_brief() {
         )
     };
     let get = r#"{"op":"get_task","id":"t1"}"#;
-    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
-    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300,"shows_brief":true}"#;
-    let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
-    let won = r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"fix the login test","repo":"web","brief":"Run it 50 times.\nSay \"why\"."}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
+    let args = r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#;
+    let won = r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"fix the login test","repo":"web","brief":"Run it 50 times.\nSay \"why\"."}"#;
     for (before, request, reply) in [
         (
             task("open", "null", "null"),
@@ -688,7 +688,7 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
         ),
         (
             "task_claim",
-            r#"{"id":"t1","owner":"a","ttl_seconds":-1}"#,
+            r#"{"id":"t1","owner":"pc/a","ttl_seconds":-1}"#,
             "ttl_seconds",
         ),
         ("task_renew", r#"{"id":"t1","owner":"a"}"#, "ttl_seconds"),
