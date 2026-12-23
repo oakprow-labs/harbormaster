@@ -116,6 +116,8 @@ async fn every_column_is_read<S: Store>(s: &S) {
     );
     let mut listed = t;
     listed.brief = None;
+    let all = s.list_tasks(None).await.unwrap();
+    assert_eq!(all.iter().find(|t| t.id == "t1"), Some(&listed));
     assert_eq!(s.list_tasks(Some("open")).await.unwrap(), [listed]);
 }
 
