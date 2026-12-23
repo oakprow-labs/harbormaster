@@ -315,16 +315,75 @@ async fn a_restore_that_fails_half_way_keeps_nothing_and_can_run_again() {
     }
 }
 
-/// Turso stored U+0000 until ADR 0060, and such a board must still go back into Turso.
+/// The database here changes the rows on their way: Postgres with a trigger, and Turso
+/// with ids that it sorts, and so returns, in another order.
 #[tokio::test]
-async fn text_that_postgres_cannot_store_goes_back_into_turso_only() {
+async fn a_restore_that_reads_back_other_rows_keeps_nothing() {
+    for place in Place::all("changed") {
+        let s = place.unmigrated().await;
+        if matches!(place, Place::Turso { .. }) {
+            place
+                .sql(&["CREATE TABLE notes (id TEXT COLLATE NOCASE PRIMARY KEY,
+                     ts INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL,
+                     body TEXT NOT NULL)"
+                    .into()])
+                .await;
+        } else {
+            s.migrate().await.unwrap();
+            place
+                .sql(&[
+                    "CREATE FUNCTION change() RETURNS trigger LANGUAGE plpgsql AS
+                     $$ BEGIN NEW.body := 'other'; RETURN NEW; END $$"
+                        .into(),
+                    "CREATE TRIGGER change BEFORE INSERT ON notes
+                     FOR EACH ROW EXECUTE FUNCTION change()"
+                        .into(),
+                ])
+                .await;
+        }
+        let mut board = Snapshot::default();
+        for id in ["B", "a"] {
+            board.notes.push(Note::new(id, 1, "ann", "k", "b"));
+        }
+        let result = s.restore(&board, NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
+            "{}: {result:?}",
+            place.name()
+        );
+        assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
+    }
+}
+
+/// Text that Postgres cannot make shorter, and longer than its index takes.
+fn long_id() -> String {
+    let mut n: u32 = 1;
+    let mut next = || {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        char::from(b'!' + u8::try_from((n >> 24) % 90).unwrap())
+    };
+    (0..10_000).map(|_| next()).collect()
+}
+
+/// Turso stored U+0000 and ids of any length until ADR 0060, and such a board must still
+/// go back into Turso.
+#[tokio::test]
+async fn rows_that_postgres_cannot_store_go_back_into_turso_only() {
     let mut in_task = Snapshot::default();
     let mut task = Task::new("t", "x");
     task.owner = text("a\0b");
     in_task.tasks.push(task);
     let mut in_note = Snapshot::default();
     in_note.notes.push(Note::new("n", 1, "ann", "k", "a\0b"));
-    for (board, says) in [(in_task, "task \"t\""), (in_note, "note \"n\"")] {
+    let mut in_id = Snapshot::default();
+    in_id
+        .notes
+        .push(Note::new(long_id(), 1, "ann", "k", "long"));
+    for (board, says) in [
+        (in_task, "task \"t\""),
+        (in_note, "note \"n\""),
+        (in_id, "index row"),
+    ] {
         for place in Place::all("nul") {
             let s = place.store().await;
             let result = s.restore(&board, NOW).await;
