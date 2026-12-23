@@ -226,9 +226,10 @@ fn the_binary_refuses_a_bad_allowlist_and_a_mesh_bind_without_one() {
     ] {
         let (said, status) = run_binary(addr, allow);
         assert!(said.contains(why), "{addr} {allow:?}: {said:?}");
-        assert!(
-            status.is_some_and(|s| !s.success()),
-            "{addr} {allow:?}: {status:?}, {said:?}"
+        assert_eq!(
+            status.and_then(|s| s.code()),
+            Some(1),
+            "{addr} {allow:?}: {said:?}"
         );
     }
     let (said, status) = run_binary("127.0.0.1:0", Some("127.0.0.0/8, 10.0.0.0/8"));

@@ -185,7 +185,8 @@ while ($line = [Console]::In.ReadLine()) {
             self.keys.press("break", self.server.0.id());
         }
 
-        async fn assert_clean_exit(&mut self) {
+        /// Returns what the server printed after it began to listen.
+        async fn assert_clean_exit(&mut self) -> String {
             let mut waited = 0;
             let status = loop {
                 if let Some(status) = self.server.0.try_wait().unwrap() {
@@ -198,6 +199,7 @@ while ($line = [Console]::In.ReadLine()) {
             let mut log = String::new();
             self.stderr.read_to_string(&mut log).unwrap();
             assert_eq!(status.code(), Some(0), "{status}: {log}");
+            log
         }
 
         fn remove(&self) {
@@ -229,7 +231,8 @@ while ($line = [Console]::In.ReadLine()) {
 
         stop(&mut running);
 
-        running.assert_clean_exit().await;
+        let log = running.assert_clean_exit().await;
+        assert!(!log.contains("still open"), "waited for nothing: {log}");
         assert_eq!(wal_size(&running.path), 0);
         let mut rest = String::new();
         let closed = timeout(Duration::from_secs(5), reader.read_line(&mut rest)).await;

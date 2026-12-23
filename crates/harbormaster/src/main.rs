@@ -15,7 +15,7 @@ async fn main() {
         std::process::exit(2);
     };
     if let Err(e) = run(&url, &addr).await {
-        eprintln!("harbormaster: {e}");
+        let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
         std::process::exit(1);
     }
 }
@@ -72,15 +72,26 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
         let _ = writeln!(std::io::stderr(), "harbormaster: checkpoint failed: {e}");
     });
     let queue = WriterQueue::new(Arc::clone(&db));
+    let writer = queue.clone();
     let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
     eprintln!("harbormaster listening on {}", server.local_addr());
-    tokio::select! {
-        () = server.serve() => {
-            return Err(crewlog::Error::Backend("the writer task stopped".into()));
+    let writer_stopped = {
+        let mut serving = std::pin::pin!(server.serve());
+        tokio::select! {
+            biased;
+            () = writer.stopped() => {
+                // Sends the last replies. A signal must not turn this failure into a clean exit.
+                serving.await;
+                true
+            }
+            () = &mut serving => true,
+            () = stop => false,
         }
-        () = stop => {}
+    };
+    if writer_stopped {
+        return Err(crewlog::Error::Backend("the writer task stopped".into()));
     }
-    drop(checkpoints);
+    drop((checkpoints, writer));
     drain(&db).await;
     if let Db::Turso(store) = &*db {
         store.checkpoint().await?;
@@ -131,6 +142,9 @@ async fn drain(db: &Arc<Db>) {
         }
     };
     if tokio::time::timeout(DRAIN_TIMEOUT, released).await.is_err() {
-        eprintln!("harbormaster: connections still open after {DRAIN_TIMEOUT:?}, stopping anyway");
+        let _ = writeln!(
+            std::io::stderr(),
+            "harbormaster: connections still open after {DRAIN_TIMEOUT:?}, stopping anyway"
+        );
     }
 }

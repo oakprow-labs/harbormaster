@@ -12,6 +12,7 @@ cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127
 - The server creates the tables on start; a stop signal while it opens, locks or upgrades the database ends it at once with exit 0, and the next start finishes what was cut off, except on a new `?mvcc` database (next point). It checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it); a failed checkpoint is printed to stderr and retried at the next interval.
 - **A new `?mvcc` database can be damaged by a stop or a crash during its first start.** If the server was cut off before it had ever said `listening` on that database, later starts may fail to open it. It holds no notes or tasks yet: delete the new `crew.db`, `crew.db-wal` and `crew.db-log` and start again. Do not delete a database on which a server has been listening ([ADR 0077](adr/0077-stop-while-starting-and-windows-tools.md)).
 - Stop it with Ctrl-C or `kill` (SIGINT or SIGTERM; on Windows Ctrl+C or Ctrl+Break): it stops accepting, finishes the writes in progress, checkpoints once and exits 0. Connections still busy after 10 seconds are abandoned.
+- The server also stops by itself, with exit status 1, when it can no longer write (ADR 0032). It first sends the replies in progress, for at most 5 seconds.
 
 ## Talk to it
 One JSON object per line over TCP, one JSON reply per line. A request line may be at most 1 MiB.
