@@ -42,7 +42,7 @@ Whoever has their own `Store` in Rust must add the two methods. No existing requ
 - Notes from before schema number 2 have no task and are not listed.
 - `list_notes` reads the whole `notes` table, as a search does, and its reply has no limit.
 - Anyone who can reach the server can put a note on any task. There is no authentication yet, and an author is only what the caller says.
-- The MCP tools do not use the two requests yet.
+- The MCP tools use the two requests since [ADR 0083](0083-a-tasks-notes-in-the-mcp-tools.md).
 
 Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres; notes that arrive together with their task in `crewlog/tests/claim_races.rs`; `harbormaster/tests/server.rs`, `harbormaster/tests/queue.rs`, `client/tests/client.rs` and `client/tests/wire.rs`.
 

@@ -76,7 +76,7 @@ A note belongs to a task if it was written under a claim with `insert_note_fence
 - A plain note is not listed, even if its text names the task: `insert_note` ignores a `task`. Notes stored by `0.2.0-alpha.1` or older are not listed either.
 - Both requests refuse a field they do not know. `0.2.0-alpha.1` and older do not have them: they answer `unknown variant` and write nothing.
 
-In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. The MCP tools do not have them yet.
+In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. For an MCP session they are `note_add` with `about`, and `task_notes`.
 
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
@@ -122,7 +122,7 @@ On Postgres, use `pg_dump`. On Turso, stop the server first and never copy the f
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Twelve tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
@@ -134,12 +134,18 @@ On Postgres, use `pg_dump`. On Turso, stop the server first and never copy the f
 
 **`task_list`** can filter by `state`, by `repo` (the exact name) and by `for`, a name. `for: "pc/alice"` finds the tasks for `pc` and for `pc/alice`, but not those for `pc2`, for `pc/bob` or for nobody.
 
-`task_create` and `task_list` refuse an argument they do not know, so that a misspelled `brief` or filter is noticed. Leave an optional argument out, or send null; an empty string is an error.
+**A task's notes** ([ADR 0083](adr/0083-a-tasks-notes-in-the-mcp-tools.md)).
+- The reply to `task_claim` has `taken_over`, true if an earlier claim on the task had run out, and `notes`, how many notes are on the task. `notes` is null if they could not be counted, for example because the server is too old. The claim stands all the same.
+- `task_notes` takes the task's `id` and answers `{"notes":[...]}`, by `ts`. An `id` that is not on the board is an error.
+- `note_add` puts the note on a task in one of two ways. `about`, the task's id, needs no claim and works in every state of the task. `task` with `version` writes only while `author` holds that claim. Giving `about` together with either of these is an error. With none of them the note is on no task, even if its text names one.
+- With a server that is too old, `task_notes` and `about` say to upgrade the server, and no note is written.
+
+`task_create`, `task_list`, `task_notes` and `note_add` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. Leave an optional argument out, or send null; an empty string is an error.
 
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 
 - "cannot reach harbormaster at ...": nothing was sent. The next call tries again.
-- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_list` or `task_get`. A tool that only reads can simply be called again.
+- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
 - "the server closed the connection", or an error that starts with "io:": the link broke during the call, so a write may have gone through here too.
 - A `task_claim` that timed out may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended.
 
