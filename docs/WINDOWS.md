@@ -85,7 +85,7 @@ Closing the window, signing out, shutting down or restarting is not a clean stop
 | `failed to find tool "clang-cl.exe"`, while building `aegis` | the Clang part is missing | run the installer again (step 1) and add it |
 | `cannot open ...: I/O error (open): entity not found` | the folder does not exist, or the path is not a Windows path: `/c/Users/...` from Git Bash, or `%LOCALAPPDATA%` typed in PowerShell | the message shows the path the server got. Make the folder, or correct the path |
 | `a Windows path goes straight after the two slashes` | `turso:///C:/...` | use the form the message shows |
-| `a new MVCC database needs a file system with hard links` | only with `?mvcc`: the drive has no hard links, as is the case with exFAT | put the database on an NTFS drive |
+| `the hard link that gives a new MVCC database its name failed` | only with `?mvcc`: most likely the drive has no hard links, as is the case with exFAT | put the database on an NTFS drive |
 | `a program was cut off while it made this database` | only with `?mvcc`: an older version was stopped during its first start | delete the files that the message names; they hold no notes or tasks |
 | `File is locked by another process` | a server is already running on this file | use that one, or stop it |
 | `(os error 10048)` | another program has the port | stop it, or choose another port here and in the sessions' settings |
