@@ -1,5 +1,10 @@
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Row};
+use tokio::sync::Mutex;
+use tokio::time::{sleep, timeout};
 
 use crate::{Error, Note, Store, Task, numbered_placeholders};
 
@@ -22,9 +27,23 @@ const SCHEMA: [&str; 3] = [
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
 
+/// First half of the advisory lock's key, "HARB" in ASCII. It must never change:
+/// two versions that ask for different locks do not keep each other out.
+const LOCK_CLASS: i32 = i32::from_be_bytes(*b"HARB");
+/// How long to ask for the lock. A server killed in the middle of a statement keeps
+/// it until Postgres has finished that statement.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+const LOCK_RETRY: Duration = Duration::from_millis(250);
+const PING_WAIT: Duration = Duration::from_secs(5);
+
 /// Store backed by Postgres through a `sqlx` connection pool.
 pub struct PgStore {
     pool: PgPool,
+    /// Set by [`hold`](PgStore::hold); from then on no write uses the pool.
+    holding: AtomicBool,
+    /// The connection that has the lock. `None` until it is first taken, and after
+    /// it was lost.
+    holder: Mutex<Option<PgConnection>>,
 }
 
 fn backend(e: sqlx::Error) -> Error {
@@ -82,11 +101,76 @@ impl PgStore {
     async fn with_options(opts: PgConnectOptions) -> Result<Self, Error> {
         let pool = PgPoolOptions::new()
             .max_connections(8)
-            .acquire_timeout(std::time::Duration::from_secs(5))
+            .acquire_timeout(Duration::from_secs(5))
             .connect_with(opts)
             .await
             .map_err(backend)?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            holding: AtomicBool::new(false),
+            holder: Mutex::new(None),
+        })
+    }
+
+    /// Keeps every other holder off these tables; see [`Db::hold`](crate::Db::hold).
+    ///
+    /// The lock belongs to one connection, and all later writes use that connection,
+    /// so a write cannot happen without the lock. The key is the schema the tables
+    /// are in: stores in two schemas of one database do not meet.
+    pub async fn hold(&self) -> Result<(), Error> {
+        self.holding.store(true, Ordering::SeqCst);
+        self.locked(&mut *self.holder.lock().await).await?;
+        Ok(())
+    }
+
+    /// The connection that has the lock, after taking the lock again if it was lost.
+    async fn locked<'a>(
+        &self,
+        holder: &'a mut Option<PgConnection>,
+    ) -> Result<&'a mut PgConnection, Error> {
+        if let Some(mut conn) = holder.take()
+            && matches!(timeout(PING_WAIT, conn.ping()).await, Ok(Ok(())))
+        {
+            return Ok(holder.insert(conn));
+        }
+        let conn = self.take_lock().await?;
+        Ok(holder.insert(conn))
+    }
+
+    async fn take_lock(&self) -> Result<PgConnection, Error> {
+        let mut reason = "cannot lock the database: no answer from Postgres".to_owned();
+        let asking = timeout(LOCK_WAIT, async {
+            loop {
+                match self.try_lock().await {
+                    Ok(Some(conn)) => return conn,
+                    Ok(None) => {
+                        reason = "another harbormaster server is using this database".into();
+                    }
+                    Err(e) => reason = format!("cannot lock the database: {e}"),
+                }
+                sleep(LOCK_RETRY).await;
+            }
+        })
+        .await;
+        asking.map_err(|_| Error::NotHeld(reason))
+    }
+
+    async fn try_lock(&self) -> Result<Option<PgConnection>, sqlx::Error> {
+        let mut conn = self.pool.connect_options().connect().await?;
+        let locked: Option<bool> = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock($1, (
+               SELECT oid::int4 FROM pg_namespace WHERE nspname = current_schema()))",
+        )
+        .bind(LOCK_CLASS)
+        .fetch_one(&mut conn)
+        .await?;
+        match locked {
+            Some(true) => Ok(Some(conn)),
+            Some(false) => Ok(None),
+            None => Err(sqlx::Error::Configuration(
+                "the schema in the database URL does not exist".into(),
+            )),
+        }
     }
 
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
@@ -111,11 +195,14 @@ impl PgStore {
         bind: impl FnOnce(Query<'_>) -> Query<'_>,
     ) -> Result<u64, Error> {
         let sql = numbered_placeholders(sql);
-        bind(sqlx::query(AssertSqlSafe(sql)))
-            .execute(&self.pool)
-            .await
-            .map(|r| r.rows_affected())
-            .map_err(backend)
+        let query = bind(sqlx::query(AssertSqlSafe(sql)));
+        let done = if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            query.execute(self.locked(&mut holder).await?).await
+        } else {
+            query.execute(&self.pool).await
+        };
+        done.map(|r| r.rows_affected()).map_err(backend)
     }
 }
 
@@ -124,15 +211,13 @@ type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArgume
 impl Store for PgStore {
     async fn migrate(&self) -> Result<(), Error> {
         for sql in SCHEMA {
-            sqlx::query(sql)
-                .execute(&self.pool)
-                .await
-                .map_err(backend)?;
+            self.run(sql, |q| q).await?;
         }
         Ok(())
     }
 
     async fn insert_note(&self, n: &Note) -> Result<(), Error> {
+        crate::check_note(n)?;
         self.run(
             "INSERT INTO notes (id, ts, author, kind, body) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (id) DO NOTHING",
@@ -175,6 +260,7 @@ impl Store for PgStore {
     }
 
     async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+        crate::check_task(id, title)?;
         self.run(
             "INSERT INTO tasks (id, title, state, owner, version) VALUES (?, ?, 'open', NULL, 0)",
             |q| q.bind(id).bind(title),
@@ -203,6 +289,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -243,6 +330,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -327,6 +415,7 @@ impl Store for PgStore {
         version: i64,
         now: i64,
     ) -> Result<bool, Error> {
+        crate::check_note(n)?;
         let changed = self
             .run(
                 "INSERT INTO notes (id, ts, author, kind, body)

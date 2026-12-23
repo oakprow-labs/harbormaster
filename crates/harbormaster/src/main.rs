@@ -44,6 +44,7 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
 
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let db = Arc::new(connect(url).await?);
+    db.hold().await?;
     db.migrate().await?;
     let checkpoints = Db::checkpoint_every_with(&db, checkpoint_interval(), |e| {
         let _ = writeln!(std::io::stderr(), "harbormaster: checkpoint failed: {e}");
@@ -82,12 +83,21 @@ fn stop_signal() -> Result<impl Future<Output = ()>, crewlog::Error> {
     })
 }
 
-#[cfg(not(unix))]
+/// Registers for Ctrl+C and Ctrl+Break now; the future resolves on the first one.
+#[cfg(windows)]
 fn stop_signal() -> Result<impl Future<Output = ()>, crewlog::Error> {
-    Ok(async {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+    use tokio::signal::windows::{ctrl_break, ctrl_c};
+
+    let failed = |e: std::io::Error| crewlog::Error::Backend(e.to_string());
+    let mut interrupt = ctrl_c().map_err(failed)?;
+    let mut break_key = ctrl_break().map_err(failed)?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = break_key.recv() => {}
         }
+        // With no listener left, tokio lets Windows end the process on the next key press.
+        std::mem::forget((interrupt, break_key));
     })
 }
 
