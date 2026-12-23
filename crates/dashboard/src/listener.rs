@@ -1,6 +1,7 @@
 //! Answers one request per connection, on loopback only. Every connection has limits, so
 //! that no browser or stuck program can keep the page's memory or its places for long.
 
+use std::future::Future;
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -107,7 +108,11 @@ impl Listener {
     }
 
     /// Answers with what `pages` gives for each route, until the future is dropped.
-    pub async fn serve(self, pages: impl Fn(Route) -> Reply + Send + Sync + 'static) {
+    pub async fn serve<P, F>(self, pages: P)
+    where
+        P: Fn(Route) -> F + Send + Sync + 'static,
+        F: Future<Output = Reply> + Send,
+    {
         let places = Arc::new(Semaphore::new(self.limits.connections));
         let pages = Arc::new(pages);
         while let Ok(place) = Arc::clone(&places).acquire_owned().await {
@@ -129,18 +134,18 @@ impl Listener {
     }
 }
 
-async fn connection(
+async fn connection<F: Future<Output = Reply>>(
     mut stream: TcpStream,
     listen: IpAddr,
     limits: Limits,
-    pages: &(impl Fn(Route) -> Reply + Sync),
+    pages: &impl Fn(Route) -> F,
 ) {
     let mut head = Vec::new();
     let Some(request) = read_request(&mut stream, &mut head, listen, limits.head).await else {
         return;
     };
     let reply = match request {
-        Ok(request) => pages(request.route),
+        Ok(request) => pages(request.route).await,
         Err(status) => Reply::refusal(status),
     };
     let with_body = !head.starts_with(b"HEAD ");

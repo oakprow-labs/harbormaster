@@ -162,31 +162,31 @@ async fn serve(listener: TcpListener, acts: Vec<Act>, record: watch::Sender<Vec<
     }
 }
 
-fn look(board: &Arc<Board>) -> JoinHandle<View> {
+fn look(board: &Arc<Board>) -> JoinHandle<Arc<View>> {
     let board = Arc::clone(board);
     tokio::spawn(async move { board.look().await })
 }
 
 #[track_caller]
-fn current(view: View) -> Arc<Snapshot> {
-    match view {
-        View::Current(snapshot) => snapshot,
+fn current(view: Arc<View>) -> Arc<Snapshot> {
+    match &*view {
+        View::Current(snapshot) => Arc::clone(snapshot),
         View::Failed { trouble, .. } => panic!("{trouble:?}"),
     }
 }
 
 #[track_caller]
-fn failed(view: View) -> (Trouble, Option<Arc<Snapshot>>) {
-    match view {
+fn failed(view: Arc<View>) -> (Trouble, Option<Arc<Snapshot>>) {
+    match &*view {
         View::Current(snapshot) => panic!("{snapshot:?}"),
-        View::Failed { trouble, last } => (trouble, last),
+        View::Failed { trouble, last } => (*trouble, last.clone()),
     }
 }
 
 /// Moves the clock on by `time`, when `looking` must fail, and not 1 ms sooner or later.
 async fn fails_after(
     time: Duration,
-    looking: JoinHandle<View>,
+    looking: JoinHandle<Arc<View>>,
 ) -> (Trouble, Option<Arc<Snapshot>>) {
     advance(time - MS).await;
     settle().await;

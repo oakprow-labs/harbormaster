@@ -1,9 +1,10 @@
 use std::io;
 use std::net::SocketAddr;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use harbormaster_dashboard::listener::{Limits, Listener};
-use harbormaster_dashboard::page;
+use harbormaster_dashboard::site::Site;
 
 const USAGE: &str = "usage: harbormaster-dashboard <server ip:port> <127.0.0.1:port>";
 
@@ -17,14 +18,15 @@ async fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let listen = match address(server).and_then(|_| address(listen)) {
-        Ok(listen) => listen,
+    let addresses = address(server).and_then(|server| Ok((server, address(listen)?)));
+    let (server, listen) = match addresses {
+        Ok(addresses) => addresses,
         Err(e) => {
             eprintln!("harbormaster-dashboard: {e}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    if let Err(e) = run(listen).await {
+    if let Err(e) = run(server, listen).await {
         eprintln!("harbormaster-dashboard: cannot listen on {listen}: {e}");
         return ExitCode::FAILURE;
     }
@@ -37,12 +39,18 @@ fn address(arg: &str) -> Result<SocketAddr, String> {
         .map_err(|_| format!("{arg:?} is not an address with a port, such as 127.0.0.1:7878"))
 }
 
-async fn run(listen: SocketAddr) -> io::Result<()> {
+async fn run(server: SocketAddr, listen: SocketAddr) -> io::Result<()> {
     let listener = Listener::bind(listen, Limits::default()).await?;
     eprintln!(
         "harbormaster-dashboard listening on http://{}/",
         listener.local_addr()
     );
-    listener.serve(page::reply).await;
+    let site = Arc::new(Site::new(server));
+    listener
+        .serve(move |route| {
+            let site = Arc::clone(&site);
+            async move { site.reply(route).await }
+        })
+        .await;
     Ok(())
 }

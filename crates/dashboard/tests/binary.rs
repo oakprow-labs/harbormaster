@@ -1,9 +1,9 @@
 //! The program itself, with its real limits.
 
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Output, Stdio};
-use std::thread::sleep;
+use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster-dashboard");
@@ -76,21 +76,8 @@ fn run(args: &[&str]) -> Output {
 }
 
 #[test]
-fn it_serves_an_empty_page_with_its_style_sheet() {
-    let running = Running::start("127.0.0.1:1");
-    for path in ["/", "/finished"] {
-        let (head, body) = running.get(path);
-        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
-        assert!(head.contains("\r\nContent-Type: text/html; charset=utf-8\r\n"));
-        assert!(body.starts_with("<!doctype html>\n<html lang=\"en\">\n"));
-        assert!(body.contains("<link rel=\"stylesheet\" href=\"/style.css\">"));
-        assert!(body.contains("does not read the board yet"));
-        assert!(body.ends_with("</html>\n"));
-        for forbidden in ["<script", "style=", "http:", "https:"] {
-            assert!(!body.contains(forbidden), "{forbidden}");
-        }
-    }
-    let (head, body) = running.get("/style.css");
+fn it_serves_its_style_sheet() {
+    let (head, body) = Running::start("127.0.0.1:1").get("/style.css");
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
     assert!(head.contains("\r\nContent-Type: text/css; charset=utf-8\r\n"));
     assert!(body.contains("body {"));
@@ -99,29 +86,71 @@ fn it_serves_an_empty_page_with_its_style_sheet() {
     }
 }
 
+/// A server that answers one request and is gone.
+fn server_for_one_request(reply: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).unwrap();
+        assert_eq!(request, "{\"op\":\"list_tasks\"}\n");
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+    addr
+}
+
 #[test]
-fn the_server_is_never_contacted() {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    server.set_nonblocking(true).unwrap();
-    let running = Running::start(&server.local_addr().unwrap().to_string());
-    for path in ["/", "/finished", "/style.css", "/nothing"] {
-        running.get(path);
-    }
-    assert_eq!(server.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+fn it_shows_the_board_and_then_that_the_server_is_away() {
+    let server = server_for_one_request(
+        "{\"tasks\":[{\"id\":\"t1\",\"title\":\"<b>Fix</b>\",\"state\":\"open\",\
+         \"owner\":null,\"version\":0,\"lease_until\":null}]}\n",
+    );
+    let running = Running::start(&server);
+    let task = "<strong><bdi>&lt;b&gt;Fix&lt;/b&gt;</bdi></strong> <code><bdi>t1</bdi></code>";
+    let (head, body) = running.get("/");
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(head.contains("\r\nContent-Type: text/html; charset=utf-8\r\n"));
+    assert!(body.contains(task), "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (head, body) = loop {
+        let (head, body) = running.get("/");
+        if !head.starts_with("HTTP/1.1 200 OK\r\n") || Instant::now() > deadline {
+            break (head, body);
+        }
+        sleep(Duration::from_millis(100));
+    };
+    assert!(
+        head.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "{head}"
+    );
+    assert!(body.contains("Cannot reach the board. This is how it looked at "));
+    assert!(body.contains(task), "{body}");
 }
 
 /// The real limits: a connection beyond the 32 is served once those that say nothing
-/// have used up their 5 seconds.
+/// have used up their 5 seconds. The style sheet needs no server.
 #[test]
 fn silent_connections_hold_the_page_up_for_5_seconds() {
     let running = Running::start("127.0.0.1:1");
     let begun = Instant::now();
     let mut silent: Vec<_> = (0..31).map(|_| running.connect()).collect();
-    assert!(running.get("/").0.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(
+        running
+            .get("/style.css")
+            .0
+            .starts_with("HTTP/1.1 200 OK\r\n")
+    );
     assert!(begun.elapsed() < Duration::from_secs(4));
 
     silent.push(running.connect());
-    assert!(running.get("/").0.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(
+        running
+            .get("/style.css")
+            .0
+            .starts_with("HTTP/1.1 200 OK\r\n")
+    );
     let waited = begun.elapsed();
     assert!(waited >= Duration::from_secs(5), "{waited:?}");
     assert!(waited < Duration::from_secs(10), "{waited:?}");
