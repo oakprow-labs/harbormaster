@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -348,7 +348,8 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
 /// open) to stand in for a network drop.
 struct Link {
     addr: String,
-    cut: Arc<AtomicBool>,
+    /// The sockets of every connection so far; `None` while the link is cut.
+    sockets: Arc<Mutex<Option<Vec<TcpStream>>>>,
     frozen: Arc<AtomicBool>,
 }
 
@@ -356,70 +357,60 @@ impl Link {
     fn to(server: &str) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let (cut, frozen) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let (target, c, f) = (server.to_owned(), Arc::clone(&cut), Arc::clone(&frozen));
+        let sockets = Arc::new(Mutex::new(Some(Vec::new())));
+        let frozen = Arc::new(AtomicBool::new(false));
+        let (target, s, f) = (server.to_owned(), Arc::clone(&sockets), Arc::clone(&frozen));
         std::thread::spawn(move || {
             for inbound in listener.incoming() {
                 let Ok(inbound) = inbound else { return };
-                if c.load(Ordering::Relaxed) {
+                let mut sockets = s.lock().unwrap();
+                let Some(sockets) = sockets.as_mut() else {
                     continue;
-                }
+                };
                 let Ok(outbound) = TcpStream::connect(&target) else {
                     continue;
                 };
-                for (from, to) in [
-                    (inbound.try_clone().unwrap(), outbound.try_clone().unwrap()),
-                    (outbound, inbound),
-                ] {
-                    let (c, f) = (Arc::clone(&c), Arc::clone(&f));
-                    std::thread::spawn(move || pump(from, to, &c, &f));
+                for (from, to) in [(&inbound, &outbound), (&outbound, &inbound)] {
+                    let (from, to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    let f = Arc::clone(&f);
+                    std::thread::spawn(move || pump(from, to, &f));
                 }
+                sockets.extend([inbound, outbound]);
             }
         });
-        Self { addr, cut, frozen }
+        Self {
+            addr,
+            sockets,
+            frozen,
+        }
+    }
+
+    fn cut(&self) {
+        for socket in self.sockets.lock().unwrap().take().into_iter().flatten() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn heal(&self) {
+        *self.sockets.lock().unwrap() = Some(Vec::new());
+        self.frozen.store(false, Ordering::Relaxed);
     }
 }
 
-fn pump(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool, frozen: &AtomicBool) {
+/// Passes on what `from` sends, and its end. The reads have no timeout: Windows leaves
+/// a connection unusable once a receive on it has timed out.
+fn pump(mut from: TcpStream, mut to: TcpStream, frozen: &AtomicBool) {
     use std::io::Read;
-    from.set_read_timeout(Some(Duration::from_millis(50)))
-        .unwrap();
     let mut buf = [0u8; 4096];
-    loop {
-        if cut.load(Ordering::Relaxed) {
-            let _ = from.shutdown(std::net::Shutdown::Both);
-            let _ = to.shutdown(std::net::Shutdown::Both);
-            return;
-        }
-        if frozen.load(Ordering::Relaxed) {
+    while let Ok(n) = from.read(&mut buf) {
+        while frozen.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
-            continue;
         }
-        match from.read(&mut buf) {
-            Ok(0) => return,
-            Ok(n) => {
-                // The freeze may have come while this thread was in `read`.
-                while frozen.load(Ordering::Relaxed) && !cut.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                if cut.load(Ordering::Relaxed) {
-                    continue;
-                }
-                if to.write_all(&buf[..n]).is_err() {
-                    return;
-                }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => return,
+        if n == 0 || to.write_all(&buf[..n]).is_err() {
+            break;
         }
     }
+    let _ = to.shutdown(Shutdown::Write);
 }
 
 fn short_conn(addr: &str) -> Conn {
@@ -455,7 +446,7 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
         a_short.ask(&json!({"op":"get_task","id":"t"})).is_err(),
         "a frozen link must time out, not answer"
     );
-    link_a.cut.store(true, Ordering::Relaxed);
+    link_a.cut();
 
     let early = b
         .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","version":1,"ttl":60}))
@@ -470,8 +461,7 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
         "the lease ran out during the partition: {took}"
     );
 
-    link_a.cut.store(false, Ordering::Relaxed);
-    link_a.frozen.store(false, Ordering::Relaxed);
+    link_a.heal();
     let mut healed = Conn::open(&link_a.addr).unwrap();
     let renew = healed
         .ask(&json!({"op":"renew_lease","id":"t","owner":"machine-a","version":1,"ttl":60}))
@@ -528,12 +518,12 @@ fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
     let link = Link::to(&server.addr);
     let mut c = Conn::open(&link.addr).unwrap();
     assert_eq!(c.ask(&note("n1", 1)).unwrap()["ok"], true);
-    link.cut.store(true, Ordering::Relaxed);
+    link.cut();
     assert!(
         c.ask(&note("n2", 2)).is_err(),
         "a cut link must fail the call"
     );
-    link.cut.store(false, Ordering::Relaxed);
+    link.heal();
     let mut again = Conn::open(&link.addr).unwrap();
     assert_eq!(
         again.ask(&note("n2", 2)).unwrap()["ok"],
@@ -546,6 +536,20 @@ fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
         "a repeated id is a no-op"
     );
     assert_eq!(again.ask(&json!({"op":"count_notes"})).unwrap()["count"], 2);
+}
+
+#[test]
+fn a_connection_the_server_closes_ends_through_a_link_too() {
+    let server = Server::start(&db_url("closed"));
+    let link = Link::to(&server.addr);
+    let mut c = Conn::open(&link.addr).unwrap();
+    // The server answers a line that is not JSON and then closes.
+    c.writer.write_all(b"not json\n").unwrap();
+    let mut line = String::new();
+    c.reader.read_line(&mut line).unwrap();
+    assert!(line.contains("bad request"), "{line}");
+    line.clear();
+    assert_eq!(c.reader.read_line(&mut line).unwrap(), 0, "{line}");
 }
 
 /// The URL of the test Postgres, for the tests that make sense only there.
