@@ -101,6 +101,11 @@ contract!(
     a_fenced_note_needs_the_live_claim_at_its_version,
     a_fenced_note_is_refused_after_takeover_release_or_finish,
     a_fenced_note_retry_is_idempotent,
+    a_new_task_is_made_and_changed_at_the_time_given,
+    a_task_changes_at_every_step_but_a_renewal,
+    a_refused_call_or_a_note_leaves_the_task_unchanged,
+    a_note_keeps_the_time_it_was_first_received,
+    a_note_under_a_claim_keeps_its_task_and_time,
 );
 
 #[tokio::test]
@@ -122,8 +127,12 @@ async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner() {
 #[tokio::test]
 async fn search_folds_non_ascii_case() {
     if let Some(s) = store().await {
-        s.insert_note(&common::note("a", 1, "ÄRGER")).await.unwrap();
-        s.insert_note(&common::note("b", 2, "ärger")).await.unwrap();
+        s.insert_note(&common::note("a", 1, "ÄRGER"), 0)
+            .await
+            .unwrap();
+        s.insert_note(&common::note("b", 2, "ärger"), 0)
+            .await
+            .unwrap();
         for found in [
             s.search_notes("Ärger").await.unwrap(),
             s.search_notes_pattern("äRG%").await.unwrap(),
@@ -138,7 +147,7 @@ async fn search_folds_non_ascii_case() {
 #[tokio::test]
 async fn a_claim_replaces_a_lease_left_on_an_open_task() {
     if let Some((s, url, schema)) = store_and_schema().await {
-        s.insert_task("t1", "x").await.unwrap();
+        s.insert_task("t1", "x", 0).await.unwrap();
         let mut raw = PgConnection::connect(&url).await.unwrap();
         sqlx::query(AssertSqlSafe(format!(
             "UPDATE {schema}.tasks SET lease_until = 130 WHERE id = 't1'"

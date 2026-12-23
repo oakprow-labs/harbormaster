@@ -48,17 +48,19 @@ async fn read_and_write(url: &str, scheme: &str) {
         "decision",
         format!("connect marker {pid} 100%"),
     );
-    db.insert_note(&note).await.unwrap();
-    db.insert_note(&note).await.unwrap();
-    assert_eq!(db.get_note(&note.id).await.unwrap(), Some(note.clone()));
+    db.insert_note(&note, 9).await.unwrap();
+    db.insert_note(&note, 10).await.unwrap();
+    let mut stored = note;
+    stored.received_at = Some(9);
+    assert_eq!(db.get_note(&stored.id).await.unwrap(), Some(stored.clone()));
     let found = db
         .search_notes(&format!("marker {pid} 100%"))
         .await
         .unwrap();
-    assert_eq!(found, vec![note]);
+    assert_eq!(found, vec![stored]);
 
     let task = format!("task-via-connect-{pid}");
-    db.insert_task(&task, "claimed through connect")
+    db.insert_task(&task, "claimed through connect", 0)
         .await
         .unwrap();
     assert!(db.claim_task_leased(&task, "w1", 0, 0, 30).await.unwrap());

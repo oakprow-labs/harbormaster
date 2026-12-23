@@ -75,6 +75,11 @@ contract!(
     a_fenced_note_needs_the_live_claim_at_its_version,
     a_fenced_note_is_refused_after_takeover_release_or_finish,
     a_fenced_note_retry_is_idempotent,
+    a_new_task_is_made_and_changed_at_the_time_given,
+    a_task_changes_at_every_step_but_a_renewal,
+    a_refused_call_or_a_note_leaves_the_task_unchanged,
+    a_note_keeps_the_time_it_was_first_received,
+    a_note_under_a_claim_keeps_its_task_and_time,
 );
 
 #[tokio::test]
@@ -83,7 +88,7 @@ async fn mvcc_database_reopens_in_mvcc_mode() {
     {
         let s = TursoStore::open_mvcc(&file.0).await.unwrap();
         s.migrate().await.unwrap();
-        s.insert_task("t1", "first").await.unwrap();
+        s.insert_task("t1", "first", 0).await.unwrap();
     }
     let s = TursoStore::open_mvcc(&file.0).await.unwrap();
     assert_eq!(s.get_task("t1").await.unwrap().unwrap().title, "first");
@@ -130,13 +135,10 @@ fn log_len(file: &Scratch) -> u64 {
 async fn write_notes(s: &TursoStore, count: usize) {
     for i in 0..count {
         let body = format!("note number {i} {}", "x".repeat(200));
-        s.insert_note(&crewlog::Note::new(
-            format!("n{i}"),
+        s.insert_note(
+            &crewlog::Note::new(format!("n{i}"), 0, "t", "observation", body),
             0,
-            "t",
-            "observation",
-            body,
-        ))
+        )
         .await
         .unwrap();
     }

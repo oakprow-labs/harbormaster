@@ -8,7 +8,7 @@ use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{AssertSqlSafe, ConnectOptions, Row};
 
 /// The number this build writes, spelled out so that a change to it is noticed.
-const CURRENT: i64 = 1;
+const CURRENT: i64 = 2;
 
 /// What `0.1.0-alpha.1` creates on Turso. `0.2.0-alpha.1` creates the same.
 const ALPHA_TURSO: [&str; 2] = [
@@ -38,6 +38,16 @@ const ALPHA_ROWS: [&str; 2] = [
 const NEWER_TASKS: &str = "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL)";
 const VERSION_TABLE: &str =
     "CREATE TABLE schema_version (id INTEGER PRIMARY KEY, version BIGINT NOT NULL)";
+
+/// Nothing, or what a database at number 1 has besides the tables above.
+const NUMBERS: [&[&str]; 2] = [
+    &[],
+    &[VERSION_TABLE, "INSERT INTO schema_version VALUES (1, 1)"],
+];
+
+/// The columns of number 2 that no operation writes yet.
+const FILL: &str = "UPDATE tasks SET repo = 'org/app', assignee = 'pc', created_by = 'lead',
+     brief = 'do this' WHERE id = 't1'";
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -72,6 +82,38 @@ async fn alpha_rows_are_all_there<S: Store>(s: &S) {
             row("t4", "over", "done", Some("ann"), 2, None),
         ]
     );
+}
+
+/// Rows from before the upgrade have no times, and get one when they next change.
+async fn old_tasks_get_a_time_when_they_change<S: Store>(s: &S) {
+    let tasks = s.list_tasks(None).await.unwrap();
+    for t in &tasks {
+        assert_eq!((t.created_at, t.updated_at), (None, None), "{}", t.id);
+    }
+    assert!(s.renew_lease("t3", "bob", 3, 499, 1).await.unwrap());
+    let renewed = s.get_task("t3").await.unwrap().unwrap();
+    assert_eq!((renewed.lease_until, renewed.updated_at), (Some(500), None));
+    assert!(s.finish_task("t2", "ann", 1, 600, "done").await.unwrap());
+    let done = s.get_task("t2").await.unwrap().unwrap();
+    assert_eq!((done.created_at, done.updated_at), (None, Some(600)));
+}
+
+/// Expects a database in which `FILL` has run.
+async fn every_column_is_read<S: Store>(s: &S) {
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    let text = |v: &str| Some(v.to_owned());
+    assert_eq!(
+        (&t.repo, &t.assignee, &t.created_by, &t.brief),
+        (
+            &text("org/app"),
+            &text("pc"),
+            &text("lead"),
+            &text("do this")
+        )
+    );
+    let mut listed = t;
+    listed.brief = None;
+    assert_eq!(s.list_tasks(Some("open")).await.unwrap(), [listed]);
 }
 
 fn assert_too_new(result: Result<(), Error>, found: i64) {
@@ -165,14 +207,35 @@ async fn turso_writes_the_number_once() {
 
 #[tokio::test]
 async fn turso_databases_of_the_alphas_keep_every_row() {
-    for file in TursoFile::both("alpha") {
+    for number in NUMBERS {
+        for file in TursoFile::both("alpha") {
+            file.sql(&ALPHA_TURSO).await;
+            file.sql(&ALPHA_ROWS).await;
+            file.sql(number).await;
+            for _ in 0..2 {
+                let s = file.store().await;
+                s.migrate().await.unwrap();
+                alpha_rows_are_all_there(&s).await;
+            }
+            assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
+            old_tasks_get_a_time_when_they_change(&file.store().await).await;
+            file.sql(&[FILL]).await;
+            every_column_is_read(&file.store().await).await;
+        }
+    }
+}
+
+/// Unlike Postgres, Turso takes no lock for an upgrade.
+#[tokio::test]
+async fn turso_stores_that_upgrade_one_file_together_all_succeed() {
+    for file in TursoFile::both("together") {
         file.sql(&ALPHA_TURSO).await;
         file.sql(&ALPHA_ROWS).await;
-        for _ in 0..2 {
-            let s = file.store().await;
-            s.migrate().await.unwrap();
-            alpha_rows_are_all_there(&s).await;
-        }
+        let (a, b) = (file.store().await, file.store().await);
+        let (a_done, b_done) = tokio::join!(a.migrate(), b.migrate());
+        a_done.unwrap();
+        b_done.unwrap();
+        alpha_rows_are_all_there(&a).await;
         assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
     }
 }
@@ -272,17 +335,23 @@ async fn postgres_writes_the_number_once() {
 
 #[tokio::test]
 async fn postgres_databases_of_the_alphas_keep_every_row() {
-    let Some(schema) = PgSchema::new("alpha").await else {
-        return;
-    };
-    schema.sql(&ALPHA_PG).await;
-    schema.sql(&ALPHA_ROWS).await;
-    for _ in 0..2 {
-        let s = schema.store().await;
-        s.migrate().await.unwrap();
-        alpha_rows_are_all_there(&s).await;
+    for number in NUMBERS {
+        let Some(schema) = PgSchema::new("alpha").await else {
+            return;
+        };
+        schema.sql(&ALPHA_PG).await;
+        schema.sql(&ALPHA_ROWS).await;
+        schema.sql(number).await;
+        for _ in 0..2 {
+            let s = schema.store().await;
+            s.migrate().await.unwrap();
+            alpha_rows_are_all_there(&s).await;
+        }
+        assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
+        old_tasks_get_a_time_when_they_change(&schema.store().await).await;
+        schema.sql(&[FILL]).await;
+        every_column_is_read(&schema.store().await).await;
     }
-    assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
 }
 
 #[tokio::test]

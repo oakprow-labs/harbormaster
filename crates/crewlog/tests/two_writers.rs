@@ -28,7 +28,7 @@ async fn race(a: Arc<TursoStore>, b: Arc<TursoStore>) {
     a.migrate().await.unwrap();
     for round in 0..20 {
         let id = format!("t{round}");
-        a.insert_task(&id, "contested").await.unwrap();
+        a.insert_task(&id, "contested", 0).await.unwrap();
         let (ra, rb) = tokio::join!(
             a.claim_task_leased(&id, "a", 0, 0, 30),
             b.claim_task_leased(&id, "b", 0, 0, 30)
