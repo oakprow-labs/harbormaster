@@ -3,7 +3,7 @@
 Status: proposed, 2026-12-23; the workflow needs the owner's approval.
 
 ## Context
-Nothing checked how the repository itself is set up: branch rules, workflow permissions, pinned actions, known vulnerabilities in dependencies. [OpenSSF Scorecard](https://github.com/ossf/scorecard/blob/v5.7.0/docs/checks.md) checks these and scores each one.
+No workflow here checks how the repository itself is set up: branch rules, workflow permissions, pinned actions, known vulnerabilities in dependencies. [OpenSSF Scorecard](https://github.com/ossf/scorecard/blob/v5.7.0/docs/checks.md) checks these and scores each one.
 
 ## Decision
 - A separate workflow, `scorecard.yml`, runs [`ossf/scorecard-action` v2.6.0](https://github.com/ossf/scorecard-action/releases/tag/v2.6.0) (Scorecard v5.7.0, [Apache-2.0](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/LICENSE)) every Tuesday at 03:41 UTC, and by hand. The gate does not wait for it.
@@ -15,16 +15,17 @@ Nothing checked how the repository itself is set up: branch rules, workflow perm
 - [`cache-mode: none`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode) keeps the workflow away from the caches that CI restores.
 
 ## Rejected
-- Publishing the results, which the badge needs. It writes a permanent public log entry and needs `id-token: write`.
-- A personal access token. It would add only the administrator settings of classic branch protection, which this repository does not use (it has rulesets), and the experimental Webhooks check, which is off.
+- Publishing the results, which the badge needs. It [writes an entry to a public transparency log](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/signing/signing.go) and needs `id-token: write`.
+- A personal access token. It would [add only](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/docs/authentication/fine-grained-auth-token.md) the administrator settings of classic branch protection, which this repository does not use (it has rulesets), and the experimental Webhooks check, which is off.
 - Running on every push to `main`. The action does not need it, and the settings it checks change rarely.
 - The `branch_protection_rule` event of the [upstream example](https://github.com/ossf/scorecard-action/blob/df56f2da613afd0cc697279be0dc6885df9bce34/examples/scorecard.yml). GitHub documents it for branch protection rules, not rulesets.
-- An artifact alone, without code scanning. It would need no write permission, but nobody is told when a check gets worse.
+- An artifact alone, without code scanning. It would need no write permission, but two runs would have to be compared by hand; code scanning keeps a list of open and fixed findings.
 
 ## Consequences
 - The workflow cannot be tried from a pull request. A schedule runs [only from the default branch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), and the action [refuses any other](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/options/options.go). The first run comes after this reaches `main`.
 - Not published does not mean private. The action [prints its results to the job log](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/internal/scorecard/format.go), and anyone signed in to GitHub can read the log and the artifact of a public repository.
-- The pinned commit fixes the action's own file, but [that file](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/action.yaml) names its container image by tag. Whoever can move the tag can change what runs, with a token that can write code scanning results and nothing else.
-- Upstream calls manual runs experimental.
+- The pinned commit fixes the action's own file, but [that file](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/action.yaml) names its container image by tag. Whoever can move the tag can change what runs. The only write permission its token has is code scanning.
+- The checks look things up at other public services, such as [OSV](https://github.com/ossf/scorecard/blob/v5.7.0/clients/osv.go) for known vulnerabilities.
+- Upstream calls [manual runs experimental](https://github.com/ossf/scorecard-action/blob/23f22cd43608bae7a1f1fa2603d7314dee9538a5/README.md).
 - GitHub stops the schedule after 60 days without activity in the repository.
-- Revisit: if the results should be public, publishing is one input and one permission; the log entries it writes cannot be taken back.
+- Revisit: if the results should be public, publishing is one input and one permission; the entries in the public log stay.
