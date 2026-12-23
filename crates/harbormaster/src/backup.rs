@@ -5,11 +5,13 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, Read};
 use std::iter;
 
-use crewlog::{Note, Snapshot, Task};
+use crewlog::{Note, SCHEMA_NUMBER, Snapshot, Task};
 use serde::{Deserialize, Serialize};
 
 /// The number in the first line. A file with another number is refused.
 const FORMAT: i64 = 1;
+/// The schema number from which there are backups (ADR 0062).
+const FIRST_SCHEMA: i64 = 2;
 /// How every backup begins.
 const START: &[u8] = br#"{"backup":"#;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,6 +29,7 @@ enum Line {
 #[serde(deny_unknown_fields)]
 struct Header {
     format: i64,
+    schema: i64,
     made_by: String,
     taken_at: i64,
 }
@@ -154,6 +157,7 @@ impl Checksum {
 pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Result<String>> {
     let header = Line::Backup(Header {
         format: FORMAT,
+        schema: SCHEMA_NUMBER,
         made_by: VERSION.into(),
         taken_at,
     });
@@ -204,6 +208,9 @@ pub enum Error {
     NotABackup,
     /// The file has a format this version does not know.
     Format { found: i64 },
+    /// The board had a schema number this version does not know, or one from before there
+    /// were backups.
+    Schema { found: i64 },
     /// The file stops before its last line does.
     CutOff,
     /// Lines end with a carriage return and a newline.
@@ -231,6 +238,16 @@ impl std::fmt::Display for Error {
             Self::Format { found } => write!(
                 f,
                 "the backup has format {found}; this harbormaster reads format {FORMAT}"
+            ),
+            Self::Schema { found } => write!(
+                f,
+                "the backup has schema {found}; this harbormaster knows {FIRST_SCHEMA} to \
+                 {SCHEMA_NUMBER}{}",
+                if *found > SCHEMA_NUMBER {
+                    "; use a newer one"
+                } else {
+                    ""
+                }
             ),
             Self::CutOff => f.write_str("the backup is cut off: its last line is missing"),
             Self::LineEndings => f.write_str(
@@ -278,6 +295,7 @@ struct AnyHeader {
 #[derive(Deserialize)]
 struct AnyFormat {
     format: i64,
+    schema: Option<i64>,
     #[serde(default)]
     made_by: String,
 }
@@ -314,7 +332,12 @@ fn parse(line: &[u8], number: usize, made_by: &str) -> Result<Line, Error> {
 
 /// Reads a whole backup file and checks it. Nothing of a file that fails a check is
 /// returned.
-pub fn read(mut input: impl BufRead) -> Result<Backup, Error> {
+pub fn read(input: impl BufRead) -> Result<Backup, Error> {
+    read_up_to(SCHEMA_NUMBER, input)
+}
+
+/// `read` for a version that knows the schema numbers up to `newest`.
+fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let mut line = Vec::new();
     let got = next_line(&mut input, &mut line);
     if !matches!(got, Err(Error::Io(_))) && !line.starts_with(START) && !START.starts_with(&line) {
@@ -322,9 +345,16 @@ pub fn read(mut input: impl BufRead) -> Result<Backup, Error> {
     }
     got?;
     let first: AnyHeader = serde_json::from_slice(&line).map_err(|_| Error::NotABackup)?;
-    let AnyFormat { format, made_by } = first.backup;
+    let AnyFormat {
+        format,
+        schema,
+        made_by,
+    } = first.backup;
     if format != FORMAT {
         return Err(Error::Format { found: format });
+    }
+    if let Some(found) = schema.filter(|s| !(FIRST_SCHEMA..=newest).contains(s)) {
+        return Err(Error::Schema { found });
     }
     let Line::Backup(header) = parse(&line, 1, &made_by)? else {
         return Err(Error::NotABackup);
@@ -386,4 +416,30 @@ pub fn read(mut input: impl BufRead) -> Result<Backup, Error> {
         taken_at: header.taken_at,
         snapshot,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A later version, which knows one more schema number than this one.
+    #[test]
+    fn a_later_version_reads_what_this_one_wrote() {
+        let mut board = Snapshot::default();
+        board.tasks.push(Task::new("t", "work"));
+        let now: String = lines(&board, 5).map(Result::unwrap).collect();
+        let backup = read_up_to(SCHEMA_NUMBER + 1, now.as_bytes()).unwrap();
+        assert_eq!(backup.snapshot, board);
+
+        let newer = now.replacen(
+            &format!("\"schema\":{SCHEMA_NUMBER}"),
+            &format!("\"schema\":{}", SCHEMA_NUMBER + 1),
+            1,
+        );
+        // Past the number, so the changed header is met only by the checksum.
+        let e = read_up_to(SCHEMA_NUMBER + 1, newer.as_bytes()).unwrap_err();
+        assert!(matches!(e, Error::Checksum), "{e:?}");
+        let e = read(newer.as_bytes()).unwrap_err();
+        assert!(matches!(e, Error::Schema { found } if found == SCHEMA_NUMBER + 1));
+    }
 }

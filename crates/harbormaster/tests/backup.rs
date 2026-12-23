@@ -6,7 +6,7 @@ use harbormaster::backup::{self, Backup, Error};
 /// A whole file, spelled out so that a change to the format is noticed. Its checksum
 /// was worked out by another program.
 const FILE: &str = concat!(
-    r#"{"backup":{"format":1,"made_by":"0.2.0-alpha.2","taken_at":1767000500}}"#,
+    r#"{"backup":{"format":1,"schema":2,"made_by":"0.2.0-alpha.2","taken_at":1767000500}}"#,
     "\n",
     r#"{"task":{"id":"t1","title":"sort mail","state":"claimed","owner":"ann","version":3,"#,
     r#""lease_until":1766967300,"repo":"org/app","assignee":"pc","created_by":"lead","#,
@@ -22,7 +22,7 @@ const FILE: &str = concat!(
     r#"{"note":{"id":"t1","ts":7,"author":"","kind":"","body":"","task":null,"#,
     r#""received_at":null}}"#,
     "\n",
-    r#"{"end":{"tasks":2,"notes":2,"checksum":"cd66d9c9d3e8a2ca"}}"#,
+    r#"{"end":{"tasks":2,"notes":2,"checksum":"58ebc4df552c5679"}}"#,
     "\n",
 );
 const TAKEN_AT: i64 = 1_767_000_500;
@@ -100,7 +100,7 @@ fn a_known_file_is_read() {
 #[test]
 fn a_board_is_written_as_the_known_file() {
     let header = format!(
-        r#"{{"backup":{{"format":1,"made_by":"{}","taken_at":1767000500}}}}"#,
+        r#"{{"backup":{{"format":1,"schema":2,"made_by":"{}","taken_at":1767000500}}}}"#,
         env!("CARGO_PKG_VERSION")
     );
     let mut lines = rows();
@@ -222,7 +222,7 @@ fn a_changed_letter_is_damage() {
         e.to_string(),
         "the backup is damaged: its contents do not match its checksum"
     );
-    let e = read(FILE.replace("cd66", "CD66")).unwrap_err();
+    let e = read(FILE.replace("58ebc4df552c5679", "58EBC4DF552C5679")).unwrap_err();
     assert!(matches!(e, Error::Checksum), "{e:?}");
 }
 
@@ -265,7 +265,7 @@ fn an_unknown_field_is_refused_on_every_line() {
 
 #[test]
 fn a_bad_line_from_another_version_names_that_version() {
-    let header = r#"{"backup":{"format":1,"made_by":"99.0.0","taken_at":0}}"#;
+    let header = r#"{"backup":{"format":1,"schema":2,"made_by":"99.0.0","taken_at":0}}"#;
     let task = r#"{"limit":{"repo":"org/app"}}"#;
     let (line, reason) = bad_line(&sealed(&[header, task], 0, 0));
     assert_eq!(line, 2);
@@ -331,6 +331,33 @@ fn only_format_1_is_read() {
             format!("the backup has format {found}; this harbormaster reads format 1")
         );
     }
+}
+
+#[test]
+fn only_schema_2_is_read() {
+    for (found, says) in [
+        (i64::MIN, "knows 2 to 2"),
+        (1, "knows 2 to 2"),
+        (3, "knows 2 to 2; use a newer one"),
+        (i64::MAX, "knows 2 to 2; use a newer one"),
+    ] {
+        // A newer header may have a field that this version does not know.
+        let header = format!(
+            r#"{{"backup":{{"format":1,"schema":{found},"made_by":"9","taken_at":0,"new":1}}}}"#
+        );
+        let e = read(sealed(&[&header], 0, 0)).unwrap_err();
+        assert!(
+            matches!(e, Error::Schema { found: f } if f == found),
+            "{e:?}"
+        );
+        let said = e.to_string();
+        assert!(said.starts_with(&format!("the backup has schema {found};")));
+        assert!(said.ends_with(says), "{said}");
+    }
+    let none = r#"{"backup":{"format":1,"made_by":"9","taken_at":0}}"#;
+    let (line, reason) = bad_line(&sealed(&[none], 0, 0));
+    assert_eq!(line, 1);
+    assert!(reason.starts_with("missing field `schema`"), "{reason}");
 }
 
 #[test]
