@@ -5,7 +5,7 @@ For one organisation: one server and one Postgres database on a machine every me
 ## What has been run
 On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. The request that frees a stuck claim (section 4) was run against a server on loopback with a Turso file. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
 
-**Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the SSH tunnel and its key options, the host firewall, the mesh, and a second machine.
+**Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the host firewall, the mesh, and a second machine. The SSH tunnel has its own list in [TUNNEL.md](TUNNEL.md).
 
 ## What you need
 - A Linux host for the server (the "hub"). It can be a small cloud machine.
@@ -96,24 +96,9 @@ Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code c
 Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
 ### Before the mesh is up: an SSH tunnel
-On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, with `127.0.0.1/32` in `HARBORMASTER_ALLOW`). Give each machine's key only the one forwarded port, not a login. Create a user for tunnels, with a home directory, no password and a `nologin` shell:
+The server stays on loopback and each machine forwards one port to it over SSH, with a key that can do nothing else. [TUNNEL.md](TUNNEL.md) has the steps for a Windows PC, a trial to run first on a throwaway board, and what to do when something fails.
 
-```sh
-sudo useradd --create-home --shell /usr/sbin/nologin tunnel
-sudo install -d -o tunnel -g tunnel -m 700 /home/tunnel/.ssh
-```
-
-Put one line per machine in `/home/tunnel/.ssh/authorized_keys` (owned by `tunnel`, mode 600):
-
-```
-restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="/bin/false" ssh-ed25519 AAAA... machine-name
-```
-
-`restrict` turns everything off, `port-forwarding` turns forwarding back on, `permitopen` limits it to the server's port, `permitlisten` leaves no usable reverse forward and `command` refuses a shell or a command. Neither `permitopen` nor `permitlisten` covers forwarding of Unix sockets, in either direction, so also set `AllowStreamLocalForwarding no` for that user (a `Match User tunnel` block in `sshd_config`).
-
-On the other machine run `ssh -N -L 7878:127.0.0.1:7878 tunnel@hub`, then use `127.0.0.1:7878` in `.mcp.json`. A tunnel that drops fails the call at once, and one that hangs fails it after 30 seconds (5 if it was still connecting); `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A write that got no answer may have gone through, so check the board before repeating it. Add `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` to the `ssh` command so that it gives up on a link that has stopped carrying data without closing.
-
-A session may start before the hub or the tunnel is up: the tools are listed, and calls fail until the server answers. With no tunnel up, or with no tunnel in use and the server down, a call says "cannot reach harbormaster". With the tunnel up but the server down, `ssh` accepts the connection and then closes it, so a call says "the server closed the connection", or gives an error that starts with "io:" (a reset).
+A session may start before the server or the tunnel is up: the tools are listed, and calls fail until the server answers.
 
 ## 4. Check it works
 From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick check is one request:
