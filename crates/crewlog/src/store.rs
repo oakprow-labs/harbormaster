@@ -166,6 +166,9 @@ pub trait Store {
     ///
     /// On Postgres an upgrade takes the lock of [`Db::hold`](crate::Db::hold) until it is
     /// done, and gives `Error::NotHeld` if another store keeps it for 10 seconds.
+    ///
+    /// On Turso an upgrade gives `Error::Busy` if another store in the same program keeps
+    /// the file busy. No row is lost, and calling `migrate` again completes it (ADR 0062).
     fn migrate(&self) -> impl Future<Output = Result<(), Error>> + Send;
     /// Appends a note that arrived at `now`; a repeated id is ignored, so a retry keeps
     /// the first time.
