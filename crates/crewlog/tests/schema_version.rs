@@ -50,6 +50,8 @@ const NUMBERS: [&[&str]; 2] = [
 const FILL: &str = "UPDATE tasks SET repo = 'org/app', assignee = 'pc', created_by = 'lead',
      brief = 'do this' WHERE id = 't1'";
 
+const ROUNDS: u32 = 20;
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 fn unique(name: &str) -> String {
@@ -226,18 +228,25 @@ async fn turso_databases_of_the_alphas_keep_every_row() {
     }
 }
 
-/// Unlike Postgres, Turso takes no lock for an upgrade.
-#[tokio::test]
+/// Unlike Postgres, Turso takes no lock for an upgrade, so one store can add a column
+/// just before another does. Repeated, because only some rounds meet like that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn turso_stores_that_upgrade_one_file_together_all_succeed() {
-    for file in TursoFile::both("together") {
-        file.sql(&ALPHA_TURSO).await;
-        file.sql(&ALPHA_ROWS).await;
-        let (a, b) = (file.store().await, file.store().await);
-        let (a_done, b_done) = tokio::join!(a.migrate(), b.migrate());
-        a_done.unwrap();
-        b_done.unwrap();
-        alpha_rows_are_all_there(&a).await;
-        assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
+    for _ in 0..ROUNDS {
+        for file in TursoFile::both("together") {
+            file.sql(&ALPHA_TURSO).await;
+            file.sql(&ALPHA_ROWS).await;
+            let mut upgrades = tokio::task::JoinSet::new();
+            for _ in 0..3 {
+                let store = file.store().await;
+                upgrades.spawn(async move { store.migrate().await });
+            }
+            while let Some(done) = upgrades.join_next().await {
+                done.unwrap().unwrap();
+            }
+            alpha_rows_are_all_there(&file.store().await).await;
+            assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
+        }
     }
 }
 

@@ -249,6 +249,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turso_upgrade_with_a_statement_that_fails_keeps_its_number() {
+        const FAILING: [Step; 2] = [
+            &["ALTER TABLE nowhere ADD COLUMN x TEXT"],
+            &["CREATE TABLE notes (id TEXT)"],
+        ];
+        for mvcc in [false, true] {
+            for step in FAILING {
+                let file = TursoFile::new("failing", mvcc);
+                let s = file.store().await;
+                s.upgrade(&OLDER).await.unwrap();
+                let result = s.upgrade(&[BASE, step]).await;
+                assert!(
+                    matches!(result, Err(Error::Backend(_))),
+                    "{step:?}: {result:?}"
+                );
+                assert_eq!(s.schema_number().await.unwrap(), 1, "{step:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_turso_upgrade_overtaken_by_a_newer_build_refuses_and_keeps_its_number() {
         for mvcc in [false, true] {
             let file = TursoFile::new("overtaken", mvcc);
