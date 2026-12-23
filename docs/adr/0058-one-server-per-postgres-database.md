@@ -23,7 +23,7 @@ It keeps asking for 10 seconds because Postgres finishes the statement of a kill
 ## Consequences
 - Two servers on the same Postgres tables no longer work.
 - `0.1.0-alpha.1` and `0.2.0-alpha.1` do not take the lock, so nothing keeps them off a database that a newer server uses. Stop all of them before you start the new version.
-- If a write finds Postgres unreachable and it stays so for 10 to 15 seconds, the server exits; a supervisor has to restart it. It takes the longer time when the old connection hangs instead of closing. Before, it stayed up and writes failed until Postgres was back. Updated 2026-12-23: the exit can take up to 5 seconds longer, while the last replies are sent (ADR 0032).
+- If a write finds Postgres unreachable and it stays so for 10 to 15 seconds, the server exits; a supervisor has to restart it. It takes the longer time when the old connection hangs instead of closing. Before, it stayed up and writes failed until Postgres was back.
 - A server that lost its connection while idle notices at its next write. Until then it still answers reads, even if another server has taken over.
 - Do not put a pooler in transaction mode in between: session locks do not work through one ([PgBouncer features](https://www.pgbouncer.org/features.html)).
 - If the server's machine vanishes without closing its connections, the lock stays until Postgres notices.
@@ -34,3 +34,5 @@ Tests: `crewlog/tests/hold_pg.rs`, the `Store` contract on a store that holds it
 Source: a session lock is kept until it is released or the session ends ([PostgreSQL, advisory locks](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS)).
 
 Revisit: when one server is no longer enough for a database. Leases would then need the database's clock.
+
+Edit (2026-12-23): when a write finds Postgres unreachable (third consequence above), the exit can take up to 5 seconds longer, while the last replies are sent (ADR 0032).
