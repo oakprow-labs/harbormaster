@@ -28,7 +28,7 @@ const SCHEMA: [&str; 2] = [
     )",
 ];
 
-const STEPS: [Step; 2] = [
+pub(crate) const STEPS: [Step; 2] = [
     &["CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY,
         version INTEGER NOT NULL

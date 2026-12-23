@@ -470,6 +470,38 @@ async fn a_postgres_upgrade_that_cannot_lock_the_tables_in_ten_seconds_changes_n
     assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
 }
 
+/// The step for `notes` fails here, after the one for `tasks` has run.
+#[tokio::test]
+async fn a_postgres_upgrade_that_stops_between_the_tables_changes_nothing() {
+    for number in NUMBERS {
+        let Some(schema) = PgSchema::new("halfway").await else {
+            return;
+        };
+        schema.sql(&ALPHA_PG).await;
+        schema.sql(&ALPHA_ROWS).await;
+        schema.sql(number).await;
+        schema
+            .sql(&["ALTER TABLE notes ADD COLUMN received_at BIGINT"])
+            .await;
+        let before = (schema.columns().await, schema.data().await);
+
+        let s = schema.store().await;
+        let e = s.migrate().await.unwrap_err();
+
+        assert!(matches!(e, Error::Backend(_)), "{e:?}");
+        assert_eq!((schema.columns().await, schema.data().await), before);
+        if !number.is_empty() {
+            assert_eq!(schema.version_rows().await, [(1, 1)]);
+        }
+        schema
+            .sql(&["ALTER TABLE notes DROP COLUMN received_at"])
+            .await;
+        s.migrate().await.unwrap();
+        alpha_rows_are_all_there(&s).await;
+        assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
+    }
+}
+
 /// Another program's table of the same name, in a schema that is searched later.
 #[tokio::test]
 async fn postgres_reads_only_the_number_of_its_own_schema() {
