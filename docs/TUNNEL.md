@@ -234,7 +234,7 @@ A tunnel that drops fails the call at once; one that hangs fails it after 30 sec
 | `task_renew` | `task_get` | a later `lease_until` means it worked |
 | `task_done`, `task_fail`, `task_release` | `task_get` | the state shows it |
 
-After the link is back, wait a little and look again before repeating a `task_create` or a `note_add`: a write the old connection still carried can land after your first look, and repeating it stores it twice.
+After the link is back, wait a little and look again before repeating a `task_create` or a `note_add`: a write the old connection still carried can land after your first look, and repeating it stores it twice. A `task_create` that you gave an `id` of your own is different: repeat it with the same arguments, and no second task is made ([USAGE.md](USAGE.md)).
 
 A claim lasts 900 seconds unless you ask for more, and the time runs while the PC sleeps or is cut off. Once it has ended, the old holder can no longer finish: claim the task again.
 
