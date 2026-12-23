@@ -1011,6 +1011,8 @@ pub async fn a_tasks_notes_are_listed_oldest_first_and_no_others<S: Store>(s: &S
         ("t1", &["d", "b", "c", "g", "a"][..]),
         ("t2", &["e"]),
         ("T1", &["f"]),
+        ("t_", &[]),
+        ("t%", &[]),
         ("missing", &[]),
     ] {
         let mut stored = Vec::new();
