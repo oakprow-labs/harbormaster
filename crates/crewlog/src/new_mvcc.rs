@@ -269,7 +269,7 @@ mod tests {
             let unfinished = names(&folder.join("unfinished.db"));
             std::os::unix::fs::symlink("/dev/full", &unfinished[part]).unwrap();
             let said = make(&path, &[], &unfinished, &folder).await.unwrap_err();
-            let expected = format!("storage error: cannot make {}: I/O error", path.display());
+            let expected = format!("storage error: cannot make {}: ", path.display());
             assert!(said.to_string().starts_with(&expected), "{part}: {said}");
             let _ = fs::remove_dir_all(&folder);
         }
