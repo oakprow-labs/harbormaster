@@ -222,6 +222,21 @@ mod replies {
         );
         sent.unwrap();
     }
+
+    #[tokio::test]
+    async fn a_peer_that_still_sends_after_the_reply_is_not_reset_at_once() {
+        let addr = start(RELAXED).await;
+        let mut stream = connect(addr).await;
+        let mut request = GET.to_vec();
+        request.resize(64 << 10, b'x');
+        stream.write_all(&request).await.unwrap();
+        assert_eq!(rest(&mut stream).await, page());
+        // A reset shows only in a write that comes after it.
+        for _ in 0..3 {
+            sleep(ms(100)).await;
+            stream.write_all(b"x").await.unwrap();
+        }
+    }
 }
 
 mod head {
