@@ -1,10 +1,10 @@
-//! Claims, renewals, reclaims and releases that hit one task at the same moment
+//! Creates, claims, renewals, reclaims and releases that hit one task at the same moment
 //! over separate connections: several stores on one Turso file (plain WAL and
 //! MVCC), or the connection pool of one Postgres store.
 
 use std::sync::Arc;
 
-use crewlog::{Error, PgStore, Store, Task, TursoStore};
+use crewlog::{Error, NewTask, PgStore, Store, Task, TursoStore};
 use tokio::sync::Barrier;
 
 const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
@@ -147,6 +147,49 @@ async fn a_release_against_renewals<S: Store + Send + Sync + 'static>(stores: &[
     }
 }
 
+/// Whether this call made the task, or `None` if a different one has the id.
+async fn create<S: Store>(s: &S, new: &NewTask) -> Option<bool> {
+    loop {
+        match s.create_task(new, 0).await {
+            Ok(answer) => return Some(answer.created),
+            Err(Error::Refused { code, .. }) if code == "already_exists" => return None,
+            Err(Error::Busy { .. }) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// Three callers send one brief and three another. One call makes the task, the two
+/// others with its brief are told that it was there, and the rest are refused.
+async fn many_creators<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    const BRIEFS: [&str; 2] = ["first", "second"];
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        let start = Arc::new(Barrier::new(stores.len()));
+        let running: Vec<_> = (0..stores.len())
+            .map(|i| {
+                let (start, s) = (Arc::clone(&start), Arc::clone(&stores[i]));
+                let mut new = NewTask::new(&id, "contested", "ann");
+                new.brief = Some(BRIEFS[i % 2].into());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    create(&*s, &new).await
+                })
+            })
+            .collect();
+        let mut got = [Vec::new(), Vec::new()];
+        for (i, r) in running.into_iter().enumerate() {
+            got[i % 2].push(r.await.unwrap());
+        }
+        let brief = the_task(stores, &id).await.brief.unwrap();
+        let kept = BRIEFS.iter().position(|b| *b == brief).unwrap();
+        got[kept].sort_unstable();
+        assert_eq!(got[kept], [Some(false), Some(false), Some(true)], "{id}");
+        assert_eq!(got[1 - kept], [None; 3], "{id}");
+    }
+    assert_eq!(stores[0].list_tasks(None).await.unwrap().len(), ROUNDS);
+}
+
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -229,4 +272,5 @@ on_every_backend!(
     many_claimers,
     a_renewal_against_takeovers,
     a_release_against_renewals,
+    many_creators,
 );
