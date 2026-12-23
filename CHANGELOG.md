@@ -15,16 +15,18 @@ As of 2026-12-23.
 ### Added
 
 - The database has a schema number, in a new table `schema_version`. The first start adds it and keeps every note and task. From this version on, a server that is older than its database changes nothing in it and exits 1. ([#79], [ADR 0059](docs/adr/0059-schema-number.md))
+- The server records when it got each note, and when a task was made and last changed. A note written under a claim keeps its task. Replies, `harbormaster-client` and `harbormaster-mcp` show this; for older rows these are null. Tasks also get `repo`, `assignee`, `created_by` and `brief`, which nothing writes yet. This is schema number 2. ([#81], [ADR 0062](docs/adr/0062-times-and-task-columns.md))
 - One server per Postgres database: a second server on the same tables waits 10 seconds, then exits 1. In Rust: `Db::hold`, `PgStore::hold` and `Error::NotHeld`. ([#76], [ADR 0058](docs/adr/0058-one-server-per-postgres-database.md))
 - An error reply can carry a `code`. The one code so far is `invalid`: the text or id can never be stored, so do not send it again. In Rust: `Error::Refused`, in `crewlog` and in the client. ([#73], [ADR 0060](docs/adr/0060-refusal-codes-and-portable-text.md))
 - `harbormaster-client` can limit the size of a reply: `Client::set_reply_limit`. A longer reply gives `Error::ReplyTooLarge`. ([#74], [ADR 0064](docs/adr/0064-client-reply-limit.md))
-- A guide for [running the server on Windows](docs/WINDOWS.md), and an optional CI check that runs the tests there, with Turso only. ([#72])
+- A guide for [running the server on Windows](docs/WINDOWS.md), with what to install (building the server there needs Clang), and an optional CI check that runs the tests there, with Turso only. ([#72], [#85])
 - A guide for [reaching the board from another machine through an SSH tunnel](docs/TUNNEL.md), with a trial script. ([#80])
-- `harbormaster-dashboard`, a crate that is not published: the first parts of a view-only page of the tasks. There is no page yet. ([#75])
+- `harbormaster-dashboard`, a program that is not on crates.io: it serves a view-only web page of the tasks, on a loopback address only. The [guide](docs/DASHBOARD.md) says how to run it and read it from another machine. ([#75], [#86], [#87], [#88], [#89], [#90], [ADR 0079](docs/adr/0079-dashboard-page.md))
 
 ### Changed
 
-- **Before you upgrade, stop every older server and make a backup.** `0.1.0-alpha.1` and `0.2.0-alpha.1` know neither the schema number nor the Postgres lock: they still open an upgraded database and write to it, without a warning. ([#76], [#79])
+- **Before you upgrade, stop every older server and make a backup.** `0.1.0-alpha.1` and `0.2.0-alpha.1` know neither the schema number nor the Postgres lock: they still open an upgraded database and write to it, without a warning. ([#76], [#79], [#81])
+- **Breaking, Rust:** `insert_note` and `insert_task` take the time as a last argument, in `Store`, `Db`, `TursoStore`, `PgStore` and `WriterQueue`. Your own `Store` implementation has to change. ([#81])
 - **Breaking:** both backends refuse the character U+0000 in text to be stored, and new note and task ids over 1,024 bytes. Turso accepted both before. Rows already stored are not touched. ([#73])
 - On Postgres, the server exits 1 if a write finds the database unreachable for 10 to 15 seconds; before, it stayed up. Run it under a supervisor, and do not put a pooler in transaction mode in between. ([#76])
 - `migrate` does nothing on a current database, so it no longer makes a table again that was dropped by hand. On Postgres an upgrade is one transaction, and reads and writes wait while it runs. ([#79])
@@ -33,6 +35,8 @@ As of 2026-12-23.
 ### Fixed
 
 - On Windows, the server stops cleanly also on Ctrl+Break and on a Ctrl+C sent right after it starts, and ignores a second key press while it stops. ([#72], [ADR 0061](docs/adr/0061-windows.md))
+- A stop while the database is being opened, locked or upgraded now ends the server with exit 0; before, the signal killed it. A new `?mvcc` database can still be damaged if its first start is cut off; [USAGE](docs/USAGE.md) says what to do. ([#85], [ADR 0077](docs/adr/0077-stop-while-starting-and-windows-tools.md))
+- A Turso database that cannot be opened is named in the error: `cannot open <path>: ...`. ([#85])
 
 ## [0.2.0-alpha.1] - 2026-12-22
 
@@ -136,3 +140,10 @@ The first release, an experiment for people to try. It has no notes file; its [r
 [#76]: https://github.com/oakprow-labs/harbormaster/pull/76
 [#79]: https://github.com/oakprow-labs/harbormaster/pull/79
 [#80]: https://github.com/oakprow-labs/harbormaster/pull/80
+[#81]: https://github.com/oakprow-labs/harbormaster/pull/81
+[#85]: https://github.com/oakprow-labs/harbormaster/pull/85
+[#86]: https://github.com/oakprow-labs/harbormaster/pull/86
+[#87]: https://github.com/oakprow-labs/harbormaster/pull/87
+[#88]: https://github.com/oakprow-labs/harbormaster/pull/88
+[#89]: https://github.com/oakprow-labs/harbormaster/pull/89
+[#90]: https://github.com/oakprow-labs/harbormaster/pull/90
