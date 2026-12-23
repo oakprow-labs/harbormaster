@@ -1,6 +1,7 @@
 //! Makes a new MVCC database so that a start that is cut off leaves nothing under the
 //! database's own name (ADR 0084).
 
+use std::fmt::Display;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -55,12 +56,12 @@ fn is_at_most(bytes: u64, file: &Path) -> bool {
     }
 }
 
+fn cannot_make(database: &Path, why: impl Display) -> Error {
+    Error::Backend(format!("cannot make {}: {why}", database.display()))
+}
+
 fn failed(database: &Path, file: &Path, e: &io::Error) -> Error {
-    Error::Backend(format!(
-        "cannot make {}: {}: {e}",
-        database.display(),
-        file.display()
-    ))
+    cannot_make(database, format_args!("{}: {e}", file.display()))
 }
 
 fn clear(files: &[PathBuf], database: &Path) -> Result<(), Error> {
@@ -137,11 +138,17 @@ async fn lock(database: &Path, lock_file: &Path, attempts: u32) -> Result<File, 
             Err(TryLockError::Error(e)) => return Err(failed(database, lock_file, &e)),
         }
     }
-    Err(Error::Backend(format!(
-        "cannot make {}: another program has been making it for too long; it holds {}",
-        database.display(),
-        lock_file.display()
-    )))
+    let lock_file = lock_file.display();
+    Err(cannot_make(
+        database,
+        format_args!("another program has been making it for too long; it holds {lock_file}"),
+    ))
+}
+
+async fn make_in_one_file(name: &str) -> Result<(), Error> {
+    let store = TursoStore::open(name).await?;
+    store.journal_mode_set("mvcc").await?;
+    store.checkpoint().await
 }
 
 /// Makes a complete database under the `unfinished` names, then gives it the name `database`.
@@ -167,17 +174,17 @@ async fn make(
             database.display()
         )));
     };
-    let store = TursoStore::open(name).await?;
-    store.journal_mode_set("mvcc").await?;
-    store.checkpoint().await?;
-    drop(store);
+    make_in_one_file(name).await.map_err(|e| match e {
+        Error::Backend(why) => cannot_make(database, why),
+        e => cannot_make(database, e),
+    })?;
     // Only the database file gets the new name, so nothing may be left in the logs.
     if let Some(log) = unfinished_logs.iter().find(|log| !is_at_most(0, log)) {
-        return Err(Error::Backend(format!(
-            "cannot make {}: {} is not empty after a checkpoint",
-            database.display(),
-            log.display()
-        )));
+        let log = log.display();
+        return Err(cannot_make(
+            database,
+            format_args!("{log} is not empty after a checkpoint"),
+        ));
     }
     File::options()
         .write(true)
@@ -189,10 +196,10 @@ async fn make(
     if let Err(e) = fs::hard_link(file, database)
         && e.kind() != ErrorKind::AlreadyExists
     {
-        return Err(Error::Backend(format!(
-            "cannot make {}: the hard link that gives a new MVCC database its name failed: {e}",
-            database.display()
-        )));
+        return Err(cannot_make(
+            database,
+            format_args!("the hard link that gives a new MVCC database its name failed: {e}"),
+        ));
     }
     // The database is complete and has its name, and the next start would use it without
     // this. Some file systems cannot flush a folder; Windows cannot open one as a file.
