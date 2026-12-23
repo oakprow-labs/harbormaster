@@ -1,0 +1,422 @@
+//! The backup file: what is written, what is read back, and every refusal.
+
+use crewlog::{Note, Snapshot, Store, Task, connect};
+use harbormaster::backup::{self, Backup, Error};
+
+/// A whole file, spelled out so that a change to the format is noticed. Its checksum
+/// was worked out by another program.
+const FILE: &str = concat!(
+    r#"{"backup":{"format":1,"schema":2,"made_by":"0.2.0-alpha.2","taken_at":1767000500}}"#,
+    "\n",
+    r#"{"task":{"id":"t1","title":"sort mail","state":"claimed","owner":"ann","version":3,"#,
+    r#""lease_until":1766967300,"repo":"org/app","assignee":"pc","created_by":"lead","#,
+    r#""created_at":1766966000,"updated_at":1766966300,"brief":"Run it.\nThen fix it."}}"#,
+    "\n",
+    r#"{"task":{"id":"t2","title":"é \"quoted\"","state":"open","owner":null,"version":0,"#,
+    r#""lease_until":null,"repo":null,"assignee":null,"created_by":null,"#,
+    r#""created_at":null,"updated_at":null,"brief":null}}"#,
+    "\n",
+    r#"{"note":{"id":"n1","ts":-5,"author":"ann","kind":"observation","body":"a\\b\r\n\u0000","#,
+    r#""task":"t1","received_at":1766966100}}"#,
+    "\n",
+    r#"{"note":{"id":"t1","ts":7,"author":"","kind":"","body":"","task":null,"#,
+    r#""received_at":null}}"#,
+    "\n",
+    r#"{"end":{"tasks":2,"notes":2,"checksum":"58ebc4df552c5679"}}"#,
+    "\n",
+);
+const TAKEN_AT: i64 = 1_767_000_500;
+/// The highest version in a file: above it there would be no room for more claims, and
+/// some programs that read JSON would round it.
+const HIGHEST: i64 = 9_007_199_254_740_992;
+
+/// What `FILE` holds. The first task and the first note have every column set.
+fn board() -> Snapshot {
+    let text = |v: &str| Some(v.to_owned());
+    let mut full = Task::new("t1", "sort mail");
+    full.state = "claimed".into();
+    full.owner = text("ann");
+    full.version = 3;
+    full.lease_until = Some(1_766_967_300);
+    full.repo = text("org/app");
+    full.assignee = text("pc");
+    full.created_by = text("lead");
+    full.created_at = Some(1_766_966_000);
+    full.updated_at = Some(1_766_966_300);
+    full.brief = text("Run it.\nThen fix it.");
+    let mut under_claim = Note::new("n1", -5, "ann", "observation", "a\\b\r\n\0");
+    under_claim.task = text("t1");
+    under_claim.received_at = Some(1_766_966_100);
+
+    let mut board = Snapshot::default();
+    board.tasks.extend([full, Task::new("t2", "é \"quoted\"")]);
+    board
+        .notes
+        .extend([under_claim, Note::new("t1", 7, "", "", "")]);
+    board
+}
+
+fn written(board: &Snapshot) -> String {
+    backup::lines(board, TAKEN_AT).map(Result::unwrap).collect()
+}
+
+fn read(text: impl AsRef<[u8]>) -> Result<Backup, Error> {
+    backup::read(text.as_ref())
+}
+
+/// The file with `lines` before its end, which has the right checksum for them, so that
+/// a test meets the refusal it is about.
+fn sealed(lines: &[&str], tasks: usize, notes: usize) -> String {
+    let mut text = lines.join("\n") + "\n";
+    let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        sum = (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    text += &format!(
+        "{{\"end\":{{\"tasks\":{tasks},\"notes\":{notes},\"checksum\":\"{sum:016x}\"}}}}\n"
+    );
+    text
+}
+
+/// The lines of `FILE` without the last.
+fn rows() -> Vec<&'static str> {
+    let mut lines: Vec<_> = FILE.lines().collect();
+    lines.pop();
+    lines
+}
+
+fn bad_line(text: &str) -> (usize, String) {
+    match read(text) {
+        Err(Error::BadLine { line, reason }) => (line, reason),
+        other => panic!("expected a bad line, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_known_file_is_read() {
+    let backup = read(FILE).unwrap();
+    assert_eq!(backup.made_by, "0.2.0-alpha.2");
+    assert_eq!(backup.taken_at, TAKEN_AT);
+    assert_eq!(backup.snapshot, board());
+}
+
+#[test]
+fn a_board_is_written_as_the_known_file() {
+    let header = format!(
+        r#"{{"backup":{{"format":1,"schema":2,"made_by":"{}","taken_at":1767000500}}}}"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut lines = rows();
+    lines[0] = &header;
+    assert_eq!(written(&board()), sealed(&lines, 2, 2));
+}
+
+#[test]
+fn what_is_written_is_read_back() {
+    let mut odd = Snapshot::default();
+    for (i, body) in ["\r\n", "\u{2028}\u{7f}\u{1b}", "\u{10ffff}", "{\"end\":1}"]
+        .into_iter()
+        .enumerate()
+    {
+        odd.notes
+            .push(Note::new(format!("n{i}"), i64::MIN, "", "", body));
+        let mut task = Task::new(format!("t{i}"), body);
+        task.version = HIGHEST;
+        odd.tasks.push(task);
+    }
+    for board in [Snapshot::default(), board(), odd] {
+        let text = written(&board);
+        let rows = board.tasks.len() + board.notes.len();
+        assert_eq!(text.matches('\n').count(), rows + 2);
+        let backup = read(&text).unwrap();
+        assert_eq!(backup.made_by, env!("CARGO_PKG_VERSION"));
+        assert_eq!(backup.taken_at, TAKEN_AT);
+        assert_eq!(backup.snapshot, board);
+    }
+}
+
+#[tokio::test]
+async fn a_board_from_a_database_is_read_back() {
+    let db = connect("turso://:memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    db.insert_task("t", "work", 10).await.unwrap();
+    assert!(db.claim_task_leased("t", "ann", 0, 20, 30).await.unwrap());
+    let note = Note::new("n", 5, "ann", "handoff", "half done");
+    assert!(
+        db.insert_note_fenced(&note, "t", "ann", 1, 21)
+            .await
+            .unwrap()
+    );
+    let snapshot = db.snapshot().await.unwrap();
+    assert_eq!((snapshot.tasks.len(), snapshot.notes.len()), (1, 1));
+    assert_eq!(read(written(&snapshot)).unwrap().snapshot, snapshot);
+}
+
+/// The names of a struct's fields, from its `{:#?}` form.
+fn field_names(debug: &str) -> Vec<&str> {
+    debug
+        .lines()
+        .filter_map(|l| l.strip_prefix("    "))
+        .filter(|l| !l.starts_with(' '))
+        .filter_map(|l| l.split_once(": "))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// `crewlog/tests/snapshot.rs` checks that the structs have every column of the database.
+/// Here every field of the structs must be in the file, under its own name and not null.
+#[test]
+fn the_file_leaves_out_no_field() {
+    let board = board();
+    let text = written(&board);
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for (row, debug) in [
+        (&lines[1]["task"], format!("{:#?}", board.tasks[0])),
+        (&lines[3]["note"], format!("{:#?}", board.notes[0])),
+    ] {
+        let row = row.as_object().unwrap();
+        let mut fields = field_names(&debug);
+        fields.sort_unstable();
+        let mut keys: Vec<_> = row.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, fields);
+        assert!(row.values().all(|v| !v.is_null()), "{row:?}");
+    }
+}
+
+#[test]
+fn a_file_cut_at_any_byte_is_refused() {
+    for end in 0..FILE.len() {
+        let result = read(&FILE.as_bytes()[..end]);
+        assert!(
+            matches!(result, Err(Error::CutOff)),
+            "cut at {end}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_with_any_one_byte_changed_is_refused() {
+    for at in 0..FILE.len() {
+        for flip in [0x01, 0x20, 0x80] {
+            let mut bytes = FILE.as_bytes().to_vec();
+            bytes[at] ^= flip;
+            assert!(read(&bytes).is_err(), "byte {at} changed by {flip:#x}");
+        }
+    }
+}
+
+#[test]
+fn swapped_rows_are_damage() {
+    let mut lines: Vec<_> = FILE.lines().collect();
+    lines.swap(1, 2);
+    let e = read(lines.join("\n") + "\n").unwrap_err();
+    assert!(matches!(e, Error::Checksum), "{e:?}");
+}
+
+#[test]
+fn a_changed_letter_is_damage() {
+    let e = read(FILE.replace("sort mail", "sort nail")).unwrap_err();
+    assert!(matches!(e, Error::Checksum), "{e:?}");
+    assert_eq!(
+        e.to_string(),
+        "the backup is damaged: its contents do not match its checksum"
+    );
+    let e = read(FILE.replace("58ebc4df552c5679", "58EBC4DF552C5679")).unwrap_err();
+    assert!(matches!(e, Error::Checksum), "{e:?}");
+}
+
+#[test]
+fn a_missing_row_is_noticed() {
+    let mut lines: Vec<_> = FILE.lines().collect();
+    lines.remove(2);
+    let e = read(lines.join("\n") + "\n").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "the backup should have 2 tasks and 2 notes, but has 1 and 2"
+    );
+    for (tasks, notes) in [(1, 2), (3, 2), (2, 1), (2, 3)] {
+        let e = read(sealed(&rows(), tasks, notes)).unwrap_err();
+        assert!(matches!(e, Error::Count { .. }), "{e:?}");
+    }
+}
+
+#[test]
+fn crlf_line_endings_are_refused() {
+    let e = read(FILE.replace('\n', "\r\n")).unwrap_err();
+    assert!(matches!(e, Error::LineEndings), "{e:?}");
+    assert!(e.to_string().contains("CRLF"), "{e}");
+}
+
+#[test]
+fn an_unknown_field_is_refused_on_every_line() {
+    for number in 1..=5 {
+        let mut lines = rows();
+        let changed = lines[number - 1].replacen("}}", r#","later":null}}"#, 1);
+        lines[number - 1] = &changed;
+        let (line, reason) = bad_line(&sealed(&lines, 2, 2));
+        assert_eq!(line, number);
+        assert!(reason.starts_with("unknown field `later`"), "{reason}");
+        assert!(!reason.contains("column"), "{reason}");
+    }
+    let end = FILE.replace(r#""tasks":2"#, r#""later":0,"tasks":2"#);
+    assert_eq!(bad_line(&end).0, 6);
+}
+
+#[test]
+fn a_bad_line_from_another_version_names_that_version() {
+    let header = r#"{"backup":{"format":1,"schema":2,"made_by":"99.0.0","taken_at":0}}"#;
+    let task = r#"{"limit":{"repo":"org/app"}}"#;
+    let (line, reason) = bad_line(&sealed(&[header, task], 0, 0));
+    assert_eq!(line, 2);
+    assert!(reason.starts_with("unknown variant `limit`"), "{reason}");
+    assert!(
+        reason.contains("made by harbormaster \"99.0.0\""),
+        "{reason}"
+    );
+
+    let own = header.replace("99.0.0", env!("CARGO_PKG_VERSION"));
+    let (_, reason) = bad_line(&sealed(&[&own, task], 0, 0));
+    assert!(!reason.contains("made by"), "{reason}");
+}
+
+#[test]
+fn a_line_that_is_not_one_row_is_refused() {
+    let task = r#"{"task":{"id":"a","title":"","state":"open","version":0},"note":{}}"#;
+    let twice = r#"{"task":{"id":"a","id":"b","title":"","state":"open","version":0}}"#;
+    let no_id = r#"{"task":{"title":"","state":"open","version":0}}"#;
+    for line in ["", "{}", "[]", "\"end\"", "text", task, twice, no_id] {
+        let text = sealed(&[rows()[0], line], 1, 0);
+        assert_eq!(bad_line(&text).0, 2, "{line}");
+    }
+    let (line, reason) = bad_line(&sealed(&[rows()[0], rows()[0]], 0, 0));
+    assert_eq!(line, 2);
+    assert_eq!(reason, "a second `backup` line");
+}
+
+#[test]
+fn a_repeated_id_is_refused() {
+    let all = rows();
+    for (row, id) in [(1, "t1"), (3, "n1")] {
+        let mut lines = all.clone();
+        lines.push(all[row]);
+        match read(sealed(&lines, 3, 3)).unwrap_err() {
+            Error::RepeatedId { line, id: found } => {
+                assert_eq!((line, found.as_str()), (6, id));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn anything_after_the_end_is_refused() {
+    for rest in ["\n", " ", "x", FILE] {
+        let e = read(format!("{FILE}{rest}")).unwrap_err();
+        assert!(matches!(e, Error::AfterEnd), "{rest:?}: {e:?}");
+    }
+}
+
+#[test]
+fn only_format_1_is_read() {
+    for found in [i64::MIN, 0, 2, i64::MAX] {
+        let header = format!(r#"{{"backup":{{"format":{found},"shape":"unknown"}}}}"#);
+        let e = read(sealed(&[&header], 0, 0)).unwrap_err();
+        assert!(
+            matches!(e, Error::Format { found: f } if f == found),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.to_string(),
+            format!("the backup has format {found}; this harbormaster reads format 1")
+        );
+    }
+}
+
+#[test]
+fn only_schema_2_is_read() {
+    for (found, says) in [
+        (i64::MIN, "knows 2 to 2"),
+        (1, "knows 2 to 2"),
+        (3, "knows 2 to 2; use a newer one"),
+        (i64::MAX, "knows 2 to 2; use a newer one"),
+    ] {
+        // A newer header may have a field that this version does not know.
+        let header = format!(
+            r#"{{"backup":{{"format":1,"schema":{found},"made_by":"9","taken_at":0,"new":1}}}}"#
+        );
+        let e = read(sealed(&[&header], 0, 0)).unwrap_err();
+        assert!(
+            matches!(e, Error::Schema { found: f } if f == found),
+            "{e:?}"
+        );
+        let said = e.to_string();
+        assert!(said.starts_with(&format!("the backup has schema {found};")));
+        assert!(said.ends_with(says), "{said}");
+    }
+    let none = r#"{"backup":{"format":1,"made_by":"9","taken_at":0}}"#;
+    let (line, reason) = bad_line(&sealed(&[none], 0, 0));
+    assert_eq!(line, 1);
+    assert!(reason.starts_with("missing field `schema`"), "{reason}");
+}
+
+/// A restore makes a version of the time, so a time that gives too high a one is refused
+/// as well.
+#[test]
+fn a_version_or_time_that_leaves_no_room_for_claims_is_refused() {
+    let file = |taken_at: i64, version: i64| {
+        let header = format!(
+            r#"{{"backup":{{"format":1,"schema":2,"made_by":"9","taken_at":{taken_at}}}}}"#
+        );
+        let task =
+            format!(r#"{{"task":{{"id":"t","title":"x","state":"open","version":{version}}}}}"#);
+        sealed(&[&header, &task], 1, 0)
+    };
+    let latest = HIGHEST / 1000;
+    let backup = read(file(latest, HIGHEST)).unwrap();
+    assert_eq!(backup.taken_at, latest);
+    assert_eq!(backup.snapshot.tasks[0].version, HIGHEST);
+    for (taken_at, version, line, says) in [
+        (latest + 1, 0, 1, "`taken_at` is too high"),
+        (i64::MAX, 0, 1, "`taken_at` is too high"),
+        (5, HIGHEST + 1, 2, "`version` is too high"),
+        (5, i64::MAX, 2, "`version` is too high"),
+    ] {
+        let (found, reason) = bad_line(&file(taken_at, version));
+        assert_eq!(found, line, "{taken_at} {version}: {reason}");
+        assert!(reason.contains(says), "{reason}");
+    }
+}
+
+#[test]
+fn another_file_is_not_a_backup() {
+    let no_header = &FILE[FILE.find('\n').unwrap() + 1..];
+    for text in [
+        "\n",
+        "hello",
+        "hello\r\n",
+        "hello\n",
+        "{\"a\":1}",
+        "{}\n",
+        "{\"backup\":{}}\n",
+        "{\"backup\":{\"format\":\"1\"}}\n",
+        "\u{feff}{\"backup\":{\"format\":1}}\n",
+        no_header,
+    ] {
+        let e = read(text).unwrap_err();
+        assert!(matches!(e, Error::NotABackup), "{text:?}: {e:?}");
+    }
+}
+
+/// Files from before a column existed do not have it.
+#[test]
+fn a_column_that_can_be_empty_may_be_missing() {
+    let task = r#"{"task":{"id":"t","title":"x","state":"open","version":0}}"#;
+    let note = r#"{"note":{"id":"n","ts":1,"author":"a","kind":"k","body":"b"}}"#;
+    let backup = read(sealed(&[rows()[0], task, note], 1, 1)).unwrap();
+    assert_eq!(backup.snapshot.tasks, [Task::new("t", "x")]);
+    assert_eq!(backup.snapshot.notes, [Note::new("n", 1, "a", "k", "b")]);
+}
