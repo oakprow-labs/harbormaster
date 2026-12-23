@@ -7,12 +7,13 @@ Do the sections in order. Real tasks come in section 4, after the trial has pass
 harbormaster has no authentication: whoever can reach the port can read and change the whole board. That includes every program and local user on the PC while the tunnel is up, and every local user on the server.
 
 ## What has been run
-On one Linux machine (OpenSSH 9.6p1, harbormaster built from commit `aeebdd1`), with an `sshd` started by an ordinary account on a high loopback port, throwaway keys in a temporary directory and throwaway servers on Turso files:
+On one Linux machine (OpenSSH 9.6p1, harbormaster built from commit `621eb90`), with an `sshd` started by an ordinary account on a high loopback port, throwaway keys in a temporary directory and throwaway servers on Turso files:
 
 - the key line and the `Match` block of section 1, with that account's name in place of `tunnel`: a command, a shell, `sftp`, another port (`-L`, `-D`, `-W`), a reverse forward and a reverse Unix-socket forward were refused, and the server's port worked;
 - the tunnel command of section 2, restarted by a shell loop;
-- every step of [`scripts/tunnel_trial.py`](../scripts/tunnel_trial.py) through that tunnel, cutting the link by stopping `ssh` (`SIGSTOP`) and resuming it, by stopping and then killing it, and by killing it just before a call. Leases of 60 seconds. The PC's sleep was only imitated, by stopping `ssh` for 65 seconds. The script's `cut-claim` step and its check of the board (`check()`, run at the end of every step) were changed after these runs; the changed code has been run only by [`scripts/test_tunnel_trial.py`](../scripts/test_tunnel_trial.py), through its TCP relay on the same machine, not through `ssh`;
-- keep-alive: with the server's side stopped, `ssh` gave up after 46 seconds; with `ssh` stopped, the server dropped the session after 117 seconds.
+- every step of [`scripts/tunnel_trial.py`](../scripts/tunnel_trial.py) through that tunnel, cutting the link by stopping `ssh` (`SIGSTOP`) and resuming it, by stopping and then killing it, and by killing it just before a call. Leases of 60 seconds. The PC's sleep was only imitated, by stopping `ssh` for 65 seconds. All steps passed, and `check` passed after a restart of the server. Then a note written twice, and later deleted from the database, each made `check` fail;
+- the claim whose answer is lost: only by [`scripts/test_tunnel_trial.py`](../scripts/test_tunnel_trial.py), through its TCP relay on the same machine, not through `ssh`;
+- keep-alive (with an earlier build, `aeebdd1`, as were the refusals above): with the server's side stopped, `ssh` gave up after 46 seconds; with `ssh` stopped, the server dropped the session after 117 seconds.
 
 **Not run: anything on Windows.** No PowerShell command here, `tunnel.ps1`, the scheduled task, a Windows build of `harbormaster-mcp` or the trial script on Windows. Also not run: a system `sshd`, `sudo`, a separate `tunnel` user with a `nologin` shell, two machines, a real sleep, and Claude Code sessions (the script drives `harbormaster-mcp` itself). The test `sshd` needed `StrictModes no` and `UsePAM no`; leave your server's settings for both as they are. Refusal of a *local* Unix-socket forward is not proven: an `sshd` without root refused it whatever its settings.
 
@@ -96,7 +97,13 @@ ssh -i "$env:USERPROFILE\.ssh\harbormaster_tunnel" -o IdentitiesOnly=yes -o Host
 Answer `yes` only if the fingerprint shown is the one from section 1. Then the command sits there with no output, which is right. Stop it with Ctrl+C.
 
 ### The tunnel, kept running
-Save as `$env:USERPROFILE\harbormaster\tunnel.ps1`:
+Make the folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\harbormaster"
+```
+
+Save this in it as `tunnel.ps1`:
 
 ```powershell
 param([Parameter(Mandatory)][string]$Server, [int]$Port = 7878)
@@ -145,6 +152,12 @@ In the project's `.mcp.json`. For the trial the port is 7879:
 
 Copy `skills/harbormaster/SKILL.md` to `.claude\skills\harbormaster\`. Restart Claude Code after changing `.mcp.json`.
 
+### Where the commands are documented
+- OpenSSH: [`ssh`](https://man.openbsd.org/ssh.1), [its `-o` options](https://man.openbsd.org/ssh_config.5), [`ssh-keygen`](https://man.openbsd.org/ssh-keygen.1); Microsoft on [installing it](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse) and on [keys and `ssh-agent`](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement).
+- PowerShell: [`Get-Command`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/get-command), [`New-Item`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/new-item), [`Get-Content`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-content), [`Write-Host`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/write-host), [`Get-Date`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-date), [`Start-Sleep`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/start-sleep), [`powershell.exe` options](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe?view=powershell-5.1), [execution policies](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies).
+- Scheduled task: [`Register-`](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/register-scheduledtask), [`Start-`](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/start-scheduledtask), [`Stop-`](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/stop-scheduledtask) and [`Unregister-ScheduledTask`](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/unregister-scheduledtask), its [action](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskaction), [trigger](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasktrigger) and [settings](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset); [no time limit](https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings-executiontimelimit).
+- Processes: [`Get-CimInstance`](https://learn.microsoft.com/en-us/powershell/module/cimcmdlets/get-ciminstance) of [`Win32_Process`](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process), [`Where-Object`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/where-object), [`Stop-Process`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/stop-process).
+
 ## 3. The trial, on a throwaway board
 On the server, under your own account, start a second server with its own port and database, and leave it running:
 
@@ -152,6 +165,8 @@ On the server, under your own account, start a second server with its own port a
 mkdir -p ~/tunnel-trial
 harbormaster turso://$HOME/tunnel-trial/trial.db 127.0.0.1:7879
 ```
+
+It has its own Turso file, so it does not touch the real server's database, its lock ([ADR 0058](adr/0058-one-server-per-postgres-database.md)) or its schema number ([ADR 0059](adr/0059-schema-number.md)).
 
 On the PC, with the tunnel up on 7879, in a checkout of this repository at the same commit:
 
@@ -221,8 +236,9 @@ A claim lasts 900 seconds unless you ask for more, and the time runs while the P
 | Message | Likely cause | Do |
 |---|---|---|
 | "cannot reach harbormaster" | the tunnel is not running | look at the tunnel's window, or start it |
-| "closed the connection", or "io:" | the link broke, or the tunnel is up and the server is down | look at the board as above; on the server, `systemctl status harbormaster` |
+| "closed the connection", or "io:" | the link broke, or the tunnel is up and the server is down | look at the board as above; on the server, `systemctl status harbormaster`, and `journalctl -u harbormaster` for why it stopped (another server holds the database, or a newer schema: [RUNBOOK.md](RUNBOOK.md)) |
 | "did not answer ... within 30s" | the link is hanging | wait: `ssh` gives up after about 45 s and restarts |
+| "must not contain U+0000", or "must be at most 1024 bytes" | the server refused the text ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)) and wrote nothing | change the text; sending it again will not help |
 | `Permission denied (publickey)` | wrong key or line, wrong owner or mode on the server, `AllowUsers` | `sudo journalctl -u ssh` on the server names the reason |
 | `administratively prohibited` | the port in `-L` is not the one in `permitopen` | make them match |
 | `Address already in use` | another program, or a second tunnel, holds the port on the PC | stop it |
