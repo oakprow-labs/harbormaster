@@ -166,7 +166,11 @@ async fn a_peer_outside_the_allowlist_is_dropped_and_one_inside_is_served() {
     assert!(first_reply(addr).await.unwrap().contains("count"));
 }
 
-fn run_binary(addr: &str, allow: Option<&str>) -> std::process::Output {
+/// Runs the binary until it exits or starts to serve, and returns what it printed
+/// and, if it exited, its exit code.
+fn run_binary(addr: &str, allow: Option<&str>) -> (String, Option<i32>) {
+    use std::io::{BufRead, BufReader};
+
     let db = std::env::temp_dir().join(format!(
         "hm-access-{}-{}.db",
         std::process::id(),
@@ -177,33 +181,36 @@ fn run_binary(addr: &str, allow: Option<&str>) -> std::process::Output {
     if let Some(a) = allow {
         cmd.env("HARBORMASTER_ALLOW", a);
     }
-    let child = cmd.stderr(std::process::Stdio::piped()).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    let mut child = child;
-    let _ = child.kill();
-    child.wait_with_output().unwrap()
+    let mut child = cmd.stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let (done, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut log = String::new();
+        while stderr.read_line(&mut log).unwrap() > 0 && !log.contains("listening") {}
+        done.send(log)
+    });
+    let said = said.recv_timeout(Duration::from_secs(120));
+    let serves = said.as_ref().map_or(true, |log| log.contains("listening"));
+    if serves {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    let log = said.expect("the binary neither exited nor started to serve");
+    (log, if serves { None } else { status.code() })
 }
 
 #[test]
 fn the_binary_refuses_a_bad_allowlist_and_a_mesh_bind_without_one() {
-    let out = run_binary("127.0.0.1:0", Some("8.8.8.0/24"));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("bad CIDR"),
-        "{out:?}"
-    );
-    let out = run_binary("10.255.255.254:0", None);
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("name the peers"),
-        "{out:?}"
-    );
-    let out = run_binary("0.0.0.0:0", Some("10.0.0.0/8"));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("not a loopback or private"),
-        "{out:?}"
-    );
-    let out = run_binary("127.0.0.1:0", Some("127.0.0.0/8, 10.0.0.0/8"));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("listening"),
-        "{out:?}"
-    );
+    for (addr, allow, reason) in [
+        ("127.0.0.1:0", Some("8.8.8.0/24"), "bad CIDR"),
+        ("10.255.255.254:0", None, "name the peers"),
+        ("0.0.0.0:0", Some("10.0.0.0/8"), "not a loopback or private"),
+    ] {
+        let (log, code) = run_binary(addr, allow);
+        assert!(log.contains(reason), "{log}");
+        assert_eq!(code, Some(1), "{log}");
+    }
+    let (log, code) = run_binary("127.0.0.1:0", Some("127.0.0.0/8, 10.0.0.0/8"));
+    assert!(log.contains("listening"), "{log}");
+    assert_eq!(code, None);
 }
