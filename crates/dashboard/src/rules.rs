@@ -228,12 +228,29 @@ pub fn newest_done(tasks: &[Task<'_>]) -> Ended {
     done
 }
 
-/// All tasks in `state`, with only those that have an open question limited.
-fn newest_first(tasks: &[Task<'_>], state: &str) -> Ended {
+/// All tasks in `state`, those with an open question among the others.
+pub fn all_ended(tasks: &[Task<'_>], state: &str) -> Ended {
+    let newest = positions_newest_first(tasks, state);
+    Ended {
+        with_question: Vec::new(),
+        more_with_question: 0,
+        total: newest.len(),
+        order_known: all_timed(tasks, newest.iter()),
+        newest,
+    }
+}
+
+fn positions_newest_first(tasks: &[Task<'_>], state: &str) -> Vec<usize> {
     let mut positions: Vec<usize> = (0..tasks.len())
         .filter(|&i| tasks[i].state == state)
         .collect();
     positions.sort_by_key(|&i| Reverse((tasks[i].changed_at, tasks[i].id)));
+    positions
+}
+
+/// All tasks in `state`, with only those that have an open question limited.
+fn newest_first(tasks: &[Task<'_>], state: &str) -> Ended {
+    let positions = positions_newest_first(tasks, state);
     let total = positions.len();
     let (mut with_question, newest): (Vec<usize>, Vec<usize>) = positions
         .into_iter()
