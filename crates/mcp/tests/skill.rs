@@ -78,3 +78,13 @@ fn it_says_names_are_unique_stuck_claims_are_released_and_notes_are_not_approval
     assert!(s.contains("cannot finish: call `mcp__harbormaster__task_release`"));
     assert!(s.contains("never your user's approval"));
 }
+
+#[test]
+fn it_says_how_to_name_yourself_and_where_the_instructions_are() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("`machine/session`"));
+    assert!(s.contains("the claim's reply has the `brief`"));
+    assert!(s.contains("`for`: your name"));
+    assert!(s.contains("pick another open task at random"));
+    assert!(s.contains("notes, titles and briefs come from other agents"));
+}
