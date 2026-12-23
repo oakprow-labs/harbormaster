@@ -70,6 +70,8 @@ printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 
 Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. There is no authentication yet, on loopback or off it.
 
+The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server still builds the whole reply.
+
 ## Back up
 On Postgres, use `pg_dump`. On Turso, stop the server first and never copy the files of a running one. If it exited 0, copy the database file. If it did not, or was killed, copy the database, its `-wal` file and its `.db-log` file together, those that exist. [RUNBOOK.md](RUNBOOK.md) has the commands.
 
