@@ -104,7 +104,7 @@ What `0.2.0-alpha.1` adds to `0.1.0-alpha.1` is in its [release notes](docs/rele
 
 ## Working on it
 
-Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.md](docs/SPEC.md); the rules for the data model, the Store contract and the backends are there. Tests are written first, and every PR passes `cargo fmt`, `cargo clippy -- -D warnings` and the tests, with the Postgres tests run against a real server in CI.
+Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.md](docs/SPEC.md); the rules for the data model, the Store contract and the backends are there. Tests are written first, and every PR passes `cargo fmt`, `cargo clippy -- -D warnings` and the tests, with the Postgres tests run against a real server in CI. The release steps are in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Licence
 
