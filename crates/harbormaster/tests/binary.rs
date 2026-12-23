@@ -433,3 +433,57 @@ async fn the_server_checkpoints_its_turso_wal_on_a_schedule() {
     }
     let _ = std::fs::remove_file(std::path::Path::new(&p).with_extension("db-log"));
 }
+
+/// The commands under "Start the server" in docs/WINDOWS.md, with any free port and the
+/// data folder in one whose name has a space and a letter outside ASCII.
+#[cfg(windows)]
+#[test]
+fn the_start_commands_in_the_windows_page_start_a_server() {
+    struct Tree(Child);
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.0.id().to_string()])
+                .status();
+            let _ = self.0.wait();
+        }
+    }
+
+    let page = include_str!("../../../docs/WINDOWS.md");
+    let (_, section) = page.split_once("\n## Start the server\n").unwrap();
+    let (_, rest) = section.split_once("```powershell\n").unwrap();
+    let (commands, _) = rest.split_once("```").unwrap();
+    let any_port = commands.replace(" 127.0.0.1:7878", " 127.0.0.1:0");
+    assert_ne!(any_port, commands);
+
+    let folder = std::env::temp_dir().join(format!("harbormaster zo\u{eb} {}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let script = folder.join("start.ps1");
+    let data = "$env:LOCALAPPDATA = $env:HARBORMASTER_TEST_FOLDER\n";
+    std::fs::write(&script, format!("{data}{any_port}")).unwrap();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_harbormaster"));
+    let old_path = std::env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(bin.parent().unwrap().to_owned());
+    let path = std::env::join_paths(dirs.chain(std::env::split_paths(&old_path))).unwrap();
+    let mut child = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .env("PATH", path)
+        .env("HARBORMASTER_TEST_FOLDER", &folder)
+        .env_remove("PSModulePath")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let running = Tree(child);
+
+    let mut said = String::new();
+    while !said.contains("listening on 127.0.0.1:") {
+        assert_ne!(stderr.read_line(&mut said).unwrap(), 0, "{said}");
+    }
+    assert!(folder.join("harbormaster").join("crew.db").is_file());
+
+    drop(running);
+    let _ = std::fs::remove_dir_all(&folder);
+}
