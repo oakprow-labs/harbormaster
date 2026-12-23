@@ -28,6 +28,7 @@ pub fn numbered_placeholders(sql: &str) -> String {
 }
 
 mod db;
+mod new_mvcc;
 mod pg_store;
 mod schema;
 mod store;
