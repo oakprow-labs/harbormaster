@@ -23,12 +23,15 @@ const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
+/// The start of a page, up to the path that it loads every 30 seconds. Without a path, a
+/// page opened at `/#stuck` could jump to that heading instead and never load again.
 const START: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30">
+<meta http-equiv="refresh" content="30; url="#;
+const AFTER_PATH: &str = r#"">
 <title>harbormaster</title>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -70,7 +73,7 @@ struct Part {
 
 /// Every task in its section; of the done ones, 50.
 pub fn board(view: &View) -> Html {
-    page(view, |html, snapshot| {
+    page(view, "/", |html, snapshot| {
         let tasks: Vec<rules::Task<'_>> = snapshot.tasks.iter().map(known).collect();
         let sections: Vec<Section> = tasks
             .iter()
@@ -125,7 +128,7 @@ pub fn board(view: &View) -> Html {
 
 /// All failed and all done tasks.
 pub fn finished(view: &View) -> Html {
-    page(view, |html, snapshot| {
+    page(view, "/finished", |html, snapshot| {
         let tasks: Vec<rules::Task<'_>> = snapshot.tasks.iter().map(known).collect();
         let parts = [
             ended_part("failed", "Failed", rules::all_ended(&tasks, "failed")),
@@ -149,9 +152,9 @@ fn known(task: &Task) -> rules::Task<'_> {
     }
 }
 
-fn page(view: &View, tasks: impl Fn(&mut Html, &Snapshot)) -> Html {
+fn page(view: &View, path: &'static str, tasks: impl Fn(&mut Html, &Snapshot)) -> Html {
     let mut html = Html::new();
-    html.fixed(START);
+    html.fixed(START).fixed(path).fixed(AFTER_PATH);
     match view {
         View::Current(snapshot) => {
             html.fixed("<p>Read at ")
