@@ -56,32 +56,33 @@ pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
 /// Puts the board in `file` in the empty database at `url`, after checking all of the file.
 pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
     let backup = read(file)?;
-    let ahead = latest_time(&backup).saturating_sub(now());
-    match TursoFile::named_by(url) {
-        Some(target) => restore_to_turso_file(&backup, url, &target).await?,
-        None => {
-            fill(&backup, url).await?;
-        }
-    }
-    if ahead > 0 {
+    if let Some(ahead) = seconds_ahead(&backup, now()) {
         warn(&format!(
             "one of two clocks is wrong: the backup has a time {ahead} seconds after the time \
              on this machine. Until then, each restore of this file gives the tasks the same \
              versions, and a claim from after one restore still counts after the next"
         ));
     }
+    match TursoFile::named_by(url) {
+        Some(target) => restore_to_turso_file(&backup, url, &target).await?,
+        None => {
+            fill(&backup, url).await?;
+        }
+    }
     say(&format!("restored {}", size(&backup.snapshot)));
     Ok(())
 }
 
-/// The latest time in the backup, in Unix seconds. After a restore the version of a task is
-/// a time too, and `Store::restore` counts on from it if the task is not finished.
-fn latest_time(backup: &Backup) -> i64 {
+/// How many seconds this clock is behind the latest time in the backup, if it is. After a
+/// restore the version of a task is a time too, and `Store::restore` adds one to it if the
+/// task is not finished.
+fn seconds_ahead(backup: &Backup, now: i64) -> Option<i64> {
     let tasks = backup.snapshot.tasks.iter();
-    tasks
+    let latest = tasks
         .filter(|t| !matches!(t.state.as_str(), "done" | "failed"))
-        .map(|t| t.version / 1000)
-        .fold(backup.taken_at, i64::max)
+        .map(|t| (t.version + 1) / 1000)
+        .fold(backup.taken_at, i64::max);
+    (latest > now).then(|| latest - now)
 }
 
 async fn fill(backup: &Backup, url: &str) -> Result<Db, Failure> {
@@ -417,11 +418,56 @@ fn check_no_old_log(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    use crewlog::Task;
+
     use super::*;
 
+    const NOW: i64 = 1_800_000_000;
+
+    /// What `seconds_ahead` says at `NOW` about a backup with one task.
+    fn ahead(taken_at: i64, state: &str, version: i64) -> Option<i64> {
+        let mut task = Task::new("t", "work");
+        task.state = state.into();
+        task.version = version;
+        let mut board = Snapshot::default();
+        board.tasks.push(task);
+        let file: String = backup::lines(&board, taken_at)
+            .map(Result::unwrap)
+            .collect();
+        seconds_ahead(&backup::read(file.as_bytes()).unwrap(), NOW)
+    }
+
+    #[test]
+    fn a_backup_from_the_next_second_is_ahead() {
+        for (taken_at, seconds) in [(NOW - 1, None), (NOW, None), (NOW + 1, Some(1))] {
+            assert_eq!(ahead(taken_at, "open", 0), seconds, "{taken_at}");
+        }
+    }
+
+    /// A restore adds one to such a version, so from 999 on it reaches the next second.
+    #[test]
+    fn a_version_is_ahead_if_the_next_second_gives_the_same_again() {
+        for (after, seconds) in [
+            (998, None),
+            (999, Some(1)),
+            (1000, Some(1)),
+            (1998, Some(1)),
+            (1999, Some(2)),
+        ] {
+            let version = NOW * 1000 + after;
+            for state in ["open", "claimed"] {
+                assert_eq!(ahead(5, state, version), seconds, "{state} {after}");
+            }
+            for state in ["done", "failed"] {
+                assert_eq!(ahead(5, state, version), None, "{state} {after}");
+            }
+        }
+    }
+
     /// A restore can open the lock file just before the one that has it ends and removes it.
+    #[cfg(unix)]
     #[test]
     fn a_lock_file_that_was_removed_is_no_lock() {
         let dir = std::env::temp_dir().join(format!("hm_old_lock_{}", std::process::id()));

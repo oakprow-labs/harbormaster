@@ -67,7 +67,7 @@ All other fields come back exactly as they were.
 **The limit: one file restored twice.** A holder from the first restore is refused after the second only if the second gives higher numbers. It does not in two cases:
 
 - Both restores are in the same second.
-- This machine's clock is behind the times in the file in both, so both count from the file. These times are `taken_at` and, in a board that was restored before, the versions. `restore` then does its work and prints a warning.
+- This machine's clock is behind the times in the file in both, so both count from the file. These times are `taken_at` and, in a board that was restored before, the versions. `restore` then prints a warning before it does its work.
 
 A session that was left running since the first restore could then write under a claim of the same task by the same owner's name. Stopping every session before a restore, as the runbook says, prevents it.
 

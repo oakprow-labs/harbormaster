@@ -485,32 +485,54 @@ fn only_the_owner_can_open_the_directory_of_a_restore() {
     assert_eq!(mode & 0o777, 0o700);
 }
 
-/// A directory that can be written but not read cannot be synced either.
+/// A directory that can be written but not read, and so not synced, until this is dropped.
+#[cfg(unix)]
+struct Unreadable<'a>(&'a Path);
+
+#[cfg(unix)]
+impl<'a> Unreadable<'a> {
+    /// `None` for a user who can read every directory.
+    fn new(dir: &'a Dir) -> Option<Self> {
+        let made = Self(&dir.0);
+        made.set_mode(0o300).unwrap();
+        if std::fs::File::open(&dir.0).is_ok() {
+            eprintln!("skipping: this user can read every directory");
+            return None;
+        }
+        Some(made)
+    }
+
+    fn set_mode(&self, mode: u32) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(mode))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable<'_> {
+    fn drop(&mut self) {
+        let _ = self.set_mode(0o700);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_directory_that_cannot_be_synced_is_told_apart_from_a_failed_write() {
-    use std::os::unix::fs::PermissionsExt;
-
     let files = Dir::new("files");
     let start = files.file("start");
     write(&start, &large_board(3));
     let server = Server::start("turso://:memory:");
     let dir = Dir::new("unsynced");
-    let set_mode = |mode| {
-        let mode = std::fs::Permissions::from_mode(mode);
-        std::fs::set_permissions(&dir.0, mode).unwrap();
-    };
-    set_mode(0o300);
-    if std::fs::File::open(&dir.0).is_ok() {
-        eprintln!("skipping: this user can read every directory");
+    let Some(unreadable) = Unreadable::new(&dir) else {
         return;
-    }
+    };
     let (file, database) = (dir.file("board"), dir.file("crew.db"));
     let errors = [
         fails(&["backup", &server.addr, &file]),
         fails(&["restore", &start, &format!("turso://{database}")]),
     ];
-    set_mode(0o700);
+    drop(unreadable);
     for (error, file) in errors.iter().zip([&file, &database]) {
         assert!(error.contains(&format!("{file} is whole")), "{error}");
         assert!(!error.contains("cannot write"), "{error}");
@@ -519,6 +541,23 @@ fn a_directory_that_cannot_be_synced_is_told_apart_from_a_failed_write() {
     assert_eq!(read(&file), Snapshot::default());
     let error = fails(&["restore", &start, &format!("turso://{database}")]);
     assert!(error.contains("3 tasks and 3 notes"), "{error}");
+}
+
+/// The board is there, so what the clocks do to the next restore counts all the same.
+#[cfg(unix)]
+#[test]
+fn the_clock_warning_comes_even_if_the_directory_cannot_be_synced() {
+    let files = Dir::new("files");
+    let start = files.file("start");
+    write_taken_at(&start, &large_board(3), now() + 100_000);
+    let dir = Dir::new("unsynced");
+    let Some(_unreadable) = Unreadable::new(&dir) else {
+        return;
+    };
+    let url = format!("turso://{}", dir.file("crew.db"));
+    let error = fails(&["restore", &start, &url]);
+    assert!(error.contains("crew.db is whole"), "{error}");
+    assert!(error.contains("the same versions"), "{error}");
 }
 
 /// Answers one connection with `reply`, then closes it.
@@ -740,6 +779,7 @@ fn a_restore_warns_when_this_clock_is_behind_the_backup() {
         (5, "claimed", later * 1000, true),
         (5, "open", now() * 1000, false),
         (5, "done", later * 1000, false),
+        (5, "failed", later * 1000, false),
     ] {
         let mut board = large_board(1);
         board.tasks[0].state = state.into();

@@ -188,7 +188,7 @@ What it refuses, and what to do:
 | "another restore into ... is running" | wait for it |
 | "... is whole, but its directory could not be synced" | the board or the backup is there and complete; check the disk, and run `sync` |
 
-**A warning about two clocks.** "one of two clocks is wrong" means that the board is restored, but the backup carries a later time than this machine has. Set the wrong one right. If you restore the same file again, make sure that no session from after the first restore is still running: its claims may not be refused.
+**A warning about two clocks.** "one of two clocks is wrong" means that the backup carries a later time than this machine has. The restore goes on, and the next line says how it ended. Set the wrong clock right. If you restore the same file again, make sure that no session from after the first restore is still running: its claims may not be refused.
 
 A restore that failed or was killed leaves the database empty or, if it was at its very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. For a new Turso file, a restore that was killed also leaves a directory `crew.db.restoring`. It may hold a copy of the board; the next restore into `crew.db` clears it.
 
