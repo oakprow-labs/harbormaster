@@ -21,3 +21,5 @@ Revisit: switch to trusted publishing after the first release; the workflow chan
 Edit (2026-12-21): the repository is public and has a `crates-io` environment (GP as required reviewer, deployments limited to tags `v*`), so the publish job now runs on it; see ADR 0036.
 
 Edit (2026-12-21): the first release is published, so the trusted-publishing option above is taken up in ADR 0037.
+
+Edit (2026-12-23): a `v*` tag now also starts `semver.yml`, which lists breaking changes and which this workflow does not wait for; see ADR 0073. The release steps are in [RELEASING.md](../RELEASING.md).
