@@ -354,9 +354,13 @@ fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
             Some(dir) if dir != Path::new("") => dir,
             _ => Path::new("."),
         };
-        File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| cannot_write(file, &e))?;
+        File::open(dir).and_then(|d| d.sync_all()).map_err(|e| {
+            format!(
+                "{} is whole, but its directory could not be synced: {e}; a power loss could \
+                 still remove the file",
+                file.display()
+            )
+        })?;
     }
     Ok(())
 }

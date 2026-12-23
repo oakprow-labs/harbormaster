@@ -485,6 +485,42 @@ fn only_the_owner_can_open_the_directory_of_a_restore() {
     assert_eq!(mode & 0o777, 0o700);
 }
 
+/// A directory that can be written but not read cannot be synced either.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_synced_is_told_apart_from_a_failed_write() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let files = Dir::new("files");
+    let start = files.file("start");
+    write(&start, &large_board(3));
+    let server = Server::start("turso://:memory:");
+    let dir = Dir::new("unsynced");
+    let set_mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&dir.0, mode).unwrap();
+    };
+    set_mode(0o300);
+    if std::fs::File::open(&dir.0).is_ok() {
+        eprintln!("skipping: this user can read every directory");
+        return;
+    }
+    let (file, database) = (dir.file("board"), dir.file("crew.db"));
+    let errors = [
+        fails(&["backup", &server.addr, &file]),
+        fails(&["restore", &start, &format!("turso://{database}")]),
+    ];
+    set_mode(0o700);
+    for (error, file) in errors.iter().zip([&file, &database]) {
+        assert!(error.contains(&format!("{file} is whole")), "{error}");
+        assert!(!error.contains("cannot write"), "{error}");
+    }
+    assert_eq!(dir.names(), ["board", "crew.db"]);
+    assert_eq!(read(&file), Snapshot::default());
+    let error = fails(&["restore", &start, &format!("turso://{database}")]);
+    assert!(error.contains("3 tasks and 3 notes"), "{error}");
+}
+
 /// Answers one connection with `reply`, then closes it.
 fn fake_server(reply: Vec<u8>) -> String {
     fake_server_that(|| {}, reply)
