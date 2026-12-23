@@ -181,7 +181,9 @@ async fn the_logs_of_a_missing_database_are_not_overwritten() {
 
         let said = refusal(&path).await;
         assert!(said.contains(&folder.file(log)), "{said}");
-        assert_eq!(folder.files(), before);
+        // The empty lock file stays until a database is made.
+        fs::remove_file(folder.file("crew.db.unfinished.lock")).unwrap();
+        assert!(folder.files() == before, "{:?}", folder.names());
 
         fs::remove_file(folder.file(log)).unwrap();
         write(&TursoStore::open_mvcc(&path).await.unwrap(), "n2").await;
@@ -202,16 +204,28 @@ fn cut_off_before_the_first_page_counted(path: &str) {
     fs::write(path, page).unwrap();
 }
 
-/// Cut off a little later, it left Turso's own table without its only row.
+/// Cut off a little later, it left Turso's own table without its only row. Turso refuses
+/// the name of that table to others, so it is put into the finished file.
 async fn cut_off_before_the_first_row(path: &str) {
+    const OWN: &str = "__turso_internal_mvcc_meta";
+    let other = OWN.replace("__", "zz");
     {
         let db = turso::Builder::new_local(path).build().await.unwrap();
-        let table = "CREATE TABLE __turso_internal_mvcc_meta(k TEXT, v INTEGER NOT NULL)";
-        db.connect().unwrap().execute(table, ()).await.unwrap();
+        let connection = db.connect().unwrap();
+        let table = format!("CREATE TABLE {other}(k TEXT, v INTEGER NOT NULL)");
+        connection.execute(table, ()).await.unwrap();
+        let checkpoint = "PRAGMA wal_checkpoint(TRUNCATE)";
+        let mut rows = connection.query(checkpoint, ()).await.unwrap();
+        while rows.next().await.unwrap().is_some() {}
     }
-    let mut page = fs::read(path).unwrap();
-    page[18..20].copy_from_slice(&[255, 255]);
-    fs::write(path, page).unwrap();
+    let mut content = fs::read(path).unwrap();
+    for at in 0..content.len() - OWN.len() {
+        if content[at..].starts_with(other.as_bytes()) {
+            content[at..at + OWN.len()].copy_from_slice(OWN.as_bytes());
+        }
+    }
+    content[18..20].copy_from_slice(&[255, 255]);
+    fs::write(path, content).unwrap();
 }
 
 #[tokio::test]
@@ -249,24 +263,28 @@ async fn a_file_that_an_older_version_left_damaged_is_kept_and_the_error_says_wh
     }
 }
 
-/// The same error on a database that was in use must not say that it is empty.
+/// Its notes are on later pages after a checkpoint, and only in the log before one.
 #[tokio::test]
 async fn a_damaged_database_that_was_in_use_is_not_called_empty() {
-    let folder = Folder::new("used");
-    let path = folder.file("crew.db");
-    {
-        let store = TursoStore::open_mvcc(&path).await.unwrap();
-        write(&store, "n1").await;
-        store.checkpoint().await.unwrap();
-    }
-    let mut content = fs::read(&path).unwrap();
-    // The size of the largest payload that a page may embed: 64 in every database.
-    content[21] = 0;
-    fs::write(&path, content).unwrap();
+    for checkpoint in [true, false] {
+        let folder = Folder::new(&format!("used-{checkpoint}"));
+        let path = folder.file("crew.db");
+        {
+            let store = TursoStore::open_mvcc(&path).await.unwrap();
+            write(&store, "n1").await;
+            if checkpoint {
+                store.checkpoint().await.unwrap();
+            }
+        }
+        let mut content = fs::read(&path).unwrap();
+        // The largest share of a page that one row may take: 64 in every database.
+        content[21] = 0;
+        fs::write(&path, content).unwrap();
 
-    let said = refusal(&path).await;
-    assert!(said.contains(&format!("cannot open {path}: ")), "{said}");
-    assert!(!said.contains("Delete"), "{said}");
+        let said = refusal(&path).await;
+        assert!(said.contains(&format!("cannot open {path}: ")), "{said}");
+        assert!(!said.contains("Delete"), "{said}");
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+const CUTS: u32 = 60;
+
 struct Folder(PathBuf);
 
 impl Folder {
@@ -92,9 +94,8 @@ fn insert_a_note(said: &str) -> String {
     reply.trim().to_owned()
 }
 
-/// Cuts off `cuts` first starts, spread over the time a first start takes here, and
-/// starts each server again on what the cut left.
-fn cut_off_first_starts(tag: &str, cuts: u32, cut: fn(&mut Server)) {
+/// How long a first start takes here, until the server listens.
+fn first_start(tag: &str) -> Duration {
     let mut times: Vec<Duration> = (0..5)
         .map(|_| {
             let folder = Folder::new(tag);
@@ -105,12 +106,17 @@ fn cut_off_first_starts(tag: &str, cuts: u32, cut: fn(&mut Server)) {
         })
         .collect();
     times.sort();
-    let takes = times[2];
+    times[2]
+}
 
+/// Cuts off 60 first starts, spread over the time one takes here, and starts each
+/// server again on what the cut left.
+fn cut_off_first_starts(tag: &str, cut: fn(&mut Server)) {
+    let takes = first_start(tag);
     let mut while_it_was_made = 0;
-    for i in 0..cuts {
+    for i in 0..CUTS {
         let folder = Folder::new(tag);
-        let after = takes * i / cuts;
+        let after = takes * i / CUTS;
         let mut server = folder.start();
         std::thread::sleep(after);
         cut(&mut server);
@@ -133,13 +139,40 @@ fn cut_off_first_starts(tag: &str, cuts: u32, cut: fn(&mut Server)) {
 
 #[test]
 fn a_server_killed_during_its_first_start_can_start_again() {
-    cut_off_first_starts("killed", 60, Server::kill);
+    cut_off_first_starts("killed", Server::kill);
 }
 
 #[cfg(unix)]
 #[test]
 fn a_server_stopped_during_its_first_start_can_start_again() {
-    cut_off_first_starts("stopped", 60, Server::stop);
+    cut_off_first_starts("stopped", Server::stop);
+}
+
+/// An empty file is filled in place, as every version up to `0.2.0-alpha.1` made every
+/// new database. A cut can damage it, and then the error must say what to do.
+#[test]
+fn a_file_damaged_by_a_kill_is_kept_and_the_error_says_what_to_do() {
+    let takes = first_start("in-place");
+    for i in 0..CUTS {
+        let folder = Folder::new("in-place");
+        std::fs::write(folder.0.join("crew.db"), "").unwrap();
+        let mut server = folder.start();
+        std::thread::sleep(takes * i / CUTS);
+        server.kill();
+
+        // The first of the two starts changes the files, so the second is a case of its own.
+        for start in 0..2 {
+            let mut again = folder.start();
+            let said = again.says();
+            if said.contains("listening") {
+                assert_eq!(start, 0, "a file that was damaged opened: {said}");
+                break;
+            }
+            assert!(said.contains("holds no notes or tasks. Delete "), "{said}");
+            assert_eq!(again.0.wait().unwrap().code(), Some(1));
+            assert!(folder.has("crew.db"));
+        }
+    }
 }
 
 #[test]
