@@ -1,6 +1,6 @@
-//! The parts of a view-only page of a harbormaster server's tasks that need no
-//! network: reading a browser's request, writing HTML and sorting the tasks.
+//! The parts of a view-only web page of a harbormaster server's tasks.
 
 pub mod html;
 pub mod http;
+pub mod listener;
 pub mod rules;

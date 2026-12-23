@@ -11,3 +11,6 @@ description = "A view-only web page of a harbormaster server's tasks"
 
 [lints]
 workspace = true
+
+[dependencies]
+tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-util", "sync", "time"] }
