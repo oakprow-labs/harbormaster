@@ -58,6 +58,8 @@ enum Request {
         expected_version: i64,
         #[serde(default)]
         ttl: Option<i64>,
+        #[serde(default)]
+        shows_brief: Option<bool>,
     },
     RenewLease {
         id: String,
@@ -70,6 +72,8 @@ enum Request {
         owner: String,
         version: i64,
         ttl: i64,
+        #[serde(default)]
+        shows_brief: Option<bool>,
     },
     ListTasks {
         #[serde(default)]
@@ -159,6 +163,26 @@ fn error_json(e: &Error) -> Value {
     reply
 }
 
+/// Whether the task may be claimed or taken over: one with a brief is refused to a
+/// client that does not show briefs (ADR 0078). A brief never changes, so this may be
+/// asked before the claim. False if there is no such task: one made since could have a
+/// brief.
+async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> Result<bool, Error> {
+    if shows_brief == Some(true) {
+        return Ok(true);
+    }
+    let task = q.store().get_task(id).await?;
+    if task.as_ref().is_some_and(|t| t.brief.is_some()) {
+        return Err(Error::Refused {
+            code: "brief_not_shown".into(),
+            message: format!(
+                "{id} has a brief that this client cannot show; upgrade harbormaster-mcp"
+            ),
+        });
+    }
+    Ok(task.is_some())
+}
+
 async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
     Ok(match req {
         Request::InsertNote {
@@ -212,11 +236,14 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             owner,
             expected_version,
             ttl,
+            shows_brief,
         } => {
-            let (ttl, now) = (checked_ttl(ttl.unwrap_or(DEFAULT_LEASE_SECS))?, now());
-            let claimed = q
-                .claim_task_leased(&id, &owner, expected_version, now, ttl)
-                .await?;
+            let ttl = checked_ttl(ttl.unwrap_or(DEFAULT_LEASE_SECS))?;
+            let allowed = may_hand_out(q, &id, shows_brief).await?;
+            let now = now();
+            let claimed = allowed
+                && q.claim_task_leased(&id, &owner, expected_version, now, ttl)
+                    .await?;
             lease_json("claimed", claimed, now, ttl)
         }
         Request::RenewLease {
@@ -234,9 +261,12 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             owner,
             version,
             ttl,
+            shows_brief,
         } => {
-            let (ttl, now) = (checked_ttl(ttl)?, now());
-            let reclaimed = q.reclaim_expired(&id, &owner, version, now, ttl).await?;
+            let ttl = checked_ttl(ttl)?;
+            let allowed = may_hand_out(q, &id, shows_brief).await?;
+            let now = now();
+            let reclaimed = allowed && q.reclaim_expired(&id, &owner, version, now, ttl).await?;
             lease_json("reclaimed", reclaimed, now, ttl)
         }
         Request::ListTasks { state } => {
