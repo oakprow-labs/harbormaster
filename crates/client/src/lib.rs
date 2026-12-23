@@ -188,6 +188,7 @@ pub struct Client {
     writer: OwnedWriteHalf,
     awaiting_reply: bool,
     reply_limit: Option<usize>,
+    shows_briefs: bool,
 }
 
 impl Client {
@@ -199,6 +200,7 @@ impl Client {
             writer: w,
             awaiting_reply: false,
             reply_limit: None,
+            shows_briefs: false,
         })
     }
 
@@ -207,6 +209,16 @@ impl Client {
     /// [`Error::ReplyTooLarge`].
     pub fn set_reply_limit(&mut self, limit: Option<usize>) {
         self.reply_limit = limit;
+    }
+
+    /// Says that this program shows a task's [`brief`](Task::brief) to whoever does the
+    /// work. Call it once after each [`connect`](Self::connect).
+    ///
+    /// Until then a claim or takeover of a task that has a brief is [`Error::Refused`]
+    /// with the code `brief_not_shown`, so that no work starts from the title alone. The
+    /// reply to a claim does not have the brief: read it with [`get_task`](Self::get_task).
+    pub fn show_briefs(&mut self) {
+        self.shows_briefs = true;
     }
 
     /// False once a call was dropped or failed before its reply was read;
@@ -289,6 +301,14 @@ impl Client {
             granted,
             lease_until: reply.get("lease_until").and_then(Value::as_i64),
         })
+    }
+
+    /// Asks for a task, saying whether this program shows briefs.
+    async fn take_task(&mut self, mut request: Value, key: &str) -> Result<Lease, Error> {
+        if self.shows_briefs {
+            request["shows_brief"] = true.into();
+        }
+        self.lease(request, key).await
     }
 
     async fn ok(&mut self, request: Value) -> Result<(), Error> {
@@ -391,6 +411,8 @@ impl Client {
     /// server's clock (0 to 28800, which is 8 hours). For longer work call
     /// [`renew_lease`](Self::renew_lease) before the claim ends: from that second on,
     /// anyone may take the task over and [`finish_task`](Self::finish_task) is refused.
+    ///
+    /// A task that has a brief needs [`show_briefs`](Self::show_briefs) first.
     pub async fn claim_task_leased(
         &mut self,
         id: &str,
@@ -411,7 +433,7 @@ impl Client {
         expected_version: i64,
         ttl: i64,
     ) -> Result<Lease, Error> {
-        self.lease(
+        self.take_task(
             json!({"op": "claim_task_leased", "id": id, "owner": owner,
                 "expected_version": expected_version, "ttl": ttl}),
             "claimed",
@@ -449,7 +471,8 @@ impl Client {
     }
 
     /// Takes over a claim whose lease has expired; `version` is that claim's version,
-    /// and the new claim's is one higher.
+    /// and the new claim's is one higher. A task that has a brief needs
+    /// [`show_briefs`](Self::show_briefs) first.
     pub async fn reclaim_expired(
         &mut self,
         id: &str,
@@ -470,7 +493,7 @@ impl Client {
         version: i64,
         ttl: i64,
     ) -> Result<Lease, Error> {
-        self.lease(
+        self.take_task(
             json!({"op": "reclaim_expired", "id": id, "owner": owner, "version": version, "ttl": ttl}),
             "reclaimed",
         )

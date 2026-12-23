@@ -278,6 +278,7 @@ async fn creating_a_task_again_is_safe_and_another_task_is_a_refusal() {
     let mut c = start().await;
     let task = with_brief();
     assert!(c.create_task(&task).await.unwrap().created);
+    c.show_briefs();
     assert!(c.claim_task_leased("t1", "pc/ann", 0, 60).await.unwrap());
     let held = c.get_task("t1").await.unwrap();
     assert!(!c.create_task(&task).await.unwrap().created);
