@@ -8,7 +8,7 @@ The rules in `crates/dashboard` can place and mark each task, but today's `list_
 ## Decision
 Two pages, written by `page::board` and `page::finished`:
 
-- **`/`** has the sections Waiting on a person, Stuck, Working, Open, Failed and Done, and Other for a state the page does not know, with its name. Each task is in one section, with its badges and the reason for each.
+- **`/`** has the sections Waiting on a person, Stuck, Working, Open, Failed and Done, and Other for a state the page does not know, with its name. Each task on the page is in one section, with its badges and the reason for each.
 - **`/finished`** has all failed and all done tasks.
 - **Failed and Done on `/`:** every failed task and 50 done ones, sorted by id, last first. The page says "50 of 120" and that the order in which they ended is not known. Once times are known, both show the newest 50.
 - **What is missing is said once,** in the section it matters to. Waiting on a person says that questions are not shown yet, and gives no count, because "0" would read as "nobody waits". Stuck says that a holder who has gone quiet and a task open for days are not found yet.
@@ -16,6 +16,8 @@ Two pages, written by `page::board` and `page::finished`:
 - **Times** are UTC without a date, with the time left or passed beside them where that is known. The page says that the clock is the one of its own machine.
 - **Refresh:** a tag in the page loads it again every 30 seconds, also after a failure.
 - **After a failure** the page gives the reason, then the last whole copy unchanged, with its time and age. Without a copy there is only the reason.
+- **Status:** 200 with a good read, 503 after a failure, with the page in both cases.
+- **One written page for all viewers.** Each page is written once for each read of the board, when somebody asks for it, and all who ask share that copy. The style sheet never causes a read.
 - **Phones:** up to 40rem wide, each task is a card, and each value has the name of its column in front. This is CSS only. The names are in fixed attributes, and nothing from a task is.
 
 ## Rejected
@@ -23,6 +25,7 @@ Two pages, written by `page::board` and `page::finished`:
 - Leaving out Waiting on a person until it works: a reader would not learn that a question can be missed.
 - A date with each time: it needs calendar code, and "3 days ago" already says it.
 - Times in the reader's own time zone: that needs JavaScript.
+- Writing the page for each viewer: with 32 of them that is 32 copies of a long page.
 
 ## Consequences
 - A task that waits for an answer, or whose holder has gone quiet, looks healthy. The page says so, but only to those who read that line.
@@ -30,7 +33,16 @@ Two pages, written by `page::board` and `page::finished`:
 - If the clocks of the page and the server differ, a claim can look ended too early or too late.
 - The words that say the order is not known are fixed. They change with the step that brings the times.
 - On Linux the clock that gives the age of a copy stops while the machine sleeps ([`clock_gettime(2)`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html), `CLOCK_MONOTONIC`). If the server is still away after a sleep, the age is too low. The time beside it is right.
-- The program does not serve these pages yet.
+- A long board costs memory and time. Measured on Linux with a release build and replies near the 16 MiB limit, twice with the same result:
+
+  | Board | Page | Peak memory | Reading and writing it |
+  |---|---|---|---|
+  | 78,000 ordinary tasks | 20 MB | 179 MiB | 0.3 s |
+  | 180,000 ended claims with empty fields | 60 MB | 324 MiB | 0.5 s |
+  | 11,900 tasks full of quotation marks | 83 MB | 219 MiB | 0.2 s |
+
+  Other viewers of the same read get their page without that work. For most of that time the program answers nobody. Each viewer still being sent an older page keeps that page in memory.
+- A page of 60 MB must be read at 200 KB a second to arrive within the 5 minutes of ADR 0070.
 
 Revisit:
 - When the server gives change times, notes and questions: fill them in `page::known`, and show the unknown badges of the tasks that have none.
