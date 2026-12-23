@@ -48,7 +48,8 @@ pub struct Task {
     /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
     pub state: String,
     pub owner: Option<String>,
-    /// Starts at 0, +1 per claim.
+    /// Starts at 0 and only rises: by one on each claim, takeover and release, and by
+    /// more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
@@ -66,6 +67,26 @@ pub struct Task {
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
+}
+
+impl Task {
+    /// An open task that nobody holds, at version 0, with nothing else set.
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            state: "open".into(),
+            owner: None,
+            version: 0,
+            lease_until: None,
+            repo: None,
+            assignee: None,
+            created_by: None,
+            created_at: None,
+            updated_at: None,
+            brief: None,
+        }
+    }
 }
 
 /// A task to make with [`Store::create_task`].
@@ -107,6 +128,34 @@ impl NewTask {
 pub struct Created {
     /// False if an earlier call had made the same task.
     pub created: bool,
+}
+
+/// Every task and note of a board, all as they were at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Snapshot {
+    /// In the order of their ids' bytes, briefs included.
+    pub tasks: Vec<Task>,
+    /// Oldest first by `ts`, then in the order of their ids' bytes.
+    pub notes: Vec<Note>,
+}
+
+impl Snapshot {
+    /// The board that a restore at `now` stores, in the order in which it is read back.
+    pub(crate) fn restored(&self, now: i64) -> Self {
+        let mut board = self.clone();
+        for t in &mut board.tasks {
+            // A finished task cannot be claimed, so no number was given after its last.
+            if !matches!(t.state.as_str(), "done" | "failed") {
+                t.version = t.version.saturating_add(1).max(now.saturating_mul(1000));
+            }
+        }
+        board.tasks.sort_by(|a, b| a.id.cmp(&b.id));
+        board
+            .notes
+            .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        board
+    }
 }
 
 /// Storage errors.
@@ -158,6 +207,9 @@ pub trait Store {
     ///
     /// On Postgres an upgrade takes the lock of [`Db::hold`](crate::Db::hold) until it is
     /// done, and gives `Error::NotHeld` if another store keeps it for 10 seconds.
+    ///
+    /// On Turso an upgrade gives `Error::Busy` if another store in the same program keeps
+    /// the file busy. No row is lost, and calling `migrate` again completes it (ADR 0062).
     fn migrate(&self) -> impl Future<Output = Result<(), Error>> + Send;
     /// Appends a note that arrived at `now`; a repeated id is ignored, so a retry keeps
     /// the first time.
@@ -239,6 +291,22 @@ pub trait Store {
         &self,
         state: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Task>, Error>> + Send;
+    /// Every row of the board with every column, read in one transaction (ADR 0063).
+    /// All of it is held in memory, and the transaction is over when this returns.
+    fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
+    /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
+    /// they are missing. A database that has a task or a note is left as it is and gives
+    /// `Error::Refused` with the code `not_empty` (ADR 0063).
+    ///
+    /// Every field is stored as `board` has it, except the version of a task that is not
+    /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if
+    /// that is higher, so no claim from before the restore still counts. If the same board
+    /// is restored a second time, that needs a `now` that is later than the last one and
+    /// past the versions in `board`.
+    ///
+    /// On Postgres this takes the lock that `migrate` takes, with the same errors.
+    fn restore(&self, board: &Snapshot, now: i64)
+    -> impl Future<Output = Result<(), Error>> + Send;
     /// Ends `owner`'s claim as `outcome` (`done` or `failed`) if `version` is the
     /// claim's version and its lease is live or absent. Any other outcome is
     /// `Error::Config`. The task is final: it can no longer be claimed.
