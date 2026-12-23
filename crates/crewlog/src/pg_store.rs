@@ -148,25 +148,29 @@ impl PgStore {
         {
             return Ok(holder.insert(conn));
         }
-        let mut conn = self.take_lock().await?;
-        schema::missing(&STEPS, schema_number(&mut conn).await?)?;
+        let (conn, number) = self.take_lock().await?;
+        schema::missing(&STEPS, number)?;
         Ok(holder.insert(conn))
     }
 
-    async fn take_lock(&self) -> Result<PgConnection, Error> {
+    /// Takes the lock and reads the schema number, both within [`LOCK_WAIT`].
+    async fn take_lock(&self) -> Result<(PgConnection, i64), Error> {
         let mut reason = "cannot lock the database: no answer from Postgres".to_owned();
         let asking = timeout(LOCK_WAIT, async {
-            loop {
+            let mut conn = loop {
                 match self.try_lock().await {
-                    Ok(Some(conn)) => return conn,
+                    Ok(Some(conn)) => break conn,
                     Ok(None) => reason = IN_USE.into(),
                     Err(e) => reason = format!("cannot lock the database: {e}"),
                 }
                 sleep(LOCK_RETRY).await;
-            }
+            };
+            reason = "cannot read the schema number: no answer from Postgres".into();
+            let number = schema_number(&mut conn).await?;
+            Ok((conn, number))
         })
         .await;
-        asking.map_err(|_| Error::NotHeld(reason))
+        asking.map_err(|_| Error::NotHeld(reason))?
     }
 
     async fn try_lock(&self) -> Result<Option<PgConnection>, sqlx::Error> {

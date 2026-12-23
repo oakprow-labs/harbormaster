@@ -147,6 +147,39 @@ async fn an_upgrade_is_refused_after_ten_seconds_while_another_store_holds_the_d
     );
 }
 
+#[tokio::test]
+async fn a_holder_that_cannot_read_the_number_is_refused_after_ten_seconds() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    schema.store().await.migrate().await.unwrap();
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut busy = raw.begin().await.unwrap();
+    let lock = format!(
+        "LOCK TABLE {}.schema_version IN ACCESS EXCLUSIVE MODE",
+        schema.name
+    );
+    sqlx::query(AssertSqlSafe(lock))
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+
+    let s = schema.store().await;
+    let asked = Instant::now();
+    let refused = tokio::time::timeout(Duration::from_secs(20), s.hold())
+        .await
+        .expect("the read of the number has no time limit");
+    let waited = asked.elapsed();
+    assert!(matches!(refused, Err(Error::NotHeld(_))), "{refused:?}");
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+
+    busy.rollback().await.unwrap();
+    s.hold().await.unwrap();
+}
+
 /// The upgrade's 10 second limit on locks ends with it.
 #[tokio::test]
 async fn a_write_after_an_upgrade_may_wait_longer_than_ten_seconds() {
