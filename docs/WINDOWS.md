@@ -11,7 +11,8 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | The checksum of `rustup-init.exe` | compared with the file on 2026-12-23, on Linux |
 | The commands that start the server | CI runs them as they stand here, with another folder and port |
 | Paths: both kinds of slash, a space, a letter such as `ë`, and the refused form | CI |
-| Ctrl+C, and Ctrl+Break also while the server starts | CI |
+| Ctrl+C and Ctrl+Break on a running server | CI |
+| Ctrl+Break while the database is being opened | CI, with a Postgres address that does not answer. A slow Turso file was tried on Linux only, with the signals that stop a server there |
 | A second server on the same file is refused | CI |
 | A server killed during writes keeps every write it confirmed | CI |
 | Closing the window, signing out, restarting Windows, a power cut, sleep | no |
@@ -73,7 +74,7 @@ It is ready when it says `harbormaster listening on 127.0.0.1:7878`.
 Add `harbormaster-mcp` and the skill to your sessions as [USAGE.md](USAGE.md) describes, with the address `127.0.0.1:7878`. Then ask a session to list the tasks: on a new board it finds none.
 
 ## Stop it
-Press Ctrl+C or Ctrl+Break in its window: it finishes the writes in progress, checkpoints once and exits 0. Pressing it again meanwhile changes nothing. While the server is still starting, either key ends it at once, also with exit 0.
+Press Ctrl+C or Ctrl+Break in its window: it finishes the writes in progress, checkpoints once and exits 0. Pressing it again meanwhile changes nothing. While the server is still opening its database, before it says `listening`, either key ends it at once, also with exit 0. The next start finishes what was cut off.
 
 Closing the window, signing out, shutting down or restarting is not a clean stop. It counts as a crash: the next start reads the log, and writes the server had confirmed should still be there.
 
