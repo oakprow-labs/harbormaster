@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use turso::{Connection, Database, Row, Value};
 
+use crate::schema::{self, Step};
 use crate::{Error, Note, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -26,6 +27,29 @@ const SCHEMA: [&str; 2] = [
         lease_until INTEGER
     )",
 ];
+
+pub(crate) const STEPS: [Step; 2] = [
+    &["CREATE TABLE IF NOT EXISTS schema_version (
+        id INTEGER PRIMARY KEY,
+        version INTEGER NOT NULL
+    )"],
+    &[
+        "ALTER TABLE tasks ADD COLUMN repo TEXT",
+        "ALTER TABLE tasks ADD COLUMN assignee TEXT",
+        "ALTER TABLE tasks ADD COLUMN created_by TEXT",
+        "ALTER TABLE tasks ADD COLUMN created_at INTEGER",
+        "ALTER TABLE tasks ADD COLUMN updated_at INTEGER",
+        "ALTER TABLE tasks ADD COLUMN brief TEXT",
+        "ALTER TABLE notes ADD COLUMN task TEXT",
+        "ALTER TABLE notes ADD COLUMN received_at INTEGER",
+    ],
+];
+
+/// The columns `note` reads.
+const NOTE: &str = "id, ts, author, kind, body, task, received_at";
+/// The columns `task` reads, but for the last one, which is the brief.
+const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
+     created_by, created_at, updated_at";
 
 /// Handle to a background checkpoint loop; dropping it stops the loop.
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
@@ -82,31 +106,52 @@ fn int(v: Value) -> Result<i64, turso::Error> {
     }
 }
 
+/// NULL as `None`, and any other value through `read`.
+fn nullable<T>(
+    v: Value,
+    read: fn(Value) -> Result<T, turso::Error>,
+) -> Result<Option<T>, turso::Error> {
+    match v {
+        Value::Null => Ok(None),
+        v => read(v).map(Some),
+    }
+}
+
+/// The table and column that an `ALTER TABLE .. ADD COLUMN ..` statement adds.
+fn added_column(sql: &str) -> Option<(&str, &str)> {
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    match words[..] {
+        ["ALTER", "TABLE", table, "ADD", "COLUMN", column, ..] => Some((table, column)),
+        _ => None,
+    }
+}
+
 fn note(row: &Row) -> Result<Note, turso::Error> {
-    Ok(Note::new(
-        text(row.get_value(0)?)?,
-        int(row.get_value(1)?)?,
-        text(row.get_value(2)?)?,
-        text(row.get_value(3)?)?,
-        text(row.get_value(4)?)?,
-    ))
+    Ok(Note {
+        id: text(row.get_value(0)?)?,
+        ts: int(row.get_value(1)?)?,
+        author: text(row.get_value(2)?)?,
+        kind: text(row.get_value(3)?)?,
+        body: text(row.get_value(4)?)?,
+        task: nullable(row.get_value(5)?, text)?,
+        received_at: nullable(row.get_value(6)?, int)?,
+    })
 }
 
 fn task(row: &Row) -> Result<Task, turso::Error> {
-    let owner = match row.get_value(3)? {
-        Value::Null => None,
-        v => Some(text(v)?),
-    };
     Ok(Task {
         id: text(row.get_value(0)?)?,
         title: text(row.get_value(1)?)?,
         state: text(row.get_value(2)?)?,
-        owner,
+        owner: nullable(row.get_value(3)?, text)?,
         version: int(row.get_value(4)?)?,
-        lease_until: match row.get_value(5)? {
-            Value::Null => None,
-            v => Some(int(v)?),
-        },
+        lease_until: nullable(row.get_value(5)?, int)?,
+        repo: nullable(row.get_value(6)?, text)?,
+        assignee: nullable(row.get_value(7)?, text)?,
+        created_by: nullable(row.get_value(8)?, text)?,
+        created_at: nullable(row.get_value(9)?, int)?,
+        updated_at: nullable(row.get_value(10)?, int)?,
+        brief: nullable(row.get_value(11)?, text)?,
     })
 }
 
@@ -116,7 +161,7 @@ impl TursoStore {
         let db = turso::Builder::new_local(path)
             .build()
             .await
-            .map_err(backend)?;
+            .map_err(|e| Error::Backend(format!("cannot open {path}: {e}")))?;
         let conn = db.connect().map_err(backend)?;
         Ok(Self { db, conn })
     }
@@ -244,15 +289,17 @@ impl TursoStore {
 
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
         self.rows(
-            "SELECT id, ts, author, kind, body FROM notes
-             WHERE lower(body) LIKE lower(?1) ESCAPE '\\' ORDER BY ts, id",
+            &format!(
+                "SELECT {NOTE} FROM notes
+                 WHERE lower(body) LIKE lower(?1) ESCAPE '\\' ORDER BY ts, id"
+            ),
             vec![s(pattern)],
             note,
         )
         .await
     }
 
-    async fn rows<T>(
+    pub(crate) async fn rows<T>(
         &self,
         sql: &str,
         params: Vec<Value>,
@@ -270,7 +317,80 @@ impl TursoStore {
         .await
     }
 
-    async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {
+    pub(crate) async fn schema_number(&self) -> Result<i64, Error> {
+        let tables = self
+            .rows(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version'",
+                vec![],
+                |r| int(r.get_value(0)?),
+            )
+            .await?;
+        if tables == [0] {
+            return Ok(0);
+        }
+        let numbers = self
+            .rows(
+                "SELECT version FROM schema_version WHERE id = 1",
+                vec![],
+                |r| int(r.get_value(0)?),
+            )
+            .await?;
+        Ok(numbers.first().copied().unwrap_or(0))
+    }
+
+    pub(crate) async fn upgrade(&self, steps: &[Step]) -> Result<(), Error> {
+        let plan = self.upgrade_plan(steps).await?;
+        self.apply(steps, &plan).await
+    }
+
+    /// The statements that bring this database up to date. Each can run again, and the
+    /// number comes last, so an upgrade that was cut off is completed by the next one.
+    pub(crate) async fn upgrade_plan(&self, steps: &[Step]) -> Result<Vec<String>, Error> {
+        let missing = schema::missing(steps, self.schema_number().await?)?;
+        if missing.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut plan = SCHEMA.map(str::to_owned).to_vec();
+        let columns = self.columns("tasks").await?;
+        if !columns.is_empty() && !columns.iter().any(|c| c == "lease_until") {
+            plan.push("ALTER TABLE tasks ADD COLUMN lease_until INTEGER".into());
+        }
+        plan.extend(missing.iter().copied().flatten().map(|&sql| sql.to_owned()));
+        plan.push(schema::write_number(steps));
+        Ok(plan)
+    }
+
+    pub(crate) async fn apply(&self, steps: &[Step], plan: &[String]) -> Result<(), Error> {
+        for sql in plan {
+            if self.has_its_column(sql).await? {
+                continue;
+            }
+            let done = self.run(sql, vec![]).await;
+            // Another store may have added the column since the check.
+            if done.is_err() && !self.has_its_column(sql).await? {
+                return done.map(drop);
+            }
+        }
+        // A newer build may have upgraded the database in the meantime.
+        schema::missing(steps, self.schema_number().await?).map(drop)
+    }
+
+    async fn columns(&self, table: &str) -> Result<Vec<String>, Error> {
+        self.rows(&format!("PRAGMA table_info({table})"), vec![], |r| {
+            text(r.get_value(1)?)
+        })
+        .await
+    }
+
+    /// Whether `sql` adds a column that is in the table already.
+    async fn has_its_column(&self, sql: &str) -> Result<bool, Error> {
+        let Some((table, column)) = added_column(sql) else {
+            return Ok(false);
+        };
+        Ok(self.columns(table).await?.iter().any(|c| c == column))
+    }
+
+    pub(crate) async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {
         self.retrying(|| self.conn.execute(sql, params.clone()))
             .await
     }
@@ -282,32 +402,21 @@ fn s(v: &str) -> Value {
 
 impl Store for TursoStore {
     async fn migrate(&self) -> Result<(), Error> {
-        for sql in SCHEMA {
-            self.run(sql, vec![]).await?;
-        }
-        let columns = self
-            .rows("PRAGMA table_info(tasks)", vec![], |r| {
-                text(r.get_value(1)?)
-            })
-            .await?;
-        if !columns.iter().any(|c| c == "lease_until") {
-            self.run("ALTER TABLE tasks ADD COLUMN lease_until INTEGER", vec![])
-                .await?;
-        }
-        Ok(())
+        self.upgrade(&STEPS).await
     }
 
-    async fn insert_note(&self, n: &Note) -> Result<(), Error> {
+    async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
         crate::check_note(n)?;
         self.run(
-            "INSERT INTO notes (id, ts, author, kind, body) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO notes (id, ts, author, kind, body, received_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING",
             vec![
                 s(&n.id),
                 Value::Integer(n.ts),
                 s(&n.author),
                 s(&n.kind),
                 s(&n.body),
+                Value::Integer(now),
             ],
         )
         .await
@@ -317,7 +426,7 @@ impl Store for TursoStore {
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
         let rows = self
             .rows(
-                "SELECT id, ts, author, kind, body FROM notes WHERE id = ?1",
+                &format!("SELECT {NOTE} FROM notes WHERE id = ?1"),
                 vec![s(id)],
                 note,
             )
@@ -342,11 +451,12 @@ impl Store for TursoStore {
         self.like(pattern).await
     }
 
-    async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+    async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         crate::check_task(id, title)?;
         self.run(
-            "INSERT INTO tasks (id, title, state, owner, version) VALUES (?1, ?2, 'open', NULL, 0)",
-            vec![s(id), s(title)],
+            "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
+             VALUES (?1, ?2, 'open', NULL, 0, ?3, ?3)",
+            vec![s(id), s(title), Value::Integer(now)],
         )
         .await
         .map(drop)
@@ -355,7 +465,7 @@ impl Store for TursoStore {
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
         let rows = self
             .rows(
-                "SELECT id, title, state, owner, version, lease_until FROM tasks WHERE id = ?1",
+                &format!("SELECT {TASK}, brief FROM tasks WHERE id = ?1"),
                 vec![s(id)],
                 task,
             )
@@ -376,13 +486,14 @@ impl Store for TursoStore {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
-                 lease_until = ?4 WHERE id = ?2 AND version = ?3
+                 lease_until = ?4, updated_at = ?5 WHERE id = ?2 AND version = ?3
                  AND state = 'open'",
                 vec![
                     s(owner),
                     s(id),
                     Value::Integer(expected_version),
                     Value::Integer(until),
+                    Value::Integer(now),
                 ],
             )
             .await?;
@@ -427,7 +538,8 @@ impl Store for TursoStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2
+                "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
+                 updated_at = ?5
                  WHERE id = ?3 AND version = ?4 AND state = 'claimed'
                  AND lease_until IS NOT NULL AND lease_until <= ?5",
                 vec![
@@ -446,7 +558,7 @@ impl Store for TursoStore {
         match state {
             None => {
                 self.rows(
-                    "SELECT id, title, state, owner, version, lease_until FROM tasks ORDER BY id",
+                    &format!("SELECT {TASK}, NULL FROM tasks ORDER BY id"),
                     vec![],
                     task,
                 )
@@ -454,8 +566,7 @@ impl Store for TursoStore {
             }
             Some(st) => {
                 self.rows(
-                    "SELECT id, title, state, owner, version, lease_until FROM tasks
-                     WHERE state = ?1 ORDER BY id",
+                    &format!("SELECT {TASK}, NULL FROM tasks WHERE state = ?1 ORDER BY id"),
                     vec![s(st)],
                     task,
                 )
@@ -475,7 +586,7 @@ impl Store for TursoStore {
         crate::check_outcome(outcome)?;
         let changed = self
             .run(
-                "UPDATE tasks SET state = ?1, lease_until = NULL
+                "UPDATE tasks SET state = ?1, lease_until = NULL, updated_at = ?5
                  WHERE id = ?2 AND owner = ?3 AND version = ?4 AND state = 'claimed'
                  AND (lease_until IS NULL OR lease_until > ?5)",
                 vec![
@@ -500,7 +611,7 @@ impl Store for TursoStore {
         let changed = self
             .run(
                 "UPDATE tasks SET state = 'open', owner = NULL, version = version + 1,
-                 lease_until = NULL
+                 lease_until = NULL, updated_at = ?4
                  WHERE id = ?1 AND owner = ?2 AND version = ?3 AND state = 'claimed'
                  AND (lease_until IS NULL OR lease_until > ?4)",
                 vec![
@@ -525,8 +636,8 @@ impl Store for TursoStore {
         crate::check_note(n)?;
         let changed = self
             .run(
-                "INSERT INTO notes (id, ts, author, kind, body)
-                 SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (
+                "INSERT INTO notes (id, ts, author, kind, body, task, received_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?9 WHERE EXISTS (
                    SELECT 1 FROM tasks WHERE id = ?6 AND owner = ?7 AND version = ?8
                    AND state = 'claimed' AND (lease_until IS NULL OR lease_until > ?9))
                  ON CONFLICT (id) DO NOTHING",

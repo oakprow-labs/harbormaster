@@ -205,6 +205,50 @@ async fn tasks_are_sent_and_read_as_documented() {
     finish(c, server);
 }
 
+/// The other tests here answer as a server from before these fields.
+#[tokio::test]
+async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() {
+    let get_note = r#"{"op":"get_note","id":"n1"}"#;
+    let get_task = r#"{"op":"get_task","id":"t1"}"#;
+    let (mut c, server) = scripted(vec![
+        (
+            get_note,
+            r#"{"note":{"id":"n1","ts":5,"author":"a","kind":"k","body":"b","task":"t1","received_at":1766275201}}"#,
+        ),
+        (
+            get_note,
+            r#"{"note":{"id":"n1","ts":5,"author":"a","kind":"k","body":"b"}}"#,
+        ),
+        (
+            get_task,
+            r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"do this"}}"#,
+        ),
+        (
+            get_task,
+            r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#,
+        ),
+    ])
+    .await;
+
+    let n = c.get_note("n1").await.unwrap().unwrap();
+    assert_eq!(n.task.as_deref(), Some("t1"));
+    assert_eq!(n.received_at, Some(1_766_275_201));
+    let n = c.get_note("n1").await.unwrap().unwrap();
+    assert_eq!((n.task, n.received_at), (None, None));
+
+    let t = c.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(t.repo.as_deref(), Some("org/app"));
+    assert_eq!(t.assignee.as_deref(), Some("pc"));
+    assert_eq!(t.created_by.as_deref(), Some("lead"));
+    assert_eq!(t.created_at, Some(1_766_275_200));
+    assert_eq!(t.updated_at, Some(1_766_275_300));
+    assert_eq!(t.brief.as_deref(), Some("do this"));
+    let t = c.get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.repo, t.assignee, t.created_by), (None, None, None));
+    assert_eq!((t.created_at, t.updated_at, t.brief), (None, None, None));
+    finish(c, server);
+}
+
 #[tokio::test]
 async fn claims_and_leases_are_sent_and_read_as_documented() {
     let leased =

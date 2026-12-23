@@ -53,6 +53,11 @@ contract!(
     a_fenced_note_needs_the_live_claim_at_its_version,
     a_fenced_note_is_refused_after_takeover_release_or_finish,
     a_fenced_note_retry_is_idempotent,
+    a_new_task_is_made_and_changed_at_the_time_given,
+    a_task_changes_at_every_step_but_a_renewal,
+    a_refused_call_or_a_note_leaves_the_task_unchanged,
+    a_note_keeps_the_time_it_was_first_received,
+    a_note_under_a_claim_keeps_its_task_and_time,
     text_with_a_zero_byte_is_refused_and_changes_nothing,
     an_id_of_1024_bytes_is_stored_and_1025_is_refused,
 );
@@ -64,7 +69,9 @@ async fn data_survives_reopening() {
     {
         let s = TursoStore::open(p).await.unwrap();
         s.migrate().await.unwrap();
-        s.insert_note(&common::note("n1", 1, "kept")).await.unwrap();
+        s.insert_note(&common::note("n1", 1, "kept"), 0)
+            .await
+            .unwrap();
     }
     let s = TursoStore::open(p).await.unwrap();
     s.migrate().await.unwrap();
@@ -132,8 +139,12 @@ async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
 #[tokio::test]
 async fn search_folds_ascii_case_only() {
     let s = store().await;
-    s.insert_note(&common::note("a", 1, "ÄRGER")).await.unwrap();
-    s.insert_note(&common::note("b", 2, "ärger")).await.unwrap();
+    s.insert_note(&common::note("a", 1, "ÄRGER"), 0)
+        .await
+        .unwrap();
+    s.insert_note(&common::note("b", 2, "ärger"), 0)
+        .await
+        .unwrap();
     for (found, id) in [
         (s.search_notes("Ärger").await.unwrap(), "a"),
         (s.search_notes("äRGER").await.unwrap(), "b"),

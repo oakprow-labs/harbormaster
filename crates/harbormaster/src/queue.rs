@@ -7,8 +7,8 @@ use tokio::sync::{mpsc, oneshot};
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
 
 enum Job {
-    InsertNote(Note, Reply<()>),
-    InsertTask(String, String, Reply<()>),
+    InsertNote(Note, i64, Reply<()>),
+    InsertTask(String, String, i64, Reply<()>),
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
     RenewLease(String, String, i64, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, i64, Reply<bool>),
@@ -21,7 +21,8 @@ enum Job {
 
 /// Sends every write through one task, so a plain-mode Turso database sees a
 /// single writer (ADR 0002, point 6). Reads go straight to the store. The task stops
-/// if the store can no longer hold its database (ADR 0058).
+/// if the store can no longer hold its database (ADR 0058), also because a newer
+/// version has upgraded it (ADR 0059).
 #[derive(Clone)]
 pub struct WriterQueue {
     tx: mpsc::Sender<Job>,
@@ -32,10 +33,10 @@ fn closed() -> Error {
     Error::Backend("the writer queue has stopped".into())
 }
 
-/// Sends a write's result back. False if the database is no longer this server's.
+/// Sends a write's result back. False if this server must not write any more.
 fn answer<T>(reply: Reply<T>, result: Result<T, Error>) -> bool {
     let kept = match &result {
-        Err(e @ Error::NotHeld(_)) => {
+        Err(e @ (Error::NotHeld(_) | Error::Unsupported(_))) => {
             let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
             false
         }
@@ -52,9 +53,9 @@ impl WriterQueue {
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
                 let kept = match job {
-                    Job::InsertNote(n, r) => answer(r, worker.insert_note(&n).await),
-                    Job::InsertTask(id, title, r) => {
-                        answer(r, worker.insert_task(&id, &title).await)
+                    Job::InsertNote(n, now, r) => answer(r, worker.insert_note(&n, now).await),
+                    Job::InsertTask(id, title, now, r) => {
+                        answer(r, worker.insert_task(&id, &title, now).await)
                     }
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
                         answer(r, worker.claim_task_leased(&id, &owner, v, now, ttl).await)
@@ -106,12 +107,12 @@ impl WriterQueue {
         answer.await.map_err(|_| closed())?
     }
 
-    pub async fn insert_note(&self, note: &Note) -> Result<(), Error> {
-        self.submit(|r| Job::InsertNote(note.clone(), r)).await
+    pub async fn insert_note(&self, note: &Note, now: i64) -> Result<(), Error> {
+        self.submit(|r| Job::InsertNote(note.clone(), now, r)).await
     }
 
-    pub async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
-        self.submit(|r| Job::InsertTask(id.to_owned(), title.to_owned(), r))
+    pub async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
+        self.submit(|r| Job::InsertTask(id.to_owned(), title.to_owned(), now, r))
             .await
     }
 

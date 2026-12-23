@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crewlog::{Error, Note, PgStore, Store};
-use sqlx::Connection;
 use sqlx::postgres::PgConnection;
+use sqlx::{AssertSqlSafe, Connection};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -23,7 +23,7 @@ struct Schema {
 }
 
 impl Schema {
-    fn new() -> Option<Self> {
+    async fn new() -> Option<Self> {
         let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
             assert!(
                 std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
@@ -34,6 +34,13 @@ impl Schema {
         };
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let name = format!("hold_{}_{n}", std::process::id());
+        let mut raw = PgConnection::connect(&url).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS {name} CASCADE"
+        )))
+        .execute(&mut raw)
+        .await
+        .unwrap();
         Some(Self { url, name })
     }
 
@@ -91,7 +98,9 @@ fn assert_in_use(result: Result<(), Error>) {
 
 #[tokio::test]
 async fn a_second_holder_is_refused_after_ten_seconds_and_cannot_write() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let first = schema.held_store().await;
     let second = schema.store().await;
 
@@ -102,15 +111,103 @@ async fn a_second_holder_is_refused_after_ten_seconds_and_cannot_write() {
         (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
         "{waited:?}"
     );
-    assert_in_use(second.insert_note(&note("second")).await);
+    assert_in_use(second.insert_note(&note("second"), 0).await);
 
-    first.insert_note(&note("first")).await.unwrap();
+    first.insert_note(&note("first"), 0).await.unwrap();
     assert_eq!(second.count_notes().await.unwrap(), 1);
 }
 
 #[tokio::test]
+async fn an_upgrade_is_refused_after_ten_seconds_while_another_store_holds_the_database() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let holder = schema.store().await;
+    holder.hold().await.unwrap();
+    let other = schema.store().await;
+
+    let asked = Instant::now();
+    assert_in_use(other.migrate().await);
+    let waited = asked.elapsed();
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+    assert!(
+        other.count_notes().await.is_err(),
+        "no table may be created"
+    );
+
+    holder.migrate().await.unwrap();
+    let asked = Instant::now();
+    other.migrate().await.unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "a current database needs no lock"
+    );
+}
+
+#[tokio::test]
+async fn a_holder_that_cannot_read_the_number_is_refused_after_ten_seconds() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    schema.store().await.migrate().await.unwrap();
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut busy = raw.begin().await.unwrap();
+    let lock = format!(
+        "LOCK TABLE {}.schema_version IN ACCESS EXCLUSIVE MODE",
+        schema.name
+    );
+    sqlx::query(AssertSqlSafe(lock))
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+
+    let s = schema.store().await;
+    let asked = Instant::now();
+    let refused = tokio::time::timeout(Duration::from_secs(20), s.hold())
+        .await
+        .expect("the read of the number has no time limit");
+    let waited = asked.elapsed();
+    assert!(matches!(refused, Err(Error::NotHeld(_))), "{refused:?}");
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+
+    busy.rollback().await.unwrap();
+    s.hold().await.unwrap();
+}
+
+/// The upgrade's 10 second limit on locks ends with it.
+#[tokio::test]
+async fn a_write_after_an_upgrade_may_wait_longer_than_ten_seconds() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut busy = raw.begin().await.unwrap();
+    let lock = format!("LOCK TABLE {}.notes IN SHARE MODE", schema.name);
+    sqlx::query(AssertSqlSafe(lock))
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+
+    let note = Note::new("n", 1, "ann", "k", "x");
+    let (written, ()) = tokio::join!(s.insert_note(&note, 0), async {
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        busy.rollback().await.unwrap();
+    });
+    written.unwrap();
+}
+
+#[tokio::test]
 async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let first = schema.held_store().await;
     let second = schema.store().await;
     let (held, ()) = tokio::join!(second.hold(), async {
@@ -118,12 +215,12 @@ async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
         drop(first);
     });
     held.unwrap();
-    second.insert_note(&note("n")).await.unwrap();
+    second.insert_note(&note("n"), 0).await.unwrap();
 }
 
 #[tokio::test]
 async fn two_schemas_of_one_database_have_a_holder_each() {
-    let (Some(a), Some(b)) = (Schema::new(), Schema::new()) else {
+    let (Some(a), Some(b)) = (Schema::new().await, Schema::new().await) else {
         return;
     };
     let (_first, _second) = (a.held_store().await, b.held_store().await);
@@ -133,7 +230,9 @@ async fn two_schemas_of_one_database_have_a_holder_each() {
 
 #[tokio::test]
 async fn holding_twice_is_harmless() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.held_store().await;
     let before = schema.holder().await;
     s.hold().await.unwrap();
@@ -142,22 +241,26 @@ async fn holding_twice_is_harmless() {
 
 #[tokio::test]
 async fn a_store_that_never_asked_takes_no_lock() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.store().await;
     s.migrate().await.unwrap();
-    s.insert_note(&note("n")).await.unwrap();
+    s.insert_note(&note("n"), 0).await.unwrap();
     assert_eq!(schema.holder().await, None);
 }
 
 #[tokio::test]
 async fn the_write_after_a_cut_takes_the_lock_again() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.held_store().await;
     let before = schema.holder().await.unwrap();
     schema.cut(before).await;
     assert_eq!(schema.holder().await, None);
 
-    s.insert_note(&note("n")).await.unwrap();
+    s.insert_note(&note("n"), 0).await.unwrap();
 
     let after = schema.holder().await.expect("the lock is held again");
     assert_ne!(after, before);
@@ -165,25 +268,53 @@ async fn the_write_after_a_cut_takes_the_lock_again() {
 
 #[tokio::test]
 async fn a_write_after_a_cut_is_refused_if_another_holder_came() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let first = schema.held_store().await;
     schema.cut(schema.holder().await.unwrap()).await;
     let second = schema.held_store().await;
 
-    assert_in_use(first.insert_note(&note("late")).await);
+    assert_in_use(first.insert_note(&note("late"), 0).await);
     assert_eq!(second.count_notes().await.unwrap(), 0);
+}
+
+/// A newer server may have upgraded the database and stopped while the lock was lost.
+#[tokio::test]
+async fn a_write_after_a_cut_is_refused_if_the_database_is_newer() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    schema.cut(schema.holder().await.unwrap()).await;
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let raise = format!("UPDATE {}.schema_version SET version = 99", schema.name);
+    sqlx::query(AssertSqlSafe(raise))
+        .execute(&mut raw)
+        .await
+        .unwrap();
+
+    for id in ["first", "second"] {
+        let refused = s.insert_note(&note(id), 0).await;
+        assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
+    }
+    let refused = s.hold().await;
+    assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
+    assert_eq!(s.count_notes().await.unwrap(), 0);
 }
 
 #[tokio::test]
 async fn a_refused_statement_keeps_the_lock() {
-    let Some(schema) = Schema::new() else { return };
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
     let s = schema.held_store().await;
     let before = schema.holder().await;
-    s.insert_task("t", "x").await.unwrap();
+    s.insert_task("t", "x", 0).await.unwrap();
     assert!(matches!(
-        s.insert_task("t", "x").await,
+        s.insert_task("t", "x", 0).await,
         Err(Error::Backend(_))
     ));
-    s.insert_task("u", "x").await.unwrap();
+    s.insert_task("u", "x", 0).await.unwrap();
     assert_eq!(schema.holder().await, before);
 }

@@ -47,8 +47,10 @@ impl Db {
     ///
     /// On Postgres it asks for up to 10 seconds, then gives [`Error::NotHeld`]. If the
     /// connection that holds the database is lost, the next write takes the lock again
-    /// first, or fails with the same error and writes nothing. Only stores that call
-    /// `hold` keep each other out. On Turso it does nothing.
+    /// first, or fails with the same error and writes nothing. A database with a schema
+    /// number from a newer version is not held: this call, and a write that takes the
+    /// lock again, give [`Error::Unsupported`] and write nothing (ADR 0059). Only stores
+    /// that call `hold` keep each other out. On Turso it does nothing.
     pub async fn hold(&self) -> Result<(), Error> {
         match self {
             Db::Turso(_) => Ok(()),
@@ -96,10 +98,10 @@ impl Store for Db {
             Db::Postgres(s) => s.migrate().await,
         }
     }
-    async fn insert_note(&self, note: &Note) -> Result<(), Error> {
+    async fn insert_note(&self, note: &Note, now: i64) -> Result<(), Error> {
         match self {
-            Db::Turso(s) => s.insert_note(note).await,
-            Db::Postgres(s) => s.insert_note(note).await,
+            Db::Turso(s) => s.insert_note(note, now).await,
+            Db::Postgres(s) => s.insert_note(note, now).await,
         }
     }
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
@@ -126,10 +128,10 @@ impl Store for Db {
             Db::Postgres(s) => s.search_notes_pattern(pattern).await,
         }
     }
-    async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+    async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         match self {
-            Db::Turso(s) => s.insert_task(id, title).await,
-            Db::Postgres(s) => s.insert_task(id, title).await,
+            Db::Turso(s) => s.insert_task(id, title, now).await,
+            Db::Postgres(s) => s.insert_task(id, title, now).await,
         }
     }
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
