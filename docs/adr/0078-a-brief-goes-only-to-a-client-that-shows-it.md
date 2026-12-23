@@ -3,9 +3,9 @@
 Status: proposed, 2026-12-23.
 
 ## Context
-- A task can carry a brief, its written instructions ([ADR 0071](0071-create-a-task-with-its-brief.md)). A client from before briefs reads the task, drops the field it does not know, claims, and starts its worker from the title alone.
+- A task can carry a brief, its written instructions ([ADR 0071](0071-create-a-task-with-its-brief.md)). A client from before briefs reads the task, drops the field it does not know, claims, and starts its worker from the title alone ([`claim` in `harbormaster-mcp` `0.2.0-alpha.1`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/crates/mcp/src/lib.rs#L494-L516)).
 - Such a client can still be running after an upgrade: `harbormaster-mcp` connects again by itself ([ADR 0038](0038-mcp-reconnects.md)).
-- The MCP server tells a session whose claim came second to "try again". That sends every session back to the same task.
+- The same code tells a session whose claim came second to "try again". That sends every session back to the same task.
 
 ## Decision
 - The two requests that hand out a task, `claim_task` (also under its name `claim_task_leased`) and `reclaim_expired`, take an optional `shows_brief`. With `true` the client says that it shows the brief to whoever does the work. `false`, `null` and left out mean the same.
@@ -28,7 +28,7 @@ Status: proposed, 2026-12-23.
 - An older client can still read a task that has a brief, and renew, finish or release a claim it holds.
 - The server believes the client. A program that sends `true` and shows nothing is not caught.
 - `WriterQueue` in Rust hands out any task, as before.
-- A claim without the field costs one more read. On an id that does not exist it is now `false`, also with a `ttl` or an `owner` that would be an error.
+- A claim without the field costs one more read. On an id that does not exist it is now always `false`; before, a `ttl` over the limit or an `owner` with U+0000 was an error there too.
 - A takeover by a `0.1.0-alpha.1` client gets another error, "missing field `version`", as for every task since [ADR 0052](0052-only-an-open-task-can-be-claimed.md).
 
 Tests: `harbormaster/tests/server.rs`, with the lines both alphas send; `client/tests/wire.rs` and `client/tests/client.rs`; `mcp/tests/spec.rs` and `mcp/tests/mcp.rs`.
