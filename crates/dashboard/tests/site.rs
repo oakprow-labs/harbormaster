@@ -152,6 +152,19 @@ async fn the_board_is_served_and_read_again() {
     assert_eq!(fake.requests().len(), 2);
 }
 
+/// The path that a page names for its refresh is the one it is served at.
+#[tokio::test]
+async fn the_refresh_of_a_page_loads_the_same_page() {
+    let fake = Fake::start(list(&[open("t1")])).await;
+    let dashboard = dashboard(fake.addr).await;
+    for path in ["/", "/finished"] {
+        let page = get(dashboard, path, Status::Ok).await;
+        let (_, target) = page.split_once("content=\"30; url=").unwrap();
+        let target = target.split('"').next().unwrap();
+        assert_eq!(get(dashboard, target, Status::Ok).await, page);
+    }
+}
+
 #[tokio::test]
 async fn the_last_copy_stays_while_the_server_is_away() {
     let fake = Fake::start(list(&[open("t1")])).await;
