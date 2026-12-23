@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{CheckpointTask, Error, Note, PgStore, Store, Task, TursoStore};
+use crate::{CheckpointTask, Error, Note, PgStore, Snapshot, Store, Task, TursoStore};
 
 /// A store opened from a URL; see [`connect`].
 pub enum Db {
@@ -81,10 +81,10 @@ impl Store for Db {
             Db::Postgres(s) => s.migrate().await,
         }
     }
-    async fn insert_note(&self, note: &Note) -> Result<(), Error> {
+    async fn insert_note(&self, note: &Note, now: i64) -> Result<(), Error> {
         match self {
-            Db::Turso(s) => s.insert_note(note).await,
-            Db::Postgres(s) => s.insert_note(note).await,
+            Db::Turso(s) => s.insert_note(note, now).await,
+            Db::Postgres(s) => s.insert_note(note, now).await,
         }
     }
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
@@ -111,10 +111,10 @@ impl Store for Db {
             Db::Postgres(s) => s.search_notes_pattern(pattern).await,
         }
     }
-    async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+    async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         match self {
-            Db::Turso(s) => s.insert_task(id, title).await,
-            Db::Postgres(s) => s.insert_task(id, title).await,
+            Db::Turso(s) => s.insert_task(id, title, now).await,
+            Db::Postgres(s) => s.insert_task(id, title, now).await,
         }
     }
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
@@ -173,6 +173,12 @@ impl Store for Db {
         match self {
             Db::Turso(s) => s.list_tasks(state).await,
             Db::Postgres(s) => s.list_tasks(state).await,
+        }
+    }
+    async fn snapshot(&self) -> Result<Snapshot, Error> {
+        match self {
+            Db::Turso(s) => s.snapshot().await,
+            Db::Postgres(s) => s.snapshot().await,
         }
     }
     async fn finish_task(

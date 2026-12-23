@@ -38,7 +38,7 @@ async fn an_mvcc_database_made_before_leases_gains_the_column_too() {
         (old.owner.as_deref(), old.version, old.lease_until),
         (Some("ann"), 1, None)
     );
-    s.insert_task("new", "x").await.unwrap();
+    s.insert_task("new", "x", 0).await.unwrap();
     assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
 }
 
@@ -64,7 +64,7 @@ async fn a_database_made_before_leases_gains_the_column_and_keeps_its_tasks() {
         (old.owner.as_deref(), old.version, old.lease_until),
         (Some("ann"), 1, None)
     );
-    s.insert_task("new", "x").await.unwrap();
+    s.insert_task("new", "x", 0).await.unwrap();
     assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
     assert!(
         !s.reclaim_expired("old", "bob", 1, i64::MAX - 1, 30)

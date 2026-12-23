@@ -5,12 +5,18 @@ use std::future::Future;
 #[non_exhaustive]
 pub struct Note {
     pub id: String,
-    /// Unix seconds.
+    /// Unix seconds, by the writer's clock.
     pub ts: i64,
     pub author: String,
     /// decision, handoff, observation, ...
     pub kind: String,
     pub body: String,
+    /// The task whose claim the note was written under. The store sets it and
+    /// `received_at`; what a caller puts in either is not written.
+    pub task: Option<String>,
+    /// Unix seconds at which the note first arrived, by the clock of whoever runs the
+    /// store. `None` for a note from before the column existed (ADR 0062).
+    pub received_at: Option<i64>,
 }
 
 impl Note {
@@ -27,6 +33,8 @@ impl Note {
             author: author.into(),
             kind: kind.into(),
             body: body.into(),
+            task: None,
+            received_at: None,
         }
     }
 }
@@ -45,6 +53,49 @@ pub struct Task {
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
     pub lease_until: Option<i64>,
+    pub repo: Option<String>,
+    /// Who the task is meant for.
+    pub assignee: Option<String>,
+    pub created_by: Option<String>,
+    /// Unix seconds at which the task was made. `None` if that was before the column
+    /// existed (ADR 0062).
+    pub created_at: Option<i64>,
+    /// Unix seconds at which the task was last made, claimed, taken over, released or
+    /// finished. A renewal is not a change. `None` if nothing happened to the task since
+    /// before the column existed.
+    pub updated_at: Option<i64>,
+    /// What to do, in full. [`Store::list_tasks`] leaves it out.
+    pub brief: Option<String>,
+}
+
+impl Task {
+    /// An open task that nobody holds, at version 0, with nothing else set.
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            state: "open".into(),
+            owner: None,
+            version: 0,
+            lease_until: None,
+            repo: None,
+            assignee: None,
+            created_by: None,
+            created_at: None,
+            updated_at: None,
+            brief: None,
+        }
+    }
+}
+
+/// Every task and note of a board, all as they were at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Snapshot {
+    /// In the order of their ids' bytes, briefs included.
+    pub tasks: Vec<Task>,
+    /// Oldest first by `ts`, then in the order of their ids' bytes.
+    pub notes: Vec<Note>,
 }
 
 /// Storage errors.
@@ -89,8 +140,9 @@ pub trait Store {
     /// On Postgres an upgrade takes the lock of [`Db::hold`](crate::Db::hold) until it is
     /// done, and gives `Error::NotHeld` if another store keeps it for 10 seconds.
     fn migrate(&self) -> impl Future<Output = Result<(), Error>> + Send;
-    /// Appends a note; a repeated id is ignored.
-    fn insert_note(&self, note: &Note) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Appends a note that arrived at `now`; a repeated id is ignored, so a retry keeps
+    /// the first time.
+    fn insert_note(&self, note: &Note, now: i64) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_note(&self, id: &str) -> impl Future<Output = Result<Option<Note>, Error>> + Send;
     fn count_notes(&self) -> impl Future<Output = Result<i64, Error>> + Send;
     /// Notes whose body contains `keyword` as plain text, ignoring case, oldest
@@ -107,8 +159,13 @@ pub trait Store {
         &self,
         pattern: &str,
     ) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
-    /// Adds an open, unowned task at version 0.
-    fn insert_task(&self, id: &str, title: &str) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Adds an open, unowned task at version 0, made at `now`.
+    fn insert_task(
+        &self,
+        id: &str,
+        title: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
     /// Claims an open task if its version is still `expected_version`; true means this
     /// call won (ADR 0052). The claim ends at `now + ttl`, so a claimer that crashes does
@@ -143,11 +200,14 @@ pub trait Store {
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Tasks in id order; with `state`, only those in that state.
+    /// Tasks in id order, without their briefs; with `state`, only those in that state.
     fn list_tasks(
         &self,
         state: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Task>, Error>> + Send;
+    /// Every row of the board with every column, read in one transaction (ADR 0063).
+    /// All of it is held in memory, and the transaction is over when this returns.
+    fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Ends `owner`'s claim as `outcome` (`done` or `failed`) if `version` is the
     /// claim's version and its lease is live or absent. Any other outcome is
     /// `Error::Config`. The task is final: it can no longer be claimed.
@@ -170,7 +230,8 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, Error>> + Send;
     /// Appends `note` only while `owner` holds a live claim on `task_id` at `version`
     /// (the rules of `finish_task`); false means nothing was written. Repeating an
-    /// id that was already written is accepted and changes nothing.
+    /// id that was already written is accepted and changes nothing. The note keeps
+    /// `task_id`, and `now` as the time it arrived.
     fn insert_note_fenced(
         &self,
         note: &Note,

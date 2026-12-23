@@ -96,7 +96,7 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
-        {"name": "task_get", "description": "Read a task: state, owner, version, lease expiry.",
+        {"name": "task_get", "description": "Read a task: state, owner, version, lease expiry, when it was made and last changed.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_list", "description": "List tasks in id order, optionally only those in one state.",
          "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}}), &[])},
@@ -139,12 +139,22 @@ fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
 }
 
 fn note_json(n: &Note) -> Value {
-    json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body})
+    json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body,
+        "task": n.task, "received_at": n.received_at})
+}
+
+/// A task without its brief, which a list from the server leaves out.
+fn listed_json(t: &Task) -> Value {
+    json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
+        "version": t.version, "lease_until": t.lease_until, "repo": t.repo,
+        "assignee": t.assignee, "created_by": t.created_by,
+        "created_at": t.created_at, "updated_at": t.updated_at})
 }
 
 fn task_json(t: &Task) -> Value {
-    json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
-        "version": t.version, "lease_until": t.lease_until})
+    let mut task = listed_json(t);
+    task["brief"] = json!(t.brief);
+    task
 }
 
 /// Why a task that a claim or takeover did not get is not available.
@@ -451,7 +461,7 @@ impl McpServer {
                 client
                     .list_tasks(state)
                     .await
-                    .map(|ts| json!({"tasks": ts.iter().map(task_json).collect::<Vec<_>>()}))
+                    .map(|ts| json!({"tasks": ts.iter().map(listed_json).collect::<Vec<_>>()}))
                     .map_err(|e| fail(&e))
             }
             "task_done" | "task_fail" => {

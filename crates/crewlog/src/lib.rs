@@ -35,7 +35,7 @@ mod turso_store;
 
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
-pub use store::{Error, Note, Store, Task};
+pub use store::{Error, Note, Snapshot, Store, Task};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.

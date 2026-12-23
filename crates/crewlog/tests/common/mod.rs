@@ -10,24 +10,30 @@ pub async fn migrate_twice_is_harmless<S: Store>(s: &S) {
 }
 
 pub async fn duplicate_note_insert_keeps_one<S: Store>(s: &S) {
-    s.insert_note(&note("n1", 10, "hello")).await.unwrap();
-    s.insert_note(&note("n1", 99, "changed")).await.unwrap();
+    s.insert_note(&note("n1", 10, "hello"), 0).await.unwrap();
+    s.insert_note(&note("n1", 99, "changed"), 0).await.unwrap();
     assert_eq!(s.count_notes().await.unwrap(), 1);
     assert_eq!(s.get_note("n1").await.unwrap().unwrap().body, "hello");
 }
 
 pub async fn get_note_round_trips<S: Store>(s: &S) {
     let n = Note::new("n1", 1_700_000_000, "ann", "decision", "use plain WAL");
-    s.insert_note(&n).await.unwrap();
-    assert_eq!(s.get_note("n1").await.unwrap(), Some(n));
+    s.insert_note(&n, 1_700_000_003).await.unwrap();
+    let mut stored = n;
+    stored.received_at = Some(1_700_000_003);
+    assert_eq!(s.get_note("n1").await.unwrap(), Some(stored));
     assert_eq!(s.get_note("missing").await.unwrap(), None);
     assert_eq!(s.count_notes().await.unwrap(), 1);
 }
 
 pub async fn search_finds_keyword_oldest_first<S: Store>(s: &S) {
-    s.insert_note(&note("b", 20, "deploy web")).await.unwrap();
-    s.insert_note(&note("a", 10, "deploy api")).await.unwrap();
-    s.insert_note(&note("c", 30, "fix docs")).await.unwrap();
+    s.insert_note(&note("b", 20, "deploy web"), 0)
+        .await
+        .unwrap();
+    s.insert_note(&note("a", 10, "deploy api"), 0)
+        .await
+        .unwrap();
+    s.insert_note(&note("c", 30, "fix docs"), 0).await.unwrap();
     let ids: Vec<_> = s
         .search_notes("deploy")
         .await
@@ -40,7 +46,7 @@ pub async fn search_finds_keyword_oldest_first<S: Store>(s: &S) {
 }
 
 pub async fn new_task_is_open_and_unowned<S: Store>(s: &S) {
-    s.insert_task("t1", "write spec").await.unwrap();
+    s.insert_task("t1", "write spec", 0).await.unwrap();
     let t = s.get_task("t1").await.unwrap().unwrap();
     assert_eq!(
         (t.title.as_str(), t.state.as_str(), t.owner, t.version),
@@ -50,7 +56,7 @@ pub async fn new_task_is_open_and_unowned<S: Store>(s: &S) {
 }
 
 pub async fn claim_follows_the_version<S: Store>(s: &S) {
-    s.insert_task("t1", "write spec").await.unwrap();
+    s.insert_task("t1", "write spec", 0).await.unwrap();
     assert!(s.claim_task_leased("t1", "w1", 0, 0, 30).await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
     assert_eq!(
@@ -69,7 +75,7 @@ pub async fn claim_of_unknown_task_is_false<S: Store>(s: &S) {
 }
 
 pub async fn concurrent_claims_have_one_winner<S: Store>(s: &S) {
-    s.insert_task("t1", "race").await.unwrap();
+    s.insert_task("t1", "race", 0).await.unwrap();
     let (a, b) = tokio::join!(
         s.claim_task_leased("t1", "w1", 0, 0, 30),
         s.claim_task_leased("t1", "w2", 0, 0, 30)
@@ -82,10 +88,12 @@ fn bodies(found: Vec<Note>) -> Vec<String> {
 }
 
 pub async fn keyword_search_is_literal<S: Store>(s: &S) {
-    s.insert_note(&note("a", 1, "100% done")).await.unwrap();
-    s.insert_note(&note("b", 2, "100 items")).await.unwrap();
-    s.insert_note(&note("c", 3, "a_c and a\\c")).await.unwrap();
-    s.insert_note(&note("d", 4, "abc")).await.unwrap();
+    s.insert_note(&note("a", 1, "100% done"), 0).await.unwrap();
+    s.insert_note(&note("b", 2, "100 items"), 0).await.unwrap();
+    s.insert_note(&note("c", 3, "a_c and a\\c"), 0)
+        .await
+        .unwrap();
+    s.insert_note(&note("d", 4, "abc"), 0).await.unwrap();
     assert_eq!(bodies(s.search_notes("100%").await.unwrap()), ["100% done"]);
     assert_eq!(
         bodies(s.search_notes("a_c").await.unwrap()),
@@ -100,16 +108,16 @@ pub async fn keyword_search_is_literal<S: Store>(s: &S) {
 }
 
 pub async fn keyword_search_ignores_case<S: Store>(s: &S) {
-    s.insert_note(&note("a", 1, "Deploy API")).await.unwrap();
+    s.insert_note(&note("a", 1, "Deploy API"), 0).await.unwrap();
     assert_eq!(s.search_notes("deploy").await.unwrap().len(), 1);
     assert_eq!(s.search_notes("DEPLOY api").await.unwrap().len(), 1);
 }
 
 pub async fn pattern_search_uses_like_wildcards<S: Store>(s: &S) {
-    s.insert_note(&note("a", 1, "deploy api")).await.unwrap();
-    s.insert_note(&note("b", 2, "deploy web")).await.unwrap();
-    s.insert_note(&note("c", 3, "fix deploy")).await.unwrap();
-    s.insert_note(&note("d", 4, "50% off")).await.unwrap();
+    s.insert_note(&note("a", 1, "deploy api"), 0).await.unwrap();
+    s.insert_note(&note("b", 2, "deploy web"), 0).await.unwrap();
+    s.insert_note(&note("c", 3, "fix deploy"), 0).await.unwrap();
+    s.insert_note(&note("d", 4, "50% off"), 0).await.unwrap();
     let prefix = bodies(s.search_notes_pattern("deploy%").await.unwrap());
     assert_eq!(prefix, ["deploy api", "deploy web"]);
     let one_char = bodies(s.search_notes_pattern("deploy ap_").await.unwrap());
@@ -119,14 +127,14 @@ pub async fn pattern_search_uses_like_wildcards<S: Store>(s: &S) {
 }
 
 pub async fn pattern_search_can_escape_with_backslash<S: Store>(s: &S) {
-    s.insert_note(&note("a", 1, "50% off")).await.unwrap();
-    s.insert_note(&note("b", 2, "50 off")).await.unwrap();
+    s.insert_note(&note("a", 1, "50% off"), 0).await.unwrap();
+    s.insert_note(&note("b", 2, "50 off"), 0).await.unwrap();
     let hits = s.search_notes_pattern("50\\% off").await.unwrap();
     assert_eq!(bodies(hits), ["50% off"]);
 }
 
 pub async fn a_leased_claim_sets_the_expiry<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
     assert_eq!(
@@ -139,7 +147,7 @@ pub async fn a_leased_claim_sets_the_expiry<S: Store>(s: &S) {
 /// Not by its own holder either, nor once the lease has ended: that is what
 /// `reclaim_expired` is for.
 pub async fn a_held_task_cannot_be_claimed_and_nothing_changes<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
     let held = s.get_task("t1").await.unwrap();
     for who in ["bob", "ann"] {
@@ -192,7 +200,7 @@ pub async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner<S: Store>(s
 }
 
 pub async fn renew_lease_extends_only_the_owners_live_lease<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(!s.renew_lease("t1", "bob", 1, 110, 30).await.unwrap());
     assert!(s.renew_lease("t1", "ann", 1, 129, 30).await.unwrap());
@@ -204,7 +212,7 @@ pub async fn renew_lease_extends_only_the_owners_live_lease<S: Store>(s: &S) {
 }
 
 pub async fn a_lease_expires_exactly_at_its_end<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(!s.reclaim_expired("t1", "bob", 1, 129, 30).await.unwrap());
     assert!(!s.renew_lease("t1", "ann", 1, 130, 30).await.unwrap());
@@ -218,7 +226,7 @@ pub async fn a_lease_expires_exactly_at_its_end<S: Store>(s: &S) {
 }
 
 pub async fn a_wrong_version_neither_renews_nor_reclaims<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     let held = s.get_task("t1").await.unwrap();
     for wrong in [0, 2] {
@@ -238,7 +246,7 @@ pub async fn a_wrong_version_neither_renews_nor_reclaims<S: Store>(s: &S) {
 
 /// Two sessions can use one name, so only the version tells their claims apart.
 pub async fn an_old_holder_with_the_same_name_cannot_renew<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(s.reclaim_expired("t1", "ann", 1, 130, 30).await.unwrap());
     assert!(!s.renew_lease("t1", "ann", 1, 131, 500).await.unwrap());
@@ -253,7 +261,7 @@ pub async fn an_old_holder_with_the_same_name_cannot_renew<S: Store>(s: &S) {
 /// Ann claims without naming a length and crashes. She is late from the second the
 /// claim ends, whether or not anyone has taken over.
 pub async fn an_abandoned_claim_can_be_taken_over_when_the_default_ends<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     assert!(
         s.claim_task_leased("t1", "ann", 0, 1_000, DEFAULT_LEASE_SECS)
             .await
@@ -282,7 +290,7 @@ pub async fn an_abandoned_claim_can_be_taken_over_when_the_default_ends<S: Store
 pub async fn a_lease_longer_than_the_limit_is_refused_and_changes_nothing<S: Store>(s: &S) {
     assert_eq!(MAX_LEASE_SECS, 8 * 60 * 60);
     let too_long = [MAX_LEASE_SECS + 1, i64::MAX];
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
 
     let before = s.get_task("t1").await.unwrap();
     for ttl in too_long {
@@ -317,7 +325,7 @@ pub async fn a_lease_longer_than_the_limit_is_refused_and_changes_nothing<S: Sto
 }
 
 pub async fn an_open_task_cannot_be_reclaimed<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     assert!(!s.reclaim_expired("t1", "bob", 0, 1_000, 30).await.unwrap());
     assert!(
         !s.reclaim_expired("missing", "bob", 0, 1_000, 30)
@@ -327,7 +335,7 @@ pub async fn an_open_task_cannot_be_reclaimed<S: Store>(s: &S) {
 }
 
 pub async fn a_negative_ttl_on_renew_leaves_an_already_expired_lease<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(s.renew_lease("t1", "ann", 1, 110, -20).await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
@@ -336,7 +344,7 @@ pub async fn a_negative_ttl_on_renew_leaves_an_already_expired_lease<S: Store>(s
 }
 
 pub async fn a_negative_ttl_on_reclaim_gives_an_expired_lease<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(s.reclaim_expired("t1", "bob", 1, 130, -10).await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
@@ -349,9 +357,9 @@ pub async fn a_negative_ttl_on_reclaim_gives_an_expired_lease<S: Store>(s: &S) {
 
 pub async fn list_tasks_orders_by_id_and_filters_by_state<S: Store>(s: &S) {
     assert!(s.list_tasks(None).await.unwrap().is_empty());
-    s.insert_task("b", "second").await.unwrap();
-    s.insert_task("a", "first").await.unwrap();
-    s.insert_task("c", "third").await.unwrap();
+    s.insert_task("b", "second", 0).await.unwrap();
+    s.insert_task("a", "first", 0).await.unwrap();
+    s.insert_task("c", "third", 0).await.unwrap();
     s.claim_task_leased("c", "ann", 0, 0, 30).await.unwrap();
     let ids = |v: Vec<crewlog::Task>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
     assert_eq!(ids(s.list_tasks(None).await.unwrap()), ["a", "b", "c"]);
@@ -361,7 +369,7 @@ pub async fn list_tasks_orders_by_id_and_filters_by_state<S: Store>(s: &S) {
 }
 
 pub async fn finish_needs_the_live_claim_at_its_version<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     assert!(!s.finish_task("t1", "ann", 0, 100, "done").await.unwrap());
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(!s.finish_task("t1", "bob", 1, 110, "done").await.unwrap());
@@ -386,7 +394,7 @@ pub async fn finish_needs_the_live_claim_at_its_version<S: Store>(s: &S) {
 }
 
 pub async fn a_failed_task_stays_failed<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 0, 30).await.unwrap();
     assert!(s.finish_task("t1", "ann", 1, 5, "failed").await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
@@ -398,7 +406,7 @@ pub async fn a_failed_task_stays_failed<S: Store>(s: &S) {
 }
 
 pub async fn finish_rejects_an_unknown_outcome<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 0, 30).await.unwrap();
     assert!(matches!(
         s.finish_task("t1", "ann", 1, 5, "claimed").await,
@@ -412,7 +420,7 @@ pub async fn finish_rejects_an_unknown_outcome<S: Store>(s: &S) {
 }
 
 pub async fn release_reopens_the_task_and_fences_the_old_holder<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     assert!(!s.release_task("t1", "ann", 0, 100).await.unwrap());
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     assert!(!s.release_task("t1", "bob", 1, 110).await.unwrap());
@@ -431,7 +439,7 @@ pub async fn release_reopens_the_task_and_fences_the_old_holder<S: Store>(s: &S)
 }
 
 pub async fn a_done_task_cannot_be_released<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 0, 30).await.unwrap();
     s.finish_task("t1", "ann", 1, 5, "done").await.unwrap();
     assert!(!s.release_task("t1", "ann", 1, 5).await.unwrap());
@@ -440,7 +448,7 @@ pub async fn a_done_task_cannot_be_released<S: Store>(s: &S) {
 
 pub async fn a_finished_task_cannot_be_claimed_again<S: Store>(s: &S) {
     for (id, outcome) in [("d", "done"), ("f", "failed")] {
-        s.insert_task(id, "x").await.unwrap();
+        s.insert_task(id, "x", 0).await.unwrap();
         s.claim_task_leased(id, "ann", 0, 0, 30).await.unwrap();
         s.finish_task(id, "ann", 1, 5, outcome).await.unwrap();
         assert!(!s.claim_task_leased(id, "bob", 1, 6, 30).await.unwrap());
@@ -453,7 +461,7 @@ pub async fn a_finished_task_cannot_be_claimed_again<S: Store>(s: &S) {
 }
 
 pub async fn a_fenced_note_needs_the_live_claim_at_its_version<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     let n = |id: &str| note(id, 1, "body");
     assert!(
         !s.insert_note_fenced(&n("n0"), "t1", "ann", 0, 100)
@@ -492,7 +500,7 @@ pub async fn a_fenced_note_needs_the_live_claim_at_its_version<S: Store>(s: &S) 
 }
 
 pub async fn a_fenced_note_is_refused_after_takeover_release_or_finish<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
     s.reclaim_expired("t1", "bob", 1, 130, 30).await.unwrap();
     assert!(
@@ -522,10 +530,123 @@ pub async fn a_fenced_note_is_refused_after_takeover_release_or_finish<S: Store>
 }
 
 pub async fn a_fenced_note_retry_is_idempotent<S: Store>(s: &S) {
-    s.insert_task("t1", "x").await.unwrap();
+    s.insert_task("t1", "x", 0).await.unwrap();
     s.claim_task_leased("t1", "ann", 0, 0, 30).await.unwrap();
     let n = note("n1", 1, "once");
     assert!(s.insert_note_fenced(&n, "t1", "ann", 1, 5).await.unwrap());
     assert!(s.insert_note_fenced(&n, "t1", "ann", 1, 6).await.unwrap());
     assert_eq!(s.count_notes().await.unwrap(), 1);
+}
+
+/// When the task was made and when it last changed, the same from both readers.
+async fn times<S: Store>(s: &S, id: &str) -> (Option<i64>, Option<i64>) {
+    let t = s.get_task(id).await.unwrap().unwrap();
+    let all = s.list_tasks(None).await.unwrap();
+    let listed = all.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(
+        (listed.created_at, listed.updated_at),
+        (t.created_at, t.updated_at)
+    );
+    (t.created_at, t.updated_at)
+}
+
+pub async fn a_new_task_is_made_and_changed_at_the_time_given<S: Store>(s: &S) {
+    for (id, now) in [("a", 0), ("b", 100), ("c", i64::MAX)] {
+        s.insert_task(id, "x", now).await.unwrap();
+        assert_eq!(times(s, id).await, (Some(now), Some(now)));
+    }
+    let t = s.get_task("a").await.unwrap().unwrap();
+    assert_eq!(
+        (t.repo, t.assignee, t.created_by, t.brief),
+        (None, None, None, None)
+    );
+}
+
+pub async fn a_task_changes_at_every_step_but_a_renewal<S: Store>(s: &S) {
+    s.insert_task("t1", "x", 10).await.unwrap();
+    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
+    assert_eq!(times(s, "t1").await, (Some(10), Some(100)));
+
+    assert!(s.renew_lease("t1", "ann", 1, 110, 30).await.unwrap());
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(t.lease_until, Some(140), "the renewal took effect");
+    assert_eq!(times(s, "t1").await, (Some(10), Some(100)));
+
+    assert!(s.reclaim_expired("t1", "bob", 1, 140, 30).await.unwrap());
+    assert_eq!(times(s, "t1").await, (Some(10), Some(140)));
+    assert!(s.release_task("t1", "bob", 2, 150).await.unwrap());
+    assert_eq!(times(s, "t1").await, (Some(10), Some(150)));
+    assert!(s.claim_task_leased("t1", "ann", 3, 160, 30).await.unwrap());
+    assert!(s.finish_task("t1", "ann", 4, 170, "done").await.unwrap());
+    assert_eq!(times(s, "t1").await, (Some(10), Some(170)));
+
+    s.insert_task("t2", "x", 20).await.unwrap();
+    assert!(s.claim_task_leased("t2", "ann", 0, 200, 30).await.unwrap());
+    assert!(s.finish_task("t2", "ann", 1, 210, "failed").await.unwrap());
+    assert_eq!(times(s, "t2").await, (Some(20), Some(210)));
+    assert_eq!(times(s, "t1").await, (Some(10), Some(170)));
+}
+
+pub async fn a_refused_call_or_a_note_leaves_the_task_unchanged<S: Store>(s: &S) {
+    s.insert_task("t1", "x", 10).await.unwrap();
+    let open = s.get_task("t1").await.unwrap();
+    assert!(s.insert_task("t1", "again", 90).await.is_err());
+    assert!(!s.claim_task_leased("t1", "ann", 1, 90, 30).await.unwrap());
+    assert_eq!(s.get_task("t1").await.unwrap(), open);
+
+    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
+    let held = s.get_task("t1").await.unwrap();
+    assert!(!s.claim_task_leased("t1", "bob", 1, 110, 30).await.unwrap());
+    assert!(!s.reclaim_expired("t1", "bob", 1, 129, 30).await.unwrap());
+    assert!(!s.renew_lease("t1", "bob", 1, 110, 30).await.unwrap());
+    assert!(!s.finish_task("t1", "bob", 1, 110, "done").await.unwrap());
+    assert!(!s.release_task("t1", "ann", 0, 110).await.unwrap());
+    let n = note("n1", 1, "x");
+    assert!(s.insert_note_fenced(&n, "t1", "ann", 1, 110).await.unwrap());
+    assert_eq!(s.get_task("t1").await.unwrap(), held);
+}
+
+/// The writer's clock is far off; a retry keeps the time of the first arrival.
+pub async fn a_note_keeps_the_time_it_was_first_received<S: Store>(s: &S) {
+    let mut n = note("n1", 5, "hello");
+    n.task = Some("t1".into());
+    n.received_at = Some(1);
+    s.insert_note(&n, 1_000).await.unwrap();
+    s.insert_note(&n, 2_000).await.unwrap();
+    let mut stored = note("n1", 5, "hello");
+    stored.received_at = Some(1_000);
+    assert_eq!(s.get_note("n1").await.unwrap(), Some(stored.clone()));
+    assert_eq!(s.search_notes("ell").await.unwrap(), [stored.clone()]);
+    assert_eq!(s.search_notes_pattern("h%").await.unwrap(), [stored]);
+}
+
+pub async fn a_note_under_a_claim_keeps_its_task_and_time<S: Store>(s: &S) {
+    s.insert_task("t1", "x", 0).await.unwrap();
+    s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap();
+    s.insert_note(&note("plain", 1, "first"), 105)
+        .await
+        .unwrap();
+    let mut n = note("n1", 9_999, "second");
+    n.task = Some("other".into());
+    n.received_at = Some(1);
+    for now in [110, 120] {
+        let written = s.insert_note_fenced(&n, "t1", "ann", 1, now).await;
+        assert!(written.unwrap());
+    }
+    let taken = s.insert_note_fenced(&note("plain", 1, "x"), "t1", "ann", 1, 120);
+    assert!(taken.await.unwrap(), "the id is there already");
+    s.finish_task("t1", "ann", 1, 125, "done").await.unwrap();
+
+    let found = s.search_notes("").await.unwrap();
+    let got: Vec<_> = found
+        .iter()
+        .map(|n| (n.id.as_str(), n.ts, n.task.as_deref(), n.received_at))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("plain", 1, None, Some(105)),
+            ("n1", 9_999, Some("t1"), Some(110)),
+        ]
+    );
 }

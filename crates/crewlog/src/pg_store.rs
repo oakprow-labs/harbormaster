@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, Step};
-use crate::{Error, Note, Store, Task, numbered_placeholders};
+use crate::{Error, Note, Snapshot, Store, Task, numbered_placeholders};
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
 /// note takes its own, so an upgrade and a writer cannot deadlock.
@@ -31,10 +31,30 @@ const SCHEMA: [&str; 4] = [
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
 
-const STEPS: [Step; 1] = [&["CREATE TABLE IF NOT EXISTS schema_version (
+const STEPS: [Step; 2] = [
+    &["CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY,
         version BIGINT NOT NULL
-    )"]];
+    )"],
+    &[
+        "ALTER TABLE tasks
+           ADD COLUMN repo TEXT,
+           ADD COLUMN assignee TEXT,
+           ADD COLUMN created_by TEXT,
+           ADD COLUMN created_at BIGINT,
+           ADD COLUMN updated_at BIGINT,
+           ADD COLUMN brief TEXT",
+        "ALTER TABLE notes
+           ADD COLUMN task TEXT,
+           ADD COLUMN received_at BIGINT",
+    ],
+];
+
+/// The columns `note` reads.
+const NOTE: &str = "id, ts, author, kind, body, task, received_at";
+/// The columns `task` reads, but for the last one, which is the brief.
+const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
+     created_by, created_at, updated_at";
 
 const IN_USE: &str = "another harbormaster server is using this database";
 
@@ -64,13 +84,15 @@ fn backend(e: sqlx::Error) -> Error {
 }
 
 fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
-    Ok(Note::new(
-        row.try_get::<String, _>(0)?,
-        row.try_get::<i64, _>(1)?,
-        row.try_get::<String, _>(2)?,
-        row.try_get::<String, _>(3)?,
-        row.try_get::<String, _>(4)?,
-    ))
+    Ok(Note {
+        id: row.try_get(0)?,
+        ts: row.try_get(1)?,
+        author: row.try_get(2)?,
+        kind: row.try_get(3)?,
+        body: row.try_get(4)?,
+        task: row.try_get(5)?,
+        received_at: row.try_get(6)?,
+    })
 }
 
 fn task(row: &PgRow) -> Result<Task, sqlx::Error> {
@@ -81,6 +103,12 @@ fn task(row: &PgRow) -> Result<Task, sqlx::Error> {
         owner: row.try_get(3)?,
         version: row.try_get(4)?,
         lease_until: row.try_get(5)?,
+        repo: row.try_get(6)?,
+        assignee: row.try_get(7)?,
+        created_by: row.try_get(8)?,
+        created_at: row.try_get(9)?,
+        updated_at: row.try_get(10)?,
+        brief: row.try_get(11)?,
     })
 }
 
@@ -195,10 +223,10 @@ impl PgStore {
     }
 
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
-        let sql = numbered_placeholders(
-            "SELECT id, ts, author, kind, body FROM notes
-             WHERE lower(body) LIKE lower(?) ESCAPE '\\' ORDER BY ts, id",
-        );
+        let sql = numbered_placeholders(&format!(
+            "SELECT {NOTE} FROM notes
+             WHERE lower(body) LIKE lower(?) ESCAPE '\\' ORDER BY ts, id"
+        ));
         let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(pattern)
             .fetch_all(&self.pool)
@@ -302,16 +330,17 @@ impl Store for PgStore {
         self.upgrade(&STEPS).await
     }
 
-    async fn insert_note(&self, n: &Note) -> Result<(), Error> {
+    async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
         self.run(
-            "INSERT INTO notes (id, ts, author, kind, body) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO notes (id, ts, author, kind, body, received_at)
+             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
             |q| {
                 q.bind(&n.id)
                     .bind(n.ts)
                     .bind(&n.author)
                     .bind(&n.kind)
                     .bind(&n.body)
+                    .bind(now)
             },
         )
         .await
@@ -319,8 +348,7 @@ impl Store for PgStore {
     }
 
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
-        let sql =
-            numbered_placeholders("SELECT id, ts, author, kind, body FROM notes WHERE id = ?");
+        let sql = numbered_placeholders(&format!("SELECT {NOTE} FROM notes WHERE id = ?"));
         let row = sqlx::query(AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&self.pool)
@@ -344,19 +372,18 @@ impl Store for PgStore {
         self.like(pattern).await
     }
 
-    async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+    async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         self.run(
-            "INSERT INTO tasks (id, title, state, owner, version) VALUES (?, ?, 'open', NULL, 0)",
-            |q| q.bind(id).bind(title),
+            "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
+             VALUES (?, ?, 'open', NULL, 0, ?, ?)",
+            |q| q.bind(id).bind(title).bind(now).bind(now),
         )
         .await
         .map(drop)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
-        let sql = numbered_placeholders(
-            "SELECT id, title, state, owner, version, lease_until FROM tasks WHERE id = ?",
-        );
+        let sql = numbered_placeholders(&format!("SELECT {TASK}, brief FROM tasks WHERE id = ?"));
         let row = sqlx::query(AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&self.pool)
@@ -377,9 +404,15 @@ impl Store for PgStore {
         let changed = self
             .run(
                 "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
-                 lease_until = ? WHERE id = ? AND version = ?
+                 lease_until = ?, updated_at = ? WHERE id = ? AND version = ?
                  AND state = 'open'",
-                |q| q.bind(owner).bind(until).bind(id).bind(expected_version),
+                |q| {
+                    q.bind(owner)
+                        .bind(until)
+                        .bind(now)
+                        .bind(id)
+                        .bind(expected_version)
+                },
             )
             .await?;
         Ok(changed == 1)
@@ -416,38 +449,81 @@ impl Store for PgStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?
+                "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
+                 updated_at = ?
                  WHERE id = ? AND version = ? AND state = 'claimed'
                  AND lease_until IS NOT NULL AND lease_until <= ?",
-                |q| q.bind(owner).bind(until).bind(id).bind(version).bind(now),
+                |q| {
+                    q.bind(owner)
+                        .bind(until)
+                        .bind(now)
+                        .bind(id)
+                        .bind(version)
+                        .bind(now)
+                },
             )
             .await?;
         Ok(changed == 1)
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
-        let rows =
-            match state {
-                None => sqlx::query(
-                    "SELECT id, title, state, owner, version, lease_until FROM tasks ORDER BY id",
-                )
-                .fetch_all(&self.pool)
-                .await,
-                Some(st) => {
-                    sqlx::query(
-                        "SELECT id, title, state, owner, version, lease_until FROM tasks
-                     WHERE state = $1 ORDER BY id",
-                    )
-                    .bind(st)
+        // Cast, so that the empty column is text like the brief that `task` expects.
+        let select = format!("SELECT {TASK}, CAST(NULL AS TEXT) FROM tasks");
+        let rows = match state {
+            None => {
+                sqlx::query(AssertSqlSafe(format!("{select} ORDER BY id")))
                     .fetch_all(&self.pool)
                     .await
-                }
             }
-            .map_err(backend)?;
+            Some(st) => {
+                sqlx::query(AssertSqlSafe(format!(
+                    "{select} WHERE state = $1 ORDER BY id"
+                )))
+                .bind(st)
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
+        .map_err(backend)?;
         rows.iter()
             .map(task)
             .collect::<Result<_, _>>()
             .map_err(backend)
+    }
+
+    async fn snapshot(&self) -> Result<Snapshot, Error> {
+        // At a lower level each statement would see a moment of its own.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .await
+            .map_err(backend)?;
+        // "C" is the order of the bytes, as on Turso, whatever the database's locale is.
+        let tasks = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {TASK}, brief FROM tasks ORDER BY id COLLATE \"C\""
+        )))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(backend)?;
+        let notes = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\""
+        )))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(backend)?;
+        tx.commit().await.map_err(backend)?;
+        Ok(Snapshot {
+            tasks: tasks
+                .iter()
+                .map(task)
+                .collect::<Result<_, _>>()
+                .map_err(backend)?,
+            notes: notes
+                .iter()
+                .map(note)
+                .collect::<Result<_, _>>()
+                .map_err(backend)?,
+        })
     }
 
     async fn finish_task(
@@ -461,10 +537,17 @@ impl Store for PgStore {
         crate::check_outcome(outcome)?;
         let changed = self
             .run(
-                "UPDATE tasks SET state = ?, lease_until = NULL
+                "UPDATE tasks SET state = ?, lease_until = NULL, updated_at = ?
                  WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
                  AND (lease_until IS NULL OR lease_until > ?)",
-                |q| q.bind(outcome).bind(id).bind(owner).bind(version).bind(now),
+                |q| {
+                    q.bind(outcome)
+                        .bind(now)
+                        .bind(id)
+                        .bind(owner)
+                        .bind(version)
+                        .bind(now)
+                },
             )
             .await?;
         Ok(changed == 1)
@@ -480,10 +563,10 @@ impl Store for PgStore {
         let changed = self
             .run(
                 "UPDATE tasks SET state = 'open', owner = NULL, version = version + 1,
-                 lease_until = NULL
+                 lease_until = NULL, updated_at = ?
                  WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
                  AND (lease_until IS NULL OR lease_until > ?)",
-                |q| q.bind(id).bind(owner).bind(version).bind(now),
+                |q| q.bind(now).bind(id).bind(owner).bind(version).bind(now),
             )
             .await?;
         Ok(changed == 1)
@@ -499,8 +582,8 @@ impl Store for PgStore {
     ) -> Result<bool, Error> {
         let changed = self
             .run(
-                "INSERT INTO notes (id, ts, author, kind, body)
-                 SELECT ?, ?, ?, ?, ? WHERE EXISTS (
+                "INSERT INTO notes (id, ts, author, kind, body, task, received_at)
+                 SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
                    SELECT 1 FROM tasks WHERE id = ? AND owner = ? AND version = ?
                    AND state = 'claimed' AND (lease_until IS NULL OR lease_until > ?))
                  ON CONFLICT (id) DO NOTHING",
@@ -510,6 +593,8 @@ impl Store for PgStore {
                         .bind(&n.author)
                         .bind(&n.kind)
                         .bind(&n.body)
+                        .bind(task_id)
+                        .bind(now)
                         .bind(task_id)
                         .bind(owner)
                         .bind(version)

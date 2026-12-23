@@ -109,11 +109,22 @@ fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
 }
 
 fn note_json(n: &Note) -> Value {
-    json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body})
+    json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body,
+        "task": n.task, "received_at": n.received_at})
+}
+
+/// A task as `list_tasks` shows it: a brief can be long, so only `get_task` has it.
+fn listed_json(t: &Task) -> Value {
+    json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
+        "version": t.version, "lease_until": t.lease_until, "repo": t.repo,
+        "assignee": t.assignee, "created_by": t.created_by,
+        "created_at": t.created_at, "updated_at": t.updated_at})
 }
 
 fn task_json(t: &Task) -> Value {
-    json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner, "version": t.version, "lease_until": t.lease_until})
+    let mut task = listed_json(t);
+    task["brief"] = json!(t.brief);
+    task
 }
 
 async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
@@ -125,7 +136,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             kind,
             body,
         } => {
-            q.insert_note(&Note::new(id, ts, author, kind, body))
+            q.insert_note(&Note::new(id, ts, author, kind, body), now())
                 .await?;
             json!({"ok": true})
         }
@@ -155,7 +166,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
         }
         Request::InsertTask { id, title } => {
-            q.insert_task(&id, &title).await?;
+            q.insert_task(&id, &title, now()).await?;
             json!({"ok": true})
         }
         Request::GetTask { id } => {
@@ -195,7 +206,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
         }
         Request::ListTasks { state } => {
             let tasks = q.store().list_tasks(state.as_deref()).await?;
-            json!({"tasks": tasks.iter().map(task_json).collect::<Vec<_>>()})
+            json!({"tasks": tasks.iter().map(listed_json).collect::<Vec<_>>()})
         }
         Request::FinishTask {
             id,
@@ -448,7 +459,7 @@ mod tests {
             .await
             .expect("serve must stop once nothing can be written")
             .unwrap();
-        assert!(q.insert_task("t", "after").await.is_err());
+        assert!(q.insert_task("t", "after", 0).await.is_err());
     }
 
     #[tokio::test]
@@ -456,7 +467,7 @@ mod tests {
         let q = queue().await;
         let server = Server::bind("127.0.0.1:0", q.clone()).await.unwrap();
         let serving = tokio::spawn(server.serve());
-        q.insert_task("t", "ok").await.unwrap();
+        q.insert_task("t", "ok", 0).await.unwrap();
         assert!(timeout(Duration::from_millis(300), serving).await.is_err());
     }
 }

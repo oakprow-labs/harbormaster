@@ -76,7 +76,7 @@ fn claims(version: i64) -> [Op; OWNERS.len()] {
 async fn many_claimers<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
     for round in 0..ROUNDS {
         let id = format!("t{round}");
-        stores[0].insert_task(&id, "contested").await.unwrap();
+        stores[0].insert_task(&id, "contested", 0).await.unwrap();
         let won = race(stores, &id, claims(0)).await;
         assert_eq!(wins(&won), 1, "{id}: {won:?}");
         let t = the_task(stores, &id).await;
@@ -98,7 +98,7 @@ async fn a_renewal_against_takeovers<S: Store + Send + Sync + 'static>(stores: &
     for round in 0..ROUNDS {
         let id = format!("t{round}");
         let renew_at = if round % 5 == 0 { 130 } else { 129 };
-        stores[0].insert_task(&id, "contested").await.unwrap();
+        stores[0].insert_task(&id, "contested", 0).await.unwrap();
         assert!(run(&*stores[0], &id, Op::ClaimLeased("ann", 0, 100, 30)).await);
         let mut ops = [Op::Reclaim("ann", 1, 130, 30); OWNERS.len()];
         ops[round % OWNERS.len()] = Op::Renew("ann", 1, renew_at, 500);
@@ -121,7 +121,7 @@ async fn a_renewal_against_takeovers<S: Store + Send + Sync + 'static>(stores: &
 async fn a_release_against_renewals<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
     for round in 0..ROUNDS {
         let id = format!("t{round}");
-        stores[0].insert_task(&id, "contested").await.unwrap();
+        stores[0].insert_task(&id, "contested", 0).await.unwrap();
         assert!(run(&*stores[0], &id, Op::ClaimLeased("ann", 0, 100, 30)).await);
         let mut ops = [Op::Renew("ann", 1, 110, 500); OWNERS.len()];
         ops[1] = Op::Release("ann", 1, 110);

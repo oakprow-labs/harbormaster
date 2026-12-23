@@ -55,12 +55,18 @@ impl From<std::io::Error> for Error {
 #[non_exhaustive]
 pub struct Note {
     pub id: String,
-    /// Unix seconds.
+    /// Unix seconds, by the writer's clock.
     pub ts: i64,
     pub author: String,
     /// decision, handoff, observation, ...
     pub kind: String,
     pub body: String,
+    /// The task whose claim the note was written under. The server sets it and
+    /// `received_at`; neither is sent.
+    pub task: Option<String>,
+    /// Unix seconds at which the server first got the note, by its own clock. `None` for
+    /// a note stored before servers kept it, or from a server that does not.
+    pub received_at: Option<i64>,
 }
 
 impl Note {
@@ -77,6 +83,8 @@ impl Note {
             author: author.into(),
             kind: kind.into(),
             body: body.into(),
+            task: None,
+            received_at: None,
         }
     }
 }
@@ -94,6 +102,19 @@ pub struct Task {
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that a `0.1.0-alpha.1` or older server stored without a lease.
     pub lease_until: Option<i64>,
+    pub repo: Option<String>,
+    /// Who the task is meant for.
+    pub assignee: Option<String>,
+    pub created_by: Option<String>,
+    /// Unix seconds at which the task was made. `None` if that was before servers kept
+    /// it, or if the server does not.
+    pub created_at: Option<i64>,
+    /// Unix seconds at which the task was last made, claimed, taken over, released or
+    /// finished. A renewal is not a change. `None` as for `created_at`, until the task
+    /// next changes.
+    pub updated_at: Option<i64>,
+    /// What to do, in full. [`Client::list_tasks`] leaves it out.
+    pub brief: Option<String>,
 }
 
 /// The answer to a request for a lease.
@@ -335,7 +356,7 @@ impl Client {
         .await
     }
 
-    /// Tasks in id order; with `state`, only those in that state.
+    /// Tasks in id order, without their briefs; with `state`, only those in that state.
     pub async fn list_tasks(&mut self, state: Option<&str>) -> Result<Vec<Task>, Error> {
         let mut request = json!({"op": "list_tasks"});
         if let Some(state) = state {

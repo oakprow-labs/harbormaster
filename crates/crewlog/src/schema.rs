@@ -3,7 +3,9 @@
 use crate::Error;
 
 /// Statements that take a database from one number to the next. On Turso an upgrade
-/// that was cut off runs them again, so each must be safe to repeat.
+/// that was cut off runs them again, so each must be safe to repeat. There, a column
+/// that is already in the table is not added again, so `ALTER TABLE .. ADD COLUMN ..`
+/// is safe if it adds one column.
 pub(crate) type Step = &'static [&'static str];
 
 /// The steps a database at `found` still needs; its number becomes `steps.len()`.
@@ -45,9 +47,21 @@ mod tests {
 
     const TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY, version BIGINT NOT NULL)";
-    const OLDER: [Step; 1] = [&[TABLE]];
+    /// All that the store itself needs, in one step.
+    const BASE: Step = &[
+        TABLE,
+        "ALTER TABLE tasks ADD COLUMN repo TEXT",
+        "ALTER TABLE tasks ADD COLUMN assignee TEXT",
+        "ALTER TABLE tasks ADD COLUMN created_by TEXT",
+        "ALTER TABLE tasks ADD COLUMN created_at BIGINT",
+        "ALTER TABLE tasks ADD COLUMN updated_at BIGINT",
+        "ALTER TABLE tasks ADD COLUMN brief TEXT",
+        "ALTER TABLE notes ADD COLUMN task TEXT",
+        "ALTER TABLE notes ADD COLUMN received_at BIGINT",
+    ];
+    const OLDER: [Step; 1] = [BASE];
     const NEWER: [Step; 2] = [
-        &[TABLE],
+        BASE,
         &[
             "CREATE TABLE IF NOT EXISTS extra (id TEXT PRIMARY KEY)",
             "CREATE TABLE IF NOT EXISTS more (id TEXT PRIMARY KEY)",
@@ -136,7 +150,7 @@ mod tests {
             let sql = format!("SELECT 1 FROM {table}");
             assert!(s.rows(&sql, vec![], |_| Ok(())).await.unwrap().is_empty());
         }
-        s.insert_task("new", "x").await.unwrap();
+        s.insert_task("new", "x", 0).await.unwrap();
         assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
         cut
     }
@@ -158,13 +172,14 @@ mod tests {
                         let t = file.store().await.get_task("old").await.unwrap().unwrap();
                         assert_eq!((t.title.as_str(), t.state.as_str()), ("kept", "claimed"));
                         assert_eq!((t.owner.as_deref(), t.version), (Some("ann"), 1));
+                        assert_eq!((t.created_at, t.updated_at), (None, None));
                     }
                     if !cut {
                         break;
                     }
                     done += 1;
                 }
-                assert_eq!(done, if old_rows { 7 } else { 6 });
+                assert_eq!(done, if old_rows { 15 } else { 14 });
             }
         }
     }
@@ -300,7 +315,7 @@ mod tests {
             if round % 2 == 0 {
                 pg.forget_number().await;
             }
-            s.insert_task("t", "x").await.unwrap();
+            s.insert_task("t", "x", 0).await.unwrap();
             assert!(s.claim_task_leased("t", "ann", 0, 100, 30).await.unwrap());
             let stop = Arc::new(AtomicBool::new(false));
             let writers: Vec<_> = (0..3)

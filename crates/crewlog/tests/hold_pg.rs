@@ -102,9 +102,9 @@ async fn a_second_holder_is_refused_after_ten_seconds_and_cannot_write() {
         (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
         "{waited:?}"
     );
-    assert_in_use(second.insert_note(&note("second")).await);
+    assert_in_use(second.insert_note(&note("second"), 0).await);
 
-    first.insert_note(&note("first")).await.unwrap();
+    first.insert_note(&note("first"), 0).await.unwrap();
     assert_eq!(second.count_notes().await.unwrap(), 1);
 }
 
@@ -146,7 +146,7 @@ async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
         drop(first);
     });
     held.unwrap();
-    second.insert_note(&note("n")).await.unwrap();
+    second.insert_note(&note("n"), 0).await.unwrap();
 }
 
 #[tokio::test]
@@ -173,7 +173,7 @@ async fn a_store_that_never_asked_takes_no_lock() {
     let Some(schema) = Schema::new() else { return };
     let s = schema.store().await;
     s.migrate().await.unwrap();
-    s.insert_note(&note("n")).await.unwrap();
+    s.insert_note(&note("n"), 0).await.unwrap();
     assert_eq!(schema.holder().await, None);
 }
 
@@ -185,7 +185,7 @@ async fn the_write_after_a_cut_takes_the_lock_again() {
     schema.cut(before).await;
     assert_eq!(schema.holder().await, None);
 
-    s.insert_note(&note("n")).await.unwrap();
+    s.insert_note(&note("n"), 0).await.unwrap();
 
     let after = schema.holder().await.expect("the lock is held again");
     assert_ne!(after, before);
@@ -198,7 +198,7 @@ async fn a_write_after_a_cut_is_refused_if_another_holder_came() {
     schema.cut(schema.holder().await.unwrap()).await;
     let second = schema.held_store().await;
 
-    assert_in_use(first.insert_note(&note("late")).await);
+    assert_in_use(first.insert_note(&note("late"), 0).await);
     assert_eq!(second.count_notes().await.unwrap(), 0);
 }
 
@@ -207,11 +207,11 @@ async fn a_refused_statement_keeps_the_lock() {
     let Some(schema) = Schema::new() else { return };
     let s = schema.held_store().await;
     let before = schema.holder().await;
-    s.insert_task("t", "x").await.unwrap();
+    s.insert_task("t", "x", 0).await.unwrap();
     assert!(matches!(
-        s.insert_task("t", "x").await,
+        s.insert_task("t", "x", 0).await,
         Err(Error::Backend(_))
     ));
-    s.insert_task("u", "x").await.unwrap();
+    s.insert_task("u", "x", 0).await.unwrap();
     assert_eq!(schema.holder().await, before);
 }

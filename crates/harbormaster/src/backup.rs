@@ -1,0 +1,389 @@
+//! The backup file: a whole board as text, one JSON object on each line, the same for
+//! every database (ADR 0063).
+
+use std::collections::HashSet;
+use std::io::{self, BufRead, Read};
+use std::iter;
+
+use crewlog::{Note, Snapshot, Task};
+use serde::{Deserialize, Serialize};
+
+/// The number in the first line. A file with another number is refused.
+const FORMAT: i64 = 1;
+/// How every backup begins.
+const START: &[u8] = br#"{"backup":"#;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Line {
+    Backup(Header),
+    Task(TaskRow),
+    Note(NoteRow),
+    End(End),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    format: i64,
+    made_by: String,
+    taken_at: i64,
+}
+
+/// A column that is added later must be an `Option` or have a default, so that files
+/// from before it can still be read.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskRow {
+    id: String,
+    title: String,
+    state: String,
+    owner: Option<String>,
+    version: i64,
+    lease_until: Option<i64>,
+    repo: Option<String>,
+    assignee: Option<String>,
+    created_by: Option<String>,
+    created_at: Option<i64>,
+    updated_at: Option<i64>,
+    brief: Option<String>,
+}
+
+/// As for `TaskRow`, a column that is added later must have a default.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteRow {
+    id: String,
+    ts: i64,
+    author: String,
+    kind: String,
+    body: String,
+    task: Option<String>,
+    received_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct End {
+    tasks: usize,
+    notes: usize,
+    checksum: String,
+}
+
+impl From<&Task> for TaskRow {
+    fn from(t: &Task) -> Self {
+        Self {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            state: t.state.clone(),
+            owner: t.owner.clone(),
+            version: t.version,
+            lease_until: t.lease_until,
+            repo: t.repo.clone(),
+            assignee: t.assignee.clone(),
+            created_by: t.created_by.clone(),
+            created_at: t.created_at,
+            updated_at: t.updated_at,
+            brief: t.brief.clone(),
+        }
+    }
+}
+
+impl From<TaskRow> for Task {
+    fn from(row: TaskRow) -> Self {
+        let mut t = Task::new(row.id, row.title);
+        t.state = row.state;
+        t.owner = row.owner;
+        t.version = row.version;
+        t.lease_until = row.lease_until;
+        t.repo = row.repo;
+        t.assignee = row.assignee;
+        t.created_by = row.created_by;
+        t.created_at = row.created_at;
+        t.updated_at = row.updated_at;
+        t.brief = row.brief;
+        t
+    }
+}
+
+impl From<&Note> for NoteRow {
+    fn from(n: &Note) -> Self {
+        Self {
+            id: n.id.clone(),
+            ts: n.ts,
+            author: n.author.clone(),
+            kind: n.kind.clone(),
+            body: n.body.clone(),
+            task: n.task.clone(),
+            received_at: n.received_at,
+        }
+    }
+}
+
+impl From<NoteRow> for Note {
+    fn from(row: NoteRow) -> Self {
+        let mut n = Note::new(row.id, row.ts, row.author, row.kind, row.body);
+        n.task = row.task;
+        n.received_at = row.received_at;
+        n
+    }
+}
+
+/// 64-bit FNV-1a. It finds damage; it does not stop someone who wants to deceive.
+struct Checksum(u64);
+
+impl Checksum {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn add(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn hex(&self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+/// The lines of the file, each with its newline. `taken_at` is the time of the snapshot
+/// in Unix seconds.
+pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Result<String>> {
+    let header = Line::Backup(Header {
+        format: FORMAT,
+        made_by: VERSION.into(),
+        taken_at,
+    });
+    let tasks = snapshot.tasks.iter().map(|t| Line::Task(t.into()));
+    let notes = snapshot.notes.iter().map(|n| Line::Note(n.into()));
+    let mut before_end = iter::once(header).chain(tasks).chain(notes);
+    let mut sum = Checksum::new();
+    let mut ended = false;
+    iter::from_fn(move || {
+        let line = match before_end.next() {
+            Some(line) => line,
+            None if ended => return None,
+            None => {
+                ended = true;
+                Line::End(End {
+                    tasks: snapshot.tasks.len(),
+                    notes: snapshot.notes.len(),
+                    checksum: sum.hex(),
+                })
+            }
+        };
+        let text = serde_json::to_string(&line).map(|json| json + "\n");
+        if let Ok(text) = &text {
+            sum.add(text.as_bytes());
+        }
+        Some(text.map_err(io::Error::from))
+    })
+}
+
+/// What a backup file holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Backup {
+    /// The version of harbormaster that wrote the file.
+    pub made_by: String,
+    /// Unix seconds, by the clock of the server that wrote the file.
+    pub taken_at: i64,
+    pub snapshot: Snapshot,
+}
+
+/// Why a file was refused.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The file could not be read.
+    Io(io::Error),
+    /// The first line is not that of a backup.
+    NotABackup,
+    /// The file has a format this version does not know.
+    Format { found: i64 },
+    /// The file stops before its last line does.
+    CutOff,
+    /// Lines end with a carriage return and a newline.
+    LineEndings,
+    /// A line is not one that this version writes. The first line is number 1.
+    BadLine { line: usize, reason: String },
+    /// Two tasks, or two notes, have the same id.
+    RepeatedId { line: usize, id: String },
+    /// The last line gives other numbers of tasks and notes than the file has.
+    Count {
+        stated: (usize, usize),
+        found: (usize, usize),
+    },
+    /// The contents were changed after the file was written.
+    Checksum,
+    /// Something follows the last line of the backup.
+    AfterEnd,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "cannot read the backup: {e}"),
+            Self::NotABackup => f.write_str("this is not a harbormaster backup"),
+            Self::Format { found } => write!(
+                f,
+                "the backup has format {found}; this harbormaster reads format {FORMAT}"
+            ),
+            Self::CutOff => f.write_str("the backup is cut off: its last line is missing"),
+            Self::LineEndings => f.write_str(
+                "the backup's line endings were changed to CRLF; copy the original file \
+                 without converting it",
+            ),
+            Self::BadLine { line, reason } => write!(f, "line {line} of the backup: {reason}"),
+            Self::RepeatedId { line, id } => {
+                write!(f, "line {line} of the backup: the id {id:?} is repeated")
+            }
+            Self::Count { stated, found } => write!(
+                f,
+                "the backup should have {} tasks and {} notes, but has {} and {}",
+                stated.0, stated.1, found.0, found.1
+            ),
+            Self::Checksum => {
+                f.write_str("the backup is damaged: its contents do not match its checksum")
+            }
+            Self::AfterEnd => f.write_str("there is text after the end of the backup"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// As much of the first line as every format has.
+#[derive(Deserialize)]
+struct AnyHeader {
+    backup: AnyFormat,
+}
+
+#[derive(Deserialize)]
+struct AnyFormat {
+    format: i64,
+    #[serde(default)]
+    made_by: String,
+}
+
+/// Puts the next line, with its newline, in `line`.
+fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Result<(), Error> {
+    line.clear();
+    input.read_until(b'\n', line)?;
+    if !line.ends_with(b"\n") {
+        return Err(Error::CutOff);
+    }
+    if line.ends_with(b"\r\n") {
+        return Err(Error::LineEndings);
+    }
+    Ok(())
+}
+
+fn parse(line: &[u8], number: usize, made_by: &str) -> Result<Line, Error> {
+    serde_json::from_slice(line).map_err(|e| {
+        // serde_json counts lines from the start of this one.
+        let position = format!(" at line {} column {}", e.line(), e.column());
+        let text = e.to_string();
+        let mut reason = text.strip_suffix(&position).unwrap_or(&text).to_owned();
+        if made_by != VERSION {
+            reason +=
+                &format!(" (the backup was made by harbormaster {made_by:?}; this is {VERSION})");
+        }
+        Error::BadLine {
+            line: number,
+            reason,
+        }
+    })
+}
+
+/// Reads a whole backup file and checks it. Nothing of a file that fails a check is
+/// returned.
+pub fn read(mut input: impl BufRead) -> Result<Backup, Error> {
+    let mut line = Vec::new();
+    let got = next_line(&mut input, &mut line);
+    if !matches!(got, Err(Error::Io(_))) && !line.starts_with(START) && !START.starts_with(&line) {
+        return Err(Error::NotABackup);
+    }
+    got?;
+    let first: AnyHeader = serde_json::from_slice(&line).map_err(|_| Error::NotABackup)?;
+    let AnyFormat { format, made_by } = first.backup;
+    if format != FORMAT {
+        return Err(Error::Format { found: format });
+    }
+    let Line::Backup(header) = parse(&line, 1, &made_by)? else {
+        return Err(Error::NotABackup);
+    };
+
+    let mut snapshot = Snapshot::default();
+    let mut task_ids = HashSet::new();
+    let mut note_ids = HashSet::new();
+    let mut sum = Checksum::new();
+    let mut number = 1;
+    let end = loop {
+        sum.add(&line);
+        next_line(&mut input, &mut line)?;
+        number += 1;
+        match parse(&line, number, &made_by)? {
+            Line::Backup(_) => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: "a second `backup` line".into(),
+                });
+            }
+            Line::Task(row) => {
+                if !task_ids.insert(row.id.clone()) {
+                    return Err(Error::RepeatedId {
+                        line: number,
+                        id: row.id,
+                    });
+                }
+                snapshot.tasks.push(row.into());
+            }
+            Line::Note(row) => {
+                if !note_ids.insert(row.id.clone()) {
+                    return Err(Error::RepeatedId {
+                        line: number,
+                        id: row.id,
+                    });
+                }
+                snapshot.notes.push(row.into());
+            }
+            Line::End(end) => break end,
+        }
+    };
+
+    let stated = (end.tasks, end.notes);
+    let found = (snapshot.tasks.len(), snapshot.notes.len());
+    if stated != found {
+        return Err(Error::Count { stated, found });
+    }
+    if end.checksum != sum.hex() {
+        return Err(Error::Checksum);
+    }
+    let mut rest = Vec::new();
+    input.take(1).read_to_end(&mut rest)?;
+    if !rest.is_empty() {
+        return Err(Error::AfterEnd);
+    }
+    Ok(Backup {
+        made_by: header.made_by,
+        taken_at: header.taken_at,
+        snapshot,
+    })
+}
