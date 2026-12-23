@@ -167,10 +167,11 @@ A server can use a Turso file in place of Postgres (`turso:///var/lib/harbormast
 sudo install -d -o harbormaster -g harbormaster -m 700 /var/lib/harbormaster
 ```
 
-A new `?mvcc` database is made as `crew.db.unfinished.db` and gets its name when it is complete (ADR 0084). If a stop or a crash cuts that off, start the server again: it clears up and makes the database. Two errors need you:
+A new `?mvcc` database is made as `crew.db.unfinished.db` and gets its name when it is complete (ADR 0084). If a stop or a crash cuts that off, start the server again: it clears up and makes the database. Three errors need you:
 
 - `a program was cut off while it made this database`: an older version, or a start on an empty `crew.db`, left a file that cannot be used. It holds no notes or tasks. Delete the files that the message names and start again.
 - `crew.db does not exist, but ... is there and holds data`: the database file is gone and its log is not. Put the database back beside it (see the restore below). Move the log away only if you are sure that you do not need it.
+- `cannot make ...: ...crew.db.unfinished...: Permission denied`: there is no database yet, and an earlier try, for example with `sudo`, left a file that this server may not change. Make sure that no other server is starting on this path, delete the `crew.db.unfinished.*` files and start again. Beside an existing database such files do no harm.
 
 Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` and check how it exited (`systemctl show -p ExecMainStatus harbormaster`):
 
