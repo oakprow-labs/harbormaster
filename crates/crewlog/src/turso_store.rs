@@ -5,7 +5,7 @@ use std::time::Duration;
 use turso::{Connection, Database, Row, Value};
 
 use crate::schema::{self, Step};
-use crate::{Error, Note, Store, Task};
+use crate::{Created, Error, NewTask, Note, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
@@ -400,6 +400,10 @@ fn s(v: &str) -> Value {
     Value::Text(v.to_owned())
 }
 
+fn s_or_null(v: Option<&str>) -> Value {
+    v.map_or(Value::Null, s)
+}
+
 impl Store for TursoStore {
     async fn migrate(&self) -> Result<(), Error> {
         self.upgrade(&STEPS).await
@@ -460,6 +464,31 @@ impl Store for TursoStore {
         )
         .await
         .map(drop)
+    }
+
+    async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
+        crate::check_new_task(new)?;
+        let changed = self
+            .run(
+                "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+                 created_by, created_at, updated_at, brief)
+                 VALUES (?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7)
+                 ON CONFLICT (id) DO NOTHING",
+                vec![
+                    s(&new.id),
+                    s(&new.title),
+                    s_or_null(new.repo.as_deref()),
+                    s_or_null(new.assignee.as_deref()),
+                    s(&new.created_by),
+                    Value::Integer(now),
+                    s_or_null(new.brief.as_deref()),
+                ],
+            )
+            .await?;
+        if changed == 1 {
+            return Ok(Created { created: true });
+        }
+        crate::already_there(new, self.get_task(&new.id).await?)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
