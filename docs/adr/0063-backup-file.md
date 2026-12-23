@@ -51,7 +51,7 @@ The command writes `<new-file>.partial`, which only its owner can read (on Unix;
 - A database with a task or a note is refused and not changed, not even upgraded to a newer schema.
 - On Postgres the command takes the server's lock (ADR 0058), and on Turso the file is locked, so it refuses while a server runs on the database.
 - A new Turso file beside a `-wal` or `.db-log` file is refused: these are from an older database, and Turso could read its changes into the new one.
-- All rows are written in one transaction, read back and compared before it is committed. A restore that is killed leaves an empty database, and can be run again.
+- All rows are written in one transaction, read back and compared before it is committed. A restore that is killed leaves an empty database, or a whole one if the kill came after the commit. It never leaves a part, and it can be run again.
 
 ### Claims from before a restore
 After the backup was taken, the server may have given out higher versions of the tasks. If the restore brought back the old ones, it would give the same numbers out again, and a session that still works on an old claim could write under a new claim of the same name.

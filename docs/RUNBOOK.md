@@ -197,7 +197,7 @@ What it refuses, and what to do:
 | "another harbormaster server is using this database" (Postgres), "Locking error" (Turso) | stop the server |
 | "... is left from another database" | move that `-wal` or `.db-log` file away with its database |
 
-A restore that was killed or failed leaves the database empty: run it again. If that is refused on Turso, remove the new `crew.db*` files first.
+A restore that failed leaves the database empty. One that was killed leaves it empty or, if the kill came at the very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. If Turso refuses the new file for another reason, remove the new `crew.db*` files first.
 
 **Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. It can be taken over when its lease has ended, or freed at once as "Free a stuck claim" (section 4) says.
 
