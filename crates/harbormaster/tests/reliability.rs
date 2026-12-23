@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crewlog::PgStore;
 use serde_json::{Value, json};
 
 struct Server {
@@ -571,8 +572,31 @@ fn a_second_server_on_one_postgres_database_is_refused() {
     }
     let url = db_url("second-server");
     let first = Server::start(&url, "");
+    assert_refused(&url);
+
+    let mut c = Conn::open(&first.addr).unwrap();
+    assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
+}
+
+/// The schema stays empty only if the server takes the lock before it migrates.
+#[tokio::test]
+async fn a_refused_server_has_not_touched_the_tables() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("refused-migrate");
+    let holder = PgStore::open(&url).await.unwrap();
+    holder.hold().await.unwrap();
+
+    assert_refused(&url);
+
+    let schema = schema_name("refused-migrate");
+    let tables = format!("SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'");
+    assert_eq!(psql(&base, &tables), "0");
+}
+
+/// Starts a server on `url` and expects it to exit because another one has the lock.
+fn assert_refused(url: &str) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
-        .args([&url, "127.0.0.1:0"])
+        .args([url, "127.0.0.1:0"])
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -588,9 +612,6 @@ fn a_second_server_on_one_postgres_database_is_refused() {
         "harbormaster: another harbormaster server is using this database"
     );
     assert_eq!(exit_code(&mut second), Some(1));
-
-    let mut c = Conn::open(&first.addr).unwrap();
-    assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
 }
 
 #[test]

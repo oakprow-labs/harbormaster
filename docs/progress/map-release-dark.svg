@@ -22,13 +22,13 @@
 <rect x="269.4" y="204.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Task lifecycle: list, done, failed, release; claims carry a version: verified</title></rect>
 <rect x="358.2" y="126.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Fenced notes: refused once the claim is gone: verified</title></rect>
 <rect x="358.2" y="204.0" width="88.8" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Every claim has an end time by default: verified</title></rect>
-<text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#e6edf3">harbormaster</text><text x="445.0" y="298.0" font-size="11.5" text-anchor="end" fill="#e6edf3">62%</text>
+<text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#e6edf3">harbormaster</text><text x="445.0" y="298.0" font-size="11.5" text-anchor="end" fill="#e6edf3">66%</text>
 <rect x="3.0" y="303.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
 <rect x="3.0" y="381.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Reads while writes run (plain and MVCC): verified</title></rect>
 <rect x="3.0" y="459.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Writer queue: verified</title></rect>
 <rect x="86.2" y="303.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Lease operations over the wire: verified</title></rect>
 <rect x="86.2" y="381.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Claim and renew replies say when the lease ends: verified</title></rect>
-<rect x="86.2" y="459.0" width="83.2" height="78.0" rx="2" fill="#2d5a3a" stroke="#0d1117" stroke-width="2"><title>Exit when the writer task stops: unchecked</title></rect>
+<rect x="86.2" y="459.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Exit when the writer task stops: verified</title></rect>
 <rect x="169.5" y="303.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Clean shutdown on SIGINT and SIGTERM: verified</title></rect>
 <rect x="169.5" y="381.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>No acknowledged note lost and one winner per claim through kills, restarts and cut links: verified</title></rect>
 <rect x="169.5" y="459.0" width="83.2" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>The same reliability tests on Postgres: verified</title></rect>
