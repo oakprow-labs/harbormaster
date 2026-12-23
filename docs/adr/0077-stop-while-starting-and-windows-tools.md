@@ -8,7 +8,7 @@ Status: proposed, 2026-12-23. Adds to ADR 0046 and ADR 0061.
 - `WINDOWS.md` told the reader to install the C++ build tools and a Windows SDK. Read against the build scripts, that is not enough. `aegis`, a library that Turso uses, [asks for `clang-cl`](https://docs.rs/crate/aegis/0.9.22/source/build.rs), and the locked `cc` 1.15.0 then looks for `clang-cl.exe` [instead of `cl.exe`](https://docs.rs/cc/1.15.0/cc/struct.Build.html#method.prefer_clang_cl_over_msvc) and does not fall back to it. CI could not show this, because [its Windows image](https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md) has Clang installed.
 
 ## Decision
-- The signals (SIGINT and SIGTERM, Ctrl+C and Ctrl+Break on Windows) are registered before the database is opened. One that comes while the database is being opened, locked or upgraded ends the server at once with exit 0. What it cuts off is completed by the next start, as after a crash (ADR 0059).
+- The signals (SIGINT and SIGTERM, Ctrl+C and Ctrl+Break on Windows) are registered before the database is opened. One that comes while the database is being opened, locked or upgraded ends the server at once with exit 0. What it cuts off is completed by the next start, as after a crash (ADR 0059), except on a new `?mvcc` database (see Limits).
 - The database is opened on a [thread for blocking work](https://docs.rs/tokio/1.54.2/tokio/task/fn.spawn_blocking.html), so a slow file does not hold up the stop.
 - It ends the process there instead of returning: a return would [wait](https://docs.rs/tokio/1.54.2/tokio/runtime/struct.Runtime.html#shutdown) for that thread.
 - An error on opening a Turso database names the file. "Entity not found" alone did not say which path the server had been given.
@@ -20,13 +20,18 @@ Status: proposed, 2026-12-23. Adds to ADR 0046 and ADR 0061.
 - Opening the database in an ordinary task (`tokio::spawn`): with one worker thread, as on a machine with one CPU, the blocked open leaves no thread to notice the signal. The test failed that way.
 - Leaving the signal's own effect until the server listens: it loses no data, but the exit status says "killed", and a supervisor may start the server again.
 - Building `aegis` with Microsoft's compiler (`CC_PREFER_CLANG_CL_OVER_MSVC=0`): it saves an install, but no run of ours has built or tested it that way.
+- Repairing the creation of `?mvcc` databases (see Limits) here: it changes how the store makes its file, and needs crash tests of its own.
 - Creating the data folder in the server: a mistyped path would become a new, empty board.
 
 ## Limits
+- **A new `?mvcc` database may not open again if its first start is cut off** before the server says "listening". Of 300 stops 2 to 32 ms after such a start, on Linux, 293 gave exit 0, and 114 of those left a file that the next two starts could not open. The errors are `Attempted to insert different page with same key` and `Missing MVCC metadata row for key persistent_tx_ts_max`. Deleting the three new files cured all 114. No confirmed write is lost, because no client could connect yet.
+  - It is not caused by the stop: 38 of 100 kills (SIGKILL) did the same. The fault is in how the file is created ([ADR 0012](0012-turso-mvcc-opt-in.md)).
+  - Not seen in 300 such stops on new plain files, nor in 400 on `?mvcc` databases on which a server had listened before.
+  - Open, for a pull request of its own: create the database under another name, and give it its real name when it is complete.
 - A key pressed before the program has registered the signals, in its first moments, still kills it. Nothing has been opened then.
 - A stop that comes after the database is open and before "listening" is acted on when the address is bound, and is then a normal stop. That is a moment, unless the address is a host name that is slow to look up.
 - The stop during a slow Turso open is tested on Linux only: the test holds the file with a [file lease](https://man7.org/linux/man-pages/man2/F_GETLEASE.2const.html). On Windows, CI covers a Postgres address that does not answer.
 - That the three parts are enough has not been tried. A CI job without the other tools would show it; that is a change to the workflows.
 - The Windows job does not run for a pull request that changes only documentation, so a mistake in the start commands shows at the next one that changes code.
 
-Revisit: when someone has followed the page on a PC, or when Turso no longer needs `clang-cl`.
+Revisit: when `?mvcc` databases are created safely, when someone has followed the page on a PC, or when Turso no longer needs `clang-cl`.
