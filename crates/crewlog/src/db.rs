@@ -47,8 +47,10 @@ impl Db {
     ///
     /// On Postgres it asks for up to 10 seconds, then gives [`Error::NotHeld`]. If the
     /// connection that holds the database is lost, the next write takes the lock again
-    /// first, or fails with the same error and writes nothing. Only stores that call
-    /// `hold` keep each other out. On Turso it does nothing.
+    /// first, or fails with the same error and writes nothing. A database with a schema
+    /// number from a newer version is not held: this call, and a write that takes the
+    /// lock again, give [`Error::Unsupported`] and write nothing (ADR 0059). Only stores
+    /// that call `hold` keep each other out. On Turso it does nothing.
     pub async fn hold(&self) -> Result<(), Error> {
         match self {
             Db::Turso(_) => Ok(()),

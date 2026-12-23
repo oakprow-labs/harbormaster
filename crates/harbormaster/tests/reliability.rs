@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crewlog::PgStore;
+use crewlog::{PgStore, Store};
 use serde_json::{Value, json};
 
 struct Server {
@@ -598,7 +598,8 @@ fn a_second_server_on_one_postgres_database_is_refused() {
     assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
 }
 
-/// The schema stays empty only if the server takes the lock before it migrates.
+/// `migrate` takes the same lock before it creates anything, so this holds in either
+/// order of `hold` and `migrate` in the server.
 #[tokio::test]
 async fn a_refused_server_has_not_touched_the_tables() {
     let Some(base) = postgres() else { return };
@@ -611,6 +612,58 @@ async fn a_refused_server_has_not_touched_the_tables() {
     let schema = schema_name("refused-migrate");
     let tables = format!("SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'");
     assert_eq!(psql(&base, &tables), "0");
+}
+
+/// The number is raised while the server waits for the lock, and the server refuses
+/// it: a number read before the lock was had is not the last word. `hold` and
+/// `migrate` both read it under the lock, so this does not pin their order.
+#[tokio::test]
+async fn a_server_that_waited_for_the_lock_reads_the_number_once_it_has_it() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("late-newer");
+    let holder = PgStore::open(&url).await.unwrap();
+    holder.hold().await.unwrap();
+    holder.migrate().await.unwrap();
+
+    let schema = schema_name("late-newer");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args([&format!("{url}&application_name={schema}"), "127.0.0.1:0"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut waiting = Server {
+        child,
+        addr: String::new(),
+    };
+    psql(
+        &base,
+        &format!(
+            "DO $$ BEGIN
+               FOR i IN 1..9000 LOOP
+                 PERFORM pg_stat_clear_snapshot();
+                 IF EXISTS (SELECT 1 FROM pg_stat_activity
+                   WHERE application_name = '{schema}'
+                   AND query LIKE '%pg_try_advisory_lock%') THEN RETURN; END IF;
+                 PERFORM pg_sleep(0.001);
+               END LOOP;
+               RAISE EXCEPTION 'the server never asked for the lock';
+             END $$"
+        ),
+    );
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+    drop(holder);
+
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.starts_with("harbormaster: not supported: this database has schema 99;"),
+        "{line}"
+    );
+    assert_eq!(exit_code(&mut waiting), Some(1));
 }
 
 /// Starts a server on `url` and expects it to exit because another one has the lock.
@@ -632,6 +685,63 @@ fn assert_refused(url: &str) {
         "harbormaster: another harbormaster server is using this database"
     );
     assert_eq!(exit_code(&mut second), Some(1));
+}
+
+#[test]
+fn a_server_refuses_a_database_with_a_newer_schema() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("newer-schema");
+    drop(Server::start(&url));
+    let schema = schema_name("newer-schema");
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args([&url, "127.0.0.1:0"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.starts_with("harbormaster: not supported: this database has schema 99;"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_server_that_takes_the_lock_back_stops_if_the_database_is_newer() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("newer-after-cut");
+    let mut server = Server::start(&url);
+    let mut c = Conn::open(&server.addr).unwrap();
+    assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
+
+    let schema = schema_name("newer-after-cut");
+    let cut = psql(
+        &base,
+        &format!(
+            "SELECT pg_terminate_backend(pid, 10000) FROM pg_locks
+             WHERE locktype = 'advisory' AND granted AND classid = 1212240450
+             AND objid = '{schema}'::regnamespace::oid"
+        ),
+    );
+    assert_eq!(cut, "t", "one connection must hold the lock");
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+
+    let refused = c.ask(&note("after", 2)).unwrap();
+    assert_ne!(refused["ok"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("this database has schema 99;"),
+        "{refused}"
+    );
+    assert_eq!(exit_code(&mut server), Some(1));
+    let stored = format!("SELECT count(*) FROM {schema}.notes");
+    assert_eq!(psql(&base, &stored), "1");
 }
 
 #[test]

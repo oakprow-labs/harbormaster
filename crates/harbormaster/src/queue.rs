@@ -21,7 +21,8 @@ enum Job {
 
 /// Sends every write through one task, so a plain-mode Turso database sees a
 /// single writer (ADR 0002, point 6). Reads go straight to the store. The task stops
-/// if the store can no longer hold its database (ADR 0058).
+/// if the store can no longer hold its database (ADR 0058), also because a newer
+/// version has upgraded it (ADR 0059).
 #[derive(Clone)]
 pub struct WriterQueue {
     tx: mpsc::Sender<Job>,
@@ -32,10 +33,10 @@ fn closed() -> Error {
     Error::Backend("the writer queue has stopped".into())
 }
 
-/// Sends a write's result back. False if the database is no longer this server's.
+/// Sends a write's result back. False if this server must not write any more.
 fn answer<T>(reply: Reply<T>, result: Result<T, Error>) -> bool {
     let kept = match &result {
-        Err(e @ Error::NotHeld(_)) => {
+        Err(e @ (Error::NotHeld(_) | Error::Unsupported(_))) => {
             let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
             false
         }

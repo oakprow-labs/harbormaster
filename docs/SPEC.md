@@ -38,11 +38,17 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `
 | `version` | integer, not null | starts at 0, +1 on each claim, reclaim and release |
 | `lease_until` | integer | unix seconds at which the claim ends; NULL when nobody holds the task, and for a claim stored without a lease by `0.1.0-alpha.1` or older ([ADR 0019](adr/0019-claim-leases.md)) |
 
+`schema_version`, one row with `id` 1 ([ADR 0059](adr/0059-schema-number.md)):
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | integer primary key | always 1 |
+| `version` | integer, not null | which changes to the tables this database has; now 1 |
+
 No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
-- `migrate()`: create the tables if missing.
+- `migrate()`: create the tables if missing, upgrade an older database and write its schema number. A database with a higher number than this version knows is `Error::Unsupported` and nothing changes (ADR 0059).
 - `insert_note(&Note)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op.
 - `get_note(id) -> Option<Note>`; `count_notes() -> i64`.
 - `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case (Turso: ASCII letters only; Postgres: the database's locale; ADR 0050); `%`, `_` and `\` are ordinary characters.
@@ -61,7 +67,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 
 ## Contract tests
 Every backend passes the same tests.
-1. `migrate` twice is harmless.
+1. `migrate` twice is harmless, keeps the rows of an older database, and refuses a newer one without changing it.
 2. Inserting the same note twice leaves one note.
 3. `get_note` returns what was inserted, `None` for an unknown id; `count_notes` matches.
 4. `search_notes` finds a keyword in `body`, ignoring ASCII case on every backend, oldest first, and treats `%`, `_` and `\` literally; `search_notes_pattern` applies `LIKE` wildcards and `\` escapes to the whole body.
@@ -77,7 +83,7 @@ Every backend passes the same tests.
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.
 
 ## Postgres backend
-`sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task_leased` is the single conditional `UPDATE` above, which is atomic in Postgres. The pool waits at most 5 seconds for a connection. After `hold()`, which the server calls at start, one connection keeps an advisory lock and does every write, so a second server on the same tables is refused ([ADR 0058](adr/0058-one-server-per-postgres-database.md)). Tested against a temporary localhost-only Postgres with dummy data, removed afterwards; CI runs Postgres 18.7 and 19.0.
+`sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task_leased` is the single conditional `UPDATE` above, which is atomic in Postgres. The pool waits at most 5 seconds for a connection. After `hold()`, which the server calls at start, one connection keeps an advisory lock and does every write, so a second server on the same tables is refused ([ADR 0058](adr/0058-one-server-per-postgres-database.md)). Each time the lock is taken, a database with a newer schema number is refused ([ADR 0059](adr/0059-schema-number.md)). Tested against a temporary localhost-only Postgres with dummy data, removed afterwards; CI runs Postgres 18.7 and 19.0.
 
 ## Server (minimal)
 Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases. On the wire `claim_task` takes an optional `ttl`, 900 seconds when left out, and `claim_task_leased` is a second name for it (ADR 0056). It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.2.0 unless GP says so.
