@@ -1,4 +1,7 @@
+mod commands;
+
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,16 +9,25 @@ use crewlog::{Db, Store, connect};
 use harbormaster::{Access, Server, WriterQueue};
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
+       harbormaster backup <127.0.0.1:port> <new-file>
+       harbormaster restore <file> <database-url>";
 
 #[tokio::main]
 async fn main() {
-    let mut args = std::env::args().skip(1);
-    let (Some(url), Some(addr)) = (args.next(), args.next()) else {
-        eprintln!("usage: harbormaster <database-url> <127.0.0.1:port>");
-        std::process::exit(2);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args[..] {
+        ["backup", addr, file] => commands::backup(addr, Path::new(file)).await,
+        ["restore", file, url] => commands::restore(Path::new(file), url).await,
+        ["backup" | "restore", ..] | [] | [_] => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+        [url, addr, ..] => run(url, addr).await.map_err(Into::into),
     };
-    if let Err(e) = run(&url, &addr).await {
-        eprintln!("harbormaster: {e}");
+    if let Err(e) = done {
+        let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
         std::process::exit(1);
     }
 }
@@ -42,24 +54,56 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
     Ok(access)
 }
 
+/// The part of the start that can take long: a database that does not answer,
+/// a lock that is held, an upgrade. It has a thread of its own, because Turso
+/// opens its file with calls that block, and a stop must not wait for them.
+async fn open(url: &str) -> Result<Db, crewlog::Error> {
+    let url = url.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    let opened = tokio::task::spawn_blocking(move || {
+        runtime.block_on(async {
+            let db = connect(&url).await?;
+            db.hold().await?;
+            db.migrate().await?;
+            Ok(db)
+        })
+    });
+    opened
+        .await
+        .map_err(|e| crewlog::Error::Backend(e.to_string()))?
+}
+
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
-    let db = Arc::new(connect(url).await?);
-    db.hold().await?;
-    db.migrate().await?;
+    let mut stop = std::pin::pin!(stop_signal()?);
+    let db = tokio::select! {
+        db = open(url) => Arc::new(db?),
+        // A return would wait for the thread that opens the database.
+        () = &mut stop => std::process::exit(0),
+    };
     let checkpoints = Db::checkpoint_every_with(&db, checkpoint_interval(), |e| {
         let _ = writeln!(std::io::stderr(), "harbormaster: checkpoint failed: {e}");
     });
     let queue = WriterQueue::new(Arc::clone(&db));
+    let writer = queue.clone();
     let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
-    let stop = stop_signal()?;
     eprintln!("harbormaster listening on {}", server.local_addr());
-    tokio::select! {
-        () = server.serve() => {
-            return Err(crewlog::Error::Backend("the writer task stopped".into()));
+    let writer_stopped = {
+        let mut serving = std::pin::pin!(server.serve());
+        tokio::select! {
+            biased;
+            () = writer.stopped() => {
+                // Sends the last replies. A signal must not turn this failure into a clean exit.
+                serving.await;
+                true
+            }
+            () = &mut serving => true,
+            () = stop => false,
         }
-        () = stop => {}
+    };
+    if writer_stopped {
+        return Err(crewlog::Error::Backend("the writer task stopped".into()));
     }
-    drop(checkpoints);
+    drop((checkpoints, writer));
     drain(&db).await;
     if let Db::Turso(store) = &*db {
         store.checkpoint().await?;
@@ -110,6 +154,9 @@ async fn drain(db: &Arc<Db>) {
         }
     };
     if tokio::time::timeout(DRAIN_TIMEOUT, released).await.is_err() {
-        eprintln!("harbormaster: connections still open after {DRAIN_TIMEOUT:?}, stopping anyway");
+        let _ = writeln!(
+            std::io::stderr(),
+            "harbormaster: connections still open after {DRAIN_TIMEOUT:?}, stopping anyway"
+        );
     }
 }
