@@ -27,7 +27,7 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for t
 | `author` | TEXT, not null | who wrote it |
 | `kind` | TEXT, not null | decision, handoff, observation, ... |
 | `body` | TEXT, not null | the text |
-| `task` | TEXT, 2 | the task whose claim the note was written under; NULL for a plain note |
+| `task` | TEXT, 2 | the task the note belongs to: the one whose claim it was written under, or the one it was put on ([ADR 0081](adr/0081-notes-by-task.md)); NULL for a plain note |
 | `received_at` | integer, 2 | unix seconds at which the note first arrived, by the server's clock |
 
 `tasks`:
@@ -72,6 +72,8 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `finish_task(id, owner, version, now, outcome) -> bool`: ends a live claim as `done` or `failed`. Both are final.
 - `release_task(id, owner, version, now) -> bool`: the task is `open` and unowned again, and its version rises.
 - `insert_note_fenced(note, task_id, owner, version, now) -> bool`: writes the note, with its task, only while the claim at that version is live ([ADR 0044](adr/0044-fenced-notes.md)).
+- `insert_note_on_task(note, task_id, now)`: writes the note, with its task, whatever the task's state and whoever holds it. Without such a task it is refused as `no_such_task`. A repeated id is a no-op, as in `insert_note`.
+- `list_notes(task_id) -> Vec<Note>`: the notes that belong to the task, by `ts`, then `id`; none for a task that does not exist.
 
 `connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
 
@@ -90,6 +92,7 @@ Every backend passes the same tests.
 11. An abandoned claim can be taken over from the second it ends. A lease over 8 hours is refused and changes nothing. A stored claim with no lease is left as it is, and only its owner can free it.
 12. A new task has the time given in `created_at` and `updated_at`. Every change of state or holder sets `updated_at`; a renewal, a refused call and a note do not. A note keeps the time it first arrived and, if written under a claim, its task.
 13. A task made by `create_task` keeps every field. Repeating the call changes nothing, whatever happened to the task since, and a call with another title, brief, repo or `created_by` is `already_exists`. Of several callers at once, exactly one makes the task. A brief of 32,768 bytes and names of 200 bytes are stored; one byte more, an empty one, or a name with a space, a control character or nothing beside a `/` is `invalid`.
+14. A note can be put on a task in any state, and the task does not change. On a task that does not exist it is `no_such_task` and nothing is written. A repeated id changes nothing. `list_notes` gives the notes of one task and no others, by `ts`, then `id`, so whoever takes a task over finds what the last holder wrote. When notes and their task arrive at the same moment, a note is there exactly if its writer was told so.
 
 ## Turso backend
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.
