@@ -48,7 +48,8 @@ pub struct Task {
     /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
     pub state: String,
     pub owner: Option<String>,
-    /// Starts at 0, +1 per claim.
+    /// Starts at 0 and only rises: by one on each claim, takeover and release, and by
+    /// more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.

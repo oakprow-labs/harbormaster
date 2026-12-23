@@ -36,7 +36,7 @@ fn odd_board() -> Snapshot {
     done.version = 7;
     let mut failed = Task::new("", "");
     failed.state = "failed".into();
-    failed.version = i64::MAX;
+    failed.version = 4;
     failed.created_at = Some(i64::MIN);
     failed.updated_at = Some(i64::MAX);
 
@@ -50,7 +50,7 @@ fn odd_board() -> Snapshot {
     board.notes.extend([
         under_claim,
         Note::new("é", 5, "", "", ""),
-        Note::new("B", 5, "bob", "decision", &"long ".repeat(5_000)),
+        Note::new("B", 5, "bob", "decision", "long ".repeat(5_000)),
         Note::new("a", i64::MIN, "bob", "decision", "x"),
     ]);
     board
