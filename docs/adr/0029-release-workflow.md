@@ -19,3 +19,5 @@ GP made a crates.io token for the org (publish-new and publish-update only, limi
 Revisit: switch to trusted publishing after the first release; the workflow change is the one step named above.
 
 Edit (2026-12-21): the repository is public and has a `crates-io` environment (GP as required reviewer, deployments limited to tags `v*`), so the publish job now runs on it; see ADR 0036.
+
+Edit (2026-12-21): the first release is published, so the trusted-publishing option above is taken up in ADR 0037.

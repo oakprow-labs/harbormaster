@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::sync::Arc;
 
 use crewlog::{Db, Error, Note, Store};
@@ -19,7 +20,8 @@ enum Job {
 }
 
 /// Sends every write through one task, so a plain-mode Turso database sees a
-/// single writer (ADR 0002, point 6). Reads go straight to the store.
+/// single writer (ADR 0002, point 6). Reads go straight to the store. The task stops
+/// if the store can no longer hold its database (ADR 0058).
 #[derive(Clone)]
 pub struct WriterQueue {
     tx: mpsc::Sender<Job>,
@@ -30,49 +32,54 @@ fn closed() -> Error {
     Error::Backend("the writer queue has stopped".into())
 }
 
+/// Sends a write's result back. False if the database is no longer this server's.
+fn answer<T>(reply: Reply<T>, result: Result<T, Error>) -> bool {
+    let kept = match &result {
+        Err(e @ Error::NotHeld(_)) => {
+            let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
+            false
+        }
+        _ => true,
+    };
+    drop(reply.send(result));
+    kept
+}
+
 impl WriterQueue {
     pub fn new(store: Arc<Db>) -> Self {
         let (tx, mut rx) = mpsc::channel::<Job>(256);
         let worker = Arc::clone(&store);
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
-                match job {
-                    Job::InsertNote(n, r) => drop(r.send(worker.insert_note(&n).await)),
+                let kept = match job {
+                    Job::InsertNote(n, r) => answer(r, worker.insert_note(&n).await),
                     Job::InsertTask(id, title, r) => {
-                        drop(r.send(worker.insert_task(&id, &title).await));
+                        answer(r, worker.insert_task(&id, &title).await)
                     }
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
-                        drop(r.send(worker.claim_task_leased(&id, &owner, v, now, ttl).await));
+                        answer(r, worker.claim_task_leased(&id, &owner, v, now, ttl).await)
                     }
-                    Job::RenewLease(id, owner, version, now, ttl, r) => {
-                        drop(r.send(worker.renew_lease(&id, &owner, version, now, ttl).await));
+                    Job::RenewLease(id, owner, v, now, ttl, r) => {
+                        answer(r, worker.renew_lease(&id, &owner, v, now, ttl).await)
                     }
-                    Job::Reclaim(id, owner, version, now, ttl, r) => {
-                        drop(r.send(worker.reclaim_expired(&id, &owner, version, now, ttl).await));
+                    Job::Reclaim(id, owner, v, now, ttl, r) => {
+                        answer(r, worker.reclaim_expired(&id, &owner, v, now, ttl).await)
                     }
-                    Job::Finish(id, owner, version, now, outcome, r) => {
-                        drop(
-                            r.send(
-                                worker
-                                    .finish_task(&id, &owner, version, now, &outcome)
-                                    .await,
-                            ),
-                        );
+                    Job::Finish(id, owner, v, now, outcome, r) => {
+                        answer(r, worker.finish_task(&id, &owner, v, now, &outcome).await)
                     }
-                    Job::Release(id, owner, version, now, r) => {
-                        drop(r.send(worker.release_task(&id, &owner, version, now).await));
+                    Job::Release(id, owner, v, now, r) => {
+                        answer(r, worker.release_task(&id, &owner, v, now).await)
                     }
-                    Job::FencedNote(n, task, owner, version, now, r) => {
-                        drop(
-                            r.send(
-                                worker
-                                    .insert_note_fenced(&n, &task, &owner, version, now)
-                                    .await,
-                            ),
-                        );
-                    }
+                    Job::FencedNote(n, task, owner, v, now, r) => answer(
+                        r,
+                        worker.insert_note_fenced(&n, &task, &owner, v, now).await,
+                    ),
                     #[cfg(test)]
                     Job::Crash => panic!("writer crash for a test"),
+                };
+                if !kept {
+                    return;
                 }
             }
         });
