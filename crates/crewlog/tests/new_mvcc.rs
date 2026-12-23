@@ -122,6 +122,68 @@ async fn an_existing_database_is_kept_when_leftovers_lie_beside_it() {
     assert_eq!(folder.names(), ["crew.db", "crew.db-log", "crew.db-wal"]);
 }
 
+/// Leaves a directory in place of the file `name`: it cannot be opened, locked or removed as
+/// a file, whoever runs the test, as another user's file cannot.
+fn leave_what_cannot_be_cleared(folder: &Folder, name: &str) {
+    leave_an_unfinished_database(folder);
+    fs::remove_file(folder.file(name)).unwrap();
+    fs::create_dir(folder.file(name)).unwrap();
+}
+
+const LEFTOVERS: [&str; 4] = [
+    "crew.db.unfinished.lock",
+    "crew.db.unfinished.db",
+    "crew.db.unfinished.db-wal",
+    "crew.db.unfinished.db-log",
+];
+
+#[tokio::test]
+async fn an_existing_database_opens_beside_leftovers_that_cannot_be_cleared() {
+    for name in LEFTOVERS {
+        let folder = Folder::new("stuck");
+        let path = folder.file("crew.db");
+        write(&TursoStore::open_mvcc(&path).await.unwrap(), "n1").await;
+        leave_what_cannot_be_cleared(&folder, name);
+        for _ in 0..2 {
+            let store = TursoStore::open_mvcc(&path).await.unwrap();
+            assert!(store.get_note("n1").await.unwrap().is_some());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_existing_database_opens_while_another_program_keeps_the_lock_file() {
+    let folder = Folder::new("held");
+    let path = folder.file("crew.db");
+    write(&TursoStore::open_mvcc(&path).await.unwrap(), "n1").await;
+    leave_an_unfinished_database(&folder);
+    let lock = File::create(folder.file("crew.db.unfinished.lock")).unwrap();
+    lock.lock().unwrap();
+    let before = folder.names();
+    let store = TursoStore::open_mvcc(&path).await.unwrap();
+    assert!(store.get_note("n1").await.unwrap().is_some());
+    assert_eq!(
+        folder.names(),
+        before,
+        "only who holds the lock may clear up"
+    );
+}
+
+/// Without the lock, two programs could make one database at the same time.
+#[tokio::test]
+async fn a_missing_database_is_not_made_beside_leftovers_that_cannot_be_cleared() {
+    for name in LEFTOVERS {
+        let folder = Folder::new("stuck-new");
+        let path = folder.file("crew.db");
+        leave_what_cannot_be_cleared(&folder, name);
+        let said = refusal(&path).await;
+        for part in [format!("cannot make {path}: "), folder.file(name)] {
+            assert!(said.contains(&part), "{part:?} not in {said:?}");
+        }
+        assert!(!Path::new(&path).exists());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stores_that_make_one_database_at_the_same_time_share_it() {
     for round in 0..10 {

@@ -195,19 +195,34 @@ fn a_file_damaged_by_a_kill_is_kept_and_the_error_says_what_to_do() {
     }
 }
 
+/// Starts two servers on one database at the same time.
+fn assert_that_one_of_two_serves(folder: &Folder) {
+    let mut servers = [folder.start(), folder.start()];
+    let mut said = servers.each_mut().map(Server::says);
+    if !said[0].contains("listening") {
+        servers.reverse();
+        said.reverse();
+    }
+    assert!(said[0].contains("listening"), "{said:?}");
+    assert!(said[1].contains("locked by another process"), "{said:?}");
+    assert_eq!(servers[1].0.wait().unwrap().code(), Some(1));
+    assert_eq!(insert_a_note(&said[0]), r#"{"ok":true}"#);
+}
+
 #[test]
 fn of_two_servers_that_make_one_new_database_at_once_one_serves_it() {
     for _ in 0..10 {
-        let folder = Folder::new("two");
-        let mut servers = [folder.start(), folder.start()];
-        let mut said = servers.each_mut().map(Server::says);
-        if !said[0].contains("listening") {
-            servers.reverse();
-            said.reverse();
-        }
-        assert!(said[0].contains("listening"), "{said:?}");
-        assert!(said[1].contains("locked by another process"), "{said:?}");
-        assert_eq!(servers[1].0.wait().unwrap().code(), Some(1));
-        assert_eq!(insert_a_note(&said[0]), r#"{"ok":true}"#);
+        assert_that_one_of_two_serves(&Folder::new("two"));
+    }
+}
+
+/// Neither can take the lock file then. A directory in its place cannot be opened as a file.
+#[test]
+fn of_two_servers_beside_a_lock_file_that_cannot_be_opened_one_serves_the_database() {
+    for _ in 0..10 {
+        let folder = Folder::new("two-stuck");
+        assert!(folder.start().says().contains("listening"));
+        std::fs::create_dir(folder.0.join("crew.db.unfinished.lock")).unwrap();
+        assert_that_one_of_two_serves(&folder);
     }
 }
