@@ -202,8 +202,9 @@ impl TursoStore {
     ///
     /// A new database is made in files called `<path>.unfinished.*` and gets its own
     /// name when it is complete, so a program that is cut off meanwhile can start again
-    /// (ADR 0084). An empty file that is already there is filled in place. If there is
-    /// no database at `path` but one of its logs holds data, it gives `Error::Config`.
+    /// (ADR 0084). If `path` is a symbolic link, it is made where that leads. An empty file
+    /// that is already there is filled in place. If there is no database at `path` but one of
+    /// its logs holds data, it gives `Error::Config`.
     pub async fn open_mvcc(path: &str) -> Result<Self, Error> {
         if path == ":memory:" {
             return Err(Error::Unsupported("MVCC mode on :memory:".into()));
@@ -213,9 +214,9 @@ impl TursoStore {
         let store = match panic_as_corrupt(Self::build(path)).await {
             Ok(store) => store,
             Err(turso::Error::Corrupt(said)) if new_mvcc::holds_nothing(path) => {
-                let [db, wal, log] = new_mvcc::files(path).map(|f| f.display().to_string());
+                let [db, log, _, wal] = new_mvcc::files(path).map(|f| f.display().to_string());
                 return Err(Error::Backend(format!(
-                    "cannot open {db}: a program was cut off while it made this database, \
+                    "cannot open {path}: a program was cut off while it made this database, \
                      so it cannot be used, but it holds no notes or tasks. Delete {db}, \
                      {wal} and {log}, then start again ({said})"
                 )));
