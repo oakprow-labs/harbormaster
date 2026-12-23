@@ -35,18 +35,19 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 |---|---|---|
 | 0.2.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap; the lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim); a client library crate so callers do not hand-write JSON lines; a lightweight MCP server over the existing operations (few dependencies, short tool descriptions so it costs agents little context; ADRs 0021 and 0022); a small Claude Code skill that says when to claim and when to write notes (ADR 0023). All built; the MCP server still needs testing with Claude Code and one other harness | GP, 2026-12-21: everything ready ships in the first release |
 | 0.2.0 | In alpha.2: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI | the rest of the one-machine features |
+| no release set | A view-only web page of the tasks, a program of its own ([ADR 0070](adr/0070-dashboard-listener.md)). Built: request reading, safe HTML, the task rules, and a listener that serves an empty page. Not yet: reading the board and showing it | see at a glance what each agent is doing |
 | 0.3.0 | A token per machine, on one server for the organisation ([ADR 0016](adr/0016-authentication-proposal.md), proposed) | a second machine connects |
 | 0.4.0 | The rest of authentication (see [ADR 0016](adr/0016-authentication-proposal.md)) | outside users are not the first need. A private mesh address with a peer allowlist is possible before it ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) |
 | 0.8.0 (tentative) | Public-network listening (TLS and authentication from 0.3.0 and 0.4.0). Listening on a private mesh address with a CIDR allowlist is already possible ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) | SPEC non-goal for 0.2.0 |
 | 0.9.0 (tentative) | The same API freeze and review as crewlog's | one release train |
 | 1.0.0 | Stable wire format and API | GP's call |
-| after 1.0.0 | A web UI, clustering (SPEC non-goals); only if there is a need | not planned, no row |
+| after 1.0.0 | A web UI that changes the board, clustering (SPEC non-goals); only if there is a need | not planned, no row |
 
 ## Graph layer (proposed)
 Links between tasks are planned for 0.2.0-alpha.2 ([ADR 0054](adr/0054-release-order.md)). The rest comes after cross-device sync. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code yet, and no release number for the rest. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Claim-next-unblocked has no release yet. Each phase gets its own ADR first.
 
 ## Releases and the turso pin
-One release train: all four crates are tagged with the same version. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). The source is available under a choice of two PolyForm licences ([ADR 0057](adr/0057-polyform-licences.md)). `0.1.0-alpha.1` of the four crates stays under the earlier licence.
+One release train: the four published crates are tagged with the same version. `harbormaster-dashboard` has that version too, but is not published. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). The source is available under a choice of two PolyForm licences ([ADR 0057](adr/0057-polyform-licences.md)). `0.1.0-alpha.1` of the four crates stays under the earlier licence.
 
 ## Cross-device sync (decided direction, 2026-12-21)
 One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Built, on `main`:
