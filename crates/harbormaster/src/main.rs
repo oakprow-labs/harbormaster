@@ -15,7 +15,7 @@ async fn main() {
         std::process::exit(2);
     };
     if let Err(e) = run(&url, &addr).await {
-        eprintln!("harbormaster: {e}");
+        let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
         std::process::exit(1);
     }
 }
@@ -121,6 +121,9 @@ async fn drain(db: &Arc<Db>) {
         }
     };
     if tokio::time::timeout(DRAIN_TIMEOUT, released).await.is_err() {
-        eprintln!("harbormaster: connections still open after {DRAIN_TIMEOUT:?}, stopping anyway");
+        let _ = writeln!(
+            std::io::stderr(),
+            "harbormaster: connections still open after {DRAIN_TIMEOUT:?}, stopping anyway"
+        );
     }
 }

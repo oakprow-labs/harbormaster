@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,6 +29,13 @@ impl Server {
         Self::spawn(command)
     }
 
+    /// Starts the server and closes the pipe it logs to, as when a log collector dies.
+    fn start_without_log(url: &str) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
+        command.args([url, "127.0.0.1:0"]);
+        Self::spawn_with_log(command).0
+    }
+
     /// Starts the server with a file size limit, which only a shell can set.
     /// `exec` leaves no shell between the test and the server.
     #[cfg(unix)]
@@ -43,7 +50,18 @@ impl Server {
         Self::spawn(command)
     }
 
-    fn spawn(mut command: Command) -> Self {
+    fn spawn(command: Command) -> Self {
+        let (server, mut stderr) = Self::spawn_with_log(command);
+        std::thread::spawn(move || {
+            let mut sink = String::new();
+            while stderr.read_line(&mut sink).unwrap_or(0) > 0 {
+                sink.clear();
+            }
+        });
+        server
+    }
+
+    fn spawn_with_log(mut command: Command) -> (Self, BufReader<ChildStderr>) {
         let mut child = command
             .env("HARBORMASTER_CHECKPOINT_SECS", "1")
             .stderr(Stdio::piped())
@@ -54,13 +72,7 @@ impl Server {
         stderr.read_line(&mut line).unwrap();
         assert!(line.contains("listening"), "server said: {line:?}");
         let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
-        std::thread::spawn(move || {
-            let mut sink = String::new();
-            while stderr.read_line(&mut sink).unwrap_or(0) > 0 {
-                sink.clear();
-            }
-        });
-        Self { child, addr }
+        (Self { child, addr }, stderr)
     }
 
     fn kill9(&mut self) {
@@ -802,9 +814,17 @@ fn waiting_writers(addr: &str, count: u64) -> Vec<Conn> {
 
 #[test]
 fn every_waiting_client_is_told_when_the_writer_stops() {
+    waiting_clients_are_told("last-replies", Server::start);
+}
+
+#[test]
+fn every_waiting_client_is_told_when_nobody_reads_the_log() {
+    waiting_clients_are_told("closed-log", Server::start_without_log);
+}
+
+fn waiting_clients_are_told(name: &str, start: fn(&str) -> Server) {
     let Some(base) = postgres() else { return };
-    let name = "last-replies";
-    let mut server = Server::start(&db_url(name));
+    let mut server = start(&db_url(name));
     let schema = schema_name(name);
     let table = TableLock::take(&base, &format!("{schema}.notes"));
     let clients = waiting_writers(&server.addr, 50);
@@ -888,12 +908,18 @@ fn a_client_that_does_not_read_cannot_hold_a_stopped_writer_nor_a_signal_hide_it
         &format!("UPDATE {schema}.schema_version SET version = 99"),
     );
     cut_lock_connection(&base, name);
+    let limit = Duration::from_secs(5);
+    let asked = std::time::Instant::now();
     let refused = c.ask(&note("late", 1)).unwrap();
     assert!(refused["error"].is_string(), "{refused}");
     wait_until_closed(&server.addr);
+    let closed = asked.elapsed();
+    assert!(closed < limit, "still took clients after {closed:?}");
     sigterm(&server);
 
     assert_eq!(exit_code(&mut server), Some(1));
+    let exited = asked.elapsed();
+    assert!((limit..limit * 2).contains(&exited), "{exited:?}");
     drop(stuck);
 }
 

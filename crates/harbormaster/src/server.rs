@@ -1,3 +1,5 @@
+use std::fmt::Display;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -335,6 +337,11 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
     }
 }
 
+/// Prints to stderr. A failed write must not end the server (ADR 0032).
+fn log(message: impl Display) {
+    let _ = writeln!(std::io::stderr(), "harbormaster: {message}");
+}
+
 /// How long `serve` waits for the last replies once the writer task has stopped.
 const LAST_REPLIES: Duration = Duration::from_secs(5);
 
@@ -426,22 +433,22 @@ impl Server {
                         }
                     }
                     Err(e) => {
-                        eprintln!("harbormaster: accept failed: {e}");
+                        log(format_args!("accept failed: {e}"));
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 },
             }
         }
-        eprintln!("harbormaster: the writer task stopped, shutting down");
+        log("the writer task stopped, shutting down");
         drop((listener, stopping));
         stop.send_replace(());
         if tokio::time::timeout(LAST_REPLIES, stop.closed())
             .await
             .is_err()
         {
-            eprintln!(
-                "harbormaster: connections still open after {LAST_REPLIES:?}, stopping anyway"
-            );
+            log(format_args!(
+                "connections still open after {LAST_REPLIES:?}, stopping anyway"
+            ));
         }
     }
 }
