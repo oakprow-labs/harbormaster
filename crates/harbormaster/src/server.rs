@@ -128,6 +128,26 @@ fn checked_ttl(ttl: i64) -> Result<i64, Error> {
     Ok(ttl)
 }
 
+/// Whether the task may be claimed or taken over: one with a brief is refused to a
+/// client that does not show briefs (ADR 0078). A brief never changes, so this may be
+/// asked before the claim. False if there is no such task: one made since could have a
+/// brief.
+async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> Result<bool, Error> {
+    if shows_brief == Some(true) {
+        return Ok(true);
+    }
+    let task = q.store().get_task(id).await?;
+    if task.as_ref().is_some_and(|t| t.brief.is_some()) {
+        return Err(Error::Refused {
+            code: "brief_not_shown".into(),
+            message: format!(
+                "{id} has a brief that this client cannot show; upgrade harbormaster-mcp"
+            ),
+        });
+    }
+    Ok(task.is_some())
+}
+
 fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
     let mut reply = json!({ key: granted });
     if granted {
@@ -161,26 +181,6 @@ fn error_json(e: &Error) -> Value {
         reply["code"] = code.as_str().into();
     }
     reply
-}
-
-/// Whether the task may be claimed or taken over: one with a brief is refused to a
-/// client that does not show briefs (ADR 0078). A brief never changes, so this may be
-/// asked before the claim. False if there is no such task: one made since could have a
-/// brief.
-async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> Result<bool, Error> {
-    if shows_brief == Some(true) {
-        return Ok(true);
-    }
-    let task = q.store().get_task(id).await?;
-    if task.as_ref().is_some_and(|t| t.brief.is_some()) {
-        return Err(Error::Refused {
-            code: "brief_not_shown".into(),
-            message: format!(
-                "{id} has a brief that this client cannot show; upgrade harbormaster-mcp"
-            ),
-        });
-    }
-    Ok(task.is_some())
 }
 
 async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
