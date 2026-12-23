@@ -37,6 +37,7 @@ Status: proposed, 2026-12-23.
 - The rule for names is now in two places. A test compares what `task_claim` takes with what the server takes from a maker.
 - The list of tools is longer: 3,850 bytes, was 3,010.
 - `harbormaster-mcp` still reads the whole list from the server, briefs left out.
+- The tunnel trial script (`scripts/tunnel_trial.py`) names its sessions `trial/a` and `trial/b` and sends `created_by`. CI does not run its tests, so a later change to the tools can break it unnoticed.
 
 Tests: `mcp/tests/spec.rs`, `mcp/tests/mcp.rs` and `mcp/tests/skill.rs`.
 
