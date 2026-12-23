@@ -1,5 +1,6 @@
 //! The listener over real sockets, with short limits unless a test says otherwise.
 
+use std::future::ready;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -32,22 +33,24 @@ async fn start_with(limits: Limits, page: &str) -> SocketAddr {
         .unwrap();
     let addr = listener.local_addr();
     let page = std::sync::Arc::<str>::from(page);
-    tokio::spawn(listener.serve(move |route| match route {
-        Route::Board => Reply {
-            status: Status::Ok,
-            content: Content::Html,
-            body: page.clone(),
-        },
-        Route::Finished => Reply {
-            status: Status::Unavailable,
-            content: Content::Html,
-            body: "away".into(),
-        },
-        Route::Style => Reply {
-            status: Status::Ok,
-            content: Content::Css,
-            body: "p{}".into(),
-        },
+    tokio::spawn(listener.serve(move |route| {
+        ready(match route {
+            Route::Board => Reply {
+                status: Status::Ok,
+                content: Content::Html,
+                body: page.clone(),
+            },
+            Route::Finished => Reply {
+                status: Status::Unavailable,
+                content: Content::Html,
+                body: "away".into(),
+            },
+            Route::Style => Reply {
+                status: Status::Ok,
+                content: Content::Css,
+                body: "p{}".into(),
+            },
+        })
     }));
     addr
 }
@@ -121,10 +124,12 @@ mod address {
                 .unwrap();
             let addr = listener.local_addr();
             assert_ne!(addr.port(), 0);
-            tokio::spawn(listener.serve(|_| Reply {
-                status: Status::Ok,
-                content: Content::Html,
-                body: PAGE.into(),
+            tokio::spawn(listener.serve(|_| {
+                ready(Reply {
+                    status: Status::Ok,
+                    content: Content::Html,
+                    body: PAGE.into(),
+                })
             }));
             let request = format!("GET / HTTP/1.1\r\nHost: {host}:{}\r\n\r\n", addr.port());
             assert_eq!(ask(addr, request.as_bytes()).await, page(), "{listen}");

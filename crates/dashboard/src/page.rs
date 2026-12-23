@@ -3,8 +3,6 @@
 //! The server does not say yet when a task last changed, what was last noted on it or
 //! whether it waits for a person. That holds for every task, so the page says it once in
 //! the sections it matters to, and not again on each task.
-//!
-//! The program does not serve these pages yet, only an empty one.
 
 use std::borrow::Cow;
 
@@ -12,8 +10,6 @@ use harbormaster_client::Task;
 
 use crate::board::{Snapshot, View};
 use crate::html::Html;
-use crate::http::{Content, Route, Status};
-use crate::listener::Reply;
 use crate::rules::{self, Badge, Ended, PASSED_AROUND_VERSION, Section, place};
 
 /// The most characters shown of a title.
@@ -359,31 +355,4 @@ fn span(seconds: i64) -> String {
     };
     let plural = if count == 1 { "" } else { "s" };
     format!("{count} {unit}{plural}")
-}
-
-const EMPTY: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>harbormaster</title>
-<link rel="stylesheet" href="/style.css">
-</head>
-<body>
-<h1>harbormaster</h1>
-<p>This page does not read the board yet, so it shows no tasks.</p>
-</body>
-</html>
-"#;
-
-pub fn reply(route: Route) -> Reply {
-    let (content, body) = match route {
-        Route::Board | Route::Finished => (Content::Html, EMPTY),
-        Route::Style => (Content::Css, include_str!("style.css")),
-    };
-    Reply {
-        status: Status::Ok,
-        content,
-        body: body.into(),
-    }
 }
