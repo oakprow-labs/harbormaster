@@ -498,6 +498,10 @@ fn task_notes_lists_the_notes_on_a_task() {
             Says::Error("the harbormaster server is too old for task_notes; upgrade the server"),
         ),
         (
+            &[(list, r#"{"error":"bad request: unknown variant `other`"}"#)],
+            Says::Error("unknown variant `other`"),
+        ),
+        (
             &[(list, r#"{"error":"disk full"}"#)],
             Says::Error("disk full"),
         ),
