@@ -176,6 +176,8 @@ py -3 scripts\tunnel_trial.py --addr 127.0.0.1:7879 STEP
 
 The script runs two sessions (`trial-a`, `trial-b`), each its own `harbormaster-mcp`. It writes every call and its answer to `tunnel-trial.jsonl`, then checks the board: each acknowledged write is there (a renewed claim that is still held ends no earlier than the last renewal said), and no note is there twice. A write that got no answer may be there or not. It prints `PASS` or `FAIL` and exits non-zero on a failure. It refuses a board holding any task it did not make. Do not point it at a real board: what it writes stays.
 
+`check` reads every run in `tunnel-trial.jsonl`. If the trial server's database is new and the file is left from an earlier one, rename or delete the file first, or `check` reports the old writes as lost.
+
 **The trial passes only if every row below passes.** After a `FAIL`, do not go on to section 4.
 
 | Step | What to do | What should be seen | Pass or fail |
