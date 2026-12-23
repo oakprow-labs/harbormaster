@@ -41,7 +41,7 @@ UTF-8 text, one JSON object per line, each line ending in a newline. With most c
 
 Each of these is refused with its own message: a file that is not a backup, another format number, a schema number this version does not know, a file cut at any byte, CRLF line endings, an unknown field or kind of line, a repeated id, wrong counts, a wrong checksum, and anything after the end. A changed byte that still gives a valid line is found by the checksum.
 
-A `version` above 2^53, and a `taken_at` that would give such a version in a restore, are refused too. They need a badly wrong clock or a hand-made file, and close to the end of the 64-bit numbers a task could not be claimed again.
+A `version` above 2^53, and a `taken_at` that would give such a version in a restore, are refused too. They need a badly wrong clock or a hand-made file, and close to the end of the 64-bit numbers a task could not be claimed again. The limit has a hard edge: a board that is restored or claimed past it works on, but `backup` refuses it with "`version` is too high". A version made from a clock that is right gets there after the year 280000.
 
 Schema numbers from 2 up to the version's own are read. No version wrote a backup of number 1 or lower. A column that is added later is optional when read, so files from before it keep working.
 
