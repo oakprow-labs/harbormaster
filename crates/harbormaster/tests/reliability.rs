@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crewlog::{PgStore, Store};
 use serde_json::{Value, json};
@@ -241,11 +241,13 @@ fn kill_9_during_writes_loses_no_acknowledged_note() {
         let writer = Writer::start(c, &format!("c{cycle}"), &sent, &acked);
         std::thread::sleep(Duration::from_millis(cycle_ms));
         // Only a reply that the kill itself interrupts may be missing.
-        let writer = writer
-            .next_ack()
-            .expect("the server must answer until the kill");
-        // The kills hit different moments of a write, not only its start.
-        std::thread::sleep(Duration::from_millis(cycle % 5));
+        let answers = "the server must answer until the kill";
+        let writer = writer.next_ack().expect(answers);
+        let acked_at = Instant::now();
+        let writer = writer.next_ack().expect(answers);
+        let write = acked_at.elapsed();
+        // The kills hit different moments of a write, however long one takes here.
+        std::thread::sleep(write * u32::try_from(cycle % 5).unwrap() / 4);
         server.kill9();
         writer.thread.join().unwrap();
     }
@@ -902,7 +904,7 @@ fn after_kill_9_in_a_slow_write_a_new_server_starts_within_ten_seconds() {
     waiting_for_table(false);
     server.kill9();
 
-    let killed = std::time::Instant::now();
+    let killed = Instant::now();
     let server = Server::start(&url);
     let took = killed.elapsed();
     assert!(
