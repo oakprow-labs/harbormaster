@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crewlog::{DEFAULT_LEASE_SECS, Db, MAX_LEASE_SECS, Store, connect};
 use harbormaster::{Server, WriterQueue};
-use harbormaster_client::Client;
+use harbormaster_client::{Client, NewTask};
 use harbormaster_mcp::McpServer;
 use serde_json::{Value, json};
 
@@ -276,6 +276,36 @@ async fn an_expired_claim_is_taken_over_by_claiming_it_again() {
     assert!(!is_error(&r), "{r}");
     let t = text(&call(&mut m, tool("task_get", json!({"id": id}))).await);
     assert_eq!(t["owner"], "b");
+}
+
+/// The next worker of a task gets the same brief as the first, over each way to connect.
+#[tokio::test]
+async fn the_reply_to_a_claim_has_the_brief_also_after_a_takeover() {
+    let addr = start_server().await;
+    let mut lead = Client::connect(addr).await.unwrap();
+    let mut task = NewTask::new("t1", "fix the login test", "server/lead");
+    task.brief = Some("Run it 50 times.\nSay \"why\".".into());
+    task.repo = Some("web".into());
+    lead.create_task(&task).await.unwrap();
+
+    let sessions = [
+        ("a", McpServer::new(Client::connect(addr).await.unwrap())),
+        ("b", McpServer::connect(addr).await.unwrap()),
+        ("c", McpServer::connect_lazy(addr)),
+    ];
+    for (n, (owner, mut m)) in sessions.into_iter().enumerate() {
+        let claim = tool(
+            "task_claim",
+            json!({"id":"t1","owner":owner,"ttl_seconds":0}),
+        );
+        let r = call(&mut m, claim).await;
+        assert!(!is_error(&r), "{owner}: {r}");
+        let got = text(&r);
+        assert_eq!(got["version"], n + 1, "{got}");
+        assert_eq!(got["title"], "fix the login test");
+        assert_eq!(got["repo"], "web");
+        assert_eq!(got["brief"].as_str(), task.brief.as_deref());
+    }
 }
 
 #[tokio::test]
