@@ -28,3 +28,5 @@ On a PC:
 - A Windows service or ready-made `.exe` files: a new tool, or a new kind of release.
 
 Revisit: once the job has been green for a while, require it in the gate; that is a change to the workflows. A PC that has to host the server for good would want a service.
+
+Edit (2026-12-23): the handlers are now registered before the database is opened, so a stop during the start is clean too ([ADR 0077](0077-stop-while-starting-and-windows-tools.md)).

@@ -1,0 +1,27 @@
+# 0077. A stop signal works while the server starts, and Windows needs Clang to build
+
+Status: proposed, 2026-12-23. Adds to ADR 0046 and ADR 0061.
+
+## Context
+- The stop signals were registered just before "listening" was printed, after the database had been opened, locked and upgraded. On Postgres that can take 10 seconds or more. A signal in that time killed the process, so a normal stop looked like a crash.
+- `WINDOWS.md` told the reader to install the C++ build tools and a Windows SDK. Read against the build scripts, that is not enough. `aegis`, a library that Turso uses, [asks for `clang-cl`](https://docs.rs/crate/aegis/0.9.22/source/build.rs), and the locked `cc` 1.15.0 then looks for `clang-cl.exe` [instead of `cl.exe`](https://docs.rs/cc/1.15.0/cc/struct.Build.html#method.prefer_clang_cl_over_msvc) and does not fall back to it. CI could not show this, because [its Windows image](https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md) has Clang installed.
+
+## Decision
+- The signals (SIGINT and SIGTERM, Ctrl+C and Ctrl+Break on Windows) are registered before the database is opened. One that comes during the start ends the server at once with exit 0. An upgrade it cuts off is completed by the next start, as after a crash (ADR 0059).
+- It ends the process there instead of returning: a return would [wait](https://docs.rs/tokio/1.54.2/tokio/runtime/struct.Runtime.html#shutdown) for a host name lookup that is still running.
+- An error on opening a Turso database names the file. "Entity not found" alone did not say which path the server had been given.
+- `WINDOWS.md` names the three parts of Visual Studio to install, Clang included, and says for each part of the page whether anyone has tried it.
+- A Windows test runs the page's start commands as they stand, so they cannot go wrong unnoticed. Another presses Ctrl+C, on a console that belongs to the server alone: Ctrl+C [cannot be sent to one process group](https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent).
+
+## Rejected
+- Finishing the start first and then stopping: while the server waits for a lock, the key would seem dead for up to 10 seconds.
+- Leaving the signal's own effect until the server listens: it loses no data, but the exit status says "killed", and a supervisor may start the server again.
+- Building `aegis` with Microsoft's compiler (`CC_PREFER_CLANG_CL_OVER_MSVC=0`): it saves an install, but no run of ours has built or tested it that way.
+- Creating the data folder in the server: a mistyped path would become a new, empty board.
+
+## Limits
+- A key pressed before the program has registered the signals, in its first moments, still kills it. Nothing has been opened then.
+- That the three parts are enough has not been tried. A CI job without the other tools would show it; that is a change to the workflows.
+- The Windows job does not run for a pull request that changes only documentation, so a mistake in the start commands shows at the next one that changes code.
+
+Revisit: when someone has followed the page on a PC, or when Turso no longer needs `clang-cl`.
