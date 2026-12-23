@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use crewlog::{Db, Error, Note, Store};
+use crewlog::{Created, Db, Error, NewTask, Note, Store};
 use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -9,6 +9,7 @@ type Reply<T> = oneshot::Sender<Result<T, Error>>;
 enum Job {
     InsertNote(Note, i64, Reply<()>),
     InsertTask(String, String, i64, Reply<()>),
+    CreateTask(NewTask, i64, Reply<Created>),
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
     RenewLease(String, String, i64, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, i64, Reply<bool>),
@@ -56,6 +57,9 @@ impl WriterQueue {
                     Job::InsertNote(n, now, r) => answer(r, worker.insert_note(&n, now).await),
                     Job::InsertTask(id, title, now, r) => {
                         answer(r, worker.insert_task(&id, &title, now).await)
+                    }
+                    Job::CreateTask(task, now, r) => {
+                        answer(r, worker.create_task(&task, now).await)
                     }
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
                         answer(r, worker.claim_task_leased(&id, &owner, v, now, ttl).await)
@@ -114,6 +118,10 @@ impl WriterQueue {
     pub async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         self.submit(|r| Job::InsertTask(id.to_owned(), title.to_owned(), now, r))
             .await
+    }
+
+    pub async fn create_task(&self, task: &NewTask, now: i64) -> Result<Created, Error> {
+        self.submit(|r| Job::CreateTask(task.clone(), now, r)).await
     }
 
     pub async fn claim_task_leased(
