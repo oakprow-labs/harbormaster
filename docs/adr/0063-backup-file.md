@@ -41,17 +41,21 @@ UTF-8 text, one JSON object per line, each line ending in a newline. With most c
 
 Each of these is refused with its own message: a file that is not a backup, another format number, a schema number this version does not know, a file cut at any byte, CRLF line endings, an unknown field or kind of line, a repeated id, wrong counts, a wrong checksum, and anything after the end. A changed byte that still gives a valid line is found by the checksum.
 
+A `version` above 2^53, and a `taken_at` that would give such a version in a restore, are refused too. They need a badly wrong clock or a hand-made file, and close to the end of the 64-bit numbers a task could not be claimed again.
+
 Schema numbers from 2 up to the version's own are read. No version wrote a backup of number 1 or lower. A column that is added later is optional when read, so files from before it keep working.
 
 ### Writing it to disk
-The command writes `<new-file>.partial`, which only its owner can read (on Unix; on Windows the directory decides). It syncs the file, reads it back, checks it, and then gives it its name. So a file with that name is a whole backup, wherever the command was stopped. An existing file is never overwritten. After an error the `.partial` file is removed; after a kill it stays, and the next backup to that name says so.
+The command writes `<new-file>.partial`, which only its owner can read (on Unix; on Windows the directory decides). It syncs the file, reads it back, checks it, and then gives it its name. So a file with that name is a whole backup, wherever the command was stopped. An existing file is not overwritten, nor one that comes while the backup runs: the name is given with a hard link, which fails if it is taken. A file system without hard links gets a rename, straight after another look. There, a file that comes in that instant would be lost. After an error the `.partial` file is removed; after a kill it stays, and the next backup to that name says so.
 
 ### Putting it back
 - The whole file is checked before the database is opened.
 - A database with a task or a note is refused and not changed, not even upgraded to a newer schema.
-- On Postgres the command takes the server's lock (ADR 0058), and on Turso the file is locked, so it refuses while a server runs on the database.
+- On Postgres a restore takes the server's lock (ADR 0058), and on Turso the file is locked, so it refuses while a server runs on the database.
+- **A new Turso file is built under another name**, `board.db` in the directory `<path>.restoring`, which only its owner can open (on Unix). It gets its own name when it is whole, checkpointed and on disk, in the way a backup gets its name. Turso cannot always open an MVCC file that it was killed while making. A restore that is killed leaves the directory, and the next one clears it. Two restores into one path cannot share it: the second is refused.
+- A Turso database that exists and is empty is filled in place. A file of 0 bytes is not a database yet and is refused.
 - A new Turso file beside a `-wal` or `.db-log` file is refused: these are from an older database, and Turso could read its changes into the new one.
-- All rows are written in one transaction, read back and compared before it is committed. A restore that is killed leaves an empty database, or a whole one if the kill came after the commit. It never leaves a part, and it can be run again.
+- All rows are written in one transaction, read back and compared before it is committed. A restore that is killed leaves an empty database or none, or a whole one if the kill came after the commit. It never leaves a part, and it can be run again.
 
 ### Claims from before a restore
 After the backup was taken, the server may have given out higher versions of the tasks. If the restore brought back the old ones, it would give the same numbers out again, and a session that still works on an old claim could write under a new claim of the same name.
@@ -79,6 +83,8 @@ One test puts a value in every column the database really has and looks for it i
 - Restoring the versions exactly: an old holder could write again, as above. Raising them by a fixed amount fails when one file is restored twice.
 - Ending every claim in a restore: it loses who held a task, and the raised version already stops the holder.
 - Restoring into a board that has rows: ids can clash, and a half-merged board is hard to undo.
+- Making a new Turso file in place: of 200 restores into MVCC that were killed in their first 60 ms, 39 left files that the next restore could not open.
+- Refusing what such a kill leaves, with a message that says what to remove: it would be one more step by hand, in the middle of a repair.
 - A command that only checks a file: `backup` has already checked it, and a restore into `turso://:memory:` tests everything.
 - Using `harbormaster-client` in the command: that crate's tests need this one, and the command sends one line. Revisit when connections need a token.
 

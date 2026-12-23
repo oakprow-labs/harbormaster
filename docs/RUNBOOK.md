@@ -162,7 +162,7 @@ The command never overwrites a file. If it was killed, `NAME.partial` stays behi
 Restore it into memory. This reads and checks the whole file, writes every row to a database and compares them, and leaves nothing behind:
 
 ```sh
-harbormaster restore /var/backups/harbormaster/NAME.backup turso://:memory:
+sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup turso://:memory:
 ```
 
 For a server that uses Postgres, also try it once in a scratch database, as "Restore" below says.
@@ -170,21 +170,22 @@ For a server that uses Postgres, also try it once in a scratch database, as "Res
 ### Restore
 1. Stop every session and every `harbormaster-mcp`, then the server (`sudo systemctl stop harbormaster`).
 2. If the old database can still be read, start the server on a loopback port only you know, take a last backup and stop it again. Work done after the backup you restore is lost.
-3. Make an empty database and keep the old one until the new one is checked:
+3. Move the old database away and restore into a new one. Keep the old one until the new one is checked:
 
    ```sh
    # Postgres
-   sudo -u postgres psql -c 'ALTER DATABASE harbormaster RENAME TO harbormaster_old'
+   sudo -u postgres psql -c "ALTER DATABASE harbormaster RENAME TO \"harbormaster_old_$(date +%F_%H%M%S)\""
    sudo -u postgres createdb --owner harbormaster harbormaster
    sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup 'postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql'
 
    # Turso
-   sudo install -d -o harbormaster -g harbormaster -m 700 /var/lib/harbormaster/old
-   sudo sh -c 'mv /var/lib/harbormaster/crew.db* /var/lib/harbormaster/old/'
+   old=/var/lib/harbormaster/old-$(date +%F-%H%M%S)
+   sudo -u harbormaster mkdir -m 700 "$old" &&
+     sudo -u harbormaster sh -c 'mv /var/lib/harbormaster/crew.db* "$1"/' sh "$old"
    sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup turso:///var/lib/harbormaster/crew.db
    ```
 
-   Add `?mvcc` to the Turso URL if the server uses it.
+   Add `?mvcc` to the Turso URL if the server uses it. If you restore a second time, for example because it was the wrong backup, run all of these lines again. The time in the name gives each old database a place of its own; never move one into a directory that has another in it.
 4. Start the server, check `count_notes` (section 4), then start the sessions.
 
 What it refuses, and what to do:
@@ -196,8 +197,10 @@ What it refuses, and what to do:
 | "the database is not empty" | nothing was changed; restore into an empty one |
 | "another harbormaster server is using this database" (Postgres), "Locking error" (Turso) | stop the server |
 | "... is left from another database" | move that `-wal` or `.db-log` file away with its database |
+| "... is an empty file and not a database" | remove that file |
+| "another restore into ... is running" | wait for it |
 
-A restore that failed leaves the database empty. One that was killed leaves it empty or, if the kill came at the very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. If Turso refuses the new file for another reason, remove the new `crew.db*` files first.
+A restore that failed or was killed leaves the database empty or, if it was at its very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. For a new Turso file, a restore that was killed also leaves a directory `crew.db.restoring`. It may hold a copy of the board; the next restore into `crew.db` clears it.
 
 **Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. It can be taken over when its lease has ended, or freed at once as "Free a stuck claim" (section 4) says.
 
@@ -212,7 +215,12 @@ The same steps move a board from Turso to Postgres or back.
    sudo -u harbormaster harbormaster 'DATABASE-URL' 127.0.0.1:7999
    ```
 3. In a second terminal, take the backup from that port (`harbormaster backup 127.0.0.1:7999 move.backup`). Then stop the server with Ctrl-C, and make sure it does not start again (`sudo systemctl disable harbormaster`).
-4. Copy the file to the new machine over an encrypted link (`scp`), and check it there as above.
+4. Copy the file to the new machine over an encrypted link (`scp`). There, give it to the server's user, delete the copy, and check it as above:
+
+   ```sh
+   sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
+   sudo install -o harbormaster -g harbormaster -m 600 move.backup /var/backups/harbormaster/
+   ```
 5. On the new machine, make the database (section 1), restore into it, and start the server (section 2).
 6. Point every `.mcp.json` at the new address, and start the sessions.
 7. Keep the old database until the new board has been used for a while, but never start a server on it again. Then delete it and `move.backup`.
@@ -267,7 +275,7 @@ Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` 
 Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names, make them owned by `harbormaster` again (`sudo chown harbormaster:harbormaster /var/lib/harbormaster/crew.db*`) and start it. The server cannot open a file it may not write.
 
 ## 6. Upgrades
-Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
+Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
 The database keeps the number of its schema (ADR 0059). A server that is older than the database changes nothing and exits 1 with "this database has schema 2; this harbormaster knows up to 1; use a newer one" (with the real numbers): install the newer version, or restore the backup. A server that was already running does the same at its next write after it has lost the lock, for example when Postgres restarts. A server that lost its lock keeps answering reads from a newer database until its next write. The unit restarts a server that exits every 2 seconds without limit, so stop it with `sudo systemctl stop harbormaster` and look for the message with `journalctl -u harbormaster`.
 
