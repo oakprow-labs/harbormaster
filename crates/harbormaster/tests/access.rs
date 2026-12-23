@@ -1,6 +1,8 @@
+use std::io::BufRead;
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use crewlog::{Error, Store, connect};
 use harbormaster::{Access, Server, WriterQueue};
@@ -166,7 +168,9 @@ async fn a_peer_outside_the_allowlist_is_dropped_and_one_inside_is_served() {
     assert!(first_reply(addr).await.unwrap().contains("count"));
 }
 
-fn run_binary(addr: &str, allow: Option<&str>) -> std::process::Output {
+/// Runs the server until it says that it listens or exits by itself, and returns what it
+/// said and its own exit status (`None` if it was listening and had to be stopped).
+fn run_binary(addr: &str, allow: Option<&str>) -> (String, Option<ExitStatus>) {
     let db = std::env::temp_dir().join(format!(
         "hm-access-{}-{}.db",
         std::process::id(),
@@ -177,33 +181,58 @@ fn run_binary(addr: &str, allow: Option<&str>) -> std::process::Output {
     if let Some(a) = allow {
         cmd.env("HARBORMASTER_ALLOW", a);
     }
-    let child = cmd.stderr(std::process::Stdio::piped()).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    let mut child = child;
-    let _ = child.kill();
-    child.wait_with_output().unwrap()
+    let mut child = cmd.stderr(Stdio::piped()).spawn().unwrap();
+    let stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stderr.lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut said = String::new();
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                said.push_str(&line);
+                said.push('\n');
+                if line.contains("listening") {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    return (said, None);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return (said, Some(child.wait().unwrap()));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the server neither listened nor exited in 60 s, and said: {said:?}");
+            }
+        }
+    }
 }
 
 #[test]
 fn the_binary_refuses_a_bad_allowlist_and_a_mesh_bind_without_one() {
-    let out = run_binary("127.0.0.1:0", Some("8.8.8.0/24"));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("bad CIDR"),
-        "{out:?}"
-    );
-    let out = run_binary("10.255.255.254:0", None);
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("name the peers"),
-        "{out:?}"
-    );
-    let out = run_binary("0.0.0.0:0", Some("10.0.0.0/8"));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("not a loopback or private"),
-        "{out:?}"
-    );
-    let out = run_binary("127.0.0.1:0", Some("127.0.0.0/8, 10.0.0.0/8"));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("listening"),
-        "{out:?}"
-    );
+    for (addr, allow, why) in [
+        ("127.0.0.1:0", Some("8.8.8.0/24"), "bad CIDR"),
+        ("10.255.255.254:0", None, "name the peers"),
+        ("0.0.0.0:0", Some("10.0.0.0/8"), "not a loopback or private"),
+    ] {
+        let (said, status) = run_binary(addr, allow);
+        assert!(said.contains(why), "{addr} {allow:?}: {said:?}");
+        assert_eq!(
+            status.and_then(|s| s.code()),
+            Some(1),
+            "{addr} {allow:?}: {said:?}"
+        );
+    }
+    let (said, status) = run_binary("127.0.0.1:0", Some("127.0.0.0/8, 10.0.0.0/8"));
+    assert!(said.contains("listening"), "{said:?}");
+    assert!(status.is_none(), "{status:?}, {said:?}");
 }
