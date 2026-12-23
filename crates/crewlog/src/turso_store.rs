@@ -406,6 +406,7 @@ impl Store for TursoStore {
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
+        crate::check_note(n)?;
         self.run(
             "INSERT INTO notes (id, ts, author, kind, body, received_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING",
@@ -451,6 +452,7 @@ impl Store for TursoStore {
     }
 
     async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
+        crate::check_task(id, title)?;
         self.run(
             "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
              VALUES (?1, ?2, 'open', NULL, 0, ?3, ?3)",
@@ -479,6 +481,7 @@ impl Store for TursoStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -531,6 +534,7 @@ impl Store for TursoStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -629,6 +633,7 @@ impl Store for TursoStore {
         version: i64,
         now: i64,
     ) -> Result<bool, Error> {
+        crate::check_note(n)?;
         let changed = self
             .run(
                 "INSERT INTO notes (id, ts, author, kind, body, task, received_at)

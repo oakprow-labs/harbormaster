@@ -759,3 +759,115 @@ async fn a_new_task_carries_the_servers_time_and_older_clients_can_read_it() {
     );
     assert_eq!((old.owner, old.version, old.lease_until), (None, 0, None));
 }
+
+const ZERO: &str = "a\u{0}b";
+
+/// Every operation that writes, with the fields that are only used to find a row.
+fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
+    vec![
+        (
+            json!({"op":"insert_note","id":"n1","ts":1,"author":"ann","kind":"k","body":"b"}),
+            &[],
+        ),
+        (
+            json!({"op":"insert_note_fenced","id":"n2","ts":1,"author":"ann","kind":"k","body":"b",
+                "task":"held","owner":"ann","version":1}),
+            &["task", "owner"],
+        ),
+        (json!({"op":"insert_task","id":"new","title":"x"}), &[]),
+        (
+            json!({"op":"claim_task","id":"open","owner":"ann","expected_version":0}),
+            &["id"],
+        ),
+        (
+            json!({"op":"claim_task_leased","id":"open","owner":"ann","expected_version":0,"ttl":60}),
+            &["id"],
+        ),
+        (
+            json!({"op":"reclaim_expired","id":"lapsed","owner":"bob","version":1,"ttl":60}),
+            &["id"],
+        ),
+        (
+            json!({"op":"renew_lease","id":"held","owner":"ann","version":1,"ttl":60}),
+            &["id", "owner"],
+        ),
+        (
+            json!({"op":"finish_task","id":"held","owner":"ann","version":1,"outcome":"done"}),
+            &["id", "owner", "outcome"],
+        ),
+        (
+            json!({"op":"release_task","id":"held","owner":"ann","version":1}),
+            &["id", "owner"],
+        ),
+    ]
+}
+
+/// One open task, one held for an hour and one whose claim has lapsed.
+async fn board() -> Client {
+    let mut c = start().await;
+    for id in ["open", "held", "lapsed"] {
+        c.ask(json!({"op":"insert_task","id":id,"title":"x"})).await;
+    }
+    for (id, ttl) in [("held", 3600), ("lapsed", 0)] {
+        let r = c
+            .ask(json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,"ttl":ttl}))
+            .await;
+        assert_eq!(r["claimed"], true);
+    }
+    c
+}
+
+async fn contents(c: &mut Client) -> (Value, Value) {
+    (
+        c.ask(json!({"op":"count_notes"})).await,
+        c.ask(json!({"op":"list_tasks"})).await,
+    )
+}
+
+/// Each text field of each request is given U+0000 in turn, so a field added to
+/// one of these requests is covered without naming it.
+#[tokio::test]
+async fn a_zero_byte_in_any_stored_field_is_refused_with_the_code_invalid() {
+    for (request, lookups) in writing_requests() {
+        let fields: Vec<String> = request
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, value)| *key != "op" && value.is_string())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for field in fields {
+            if lookups.contains(&field.as_str()) {
+                continue;
+            }
+            let mut c = board().await;
+            let before = contents(&mut c).await;
+            let mut bad = request.clone();
+            bad[&field] = ZERO.into();
+            let r = c.ask(bad.clone()).await;
+            assert_eq!(r["code"], "invalid", "{bad}: {r}");
+            assert!(r["error"].as_str().unwrap().contains(&field), "{bad}: {r}");
+            assert_eq!(contents(&mut c).await, before, "{bad}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_keeps_the_connection_and_other_errors_have_no_code() {
+    let mut c = board().await;
+    let long = "i".repeat(1025);
+    let r = c
+        .ask(json!({"op":"insert_task","id":long,"title":"x"}))
+        .await;
+    assert_eq!(r["code"], "invalid", "{r}");
+    for request in [
+        json!({"op":"insert_task","id":"open","title":"again"}),
+        json!({"op":"claim_task","id":"open","owner":"ann","expected_version":0,"ttl":-1}),
+        json!({"op":"no_such_op"}),
+    ] {
+        let r = c.ask(request).await;
+        assert!(r["error"].is_string(), "{r}");
+        assert_eq!(r.get("code"), None, "{r}");
+    }
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+}

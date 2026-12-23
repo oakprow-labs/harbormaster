@@ -1,4 +1,4 @@
-use crewlog::{Error, Store, connect};
+use crewlog::{Error, Note, Store, connect};
 
 #[tokio::test]
 async fn turso_and_sqlite_urls_open_a_database() {
@@ -49,4 +49,39 @@ async fn an_unknown_url_query_is_rejected() {
         connect("sqlite://:memory:?mvcc=1").await,
         Err(Error::Config(_))
     ));
+}
+
+/// Windows takes both kinds of slash; elsewhere the second round repeats the first.
+#[tokio::test]
+async fn a_path_with_a_space_and_a_non_ascii_letter_opens() {
+    let dir = std::env::temp_dir().join(format!("crewlog zo\u{eb} {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("crew.db");
+    let native = file.to_str().unwrap().to_owned();
+    let slashes = native.replace('\\', "/");
+    for (i, path) in [native, slashes].iter().enumerate() {
+        let s = connect(&format!("turso://{path}")).await.unwrap();
+        s.migrate().await.unwrap();
+        let note = Note::new(format!("n{i}"), 1, "a", "k", "b");
+        s.insert_note(&note, 0).await.unwrap();
+        assert_eq!(
+            s.count_notes().await.unwrap(),
+            i64::try_from(i).unwrap() + 1
+        );
+    }
+    assert!(file.is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn three_slashes_before_a_drive_letter_are_refused_and_create_no_file() {
+    let file =
+        std::env::temp_dir().join(format!("crewlog-three-slashes-{}.db", std::process::id()));
+    let path = file.to_str().unwrap();
+    let Err(Error::Config(said)) = connect(&format!("turso:///{path}")).await else {
+        panic!("turso:/// before a drive letter was accepted");
+    };
+    assert!(said.ends_with(&format!("turso://{path}")), "{said}");
+    assert!(!file.exists());
 }

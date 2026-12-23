@@ -1,0 +1,13 @@
+[package]
+name = "harbormaster-dashboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "A view-only web page of a harbormaster server's tasks"
+
+[lints]
+workspace = true

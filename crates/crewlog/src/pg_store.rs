@@ -165,6 +165,8 @@ impl PgStore {
     }
 
     /// The connection that has the lock, after taking the lock again if it was lost.
+    /// A newer version may have upgraded the database while no one had the lock, so a
+    /// lock that was just taken is kept only if this build knows the schema number.
     async fn locked<'a>(
         &self,
         holder: &'a mut Option<PgConnection>,
@@ -174,24 +176,29 @@ impl PgStore {
         {
             return Ok(holder.insert(conn));
         }
-        let conn = self.take_lock().await?;
+        let (conn, number) = self.take_lock().await?;
+        schema::missing(&STEPS, number)?;
         Ok(holder.insert(conn))
     }
 
-    async fn take_lock(&self) -> Result<PgConnection, Error> {
+    /// Takes the lock and reads the schema number, both within [`LOCK_WAIT`].
+    async fn take_lock(&self) -> Result<(PgConnection, i64), Error> {
         let mut reason = "cannot lock the database: no answer from Postgres".to_owned();
         let asking = timeout(LOCK_WAIT, async {
-            loop {
+            let mut conn = loop {
                 match self.try_lock().await {
-                    Ok(Some(conn)) => return conn,
+                    Ok(Some(conn)) => break conn,
                     Ok(None) => reason = IN_USE.into(),
                     Err(e) => reason = format!("cannot lock the database: {e}"),
                 }
                 sleep(LOCK_RETRY).await;
-            }
+            };
+            reason = "cannot read the schema number: no answer from Postgres".into();
+            let number = schema_number(&mut conn).await?;
+            Ok((conn, number))
         })
         .await;
-        asking.map_err(|_| Error::NotHeld(reason))
+        asking.map_err(|_| Error::NotHeld(reason))?
     }
 
     async fn try_lock(&self) -> Result<Option<PgConnection>, sqlx::Error> {
@@ -331,6 +338,7 @@ impl Store for PgStore {
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
+        crate::check_note(n)?;
         self.run(
             "INSERT INTO notes (id, ts, author, kind, body, received_at)
              VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
@@ -373,6 +381,7 @@ impl Store for PgStore {
     }
 
     async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
+        crate::check_task(id, title)?;
         self.run(
             "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
              VALUES (?, ?, 'open', NULL, 0, ?, ?)",
@@ -400,6 +409,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -446,6 +456,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -545,6 +556,7 @@ impl Store for PgStore {
         version: i64,
         now: i64,
     ) -> Result<bool, Error> {
+        crate::check_note(n)?;
         let changed = self
             .run(
                 "INSERT INTO notes (id, ts, author, kind, body, task, received_at)

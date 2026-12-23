@@ -2,10 +2,11 @@
 //! half needs `HARBORMASTER_TEST_PG_URL`, as `pg_store.rs` does.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use crewlog::{Error, Note, PgStore, Store, TursoStore};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
-use sqlx::{AssertSqlSafe, ConnectOptions, Row};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Row};
 
 /// The number this build writes, spelled out so that a change to it is noticed.
 const CURRENT: i64 = 2;
@@ -257,6 +258,18 @@ async fn turso_refuses_a_newer_number_and_changes_nothing() {
     }
 }
 
+/// A database at the current number is only read, so nothing is made again.
+#[tokio::test]
+async fn turso_leaves_a_current_database_alone() {
+    for file in TursoFile::both("current") {
+        file.store().await.migrate().await.unwrap();
+        file.sql(&["DROP TABLE notes"]).await;
+        let s = file.store().await;
+        s.migrate().await.unwrap();
+        assert!(s.count_notes().await.is_err());
+    }
+}
+
 struct PgSchema {
     url: String,
     name: String,
@@ -273,7 +286,9 @@ impl PgSchema {
             return None;
         };
         let name = unique(name);
+        let drop = format!("DROP SCHEMA IF EXISTS {name} CASCADE");
         let schema = Self { url, name };
+        schema.sql(&[&drop]).await;
         schema.store().await;
         Some(schema)
     }
@@ -307,6 +322,16 @@ impl PgSchema {
             .fetch_all(&mut self.raw().await)
             .await
             .unwrap()
+    }
+
+    /// Every row as text, read without the store, which needs the new columns.
+    async fn data(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT t::text FROM tasks t UNION ALL SELECT n::text FROM notes n ORDER BY 1",
+        )
+        .fetch_all(&mut self.raw().await)
+        .await
+        .unwrap()
     }
 
     async fn columns(&self) -> Vec<(String, String)> {
@@ -355,6 +380,40 @@ async fn postgres_databases_of_the_alphas_keep_every_row() {
 }
 
 #[tokio::test]
+async fn postgres_leaves_a_current_database_alone() {
+    let Some(schema) = PgSchema::new("current").await else {
+        return;
+    };
+    schema.store().await.migrate().await.unwrap();
+    schema.sql(&["DROP TABLE notes"]).await;
+    let s = schema.store().await;
+    s.migrate().await.unwrap();
+    assert!(s.count_notes().await.is_err());
+}
+
+#[tokio::test]
+async fn a_postgres_database_from_before_leases_gains_the_column_and_keeps_its_tasks() {
+    let Some(schema) = PgSchema::new("before_leases").await else {
+        return;
+    };
+    schema
+        .sql(&[
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL,
+             owner TEXT, version BIGINT NOT NULL)",
+            "INSERT INTO tasks VALUES ('old', 'kept', 'claimed', 'ann', 1)",
+        ])
+        .await;
+    let s = schema.store().await;
+    s.migrate().await.unwrap();
+    let t = s.get_task("old").await.unwrap().unwrap();
+    assert_eq!((t.title.as_str(), t.state.as_str()), ("kept", "claimed"));
+    assert_eq!((t.owner.as_deref(), t.version), (Some("ann"), 1));
+    assert_eq!(t.lease_until, None);
+    s.insert_task("new", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
+}
+
+#[tokio::test]
 async fn postgres_refuses_a_newer_number_and_changes_nothing() {
     for found in [CURRENT + 1, i64::MAX] {
         for hold in [false, true] {
@@ -367,7 +426,7 @@ async fn postgres_refuses_a_newer_number_and_changes_nothing() {
 
             let s = schema.store().await;
             if hold {
-                s.hold().await.unwrap();
+                assert_too_new(s.hold().await, found);
             }
             assert_too_new(s.migrate().await, found);
 
@@ -375,6 +434,40 @@ async fn postgres_refuses_a_newer_number_and_changes_nothing() {
             assert_eq!(schema.version_rows().await, [(1, found)]);
         }
     }
+}
+
+/// A program that only reads one of the tables is enough to keep an upgrade waiting.
+#[tokio::test]
+async fn a_postgres_upgrade_that_cannot_lock_the_tables_in_ten_seconds_changes_nothing() {
+    let Some(schema) = PgSchema::new("busy").await else {
+        return;
+    };
+    schema.sql(&ALPHA_PG).await;
+    schema.sql(&ALPHA_ROWS).await;
+    let before = (schema.columns().await, schema.data().await);
+    let mut reader = schema.raw().await;
+    let mut open = reader.begin().await.unwrap();
+    sqlx::query("SELECT id FROM tasks")
+        .fetch_all(&mut *open)
+        .await
+        .unwrap();
+
+    let s = schema.store().await;
+    let asked = Instant::now();
+    let e = s.migrate().await.unwrap_err();
+    let waited = asked.elapsed();
+
+    assert!(matches!(e, Error::Backend(_)), "{e:?}");
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+    assert_eq!((schema.columns().await, schema.data().await), before);
+
+    open.rollback().await.unwrap();
+    s.migrate().await.unwrap();
+    alpha_rows_are_all_there(&s).await;
+    assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
 }
 
 /// Another program's table of the same name, in a schema that is searched later.

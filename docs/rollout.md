@@ -3,7 +3,7 @@
 GP set these on 2026-12-21; the release order was added on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)). Names of the organisations that use harbormaster stay out of this repository; "org A" and "org B" stand for them.
 
 ## Phase 1: features that do not need cross-device sync
-Built and dogfooded on one machine, across several repositories of one org. Planned as 0.2.0-alpha.1 (target December 24, 2026) and 0.2.0-alpha.2 (no date yet).
+Built and dogfooded on one machine, across several repositories of one org. Released as 0.2.0-alpha.1, to be completed in 0.2.0-alpha.2 (no date yet).
 - Task listing, `done` and `failed` states, releasing a claim (ADR 0043).
 - Fencing: writes tied to a claim carry its version and are refused once the claim is gone.
 - Every claim ends: after 900 seconds if no length is given, 8 hours at most (ADR 0056).

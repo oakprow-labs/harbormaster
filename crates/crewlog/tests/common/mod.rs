@@ -633,7 +633,8 @@ pub async fn a_note_under_a_claim_keeps_its_task_and_time<S: Store>(s: &S) {
         let written = s.insert_note_fenced(&n, "t1", "ann", 1, now).await;
         assert!(written.unwrap());
     }
-    let taken = s.insert_note_fenced(&note("plain", 1, "x"), "t1", "ann", 1, 120);
+    let again = note("plain", 1, "x");
+    let taken = s.insert_note_fenced(&again, "t1", "ann", 1, 120);
     assert!(taken.await.unwrap(), "the id is there already");
     s.finish_task("t1", "ann", 1, 125, "done").await.unwrap();
 
@@ -649,4 +650,68 @@ pub async fn a_note_under_a_claim_keeps_its_task_and_time<S: Store>(s: &S) {
             ("n1", 9_999, Some("t1"), Some(110)),
         ]
     );
+}
+
+fn assert_invalid<T: std::fmt::Debug>(got: Result<T, Error>, what: &str) {
+    match got {
+        Err(Error::Refused { code, message }) => {
+            assert_eq!(code, "invalid", "{what}");
+            assert!(message.contains(what), "{message:?} should name {what}");
+        }
+        other => panic!("{what}: expected a refusal, got {other:?}"),
+    }
+}
+
+pub async fn text_with_a_zero_byte_is_refused_and_changes_nothing<S: Store>(s: &S) {
+    const BAD: &str = "a\0b";
+    s.insert_task("held", "x", 0).await.unwrap();
+    s.insert_task("open", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("held", "ann", 0, 0, 30).await.unwrap());
+    let before = s.list_tasks(None).await.unwrap();
+
+    for (field, n) in [
+        ("id", Note::new(BAD, 1, "ann", "k", "b")),
+        ("author", Note::new("n1", 1, BAD, "k", "b")),
+        ("kind", Note::new("n1", 1, "ann", BAD, "b")),
+        ("body", Note::new("n1", 1, "ann", "k", BAD)),
+    ] {
+        assert_invalid(s.insert_note(&n, 0).await, field);
+        assert_invalid(s.insert_note_fenced(&n, "held", "ann", 1, 1).await, field);
+    }
+    assert_invalid(s.insert_task(BAD, "x", 0).await, "id");
+    assert_invalid(s.insert_task("t2", BAD, 0).await, "title");
+    assert_invalid(s.claim_task_leased("open", BAD, 0, 0, 30).await, "owner");
+    assert_invalid(s.reclaim_expired("held", BAD, 1, 30, 30).await, "owner");
+
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+    assert_eq!(s.list_tasks(None).await.unwrap(), before);
+}
+
+pub async fn an_id_of_1024_bytes_is_stored_and_1025_is_refused<S: Store>(s: &S) {
+    let longest = "é".repeat(512);
+    let too_long = format!("{longest}a");
+    assert_eq!((longest.len(), too_long.len()), (1024, 1025));
+    s.insert_task("held", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("held", "ann", 0, 0, 30).await.unwrap());
+
+    s.insert_task(&longest, "x", 0).await.unwrap();
+    s.insert_note(&note(&longest, 1, "plain"), 0).await.unwrap();
+    let fenced = note(&"f".repeat(1024), 2, "fenced");
+    assert!(
+        s.insert_note_fenced(&fenced, "held", "ann", 1, 1)
+            .await
+            .unwrap()
+    );
+    assert!(s.get_task(&longest).await.unwrap().is_some());
+    assert!(s.get_note(&longest).await.unwrap().is_some());
+
+    assert_invalid(s.insert_task(&too_long, "x", 0).await, "id");
+    let long_note = note(&too_long, 3, "long");
+    assert_invalid(s.insert_note(&long_note, 0).await, "id");
+    assert_invalid(
+        s.insert_note_fenced(&long_note, "held", "ann", 1, 1).await,
+        "id",
+    );
+    assert_eq!(s.count_notes().await.unwrap(), 2);
+    assert_eq!(s.list_tasks(None).await.unwrap().len(), 2);
 }
