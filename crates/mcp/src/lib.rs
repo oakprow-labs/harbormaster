@@ -25,7 +25,7 @@ const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// How long a client may cache the tool list and discovery result, which only
 /// change with the binary.
 const CACHE_TTL_MS: u64 = 3_600_000;
-const TOOL_NAMES: [&str; 11] = [
+const TOOL_NAMES: [&str; 12] = [
     "note_add",
     "note_get",
     "note_search",
@@ -34,15 +34,20 @@ const TOOL_NAMES: [&str; 11] = [
     "task_renew",
     "task_get",
     "task_list",
+    "task_notes",
     "task_done",
     "task_fail",
     "task_release",
 ];
 /// The tools that write nothing, so that a call without an answer is safe to repeat.
-const READ_ONLY_TOOLS: [&str; 4] = ["note_get", "note_search", "task_get", "task_list"];
+const READ_ONLY_TOOLS: [&str; 5] = [
+    "note_get",
+    "note_search",
+    "task_get",
+    "task_list",
+    "task_notes",
+];
 const DEFAULT_TTL: i64 = 900;
-/// How the answer to `create_task` begins on a server from before it, which makes no task.
-const NO_CREATE_TASK: &str = "bad request: unknown variant `create_task`";
 /// The longest name the server takes, in bytes.
 const MAX_NAME_BYTES: usize = 200;
 
@@ -90,7 +95,7 @@ fn tool_defs() -> Value {
     let session = json!({"type": "string", "description": "your name as machine/session, for example pc/alice"});
     json!([
         {"name": "note_add", "description": "Write a note (decision, handoff, observation) to the shared board.",
-         "inputSchema": s(json!({"author": {"type": "string"}, "kind": {"type": "string"}, "body": {"type": "string"}, "task": {"type": "string", "description": "write only while author holds a live claim on this task"}, "version": {"type": "integer", "description": "the claim's version; required with task"}}), &["author", "kind", "body"])},
+         "inputSchema": s(json!({"author": {"type": "string"}, "kind": {"type": "string"}, "body": {"type": "string"}, "about": {"type": "string", "description": "id of the task this note belongs to; needs no claim"}, "task": {"type": "string", "description": "in place of about: write only while author holds a live claim on this task"}, "version": {"type": "integer", "description": "the claim's version; required with task"}}), &["author", "kind", "body"])},
         {"name": "note_get", "description": "Read one note by id.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "note_search", "description": "Find notes whose body contains a keyword.",
@@ -105,6 +110,8 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_list", "description": "List tasks in id order, without their briefs; optionally only those in one state, of one repo or for one name.",
          "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}, "repo": {"type": "string"}, "for": {"type": "string", "description": "only tasks meant for this name; for pc/alice, those for pc and for pc/alice"}}), &[])},
+        {"name": "task_notes", "description": "Read the notes on a task, oldest first: what earlier holders left, and corrections to its brief.",
+         "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_done", "description": "Mark your claimed task done. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
         {"name": "task_fail", "description": "Mark your claimed task failed. Pass the version task_claim returned.",
@@ -148,7 +155,8 @@ fn session_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
 }
 
 /// Refuses an argument the tool does not have. A misspelled `brief` would otherwise be
-/// lost, and a misspelled filter would show every task.
+/// lost, a misspelled filter would show every task, and a note with a misspelled `about`
+/// would be on no task.
 fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !known.contains(&k.as_str())) {
         None => Ok(()),
@@ -252,6 +260,11 @@ type ToolOutcome = Result<Value, String>;
 
 fn fail(e: &Error) -> String {
     e.to_string()
+}
+
+/// Whether this is the answer of a server from before the request `op`. It did nothing.
+fn is_too_old(e: &Error, op: &str) -> bool {
+    matches!(e, Error::Server(said) if said.starts_with(&format!("bad request: unknown variant `{op}`")))
 }
 
 fn no_answer(tool: &str) -> String {
@@ -426,13 +439,30 @@ impl McpServer {
     async fn run_tool(client: &mut Client, name: &str, args: &Map<String, Value>) -> ToolOutcome {
         match name {
             "note_add" => {
+                only_args(
+                    args,
+                    &["author", "kind", "body", "about", "task", "version"],
+                )?;
                 let (author, kind, body) = (
                     str_arg(args, "author")?,
                     str_arg(args, "kind")?,
                     str_arg(args, "body")?,
                 );
                 let note = Note::new(new_id("n"), now(), author.clone(), kind, body);
-                if args.get("task").is_some_and(|t| !t.is_null()) {
+                let given = |key| args.get(key).is_some_and(|v| !v.is_null());
+                if let Some(task) = optional_arg(args, "about")? {
+                    if given("task") || given("version") {
+                        return Err("`about` needs no claim, so leave out `task` and `version`; to write only while you hold the claim, leave out `about`".into());
+                    }
+                    return match client.insert_note_on_task(&note, &task).await {
+                        Ok(()) => Ok(json!({"id": note.id})),
+                        Err(e) if is_too_old(&e, "insert_note_on_task") => {
+                            Err("no note was written: the harbormaster server is too old for `about`; upgrade the server".into())
+                        }
+                        Err(e) => Err(fail(&e)),
+                    };
+                }
+                if given("task") {
                     let task = str_arg(args, "task")?;
                     let version = version_arg(args)?;
                     return match client
@@ -480,7 +510,7 @@ impl McpServer {
                 task.assignee = optional_arg(args, "assignee")?;
                 match client.create_task(&task).await {
                     Ok(made) => Ok(json!({"id": task.id, "created": made.created})),
-                    Err(Error::Server(e)) if e.starts_with(NO_CREATE_TASK) => {
+                    Err(e) if is_too_old(&e, "create_task") => {
                         Err("no task was created: the harbormaster server is too old for task_create; upgrade the server".into())
                     }
                     Err(e) => Err(fail(&e)),
@@ -530,6 +560,25 @@ impl McpServer {
                 }
                 let rows: Vec<Value> = tasks.iter().map(listed_json).collect();
                 Ok(json!({"tasks": rows}))
+            }
+            "task_notes" => {
+                only_args(args, &["id"])?;
+                let id = str_arg(args, "id")?;
+                match client.list_notes(&id).await {
+                    Ok(notes) => {
+                        // The server gives no notes for an id that is misspelled.
+                        if notes.is_empty() {
+                            Self::read_task(client, &id).await?;
+                        }
+                        let notes: Vec<Value> = notes.iter().map(note_json).collect();
+                        Ok(json!({"notes": notes}))
+                    }
+                    Err(e) if is_too_old(&e, "list_notes") => Err(
+                        "the harbormaster server is too old for task_notes; upgrade the server"
+                            .into(),
+                    ),
+                    Err(e) => Err(fail(&e)),
+                }
             }
             "task_done" | "task_fail" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);

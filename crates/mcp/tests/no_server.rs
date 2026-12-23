@@ -152,9 +152,15 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
         ("note_search", json!({"keyword": "k"}), false),
         ("task_get", json!({"id": "t1"}), false),
         ("task_list", json!({}), false),
+        ("task_notes", json!({"id": "t1"}), false),
         (
             "note_add",
             json!({"author": "a", "kind": "k", "body": "b"}),
+            true,
+        ),
+        (
+            "note_add",
+            json!({"author": "a", "kind": "k", "body": "b", "about": "t1"}),
             true,
         ),
         (
@@ -273,7 +279,7 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
 
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
     let tools: Value = serde_json::from_str(&ask(list).await).unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 12);
 
     let create = request("task_create", &json!({"title": "x", "created_by": "pc/a"}));
     let said = outcome(&ask(create.clone()).await).unwrap_err();

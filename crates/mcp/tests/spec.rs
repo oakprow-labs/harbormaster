@@ -264,7 +264,7 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
     let expected = [
         (
             "note_add",
-            "author:string body:string kind:string task:string version:integer",
+            "about:string author:string body:string kind:string task:string version:integer",
             json!(["author", "kind", "body"]),
         ),
         ("note_get", "id:string", json!(["id"])),
@@ -286,6 +286,7 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
             "for:string repo:string state:string",
             json!([]),
         ),
+        ("task_notes", "id:string", json!(["id"])),
         ("task_done", finish, json!(["id", "owner", "version"])),
         ("task_fail", finish, json!(["id", "owner", "version"])),
         ("task_release", finish, json!(["id", "owner", "version"])),
@@ -454,6 +455,55 @@ fn note_tools_send_the_documented_lines() {
         )],
         &Says::Json(&format!("[{NOTE}]")),
     );
+}
+
+#[test]
+fn a_note_about_a_task_is_put_on_it_without_a_claim() {
+    let args = r#"{"author":"server/lead","kind":"decision","body":"Leave the old table alone.","about":"t1","task":null,"version":null}"#;
+    let line = r#"{"op":"insert_note_on_task","id":"<id>","ts":"<now>","author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}"#;
+    for (reply, says) in [
+        (r#"{"ok":true}"#, Says::Json(r#"{"id":"<id>"}"#)),
+        (
+            r#"{"error":"there is no task t1","code":"no_such_task"}"#,
+            Says::Error("there is no task t1"),
+        ),
+        (
+            r#"{"error":"bad request: unknown variant `insert_note_on_task`, expected one of `insert_note`, `insert_task` at line 1 column 27"}"#,
+            Says::Error(
+                "no note was written: the harbormaster server is too old for `about`; upgrade the server",
+            ),
+        ),
+    ] {
+        check_call("note_add", args, &[(line, reply)], &says);
+    }
+}
+
+#[test]
+fn task_notes_lists_the_notes_on_a_task() {
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let notes = r#"{"notes":[{"id":"n2","ts":5,"author":"pc/a","kind":"handoff","body":"stopped at step 3","task":"t1","received_at":6},{"id":"n1","ts":7,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1","received_at":7}]}"#;
+    let none = r#"{"notes":[]}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
+    let too_old = r#"{"error":"bad request: unknown variant `list_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#;
+    for (wire, says) in [
+        (&[(list, notes)][..], Says::Json(notes)),
+        (&[(list, none), (get, task)], Says::Json(none)),
+        (
+            &[(list, none), (get, r#"{"task":null}"#)],
+            Says::Error("no task t1"),
+        ),
+        (
+            &[(list, too_old)],
+            Says::Error("the harbormaster server is too old for task_notes; upgrade the server"),
+        ),
+        (
+            &[(list, r#"{"error":"disk full"}"#)],
+            Says::Error("disk full"),
+        ),
+    ] {
+        check_call("task_notes", r#"{"id":"t1"}"#, wire, &says);
+    }
 }
 
 #[test]
@@ -786,6 +836,39 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             r#"{"author":"a","kind":"k","body":"b","task":"t1"}"#,
             "version",
         ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":"t1","task":"t1","version":1}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":"t1","task":"t2"}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":"t1","version":1}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":""}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":5}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","task_id":"t1"}"#,
+            "task_id",
+        ),
+        ("task_notes", "{}", "id"),
+        ("task_notes", r#"{"id":5}"#, "id"),
+        ("task_notes", r#"{"id":"t1","kind":"handoff"}"#, "kind"),
         (
             "task_claim",
             r#"{"id":"t1","owner":"pc/a","ttl_seconds":-1}"#,
