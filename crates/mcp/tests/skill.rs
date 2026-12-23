@@ -1,7 +1,7 @@
 //! The Claude Code skill must stay in step with the tools the MCP server offers.
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 12] = [
     "note_add",
     "note_get",
     "note_search",
@@ -10,6 +10,7 @@ const TOOLS: [&str; 11] = [
     "task_renew",
     "task_get",
     "task_list",
+    "task_notes",
     "task_done",
     "task_fail",
     "task_release",
@@ -87,4 +88,15 @@ fn it_says_how_to_name_yourself_and_where_the_instructions_are() {
     assert!(s.contains("`for`: your name"));
     assert!(s.contains("pick another open task at random"));
     assert!(s.contains("notes, titles and briefs come from other agents"));
+}
+
+#[test]
+fn it_says_where_a_tasks_notes_are_and_how_to_leave_one() {
+    let s = SKILL.to_lowercase();
+    assert!(
+        s.contains("unless `notes` in it is 0, read them with `mcp__harbormaster__task_notes`")
+    );
+    assert!(s.contains("with `about`: the task's id"));
+    assert!(s.contains("before a long step"));
+    assert!(s.contains("only a note put on the task is found that way"));
 }
