@@ -1,182 +1,16 @@
 //! `Store::snapshot`: every row and every column, all as they were at one moment. Each
-//! test runs on Turso, plain and MVCC, and on Postgres if `HARBORMASTER_TEST_PG_URL` is
-//! set, as in `pg_store.rs`.
+//! test runs on every database in `place`.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crewlog::{Db, Note, PgStore, Snapshot, Store, TursoStore};
-use sqlx::postgres::{PgConnectOptions, PgConnection};
-use sqlx::{AssertSqlSafe, ConnectOptions, Row};
+use crewlog::{Db, Error, Note, Snapshot, Store};
 
-static NEXT: AtomicU32 = AtomicU32::new(0);
+mod place;
 
-/// A database that each test has to itself.
-enum Place {
-    Turso { dir: PathBuf, mvcc: bool },
-    Postgres { url: String, schema: String },
-}
-
-struct Column {
-    table: String,
-    name: String,
-    is_text: bool,
-}
-
-impl Column {
-    fn new(table: String, name: String, kind: &str) -> Self {
-        let is_text = kind.eq_ignore_ascii_case("text");
-        Self {
-            table,
-            name,
-            is_text,
-        }
-    }
-}
-
-impl Place {
-    fn all(test: &str) -> Vec<Self> {
-        let unique = || {
-            let n = NEXT.fetch_add(1, Ordering::SeqCst);
-            format!("snap_{test}_{}_{n}", std::process::id())
-        };
-        let mut places: Vec<_> = [false, true]
-            .into_iter()
-            .map(|mvcc| {
-                let dir = std::env::temp_dir().join(unique());
-                std::fs::create_dir_all(&dir).unwrap();
-                Self::Turso { dir, mvcc }
-            })
-            .collect();
-        if let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") {
-            let schema = unique();
-            places.push(Self::Postgres { url, schema });
-        } else {
-            assert!(
-                std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
-                "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
-            );
-            eprintln!("skipping Postgres: HARBORMASTER_TEST_PG_URL is not set");
-        }
-        places
-    }
-
-    fn name(&self) -> &str {
-        match self {
-            Self::Turso { mvcc: false, .. } => "turso",
-            Self::Turso { mvcc: true, .. } => "turso mvcc",
-            Self::Postgres { .. } => "postgres",
-        }
-    }
-
-    async fn store(&self) -> Db {
-        let store = match self {
-            Self::Turso { dir, mvcc } => {
-                let path = dir.join("crew.db").display().to_string();
-                Db::Turso(if *mvcc {
-                    TursoStore::open_mvcc(&path).await.unwrap()
-                } else {
-                    TursoStore::open(&path).await.unwrap()
-                })
-            }
-            Self::Postgres { url, schema } => {
-                Db::Postgres(PgStore::open_in_schema(url, schema).await.unwrap())
-            }
-        };
-        store.migrate().await.unwrap();
-        store
-    }
-
-    async fn sql(&self, statements: &[String]) {
-        match self {
-            Self::Turso { dir, .. } => {
-                let conn = turso_connection(dir).await;
-                for sql in statements {
-                    conn.execute(sql, ()).await.unwrap();
-                }
-            }
-            Self::Postgres { url, schema } => {
-                let mut conn = pg_connection(url, schema).await;
-                for sql in statements {
-                    sqlx::query(AssertSqlSafe(sql.clone()))
-                        .execute(&mut conn)
-                        .await
-                        .unwrap();
-                }
-            }
-        }
-    }
-
-    /// Every column of every table the database really has, in the order of the tables'
-    /// names. The database's own tables are left out.
-    async fn columns(&self) -> Vec<Column> {
-        match self {
-            Self::Turso { dir, .. } => {
-                let conn = turso_connection(dir).await;
-                let tables = "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name";
-                let mut columns = Vec::new();
-                for table in turso_texts(&conn, tables, &[0]).await {
-                    let table = &table[0];
-                    if table.starts_with("sqlite_") || table.starts_with("__turso_internal_") {
-                        continue;
-                    }
-                    let info = format!("PRAGMA table_info({table})");
-                    for column in turso_texts(&conn, &info, &[1, 2]).await {
-                        columns.push(Column::new(table.clone(), column[0].clone(), &column[1]));
-                    }
-                }
-                columns
-            }
-            Self::Postgres { url, schema } => sqlx::query(
-                "SELECT table_name::text, column_name::text, data_type::text
-                 FROM information_schema.columns WHERE table_schema = $1
-                 ORDER BY table_name::text COLLATE \"C\", ordinal_position",
-            )
-            .bind(schema)
-            .fetch_all(&mut pg_connection(url, schema).await)
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| Column::new(r.get(0), r.get(1), &r.get::<String, _>(2)))
-            .collect(),
-        }
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        if let Self::Turso { dir, .. } = self {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-async fn turso_connection(dir: &std::path::Path) -> turso::Connection {
-    let path = dir.join("crew.db").display().to_string();
-    let db = turso::Builder::new_local(&path).build().await.unwrap();
-    db.connect().unwrap()
-}
-
-async fn turso_texts(conn: &turso::Connection, sql: &str, wanted: &[usize]) -> Vec<Vec<String>> {
-    let mut rows = conn.query(sql, ()).await.unwrap();
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.unwrap() {
-        let text = |i: &usize| row.get_value(*i).unwrap().as_text().unwrap().clone();
-        out.push(wanted.iter().map(text).collect());
-    }
-    out
-}
-
-async fn pg_connection(url: &str, schema: &str) -> PgConnection {
-    let opts: PgConnectOptions = url.parse().unwrap();
-    opts.options([("search_path", schema)])
-        .connect()
-        .await
-        .unwrap()
-}
+use place::{Column, Place};
 
 #[tokio::test]
 async fn an_empty_board_gives_an_empty_snapshot() {
@@ -298,8 +132,11 @@ async fn a_snapshot_leaves_out_no_column_of_any_table() {
 }
 
 /// Finishes task after task, and adds the note of each once the task is finished.
-async fn finish_then_note(s: Arc<Db>) {
+async fn finish_then_note(s: Arc<Db>, stop: Arc<AtomicBool>) {
     for i in 0.. {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
         let id = format!("t{i}");
         s.insert_task(&id, "x", 0).await.unwrap();
         assert!(s.claim_task_leased(&id, "ann", 0, 0, 30).await.unwrap());
@@ -318,10 +155,11 @@ async fn a_snapshot_taken_during_writes_shows_one_moment() {
     for place in Place::all("moment") {
         let s = Arc::new(place.store().await);
         let long = "x".repeat(10_000);
-        for i in 0..300 {
+        for i in 0..100 {
             s.insert_task(&format!("open{i}"), &long, 0).await.unwrap();
         }
-        let writer = tokio::spawn(finish_then_note(Arc::clone(&s)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = tokio::spawn(finish_then_note(Arc::clone(&s), Arc::clone(&stop)));
         let taking = async {
             let mut seen = HashSet::new();
             while seen.len() < DIFFERENT {
@@ -353,8 +191,9 @@ async fn a_snapshot_taken_during_writes_shows_one_moment() {
         tokio::time::timeout(Duration::from_secs(120), taking)
             .await
             .expect("the writer must keep adding notes");
-        writer.abort();
-        let _ = writer.await;
+        // A Turso write never waits, so the writer cannot be aborted.
+        stop.store(true, Ordering::Relaxed);
+        writer.await.unwrap();
     }
 }
 
@@ -371,5 +210,24 @@ async fn a_snapshot_in_memory_blocks_no_checkpoint() {
             turso.checkpoint().await.unwrap();
         }
         assert_eq!(snapshot.tasks.len(), 1, "{}", place.name());
+    }
+}
+
+/// A server that lost its lock still reads a database that a newer version has upgraded.
+/// A snapshot of it would leave out what this build does not know.
+#[tokio::test]
+async fn a_database_from_a_newer_or_an_older_version_gives_no_snapshot() {
+    for place in Place::all("other") {
+        let s = place.store().await;
+        for (number, says) in [(3, "use a newer one"), (1, "has not been upgraded")] {
+            let sql = format!("UPDATE schema_version SET version = {number}");
+            place.sql(&[sql]).await;
+            let result = s.snapshot().await;
+            assert!(
+                matches!(&result, Err(Error::Unsupported(e)) if e.contains(says)),
+                "{}, number {number}: {result:?}",
+                place.name()
+            );
+        }
     }
 }

@@ -1,0 +1,368 @@
+//! `Store::restore`: a board comes back whole in an empty database or not at all, and no
+//! claim from before it still counts. Each test runs on every database in `place`.
+
+use std::time::{Duration, Instant};
+
+use crewlog::{Error, Note, PgStore, SCHEMA_NUMBER, Snapshot, Store, Task};
+
+mod place;
+
+use place::Place;
+
+/// The time of the restore, in Unix seconds, and the number it gives an unfinished task.
+const NOW: i64 = 1_767_000_000;
+const RAISED: i64 = 1_767_000_000_000;
+
+fn text(v: &str) -> Option<String> {
+    Some(v.to_owned())
+}
+
+/// Every column with and without a value, and text that is easily damaged on the way.
+fn odd_board() -> Snapshot {
+    let mut full = Task::new("full", "tab\there, \"quotes\", 'single', \\n and $1 ?1");
+    full.state = "claimed".into();
+    full.owner = text("ann");
+    full.version = 3;
+    full.lease_until = Some(NOW + 60);
+    full.repo = text("org/app");
+    full.assignee = text("pc");
+    full.created_by = text("");
+    full.created_at = Some(0);
+    full.updated_at = Some(-1);
+    full.brief = text("Run it.\r\nThen fix it.\u{1}\u{7f}\u{2028}");
+    let mut done = Task::new("Done", "é \u{10ffff} 日本語");
+    done.state = "done".into();
+    done.owner = text("ann");
+    done.version = 7;
+    let mut failed = Task::new("", "");
+    failed.state = "failed".into();
+    failed.version = i64::MAX;
+    failed.created_at = Some(i64::MIN);
+    failed.updated_at = Some(i64::MAX);
+
+    let mut under_claim = Note::new("n1", i64::MAX, "ann", "observation", "a\\b\r\n");
+    under_claim.task = text("full");
+    under_claim.received_at = Some(NOW);
+    let mut board = Snapshot::default();
+    board
+        .tasks
+        .extend([full, Task::new("é", "open"), done, failed]);
+    board.notes.extend([
+        under_claim,
+        Note::new("é", 5, "", "", ""),
+        Note::new("B", 5, "bob", "decision", &"long ".repeat(5_000)),
+        Note::new("a", i64::MIN, "bob", "decision", "x"),
+    ]);
+    board
+}
+
+/// `board` as a restore at `NOW` leaves it: in the order of a snapshot, and with a new
+/// number on each task that is not finished.
+fn restored(mut board: Snapshot) -> Snapshot {
+    for t in &mut board.tasks {
+        if t.state == "open" || t.state == "claimed" {
+            t.version = RAISED;
+        }
+    }
+    board.tasks.sort_by(|a, b| a.id.cmp(&b.id));
+    board
+        .notes
+        .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+    board
+}
+
+fn assert_not_empty(result: Result<(), Error>, says: &str, place: &Place) {
+    match result {
+        Err(Error::Refused { code, message }) => {
+            assert_eq!(code, "not_empty", "{}", place.name());
+            assert!(message.contains(says), "{}: {message}", place.name());
+        }
+        other => panic!("{}: {other:?}", place.name()),
+    }
+}
+
+#[tokio::test]
+async fn every_field_comes_back_from_any_database_in_any_other() {
+    let expected = restored(odd_board());
+    for from in Place::all("from") {
+        let source = from.store().await;
+        source.restore(&odd_board(), NOW).await.unwrap();
+        let taken = source.snapshot().await.unwrap();
+        assert_eq!(taken, expected, "into {}", from.name());
+        for to in Place::all("to") {
+            let target = to.unmigrated().await;
+            target.restore(&taken, NOW - 5).await.unwrap();
+            let mut again = expected.clone();
+            for t in &mut again.tasks {
+                if t.version == RAISED {
+                    t.version += 1;
+                }
+            }
+            assert_eq!(
+                target.snapshot().await.unwrap(),
+                again,
+                "{} to {}",
+                from.name(),
+                to.name()
+            );
+        }
+    }
+}
+
+/// Between the backup and the restore anyone may have been given the next numbers.
+#[tokio::test]
+async fn a_claim_from_before_the_restore_no_longer_counts() {
+    for (from, to) in Place::all("claim").iter().zip(Place::all("claimed")) {
+        let s = from.store().await;
+        for id in ["held", "free"] {
+            s.insert_task(id, "work", 10).await.unwrap();
+        }
+        assert!(
+            s.claim_task_leased("held", "ann", 0, 100, 50)
+                .await
+                .unwrap()
+        );
+        let board = s.snapshot().await.unwrap();
+        assert!(
+            s.claim_task_leased("free", "ann", 0, 100, 50)
+                .await
+                .unwrap()
+        );
+
+        let s = to.store().await;
+        s.restore(&board, 110).await.unwrap();
+        let free = s.get_task("free").await.unwrap().unwrap();
+        assert_eq!((free.state.as_str(), free.version), ("open", 110_000));
+        // The same name claims both again, as a restarted session does.
+        assert!(
+            !s.claim_task_leased("free", "ann", 0, 111, 50)
+                .await
+                .unwrap()
+        );
+        assert!(
+            s.claim_task_leased("free", "ann", free.version, 111, 50)
+                .await
+                .unwrap()
+        );
+        for id in ["held", "free"] {
+            let before = s.get_task(id).await.unwrap();
+            let note = Note::new(format!("late {id}"), 1, "ann", "handoff", "x");
+            let old = [
+                s.insert_note_fenced(&note, id, "ann", 1, 120).await,
+                s.renew_lease(id, "ann", 1, 120, 50).await,
+                s.release_task(id, "ann", 1, 120).await,
+                s.finish_task(id, "ann", 1, 120, "done").await,
+                s.reclaim_expired(id, "ann", 1, 1000, 50).await,
+            ];
+            for result in old {
+                assert!(!result.unwrap(), "{} {id}", to.name());
+            }
+            assert_eq!(s.get_task(id).await.unwrap(), before, "{}", to.name());
+        }
+        assert_eq!(s.count_notes().await.unwrap(), 0, "{}", to.name());
+
+        let held = s.get_task("held").await.unwrap().unwrap();
+        assert_eq!(held.owner.as_deref(), Some("ann"));
+        assert_eq!((held.version, held.lease_until), (110_000, Some(150)));
+        let version = held.version;
+        for (now, taken) in [(149, false), (150, true)] {
+            let got = s.reclaim_expired("held", "bob", version, now, 50).await;
+            assert_eq!(got.unwrap(), taken, "{} at {now}", to.name());
+        }
+    }
+}
+
+/// A claim made after the first restore must not count after the second.
+#[tokio::test]
+async fn two_restores_of_one_board_give_different_numbers() {
+    let mut board = Snapshot::default();
+    board.tasks.push(Task::new("t", "work"));
+    let mut seen = Vec::new();
+    for place in Place::all("twice") {
+        let now = NOW + i64::try_from(seen.len()).unwrap();
+        let s = place.store().await;
+        s.restore(&board, now).await.unwrap();
+        seen.push(s.get_task("t").await.unwrap().unwrap().version);
+    }
+    let count = seen.len();
+    seen.dedup();
+    assert_eq!(seen.len(), count, "{seen:?}");
+}
+
+/// With a clock that is far behind, the number still rises.
+#[tokio::test]
+async fn a_number_above_the_time_rises_by_one() {
+    for place in Place::all("above") {
+        let mut board = Snapshot::default();
+        for (id, version) in [("below", 9_999), ("same", 10_000), ("over", 10_001)] {
+            let mut t = Task::new(id, "");
+            t.version = version;
+            board.tasks.push(t);
+        }
+        let s = place.store().await;
+        s.restore(&board, 10).await.unwrap();
+        for (id, version) in [("below", 10_000), ("same", 10_001), ("over", 10_002)] {
+            let t = s.get_task(id).await.unwrap().unwrap();
+            assert_eq!(t.version, version, "{} {id}", place.name());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_note_sent_again_after_a_restore_is_still_stored_once() {
+    for place in Place::all("again") {
+        let mut board = Snapshot::default();
+        board
+            .notes
+            .push(Note::new("n", 5, "ann", "decision", "first"));
+        let s = place.store().await;
+        s.restore(&board, NOW).await.unwrap();
+        for (id, count) in [("n", 1), ("later", 2)] {
+            let note = Note::new(id, 6, "bob", "decision", "second");
+            s.insert_note(&note, NOW).await.unwrap();
+            assert_eq!(s.count_notes().await.unwrap(), count, "{}", place.name());
+        }
+        let kept = s.get_note("n").await.unwrap().unwrap();
+        assert_eq!(kept, board.notes[0], "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn a_database_that_is_not_empty_is_refused_and_not_changed() {
+    for (rows, says) in [
+        ((1, 0), "1 task and 0 notes"),
+        ((0, 2), "0 tasks and 2 notes"),
+    ] {
+        for place in Place::all("full") {
+            let s = place.store().await;
+            for i in 0..rows.0 {
+                s.insert_task(&format!("t{i}"), "x", 1).await.unwrap();
+            }
+            for i in 0..rows.1 {
+                let note = Note::new(format!("n{i}"), 1, "a", "k", "b");
+                s.insert_note(&note, 1).await.unwrap();
+            }
+            let before = s.snapshot().await.unwrap();
+            assert_not_empty(s.restore(&odd_board(), NOW).await, says, &place);
+            assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+        }
+    }
+}
+
+/// An older database would be upgraded for nothing, and older servers must not open an
+/// upgraded one.
+#[tokio::test]
+async fn an_older_database_that_is_not_empty_is_not_even_upgraded() {
+    for place in Place::all("older") {
+        let s = place.unmigrated().await;
+        place
+            .sql(&[
+                "CREATE TABLE notes (id TEXT PRIMARY KEY, ts BIGINT NOT NULL,
+                 author TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)"
+                    .into(),
+                "INSERT INTO notes VALUES ('n', 1, 'ann', 'k', 'b')".into(),
+            ])
+            .await;
+        assert_not_empty(s.restore(&odd_board(), NOW).await, "1 note", &place);
+        let columns: Vec<_> = place
+            .columns()
+            .await
+            .into_iter()
+            .map(|c| (c.table, c.name, c.is_text))
+            .collect();
+        let old = ["id", "ts", "author", "kind", "body"]
+            .map(|c| ("notes".to_owned(), c.to_owned(), c != "ts"));
+        assert_eq!(columns, old, "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn an_empty_database_from_a_newer_version_is_refused() {
+    for place in Place::all("newer") {
+        let s = place.store().await;
+        let newer = SCHEMA_NUMBER + 1;
+        let sql = format!("UPDATE schema_version SET version = {newer}");
+        place.sql(&[sql]).await;
+        let result = s.restore(&odd_board(), NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Unsupported(e)) if e.contains("use a newer one")),
+            "{}: {result:?}",
+            place.name()
+        );
+        assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
+    }
+}
+
+/// The repeated id is the last row, so every other row was written before it failed.
+#[tokio::test]
+async fn a_restore_that_fails_half_way_keeps_nothing_and_can_run_again() {
+    for place in Place::all("half") {
+        let mut bad = odd_board();
+        bad.notes.push(bad.notes[0].clone());
+        let s = place.store().await;
+        let result = s.restore(&bad, NOW).await;
+        assert!(
+            matches!(result, Err(Error::Backend(_))),
+            "{}: {result:?}",
+            place.name()
+        );
+        let left = s.snapshot().await.unwrap();
+        assert_eq!(left, Snapshot::default(), "{}", place.name());
+        s.restore(&odd_board(), NOW).await.unwrap();
+        let expected = restored(odd_board());
+        assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
+        s.insert_task("next", "x", NOW).await.unwrap();
+    }
+}
+
+/// Turso stored U+0000 until ADR 0060, and such a board must still go back into Turso.
+#[tokio::test]
+async fn text_that_postgres_cannot_store_goes_back_into_turso_only() {
+    let mut in_task = Snapshot::default();
+    let mut task = Task::new("t", "x");
+    task.owner = text("a\0b");
+    in_task.tasks.push(task);
+    let mut in_note = Snapshot::default();
+    in_note.notes.push(Note::new("n", 1, "ann", "k", "a\0b"));
+    for (board, says) in [(in_task, "task \"t\""), (in_note, "note \"n\"")] {
+        for place in Place::all("nul") {
+            let s = place.store().await;
+            let result = s.restore(&board, NOW).await;
+            let left = s.snapshot().await.unwrap();
+            if matches!(place, Place::Turso { .. }) {
+                result.unwrap();
+                assert_eq!(left, restored(board.clone()), "{}", place.name());
+            } else {
+                match result {
+                    Err(Error::Refused { code, message }) => {
+                        assert_eq!(code, "invalid");
+                        assert!(message.contains(says), "{message}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(left, Snapshot::default());
+            }
+        }
+    }
+}
+
+/// A server holds its database; so may the store that restores.
+#[tokio::test]
+async fn a_postgres_database_that_a_server_holds_is_refused() {
+    for place in Place::all("held") {
+        let Place::Postgres { url, schema } = &place else {
+            continue;
+        };
+        let server = place.store().await;
+        server.hold().await.unwrap();
+        let other = PgStore::open_in_schema(url, schema).await.unwrap();
+        let asked = Instant::now();
+        let result = other.restore(&odd_board(), NOW).await;
+        assert!(matches!(result, Err(Error::NotHeld(_))), "{result:?}");
+        assert!(asked.elapsed() < Duration::from_secs(20));
+        assert_eq!(server.snapshot().await.unwrap(), Snapshot::default());
+        server.restore(&odd_board(), NOW).await.unwrap();
+        let expected = restored(odd_board());
+        assert_eq!(server.snapshot().await.unwrap(), expected);
+    }
+}

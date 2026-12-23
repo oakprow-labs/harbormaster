@@ -2,11 +2,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
-use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Row};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Postgres, Row, Transaction};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
-use crate::schema::{self, Step};
+use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{Error, Note, Snapshot, Store, Task, numbered_placeholders};
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -31,7 +31,7 @@ const SCHEMA: [&str; 4] = [
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
 
-const STEPS: [Step; 2] = [
+const STEPS: [Step; SCHEMA_NUMBER as usize] = [
     &["CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY,
         version BIGINT NOT NULL
@@ -67,6 +67,10 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_RETRY: Duration = Duration::from_millis(250);
 /// Postgres's code for a `lock_timeout` that ran out.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
+/// Postgres's codes for text it cannot store, such as U+0000, and for an id that is too
+/// long for its index.
+const CHARACTER_NOT_IN_REPERTOIRE: &str = "22021";
+const PROGRAM_LIMIT_EXCEEDED: &str = "54000";
 const PING_WAIT: Duration = Duration::from_secs(5);
 
 /// Store backed by Postgres through a `sqlx` connection pool.
@@ -262,16 +266,20 @@ impl PgStore {
     }
 }
 
+async fn table_exists(conn: &mut PgConnection, table: &str) -> Result<bool, Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables
+         WHERE schemaname = current_schema() AND tablename = $1)",
+    )
+    .bind(table)
+    .fetch_one(conn)
+    .await
+    .map_err(backend)
+}
+
 /// The number in the schema this store uses, never one from further down the search path.
 async fn schema_number(conn: &mut PgConnection) -> Result<i64, Error> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_tables
-         WHERE schemaname = current_schema() AND tablename = 'schema_version')",
-    )
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(backend)?;
-    if !exists {
+    if !table_exists(conn, "schema_version").await? {
         return Ok(0);
     }
     let number = sqlx::query_scalar("SELECT version FROM schema_version WHERE id = 1")
@@ -285,7 +293,26 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
     if schema::missing(steps, schema_number(conn).await?)?.is_empty() {
         return Ok(());
     }
-    // At a stricter level the second read of the number could be older than the lock.
+    let mut tx = begin_locked(conn).await?;
+    let missing = schema::missing(steps, schema_number(&mut tx).await?)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for sql in SCHEMA {
+        execute(&mut tx, sql.into()).await?;
+    }
+    for step in missing {
+        for &sql in *step {
+            execute(&mut tx, sql.into()).await?;
+        }
+    }
+    execute(&mut tx, schema::write_number(steps)).await?;
+    tx.commit().await.map_err(backend)
+}
+
+/// Begins a transaction that has the lock of [`PgStore::hold`] until it ends.
+async fn begin_locked(conn: &mut PgConnection) -> Result<Transaction<'_, Postgres>, Error> {
+    // At a stricter level a read after the wait could show what was there before it.
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
         .await
@@ -306,20 +333,108 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
         Some(code) if code == LOCK_NOT_AVAILABLE => Error::NotHeld(IN_USE.into()),
         _ => backend(e),
     })?;
-    let missing = schema::missing(steps, schema_number(&mut tx).await?)?;
-    if missing.is_empty() {
-        return Ok(());
+    Ok(tx)
+}
+
+/// The number of rows in `table`, 0 if it does not exist.
+async fn count(conn: &mut PgConnection, table: &str) -> Result<i64, Error> {
+    if !table_exists(conn, table).await? {
+        return Ok(0);
     }
-    for sql in SCHEMA {
-        execute(&mut tx, sql.into()).await?;
+    sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+        .fetch_one(conn)
+        .await
+        .map_err(backend)
+}
+
+async fn check_empty(conn: &mut PgConnection) -> Result<(), Error> {
+    crate::check_empty(count(conn, "tasks").await?, count(conn, "notes").await?)
+}
+
+async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
+    // Before the upgrade, so that a database with rows is not upgraded either.
+    check_empty(conn).await?;
+    upgrade(conn, &STEPS).await?;
+    let mut tx = begin_locked(conn).await?;
+    check_empty(&mut tx).await?;
+    write_board(&mut tx, board).await?;
+    if read_board(&mut tx).await? != *board {
+        return Err(crate::not_as_written());
     }
-    for step in missing {
-        for &sql in *step {
-            execute(&mut tx, sql.into()).await?;
-        }
-    }
-    execute(&mut tx, schema::write_number(steps)).await?;
     tx.commit().await.map_err(backend)
+}
+
+async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
+    // "C" is the order of the bytes, as on Turso, whatever the database's locale is.
+    let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id COLLATE \"C\"");
+    let tasks = sqlx::query(AssertSqlSafe(tasks))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(backend)?;
+    let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\"");
+    let notes = sqlx::query(AssertSqlSafe(notes))
+        .fetch_all(conn)
+        .await
+        .map_err(backend)?;
+    let read = || {
+        Ok(Snapshot {
+            tasks: tasks.iter().map(task).collect::<Result<_, _>>()?,
+            notes: notes.iter().map(note).collect::<Result<_, _>>()?,
+        })
+    };
+    read().map_err(backend)
+}
+
+async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
+    let insert = format!(
+        "INSERT INTO tasks ({TASK}, brief)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+    );
+    for t in &board.tasks {
+        sqlx::query(AssertSqlSafe(insert.as_str()))
+            .bind(&t.id)
+            .bind(&t.title)
+            .bind(&t.state)
+            .bind(&t.owner)
+            .bind(t.version)
+            .bind(t.lease_until)
+            .bind(&t.repo)
+            .bind(&t.assignee)
+            .bind(&t.created_by)
+            .bind(t.created_at)
+            .bind(t.updated_at)
+            .bind(&t.brief)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| refused_row("task", &t.id, &e))?;
+    }
+    let insert = format!("INSERT INTO notes ({NOTE}) VALUES ($1, $2, $3, $4, $5, $6, $7)");
+    for n in &board.notes {
+        sqlx::query(AssertSqlSafe(insert.as_str()))
+            .bind(&n.id)
+            .bind(n.ts)
+            .bind(&n.author)
+            .bind(&n.kind)
+            .bind(&n.body)
+            .bind(&n.task)
+            .bind(n.received_at)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| refused_row("note", &n.id, &e))?;
+    }
+    Ok(())
+}
+
+/// Names the row that could not be written. Until ADR 0060 Turso took text and ids that
+/// Postgres cannot store; those are a refusal, since asking again will not cure them.
+fn refused_row(what: &str, id: &str, e: &sqlx::Error) -> Error {
+    let message = format!("{what} {id:?} cannot be stored: {e}");
+    match e.as_database_error().and_then(|e| e.code()) {
+        Some(code) if code == CHARACTER_NOT_IN_REPERTOIRE || code == PROGRAM_LIMIT_EXCEEDED => {
+            crate::invalid(message)
+        }
+        _ => Error::Backend(message),
+    }
 }
 
 async fn execute(conn: &mut PgConnection, sql: String) -> Result<(), Error> {
@@ -509,32 +624,21 @@ impl Store for PgStore {
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .await
             .map_err(backend)?;
-        // "C" is the order of the bytes, as on Turso, whatever the database's locale is.
-        let tasks = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {TASK}, brief FROM tasks ORDER BY id COLLATE \"C\""
-        )))
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(backend)?;
-        let notes = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\""
-        )))
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(backend)?;
+        schema::check_current(&STEPS, schema_number(&mut tx).await?)?;
+        let board = read_board(&mut tx).await?;
         tx.commit().await.map_err(backend)?;
-        Ok(Snapshot {
-            tasks: tasks
-                .iter()
-                .map(task)
-                .collect::<Result<_, _>>()
-                .map_err(backend)?,
-            notes: notes
-                .iter()
-                .map(note)
-                .collect::<Result<_, _>>()
-                .map_err(backend)?,
-        })
+        Ok(board)
+    }
+
+    async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
+        let board = board.restored(now);
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            restore(self.locked(&mut holder).await?, &board).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            restore(&mut conn, &board).await
+        }
     }
 
     async fn finish_task(

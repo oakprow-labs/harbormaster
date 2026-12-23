@@ -98,6 +98,24 @@ pub struct Snapshot {
     pub notes: Vec<Note>,
 }
 
+impl Snapshot {
+    /// The board that a restore at `now` stores, in the order in which it is read back.
+    pub(crate) fn restored(&self, now: i64) -> Self {
+        let mut board = self.clone();
+        for t in &mut board.tasks {
+            // A finished task cannot be claimed, so no number was given after its last.
+            if !matches!(t.state.as_str(), "done" | "failed") {
+                t.version = t.version.saturating_add(1).max(now.saturating_mul(1000));
+            }
+        }
+        board.tasks.sort_by(|a, b| a.id.cmp(&b.id));
+        board
+            .notes
+            .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        board
+    }
+}
+
 /// Storage errors.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -216,6 +234,17 @@ pub trait Store {
     /// Every row of the board with every column, read in one transaction (ADR 0063).
     /// All of it is held in memory, and the transaction is over when this returns.
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
+    /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
+    /// they are missing. A database that has a task or a note is left as it is and gives
+    /// `Error::Refused` with the code `not_empty` (ADR 0063).
+    ///
+    /// Every field is stored as `board` has it, except the version of a task that is not
+    /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if
+    /// that is higher, so no claim from before the restore still counts.
+    ///
+    /// On Postgres this takes the lock that `migrate` takes, with the same errors.
+    fn restore(&self, board: &Snapshot, now: i64)
+    -> impl Future<Output = Result<(), Error>> + Send;
     /// Ends `owner`'s claim as `outcome` (`done` or `failed`) if `version` is the
     /// claim's version and its lease is live or absent. Any other outcome is
     /// `Error::Config`. The task is final: it can no longer be claimed.

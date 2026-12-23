@@ -198,6 +198,12 @@ impl Store for Db {
             Db::Postgres(s) => s.snapshot().await,
         }
     }
+    async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.restore(board, now).await,
+            Db::Postgres(s) => s.restore(board, now).await,
+        }
+    }
     async fn finish_task(
         &self,
         id: &str,
