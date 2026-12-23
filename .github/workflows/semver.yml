@@ -32,10 +32,10 @@ jobs:
           tool: cargo-semver-checks@0.52.0
           fallback: none
       # Left to itself the tool lets any change through between alphas of one
-      # version, from an alpha to its final release, and with a higher y in
-      # 0.y.z: it checks nothing and passes. --release-type minor makes it list
-      # the breaking changes anyway. If there are any, a second run without it
-      # says whether the version numbers allow them.
+      # version, from an alpha to its final release, and with a higher x in
+      # x.y.z or, while x is 0, a higher y: it checks nothing and passes.
+      # --release-type minor makes it list the breaking changes anyway. If there
+      # are any, a second run without it says whether the versions allow them.
       - name: Breaking changes since the last published version
         env:
           BASELINE: ${{ inputs.baseline }}
@@ -80,7 +80,7 @@ jobs:
           allowed=0
           check || allowed=$?
           case "$allowed" in
-            0) say warning "Breaking changes found. The version numbers allow them (between alphas of one version, from an alpha to its final release, or with a higher y in 0.y.z). Name them in the release notes." ;;
+            0) say warning "Breaking changes found. The version numbers allow them (between alphas of one version, from an alpha to its final release, or with a higher x in x.y.z or y in 0.y.z). Name them in the release notes." ;;
             100) fail "Breaking changes found, and the version numbers do not allow them. Raise the version further or undo the change." ;;
             *) fail "Breaking changes found, but the check of the version numbers could not run (exit code $allowed). See the log." ;;
           esac

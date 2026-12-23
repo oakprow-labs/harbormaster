@@ -7,7 +7,7 @@ Nothing compares the public Rust API of our four crates with the last published 
 
 How version 0.52.0 treats alphas, read from its source:
 - Its baseline is the highest normal version that is not above ours and not yanked. If there is none, it is the highest pre-release ([`choose_baseline_version`](https://github.com/obi1kenobi/cargo-semver-checks/blob/v0.52.0/src/rustdoc_gen.rs)). So it does compare our alphas.
-- From the two version numbers it works out what may change, and skips every check that the step allows. Between alphas of one version, from an alpha to its final release, and with a higher `y` in `0.y.z`, that is everything: it runs no checks and exits 0 ([`classify_minimum_semver_version_change`](https://github.com/obi1kenobi/cargo-semver-checks/blob/v0.52.0/src/check_release.rs)).
+- From the two version numbers it works out what may change, and skips every check that the step allows. Between alphas of one version, from an alpha to its final release, and with a higher `x` in `x.y.z` or `y` in `0.y.z`, that is everything: it runs no checks and exits 0 ([`classify_minimum_semver_version_change`](https://github.com/obi1kenobi/cargo-semver-checks/blob/v0.52.0/src/check_release.rs)).
 - So it would say nothing on any step in our release order ([ADR 0054](0054-release-order.md)), `0.2.0` included. It first checks something on a patch release after a normal one, such as `0.2.0` to `0.2.1`.
 
 The rules allow those breaks ([semver](https://semver.org/) items 4 and 9, [Cargo](https://doc.rust-lang.org/cargo/reference/semver.html)), but users still meet them: a requirement on `0.2.0-alpha.1` also accepts a later alpha of `0.2.0` and `0.2.0` itself ([Cargo](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html)).
