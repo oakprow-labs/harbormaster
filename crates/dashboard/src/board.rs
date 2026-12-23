@@ -86,7 +86,7 @@ struct State {
     /// The connection of the last read, if that went well.
     kept: Option<Reads>,
     /// What the last read led to, and when it ended.
-    shown: Option<(View, Instant)>,
+    shown: Option<(Arc<View>, Instant)>,
 }
 
 impl Board {
@@ -99,13 +99,14 @@ impl Board {
     }
 
     /// Gives the shared copy. If the last read ended [`MAX_AGE`] ago or earlier, the tasks
-    /// are read again first; whoever asks meanwhile waits and gets the same copy.
-    pub async fn look(&self) -> View {
+    /// are read again first; whoever asks meanwhile waits and gets the same copy. Each read
+    /// gives a new `Arc`, and all who share that read get a clone of it.
+    pub async fn look(&self) -> Arc<View> {
         let mut state = self.state.lock().await;
         if let Some((view, ended)) = &state.shown
             && ended.elapsed() < MAX_AGE
         {
-            return view.clone();
+            return Arc::clone(view);
         }
         // Taken out, so a look that is dropped midway also drops the connection, on which
         // a reply may still come.
@@ -117,14 +118,15 @@ impl Board {
             }
             Err(trouble) => View::Failed {
                 trouble,
-                last: match state.shown.take() {
-                    Some((View::Current(last), _)) => Some(last),
-                    Some((View::Failed { last, .. }, _)) => last,
+                last: match state.shown.as_ref().map(|(view, _)| &**view) {
+                    Some(View::Current(last)) => Some(Arc::clone(last)),
+                    Some(View::Failed { last, .. }) => last.clone(),
                     None => None,
                 },
             },
         };
-        state.shown = Some((view.clone(), Instant::now()));
+        let view = Arc::new(view);
+        state.shown = Some((Arc::clone(&view), Instant::now()));
         view
     }
 
