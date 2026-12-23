@@ -21,7 +21,7 @@ The usual habit, where each pull request adds its own line under Unreleased, mak
 ## Rejected
 - A line in every pull request, as Keep a Changelog suggests with its Unreleased section: the conflicts above.
 - One small file per pull request, put together at the release (what GitLab chose, and what towncrier does). It avoids the conflicts, but adds a tool or script and a rule for every pull request. One person's read through the list is enough at this size.
-- Building the file from commit titles, which on `gpullela/dev` are the pull request titles. Keep a Changelog [calls it a bad idea](https://keepachangelog.com/en/1.1.0/): a commit records a step in the code, a changelog entry what a user will notice.
+- Building the file from commit and merge titles. Keep a Changelog [calls it a bad idea](https://keepachangelog.com/en/1.1.0/): a commit records a step in the code, a changelog entry what a user will notice.
 - GitHub release pages alone. They can only be read on GitHub, and the text there so far is a list of titles.
 
 ## Consequences
