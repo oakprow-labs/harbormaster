@@ -21,6 +21,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, ignores case; outside ASCII only on Postgres)
 {"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
 {"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
+{"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}  -> {"created":true}   (`brief`, `repo` and `assignee` are optional; false if the same task was there already)
 {"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
 {"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}  -> {"claimed":true,"lease_until":1766276100}   (an open task only; ends 900 seconds from now, or after `ttl` seconds if you send one)
 {"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true,"lease_until":1766275500}   (the same request under another name; `0.1.0-alpha.1` accepts `ttl` only here)
@@ -34,23 +35,36 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 ### Refusals
-Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The only word so far is `invalid`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
+Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The words so far are `invalid` and, from `create_task`, `already_exists`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
 
-Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, a task's `id` or `title`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
+Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, any text of a new task, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
+
+### Creating a task
+`create_task` makes an open task that carries its instructions. `insert_task` still works, but stores only an `id` and a `title`.
+
+- `created_by` is required. `brief` (what to do, in full), `repo` and `assignee` are optional. The assignee is a label: anyone can claim the task.
+- Sending the same request again is safe, so do that if the connection broke before the reply. `{"created":false}` means that a task with this `id` and the same `title`, `brief`, `repo` and `created_by` was there already, and nothing changed. The assignee is not compared. If one of the four differs, the answer is an error with the code `already_exists`.
+- A brief is 1 to 32,768 bytes of UTF-8. The three names are 1 to 200 bytes, with no spaces or control characters, and with text on both sides of every `/`. Anything else is refused as `invalid`, never cut to fit ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)).
+- A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The other requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
+- No request changes these fields later. Write a correction as a note.
+- `get_task` shows the brief. `list_tasks` and the reply to a claim do not, so read the task before you work on it.
+- `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief with `insert_task` instead: the server answers `ok` and drops it.
+
+In Rust it is `create_task` with a `NewTask`, in the client and in `crewlog`. The MCP tool `task_create` sets only a title so far.
 
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task whose claim the note was written under, or null.
 
 A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released or finished, and not by a renewal: on a claimed task it says since when it has been held, on a finished one when it ended.
 
-The server sets `received_at`, `created_at` and `updated_at` from its own clock, in Unix seconds, and ignores them in a request. They are null for what was stored before the server kept them; an older task gets an `updated_at` at its next change. A task also has `repo`, `assignee`, `created_by` and, from `get_task` only, `brief`, which no request sets yet. An older client ignores the fields it does not know (ADR 0062).
+The server sets `received_at`, `created_at` and `updated_at` from its own clock, in Unix seconds. No request can set them. They are null for what was stored before the server kept them; an older task gets an `updated_at` at its next change. An older client ignores the fields it does not know (ADR 0062).
 
 ### How long a claim lasts
 Every claim ends, so a session that crashes does not lock its task for good (ADR 0056). A claim lasts `ttl` seconds by the server's clock: 900 if you leave `ttl` out, at most 28800 (8 hours). A renewal or a reclaim must name its `ttl`. A longer or negative `ttl` is an error for a claim, a renewal and a reclaim, and changes nothing. A `ttl` of 0 is allowed and ends at once.
 
-The server ignores a field it does not know, so a claim with a misspelled `ttl` gets 900 seconds. The `lease_until` in the reply shows when the claim really ends.
+A claim ignores a field it does not know, so one with a misspelled `ttl` gets 900 seconds. The `lease_until` in the reply shows when the claim really ends.
 
 A granted claim, renewal or reclaim replies with `lease_until`, the second at which the claim ends (Unix seconds, server clock); a refused one has no `lease_until`. `get_task` shows it too. It is null when nobody holds the task, and for a claim that `0.1.0-alpha.1` stored without a lease.
 
