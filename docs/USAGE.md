@@ -53,7 +53,7 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 - `get_task` shows the brief. `list_tasks` and the reply to a claim do not.
 - `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief with `insert_task` instead: the server answers `ok` and drops it.
 
-In Rust it is `create_task` with a `NewTask`, in the client and in `crewlog`. The MCP tool `task_create` sets only a title so far.
+In Rust it is `create_task` with a `NewTask`, in the client and in `crewlog`. For an MCP session it is the tool `task_create`.
 
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
@@ -112,6 +112,14 @@ On Postgres, use `pg_dump`. On Turso, stop the server first and never copy the f
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
+
+**Names.** `owner` in `task_claim` and `created_by` in `task_create` must be `machine/session`, for example `pc/alice`: at most 200 bytes, no spaces, and at least one `/` with text on both sides. Another name gets an error that shows the form, and nothing is sent. The other tools take any name, so a claim made under an older name can still be renewed and ended. Only these two tools check this, not the server ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)).
+
+**`task_create`** needs a `title` and `created_by`, and takes a `brief`, `repo`, `assignee` and `id` (see [Creating a task](#creating-a-task)). It answers `{"id":"t1","created":true}`. If a call got no answer and you gave an `id`, repeat it with the same arguments: `created` is false if the task was there already. With a server that is too old for `create_task` it makes no task and says to upgrade the server.
+
+**`task_list`** can filter by `state`, by `repo` (the exact name) and by `for`, a name. `for: "pc/alice"` finds the tasks for `pc` and for `pc/alice`, but not those for `pc2`, for `pc/bob` or for nobody.
+
+`task_create` and `task_list` refuse an argument they do not know, so that a misspelled `brief` or filter is noticed. Leave an optional argument out, or send null; an empty string is an error.
 
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 

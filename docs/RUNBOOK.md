@@ -95,6 +95,8 @@ Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code c
 
 Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
+Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `CLAUDE.md`, the same for every session on that machine.
+
 ### Before the mesh is up: an SSH tunnel
 On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, with `127.0.0.1/32` in `HARBORMASTER_ALLOW`). Give each machine's key only the one forwarded port, not a login. Create a user for tunnels, with a home directory, no password and a `nologin` shell:
 
@@ -193,6 +195,8 @@ Copying all three after a clean stop does no harm. To restore, stop the server, 
 Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
+
+Copy the new skill to every project as well (section 3). With the old one, sessions use names without a machine, which `task_claim` and `task_create` refuse.
 
 The database keeps the number of its schema (ADR 0059). A server that is older than the database changes nothing and exits 1 with "this database has schema 2; this harbormaster knows up to 1; use a newer one" (with the real numbers): install the newer version, or restore the backup. A server that was already running does the same at its next write after it has lost the lock, for example when Postgres restarts. A server that lost its lock keeps answering reads from a newer database until its next write. The unit restarts a server that exits every 2 seconds without limit, so stop it with `sudo systemctl stop harbormaster` and look for the message with `journalctl -u harbormaster`.
 
