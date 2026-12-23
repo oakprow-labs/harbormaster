@@ -33,16 +33,16 @@ Two pages, written by `page::board` and `page::finished`:
 - If the clocks of the page and the server differ, a claim can look ended too early or too late.
 - The words that say the order is not known are fixed. They change with the step that brings the times.
 - On Linux the clock that gives the age of a copy stops while the machine sleeps ([`clock_gettime(2)`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html), `CLOCK_MONOTONIC`). If the server is still away after a sleep, the age is too low. The time beside it is right.
-- A long board costs memory and time. Measured on Linux with a release build and replies near the 16 MiB limit, twice with the same result:
+- A long board costs memory and time. Measured on Linux with a release build and replies near the 16 MiB limit, with both pages opened after each read:
 
-  | Board | Page | Peak memory | Reading and writing it |
-  |---|---|---|---|
-  | 78,000 ordinary tasks | 20 MB | 179 MiB | 0.3 s |
-  | 180,000 ended claims with empty fields | 60 MB | 324 MiB | 0.5 s |
-  | 11,900 tasks full of quotation marks | 83 MB | 219 MiB | 0.2 s |
+  | Board | Page | Peak memory, 1 read | 90 reads | Reading and writing it |
+  |---|---|---|---|---|
+  | 78,000 ordinary tasks | 20 MB | 133 MiB | 228 MiB | up to 0.4 s |
+  | 202,728 ended claims with short ids, no title and two badges each | 84 MB | 358 MiB | 474 MiB | up to 0.6 s |
 
-  Other viewers of the same read get their page without that work. For most of that time the program answers nobody. Each viewer still being sent an older page keeps that page in memory.
-- A page of 60 MB must be read at 200 KB a second to arrive within the 5 minutes of ADR 0070.
+  The second is the worst of five kinds tried, not a proven limit. The peak did not grow in the last 40 reads of either. Other viewers of the same read get their page without that work. For most of that time the program answers nobody. Each viewer still being sent an older page keeps that page in memory.
+- A page of 84 MB must be read at 280 KB a second to arrive within the 5 minutes of ADR 0070.
+- The program now reads the board and serves these pages. So two lines of earlier ADRs no longer hold: that the page is empty and the server is not contacted (ADR 0070), and that the program does not use the shared copy yet (ADR 0072).
 
 Revisit:
 - When the server gives change times, notes and questions: fill them in `page::known`, and show the unknown badges of the tasks that have none.
