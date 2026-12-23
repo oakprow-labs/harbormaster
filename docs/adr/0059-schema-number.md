@@ -10,7 +10,7 @@ Nothing in a database said which version of harbormaster had last changed its ta
 - Each change to the tables is a numbered step. A step is not edited once it is merged.
 - `migrate` does nothing if the number is the one it knows. If the number is lower or absent, it creates missing tables, runs the missing steps and writes the number. The number is never lowered.
 - If the number is higher, `migrate` changes nothing and gives `Error::Unsupported`: "this database has schema 2; this harbormaster knows up to 1; use a newer one". The server exits 1.
-- On Postgres, every time a store takes the lock of ADR 0058 it reads the number, and keeps the lock only if it knows it. So `hold()` refuses a newer database too, and a server that lost the lock's connection, while a newer one upgraded and stopped, writes nothing: its next write gives the same error and it exits 1. The number is read within the 10 seconds in which the lock is asked for; if no answer comes in that time, the error is `Error::NotHeld`.
+- On Postgres, every time a store takes the lock of ADR 0058 it reads the number, and keeps the lock only if it knows it. So `hold()` refuses a newer database too, and a server that lost the lock's connection, while a newer one upgraded and stopped, writes nothing: its next write gives the same error and it exits 1. The number is read within the 10 seconds in which the lock is asked for; if no answer comes in that time, the error is `Error::NotHeld`. Reads do not take the lock: a server that lost its lock keeps answering reads from a newer database until its next write.
 
 The server takes the lock before it calls `migrate`, so no other server can raise the number between its check and the lock.
 
