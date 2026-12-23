@@ -209,6 +209,8 @@ Only after section 3 passed on the PC.
 5. Change `.mcp.json` to `127.0.0.1:7878` and restart Claude Code.
 6. Ask a session to list tasks: it should show the server's tasks.
 
+To see the board in a browser as well, the PC's key needs a second `permitopen`: [DASHBOARD.md](DASHBOARD.md), section 3.
+
 ### Go back
 1. Finish or release every claim the PC's sessions hold.
 2. Create whatever is still open on the other board by hand. Tasks and notes stay on the server.
