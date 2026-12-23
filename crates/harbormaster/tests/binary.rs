@@ -277,6 +277,19 @@ while ($line = [Console]::In.ReadLine()) {
         running.remove();
     }
 
+    /// The database is a listener that never answers, so the server is still
+    /// starting when the stop comes.
+    #[tokio::test]
+    async fn a_stop_while_it_starts_exits_cleanly() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("postgres://nobody@{}/crew", silent.local_addr().unwrap());
+        let mut running = Running::spawn(Running::database("starting"), Running::command(&url));
+        let accepted = timeout(Duration::from_secs(20), silent.accept()).await;
+        let _open = accepted.expect("the server must connect").unwrap();
+        running.ask_to_stop();
+        running.assert_clean_exit().await;
+    }
+
     /// A client that does not read its replies keeps the server draining
     /// while the second stop arrives.
     #[tokio::test]

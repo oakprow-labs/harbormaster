@@ -42,16 +42,27 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
     Ok(access)
 }
 
-async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
-    let db = Arc::new(connect(url).await?);
+/// The part of the start that can take long: a database that does not answer,
+/// a lock that is held, an upgrade.
+async fn open(url: &str) -> Result<Db, crewlog::Error> {
+    let db = connect(url).await?;
     db.hold().await?;
     db.migrate().await?;
+    Ok(db)
+}
+
+async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
+    let mut stop = std::pin::pin!(stop_signal()?);
+    let db = tokio::select! {
+        db = open(url) => Arc::new(db?),
+        // A return would wait for a host name lookup that is still running.
+        () = &mut stop => std::process::exit(0),
+    };
     let checkpoints = Db::checkpoint_every_with(&db, checkpoint_interval(), |e| {
         let _ = writeln!(std::io::stderr(), "harbormaster: checkpoint failed: {e}");
     });
     let queue = WriterQueue::new(Arc::clone(&db));
     let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
-    let stop = stop_signal()?;
     eprintln!("harbormaster listening on {}", server.local_addr());
     tokio::select! {
         () = server.serve() => {
