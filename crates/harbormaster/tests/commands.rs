@@ -8,10 +8,10 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crewlog::{Note, Snapshot, Store, Task, connect};
-use harbormaster::backup;
+use harbormaster::backup::{self, Backup};
 use serde_json::{Value, json};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster");
@@ -97,6 +97,12 @@ impl Database {
 
     fn all() -> impl Iterator<Item = Self> {
         KINDS.into_iter().filter_map(Self::new)
+    }
+
+    /// The path of a Turso database.
+    fn file(&self) -> Option<PathBuf> {
+        let path = self.dir.0.join("crew.db");
+        self.schema.is_none().then_some(path)
     }
 
     /// What is in the database now, read without a server.
@@ -228,15 +234,26 @@ fn fails(args: &[&str]) -> String {
     said(&out)
 }
 
+fn read_backup(file: &str) -> Backup {
+    backup::read(BufReader::new(std::fs::File::open(file).unwrap())).unwrap()
+}
+
 fn read(file: &str) -> Snapshot {
-    backup::read(BufReader::new(std::fs::File::open(file).unwrap()))
-        .unwrap()
-        .snapshot
+    read_backup(file).snapshot
 }
 
 fn write(file: &str, board: &Snapshot) {
-    let text: String = backup::lines(board, 5).map(Result::unwrap).collect();
+    write_taken_at(file, board, 5);
+}
+
+fn write_taken_at(file: &str, board: &Snapshot, taken_at: i64) {
+    let text: String = backup::lines(board, taken_at).map(Result::unwrap).collect();
     std::fs::write(file, text).unwrap();
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_secs().try_into().unwrap()
 }
 
 /// `count` tasks with a brief and as many notes, of about 2 KB together.
@@ -410,6 +427,22 @@ fn an_existing_file_is_not_overwritten() {
     assert!(error.contains("already exists"), "{error}");
 }
 
+#[test]
+fn a_file_that_comes_while_the_backup_runs_is_not_overwritten() {
+    let dir = Dir::new("late");
+    let file = dir.file("board");
+    let whole: String = backup::lines(&large_board(1), 5)
+        .map(Result::unwrap)
+        .collect();
+    let late = file.clone();
+    let come = move || std::fs::write(late, "mine").unwrap();
+    let addr = fake_server_that(come, whole.into_bytes());
+    let error = fails(&["backup", &addr, &file]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(dir.names(), ["board"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_owner_can_read_the_file() {
@@ -430,6 +463,11 @@ fn only_the_owner_can_read_the_file() {
 
 /// Answers one connection with `reply`, then closes it.
 fn fake_server(reply: Vec<u8>) -> String {
+    fake_server_that(|| {}, reply)
+}
+
+/// Does `first` once it has the request, and then answers with `reply`.
+fn fake_server_that(first: impl FnOnce() + Send + 'static, reply: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
@@ -439,6 +477,7 @@ fn fake_server(reply: Vec<u8>) -> String {
             .read_line(&mut request)
             .unwrap();
         assert_eq!(request, "{\"op\":\"backup\"}\n");
+        first();
         socket.write_all(&reply).unwrap();
     });
     addr
@@ -523,6 +562,7 @@ fn a_restore_onto_a_full_disk_can_run_again_once_there_is_room() {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{kind}: {}", said(&out));
+        assert!(db.untouched(), "{kind}: {:?}", db.dir.names());
         succeeds(&["restore", &file, &db.url]);
         assert_eq!(without_versions(db.board()), board, "{kind}");
     }
@@ -602,6 +642,141 @@ fn a_new_turso_file_beside_an_old_log_is_refused() {
     }
 }
 
+/// The server that made the file may have given out numbers by a clock that is ahead.
+#[test]
+fn a_restore_counts_from_the_later_of_two_clocks() {
+    let files = Dir::new("clocks");
+    let mut board = Snapshot::default();
+    board.tasks.push(Task::new("t", "work"));
+    let before = now();
+    for (taken_at, earliest, latest) in [
+        (before + 100_000, before + 100_000, before + 100_000),
+        (before - 100_000, before, before + 600),
+    ] {
+        let file = files.file("board");
+        write_taken_at(&file, &board, taken_at);
+        for db in Database::all() {
+            succeeds(&["restore", &file, &db.url]);
+            let version = db.board().tasks[0].version;
+            assert!(
+                (earliest * 1000..=latest * 1000).contains(&version),
+                "{}: {version} for {taken_at}",
+                db.kind
+            );
+        }
+    }
+}
+
+#[test]
+fn a_backup_says_when_it_was_taken() {
+    let dir = Dir::new("when");
+    let server = Server::start("turso://:memory:");
+    let before = now();
+    succeeds(&["backup", &server.addr, &dir.file("board")]);
+    let taken_at = read_backup(&dir.file("board")).taken_at;
+    assert!((before..=now()).contains(&taken_at), "{taken_at}");
+}
+
+/// What a restore into a new Turso file leaves when it is killed.
+fn leave_unfinished(dir: &Dir) {
+    std::fs::create_dir(dir.file("crew.db.restoring")).unwrap();
+    for name in ["lock", "board.db", "board.db-wal", "board.db-log"] {
+        std::fs::write(dir.file(&format!("crew.db.restoring/{name}")), "half").unwrap();
+    }
+}
+
+#[test]
+fn what_a_killed_restore_left_is_cleared_by_the_next() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(3));
+    for db in Database::all().filter(|db| db.file().is_some()) {
+        leave_unfinished(&db.dir);
+        succeeds(&["restore", &file, &db.url]);
+        let left = db.dir.names();
+        assert!(!left.contains(&"crew.db.restoring".into()), "{left:?}");
+        assert_eq!(without_versions(db.board()), large_board(3), "{}", db.kind);
+
+        // The kill can also come when the board has its name already.
+        leave_unfinished(&db.dir);
+        let error = fails(&["restore", &file, &db.url]);
+        assert!(error.contains("3 tasks and 3 notes"), "{error}");
+        let left = db.dir.names();
+        assert!(!left.contains(&"crew.db.restoring".into()), "{left:?}");
+    }
+}
+
+fn start_restore(file: &str, url: &str) -> Child {
+    Command::new(PROGRAM)
+        .args(["restore", file, url])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn wait_for(path: &str) {
+    let start = Instant::now();
+    while !Path::new(path).exists() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no {path}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_database_that_comes_while_the_restore_runs_is_not_overwritten() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1500));
+    for kind in ["turso", "mvcc"] {
+        let db = Database::new(kind).unwrap();
+        let child = start_restore(&file, &db.url);
+        wait_for(&db.dir.file("crew.db.restoring"));
+        std::fs::write(db.dir.file("crew.db"), "mine").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{kind}: {}", said(&out));
+        assert!(said(&out).contains("already exists"), "{}", said(&out));
+        assert_eq!(db.dir.names(), ["crew.db"], "{kind}");
+        assert_eq!(std::fs::read(db.dir.file("crew.db")).unwrap(), b"mine");
+    }
+}
+
+#[test]
+fn a_restore_beside_a_running_one_is_refused() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    let db = Database::new("turso").unwrap();
+    leave_unfinished(&db.dir);
+    let part = |name| std::fs::read_to_string(db.dir.file(&format!("crew.db.restoring/{name}")));
+    let lock = std::fs::File::open(db.dir.file("crew.db.restoring/lock")).unwrap();
+    lock.lock().unwrap();
+    let error = fails(&["restore", &file, &db.url]);
+    assert!(error.contains("another restore"), "{error}");
+    for name in ["board.db", "board.db-wal", "board.db-log"] {
+        assert_eq!(part(name).unwrap(), "half", "{name}");
+    }
+    drop(lock);
+    succeeds(&["restore", &file, &db.url]);
+}
+
+/// Turso would make a database of it in place, where a kill can leave half of one.
+#[test]
+fn an_empty_file_is_not_taken_for_a_database() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for kind in ["turso", "mvcc"] {
+        let db = Database::new(kind).unwrap();
+        std::fs::write(db.file().unwrap(), "").unwrap();
+        let error = fails(&["restore", &file, &db.url]);
+        assert!(error.contains("is an empty file"), "{kind}: {error}");
+        assert_eq!(db.dir.names(), ["crew.db"], "{kind}");
+        std::fs::remove_file(db.file().unwrap()).unwrap();
+        succeeds(&["restore", &file, &db.url]);
+    }
+}
+
 /// How a backup is checked without a database to spare.
 #[test]
 fn a_restore_into_memory_leaves_nothing_behind() {
@@ -638,7 +813,10 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
 }
 
 /// Wherever the kill comes, the database is empty or has the whole board, and an empty
-/// one takes the restore again.
+/// one takes the restore again. A new Turso file is there only once it is whole.
+///
+/// Half of the kills come in the first moments, when Turso makes its files. A third of the
+/// rounds restore into a database whose tables exist.
 #[test]
 fn a_restore_killed_at_any_moment_leaves_all_or_nothing() {
     let files = Dir::new("files");
@@ -649,29 +827,37 @@ fn a_restore_killed_at_any_moment_leaves_all_or_nothing() {
         let Some(timed) = Database::new(kind) else {
             continue;
         };
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         succeeds(&["restore", &file, &timed.url]);
         let whole = started.elapsed();
         drop(timed);
         let mut empty = 0;
         for round in 0..rounds() {
             let db = Database::new(kind).unwrap();
-            let mut child = Command::new(PROGRAM)
-                .args(["restore", &file, &db.url])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let after = some_time(whole);
+            let used_before = round % 3 == 2;
+            if used_before {
+                db.board();
+            }
+            let mut child = start_restore(&file, &db.url);
+            let after = some_time(if round % 2 == 0 {
+                whole.min(Duration::from_millis(100))
+            } else {
+                whole
+            });
             std::thread::sleep(after);
             let _ = child.kill();
             let killed = !child.wait().unwrap().success();
+            let there = db.file().is_some_and(|f| f.exists());
             let left = harbormaster(&["restore", &file, &db.url]);
             if left.status.success() {
                 empty += 1;
                 assert!(
                     killed,
                     "{kind}: a restore that said it was done left nothing"
+                );
+                assert!(
+                    used_before || !there,
+                    "{kind}, killed after {after:?}: a part under the final name"
                 );
             } else {
                 let error = said(&left);
@@ -680,6 +866,8 @@ fn a_restore_killed_at_any_moment_leaves_all_or_nothing() {
                     "{kind}, round {round}, killed after {after:?}: {error}"
                 );
             }
+            let names = db.dir.names();
+            assert!(!names.contains(&"crew.db.restoring".into()), "{names:?}");
             assert_eq!(
                 without_versions(db.board()),
                 board,
@@ -700,7 +888,7 @@ fn a_backup_killed_at_any_moment_leaves_no_bad_file() {
     for db in Database::all() {
         succeeds(&["restore", &start, &db.url]);
         let mut server = Server::start(&db.url);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         succeeds(&["backup", &server.addr, &files.file(db.kind)]);
         let whole = started.elapsed();
         for round in 0..rounds() {

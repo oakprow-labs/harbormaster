@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -56,19 +56,171 @@ pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
 /// Puts the board in `file` in the empty database at `url`, after checking all of the file.
 pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
     let backup = read(file)?;
-    check_no_old_log(url)?;
+    match TursoFile::named_by(url) {
+        Some(target) => restore_to_turso_file(&backup, url, &target).await?,
+        None => {
+            fill(&backup, url).await?;
+        }
+    }
+    say(&format!("restored {}", size(&backup.snapshot)));
+    Ok(())
+}
+
+async fn fill(backup: &Backup, url: &str) -> Result<Db, Failure> {
     let db = connect(url).await?;
-    db.hold().await?;
     // The server that made the file may have a clock that is ahead of this one.
     let now = now().max(backup.taken_at);
     db.restore(&backup.snapshot, now).await?;
-    if let Db::Turso(store) = &db
+    Ok(db)
+}
+
+/// A new file is built under another name, because Turso cannot open one that it was
+/// stopped from making.
+async fn restore_to_turso_file(
+    backup: &Backup,
+    url: &str,
+    target: &TursoFile<'_>,
+) -> Result<(), Failure> {
+    let path = Path::new(target.path);
+    let Ok(there) = fs::metadata(path) else {
+        check_no_old_log(path)?;
+        let building = Building::start(path)?;
+        let built = building.file();
+        let db = fill(backup, &target.url_of(&built)).await?;
+        let Db::Turso(store) = &db else {
+            return Err(format!("{url:?} is not a Turso database").into());
+        };
+        store.checkpoint().await?;
+        drop(db);
+        finish(&built)?;
+        return publish(&built, path);
+    };
+    if there.is_file() && there.len() == 0 {
+        return Err(format!(
+            "{} is an empty file and not a database; remove it first",
+            path.display()
+        )
+        .into());
+    }
+    if building_dir(path).exists() {
+        drop(Building::start(path)?);
+    }
+    if let Db::Turso(store) = fill(backup, url).await?
         && let Err(e) = store.checkpoint().await
     {
         eprintln!("harbormaster: the board is restored, but a checkpoint failed: {e}");
     }
-    say(&format!("restored {}", size(&backup.snapshot)));
     Ok(())
+}
+
+/// Makes sure that the database at `built`, which nobody has open, is whole without its
+/// logs and is on disk.
+fn finish(built: &Path) -> Result<(), Failure> {
+    for log in logs(built) {
+        if fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
+            return Err(format!("{} still has rows after a checkpoint", log.display()).into());
+        }
+    }
+    OpenOptions::new()
+        .write(true)
+        .open(built)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| cannot_write(built, &e).into())
+}
+
+/// The file that a Turso URL names.
+struct TursoFile<'a> {
+    scheme: &'a str,
+    path: &'a str,
+    /// Empty, or from the `?` on.
+    option: &'a str,
+}
+
+impl<'a> TursoFile<'a> {
+    /// `None` for Postgres and for a database in memory.
+    fn named_by(url: &'a str) -> Option<Self> {
+        let (scheme @ ("turso" | "sqlite"), rest) = url.split_once("://")? else {
+            return None;
+        };
+        let (path, option) = rest.split_at(rest.rfind('?').unwrap_or(rest.len()));
+        (path != ":memory:").then_some(Self {
+            scheme,
+            path,
+            option,
+        })
+    }
+
+    /// The URL of another file, with the same option.
+    fn url_of(&self, file: &Path) -> String {
+        format!("{}://{}{}", self.scheme, file.display(), self.option)
+    }
+}
+
+fn building_dir(path: &Path) -> PathBuf {
+    with_ending(path, ".restoring")
+}
+
+/// The directory in which the database `<path>` is built, `<path>.restoring`. It goes away
+/// with this value; after a kill it stays, and the next restore clears it.
+struct Building {
+    dir: PathBuf,
+    /// Held by the restore that uses the directory.
+    _lock: File,
+}
+
+impl Building {
+    fn start(path: &Path) -> Result<Self, Failure> {
+        let dir = building_dir(path);
+        let cannot = |e: io::Error| cannot_write(&dir, &e);
+        match make_private_dir(&dir) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(cannot(e).into()),
+            _ => {}
+        }
+        let lock = File::create(dir.join("lock")).map_err(cannot)?;
+        lock.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => {
+                format!("another restore into {} is running", path.display())
+            }
+            TryLockError::Error(e) => cannot(e),
+        })?;
+        let building = Self {
+            dir: dir.clone(),
+            _lock: lock,
+        };
+        building.clear().map_err(cannot)?;
+        Ok(building)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("board.db")
+    }
+
+    fn clear(&self) -> io::Result<()> {
+        let file = self.file();
+        for part in logs(&file).into_iter().chain([file]) {
+            match fs::remove_file(part) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        let _ = self.clear();
+        let _ = fs::remove_file(self.dir.join("lock"));
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+fn make_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 fn now() -> i64 {
@@ -164,14 +316,14 @@ fn check(partial: &Path) -> Result<Backup, Failure> {
     })
 }
 
-/// Gives the finished file its name. A rename would replace a file that came since the
-/// first check, so it is only used where the file system has no hard links.
+/// Gives the finished file its name. A rename replaces a file that is there, so it is
+/// only used where the file system has no hard links, straight after another look.
 fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
     match fs::hard_link(partial, file) {
         Ok(()) => {
             let _ = fs::remove_file(partial);
         }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(exists(file)),
+        Err(_) if file.symlink_metadata().is_ok() => return Err(exists(file)),
         Err(_) => fs::rename(partial, file).map_err(|e| cannot_write(file, &e))?,
     }
     #[cfg(unix)]
@@ -187,17 +339,15 @@ fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The files in which Turso keeps changes that are not in the database `path` yet.
+fn logs(path: &Path) -> [PathBuf; 2] {
+    [with_ending(path, "-wal"), path.with_extension("db-log")]
+}
+
 /// A new Turso file must not lie beside the log of an old one: Turso could take in the
 /// old one's changes.
-fn check_no_old_log(url: &str) -> Result<(), Failure> {
-    let Some(("turso" | "sqlite", rest)) = url.split_once("://") else {
-        return Ok(());
-    };
-    let path = Path::new(rest.rsplit_once('?').map_or(rest, |(path, _)| path));
-    if path.exists() {
-        return Ok(());
-    }
-    for old in [with_ending(path, "-wal"), path.with_extension("db-log")] {
+fn check_no_old_log(path: &Path) -> Result<(), Failure> {
+    for old in logs(path) {
         if old.exists() {
             return Err(format!(
                 "{} is left from another database; move it away first",
