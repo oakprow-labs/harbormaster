@@ -19,11 +19,18 @@ Two operations in `Store`, on both backends.
 
 One statement checks the task and writes the note: `INSERT ... SELECT ... WHERE EXISTS ... ON CONFLICT (id) DO NOTHING` ([Postgres](https://www.postgresql.org/docs/18/sql-insert.html); Turso takes the [SQLite](https://sqlite.org/lang_upsert.html) form). If it adds no row, a second statement looks for the note. If the note is there, the call succeeds, otherwise it is `no_such_task`. Looking for the task instead would be wrong: a task made between the two statements would turn a note that was not written into a success.
 
+### On the wire
+- `insert_note_on_task {id, ts, author, kind, body, task}` answers `{"ok": true}`, or `{"error":"there is no task t9","code":"no_such_task"}`.
+- `list_notes {task}` answers `{"notes": [...]}`, with the same fields for each note as `get_note`.
+- Both refuse a field they do not know ([ADR 0076](0076-create-task-refuses-unknown-fields.md)). Whoever adds `owner` and `version` to `insert_note_on_task`, and so expects the check of `insert_note_fenced`, gets an error and not an unchecked note.
+- A server without them answers `unknown variant` and writes nothing. The client returns that as an error and does not try `insert_note`, which would lose the task.
+
 ## Breaks
-Whoever has their own `Store` in Rust must add the two methods. No request, reply or table changes: the server and the client get both operations in the next change.
+Whoever has their own `Store` in Rust must add the two methods. No existing request, reply or table changes.
 
 ## Rejected
 - Letting `insert_note` store the `task` that a caller puts in its `Note`: it is ignored today, and nothing would check that the task exists.
+- An optional `task` in the request `insert_note`: an older server ignores it and answers `ok`, and the note has no task.
 - Finding a task's notes by its id in their text: it misses some and finds others.
 - Writing the note without checking the task: nobody would read a note on a misspelled id.
 - An error for an id that has another note: the other two ways to write a note accept it, and one rule for all three is easier to use. It cannot be added later without breaking callers.
@@ -33,8 +40,10 @@ Whoever has their own `Store` in Rust must add the two methods. No request, repl
 ## Consequences
 - A note's `task` no longer says that its writer held the claim. Whoever takes the newest note on a task as a sign that its holder is alive must compare `author` with `owner`.
 - Notes from before schema number 2 have no task and are not listed.
-- `list_notes` reads the whole `notes` table, as a search does, and has no limit.
+- `list_notes` reads the whole `notes` table, as a search does, and its reply has no limit.
+- Anyone who can reach the server can put a note on any task. There is no authentication yet, and an author is only what the caller says.
+- The MCP tools do not use the two requests yet.
 
-Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres; notes that arrive together with their task in `crewlog/tests/claim_races.rs`.
+Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres; notes that arrive together with their task in `crewlog/tests/claim_races.rs`; `harbormaster/tests/server.rs`, `harbormaster/tests/queue.rs`, `client/tests/client.rs` and `client/tests/wire.rs`.
 
 Revisit: an index on `notes.task`, if `list_notes` becomes slow on a large board. That needs no new column.
