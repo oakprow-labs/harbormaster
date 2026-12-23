@@ -1,54 +1,95 @@
-# 0063. The backup file
+# 0063. Backup and restore
 
-Status: proposed, 2026-12-22.
+Status: proposed, 2026-12-23.
 
 ## Context
-A running Turso database cannot be copied safely, and what `pg_dump` writes cannot go into Turso. The board needs one backup that both databases can give and take. This decision covers reading the board and the file. The request and the commands come later.
+A running Turso database cannot be copied safely, and what `pg_dump` writes cannot go into Turso. The board needs one backup that both databases can give and take.
 
 ## Decision
+
+### The commands
+| Command | What it does |
+|---|---|
+| `harbormaster backup <127.0.0.1:port> <new-file>` | asks the running server for the board and writes it to a file |
+| `harbormaster restore <file> <database-url>` | puts the board in an empty database, all of it or nothing |
+
+They exit 0 if they did it, 1 if they refused or failed, 2 for a wrong command line. Starting the server is unchanged.
 
 ### Reading the board
 `Store::snapshot()` returns a `Snapshot` with every task and note and every column, briefs included. It reads both tables in one transaction, so all rows are from one moment. On Postgres the transaction is `REPEATABLE READ, READ ONLY`; at the default level each statement sees its own moment. The rows are held in memory and the transaction is over before the call returns, so slow sending cannot hold up a checkpoint. The order is the same on both databases.
 
-`schema_version` is left out: it describes the database, not the board.
+It reads the schema number in the same transaction and refuses a database that has another number than it knows. A server that lost its lock can still read a database that a newer version has upgraded (ADR 0059), and its backup would leave out the new columns.
+
+`schema_version` itself is not in the snapshot: it describes the database, not the board.
+
+### The request
+`{"op":"backup"}`, with no fields. The reply is the file itself, line by line. It is the only reply with more than one line. An error is one `{"error": ...}` line in its place.
 
 ### The file, format 1
 UTF-8 text, one JSON object per line, each line ending in a newline. With most columns left out here:
 
 ```
-{"backup":{"format":1,"made_by":"0.2.0-alpha.2","taken_at":1767000000}}
+{"backup":{"format":1,"schema":2,"made_by":"0.2.0-alpha.2","taken_at":1767000000}}
 {"task":{"id":"docs","title":"write the guide","state":"open", ...}}
 {"note":{"id":"n7","ts":1766999000,"author":"bob", ...}}
 {"end":{"tasks":1,"notes":1,"checksum":"5b1e07c2d94a6f38"}}
 ```
 
 - Every column is written under its own name, `null` when empty.
+- `schema` is the schema number of the board (ADR 0059).
 - The checksum is 64-bit FNV-1a over every byte before the last line. Its purpose is to notice an accident; anyone who edits the file on purpose can work out a new one.
-- `harbormaster::backup::lines` gives the lines one by one; `backup::read` checks a whole file and returns the board only if every check passes.
 
-Each of these is refused with its own message: a file that is not a backup, another format number, a file cut at any byte, CRLF line endings, an unknown field or kind of line, a repeated id, wrong counts, a wrong checksum, and anything after the end. A changed byte that still gives a valid line is found by the checksum.
+Each of these is refused with its own message: a file that is not a backup, another format number, a schema number this version does not know, a file cut at any byte, CRLF line endings, an unknown field or kind of line, a repeated id, wrong counts, a wrong checksum, and anything after the end. A changed byte that still gives a valid line is found by the checksum.
 
-A column that is added later is optional when read, so older files keep working. An older harbormaster refuses a file with a column it does not know, and says which version made it.
+Schema numbers from 2 up to the version's own are read. No version wrote a backup of number 1 or lower. A column that is added later is optional when read, so files from before it keep working.
+
+### Writing it to disk
+The command writes `<new-file>.partial`, which only its owner can read (on Unix; on Windows the directory decides). It syncs the file, reads it back, checks it, and then gives it its name. So a file with that name is a whole backup, wherever the command was stopped. An existing file is never overwritten. After an error the `.partial` file is removed; after a kill it stays, and the next backup to that name says so.
+
+### Putting it back
+- The whole file is checked before the database is opened.
+- A database with a task or a note is refused and not changed, not even upgraded to a newer schema.
+- On Postgres the command takes the server's lock (ADR 0058), and on Turso the file is locked, so it refuses while a server runs on the database.
+- A new Turso file beside a `-wal` or `.db-log` file is refused: these are from an older database, and Turso could read its changes into the new one.
+- All rows are written in one transaction, read back and compared before it is committed. A restore that is killed leaves an empty database, and can be run again.
+
+### Claims from before a restore
+After the backup was taken, the server may have given out higher versions of the tasks. If the restore brought back the old ones, it would give the same numbers out again, and a session that still works on an old claim could write under a new claim of the same name.
+
+So a restore changes one field. The version of every task that is not `done` or `failed` becomes the time of the restore in milliseconds, or one more than it was if that is higher. The time is the later of this machine's clock and the backup's `taken_at`. Every earlier holder is then refused, also one from an earlier restore of the same file, and claims go on from the new number. Owner, state and lease stay. A task that was claimed can be taken over when its lease ends, or freed by its owner's name with the new version, as after a crash.
+
+All other fields come back exactly as they were.
 
 ### No column is forgotten
-One test puts a value in every column the database really has and looks for it in the snapshot. Another compares the fields of `Task` and `Note` with the keys in the file. A new column that is left out fails one of them.
+One test puts a value in every column the database really has and looks for it in the snapshot. Another compares the fields of `Task` and `Note` with the keys in the file.
 
 ## Breaks
-In Rust, an implementation of `Store` outside this repository must add `snapshot`. `Task::new` and `Snapshot` are new. No request and no table changes.
+- In Rust, an implementation of `Store` outside this repository must add `snapshot` and `restore`. New in `crewlog`: `Snapshot`, `Task::new`, `SCHEMA_NUMBER`, and the refusal code `not_empty`. New in `harbormaster`: the module `backup` with `lines`, `read`, `Backup` and `Error`.
+- `version` can now jump. Its rule, that it only ever rises, is unchanged.
+- No table and no earlier request changes.
 
 ## Rejected
 - A format of its own for each database: a board could then never move from Turso to Postgres.
 - Copying the database file: it does not work across databases, and is not safe while a server writes.
 - `list_tasks` and a note search as the source: they leave out briefs and read two moments.
 - Skipping unknown fields: a newer backup would lose data without a word.
+- A file without the schema number: a later version could give an old column a new meaning, and this one would not notice.
 - A cryptographic hash: a new dependency, and without a key it does not stop tampering either.
+- A path in the request: any program that reaches the port could make the server write files.
+- Restoring the versions exactly: an old holder could write again, as above. Raising them by a fixed amount fails when one file is restored twice.
+- Ending every claim in a restore: it loses who held a task, and the raised version already stops the holder.
+- Restoring into a board that has rows: ids can clash, and a half-merged board is hard to undo.
+- A command that only checks a file: `backup` has already checked it, and a restore into `turso://:memory:` tests everything.
+- Using `harbormaster-client` in the command: that crate's tests need this one, and the command sends one line. Revisit when connections need a token.
 
 ## Consequences
-- The whole board is in memory while it is read and while a file is checked. The size at which that hurts has not been measured.
-- Anyone who can read the file can read every note and brief.
-- Text that only one database can store, such as U+0000 on Turso, is written to the file. Postgres will refuse it.
+- The whole board is in memory while it is read, and three times while it is restored.
+- Anyone who can read the file, or reach the server's port, can read every note and brief.
+- Work done after the backup is gone. A task that was made after it and is made again by hand starts at version 0, so stop every session before a restore.
+- Text that Turso stored before ADR 0060, such as U+0000, is in the file and goes back into Turso. Postgres refuses that board and names the row.
+- If a finished task can ever be opened again, its version has to rise in a restore too.
 
-Tests: `crewlog/tests/snapshot.rs` on Turso, MVCC and Postgres; `harbormaster/tests/backup.rs` for the file.
+Tests: `crewlog/tests/snapshot.rs` and `restore.rs` on Turso, MVCC and Postgres; `harbormaster/tests/backup.rs` for the file; `harbormaster/tests/commands.rs` for the programs, killed at random moments.
 
 Sources: [PostgreSQL, transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html), [FNV](http://www.isthe.com/chongo/tech/comp/fnv/).
 

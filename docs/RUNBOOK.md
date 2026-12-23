@@ -140,9 +140,82 @@ printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' |
 `{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released; claim the task again (`task_claim` takes it over).
 
 ## 5. Backups
-harbormaster keeps no state outside its database. Keep dumps and copies on a second disk or another machine: a backup on the same disk as the database is lost with it.
+harbormaster keeps no state outside its database. Keep backups on a second disk or another machine: a backup on the same disk as the database is lost with it. Whoever can read a backup can read every note and brief.
 
-### Postgres
+`harbormaster backup` and `harbormaster restore` work the same on Turso and Postgres ([ADR 0063](adr/0063-backup-file.md)). They are newer than `0.2.0-alpha.1`: with that version, or if you prefer the database's own tools, use "Postgres dumps" and "Turso files" below.
+
+### Back up
+The server keeps running. The address is the one it listens on:
+
+```sh
+sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
+sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
+```
+
+It says how many tasks and notes it wrote, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+
+The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
+
+### Check a backup
+Restore it into memory. This reads and checks the whole file, writes every row to a database and compares them, and leaves nothing behind:
+
+```sh
+harbormaster restore /var/backups/harbormaster/NAME.backup turso://:memory:
+```
+
+For a server that uses Postgres, also try it once in a scratch database, as "Restore" below says.
+
+### Restore
+1. Stop every session and every `harbormaster-mcp`, then the server (`sudo systemctl stop harbormaster`).
+2. If the old database can still be read, start the server on a loopback port only you know, take a last backup and stop it again. Work done after the backup you restore is lost.
+3. Make an empty database and keep the old one until the new one is checked:
+
+   ```sh
+   # Postgres
+   sudo -u postgres psql -c 'ALTER DATABASE harbormaster RENAME TO harbormaster_old'
+   sudo -u postgres createdb --owner harbormaster harbormaster
+   sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup 'postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql'
+
+   # Turso
+   sudo install -d -o harbormaster -g harbormaster -m 700 /var/lib/harbormaster/old
+   sudo sh -c 'mv /var/lib/harbormaster/crew.db* /var/lib/harbormaster/old/'
+   sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup turso:///var/lib/harbormaster/crew.db
+   ```
+
+   Add `?mvcc` to the Turso URL if the server uses it.
+4. Start the server, check `count_notes` (section 4), then start the sessions.
+
+What it refuses, and what to do:
+
+| Message | What to do |
+|---|---|
+| "the backup is cut off", "is damaged", "was changed to CRLF" | the database was not touched; copy the file again or use another one |
+| "the backup has schema ...; use a newer one" | install the version that made it, or a newer one |
+| "the database is not empty" | nothing was changed; restore into an empty one |
+| "another harbormaster server is using this database" (Postgres), "Locking error" (Turso) | stop the server |
+| "... is left from another database" | move that `-wal` or `.db-log` file away with its database |
+
+A restore that was killed or failed leaves the database empty: run it again. If that is refused on Turso, remove the new `crew.db*` files first.
+
+**Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. It can be taken over when its lease has ended, or freed at once as "Free a stuck claim" (section 4) says.
+
+### Move a board to another machine
+The same steps move a board from Turso to Postgres or back.
+
+1. Let the sessions finish or release their tasks, then stop them and every `harbormaster-mcp`.
+2. On the old machine, stop the server and start it by hand on another loopback port, so that no forgotten session can write to it. Leave it running in that terminal:
+
+   ```sh
+   sudo systemctl stop harbormaster
+   sudo -u harbormaster harbormaster 'DATABASE-URL' 127.0.0.1:7999
+   ```
+3. In a second terminal, take the backup from that port (`harbormaster backup 127.0.0.1:7999 move.backup`). Then stop the server with Ctrl-C, and make sure it does not start again (`sudo systemctl disable harbormaster`).
+4. Copy the file to the new machine over an encrypted link (`scp`), and check it there as above.
+5. On the new machine, make the database (section 1), restore into it, and start the server (section 2).
+6. Point every `.mcp.json` at the new address, and start the sessions.
+7. Keep the old database until the new board has been used for a while, but never start a server on it again. Then delete it and `move.backup`.
+
+### Postgres dumps
 Dumps can be taken while the server runs:
 
 ```sh
@@ -165,7 +238,7 @@ Start a second server on it, on another loopback port, and check the reply to `c
 sudo -u harbormaster harbormaster 'postgres://harbormaster@localhost/harbormaster_restore?host=/var/run/postgresql' 127.0.0.1:7879
 ```
 
-Then stop it with Ctrl-C and drop the scratch database (`sudo -u postgres dropdb harbormaster_restore`). To restore for real:
+Then stop it with Ctrl-C and drop the scratch database (`sudo -u postgres dropdb harbormaster_restore`). To restore a dump for real:
 
 ```sh
 sudo systemctl stop harbormaster
@@ -175,7 +248,9 @@ sudo -u harbormaster pg_restore --exit-on-error --dbname=harbormaster /var/backu
 sudo systemctl start harbormaster
 ```
 
-### Turso
+A restored dump brings the old versions of the tasks back, so stop every session before it: one that goes on with an old claim is not always refused.
+
+### Turso files
 A server can use a Turso file in place of Postgres (`turso:///var/lib/harbormaster/crew.db`, `?mvcc` for MVCC). The server does not create the directory, so make it first:
 
 ```sh
