@@ -61,7 +61,7 @@ Weights: verified 1, unchecked ½, partial ¼, broken and missing 0. An area's s
 | harbormaster | Limit on workers per repository | missing | 0.2.0 | planned for 0.2.0-alpha.2; not built ([ADR 0054](adr/0054-release-order.md)) |
 | harbormaster | Tasks with a brief and an addressee | missing | 0.2.0 | planned for 0.2.0-alpha.2; not built ([ADR 0054](adr/0054-release-order.md)) |
 | harbormaster | Links between tasks | missing | 0.2.0 | planned for 0.2.0-alpha.2; not built ([ADR 0054](adr/0054-release-order.md)) |
-| harbormaster | Windows check in CI | missing | 0.2.0 | planned for 0.2.0-alpha.2; not built ([ADR 0054](adr/0054-release-order.md)) |
+| harbormaster | Windows check in CI | partial | 0.2.0 | an optional Turso-only job, `.github/workflows/windows.yml`, not required by the gate; not seen to pass yet ([ADR 0061](adr/0061-windows.md)) |
 | harbormaster | A token per machine | missing | 0.3.0 | planned for 0.3.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | harbormaster | The rest of authentication | missing | 0.4.0 | planned for 0.4.0; [ADR 0016](adr/0016-authentication-proposal.md) is a proposal |
 | harbormaster | Public-network listening (tentative) | missing | 0.8.0 | needs authentication and TLS first; public and wildcard addresses are refused today |

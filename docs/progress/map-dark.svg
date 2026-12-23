@@ -25,7 +25,7 @@
 <rect x="373.0" y="126.0" width="74.0" height="78.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Vector search (tentative): missing</title></rect>
 <rect x="299.0" y="204.0" width="74.0" height="78.0" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>C ABI and bindings (tentative): missing</title></rect>
 <rect x="373.0" y="204.0" width="74.0" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Every claim has an end time by default: verified</title></rect>
-<text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#e6edf3">harbormaster</text><text x="445.0" y="298.0" font-size="11.5" text-anchor="end" fill="#e6edf3">52%</text>
+<text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#e6edf3">harbormaster</text><text x="445.0" y="298.0" font-size="11.5" text-anchor="end" fill="#e6edf3">54%</text>
 <rect x="3.0" y="303.0" width="66.6" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
 <rect x="3.0" y="381.0" width="66.6" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Reads while writes run (plain and MVCC): verified</title></rect>
 <rect x="3.0" y="459.0" width="66.6" height="78.0" rx="2" fill="#2ea043" stroke="#0d1117" stroke-width="2"><title>Writer queue: verified</title></rect>
@@ -41,7 +41,7 @@
 <rect x="269.4" y="303.0" width="59.2" height="87.8" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Limit on workers per repository: missing</title></rect>
 <rect x="328.6" y="303.0" width="59.2" height="87.8" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Tasks with a brief and an addressee: missing</title></rect>
 <rect x="387.8" y="303.0" width="59.2" height="87.8" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Links between tasks: missing</title></rect>
-<rect x="269.4" y="390.8" width="71.0" height="73.1" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Windows check in CI: missing</title></rect>
+<rect x="269.4" y="390.8" width="71.0" height="73.1" rx="2" fill="#bf6f1a" stroke="#0d1117" stroke-width="2"><title>Windows check in CI: partial</title></rect>
 <rect x="269.4" y="463.9" width="71.0" height="73.1" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>A token per machine: missing</title></rect>
 <rect x="340.4" y="390.8" width="53.3" height="97.5" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>The rest of authentication: missing</title></rect>
 <rect x="393.7" y="390.8" width="53.3" height="97.5" rx="2" fill="#444c56" stroke="#0d1117" stroke-width="2"><title>Public-network listening (tentative): missing</title></rect>

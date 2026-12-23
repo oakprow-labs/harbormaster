@@ -116,6 +116,14 @@ fn task_json(t: &Task) -> Value {
     json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner, "version": t.version, "lease_until": t.lease_until})
 }
 
+fn error_json(e: &Error) -> Value {
+    let mut reply = json!({"error": e.to_string()});
+    if let Error::Refused { code, .. } = e {
+        reply["code"] = code.as_str().into();
+    }
+    reply
+}
+
 async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
     Ok(match req {
         Request::InsertNote {
@@ -217,10 +225,7 @@ async fn answer(q: &WriterQueue, line: &str) -> (Value, bool) {
     match serde_json::from_str::<Request>(line) {
         Ok(req) => {
             let reply = handle(q, req).await;
-            (
-                reply.unwrap_or_else(|e| json!({"error": e.to_string()})),
-                false,
-            )
+            (reply.unwrap_or_else(|e| error_json(&e)), false)
         }
         Err(e) => {
             let close = !line.is_empty() && serde_json::from_str::<IgnoredAny>(line).is_err();
