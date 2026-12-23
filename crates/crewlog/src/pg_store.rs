@@ -217,6 +217,7 @@ impl Store for PgStore {
     }
 
     async fn insert_note(&self, n: &Note) -> Result<(), Error> {
+        crate::check_note(n)?;
         self.run(
             "INSERT INTO notes (id, ts, author, kind, body) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (id) DO NOTHING",
@@ -259,6 +260,7 @@ impl Store for PgStore {
     }
 
     async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+        crate::check_task(id, title)?;
         self.run(
             "INSERT INTO tasks (id, title, state, owner, version) VALUES (?, ?, 'open', NULL, 0)",
             |q| q.bind(id).bind(title),
@@ -287,6 +289,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -327,6 +330,7 @@ impl Store for PgStore {
         now: i64,
         ttl: i64,
     ) -> Result<bool, Error> {
+        crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
@@ -411,6 +415,7 @@ impl Store for PgStore {
         version: i64,
         now: i64,
     ) -> Result<bool, Error> {
+        crate::check_note(n)?;
         let changed = self
             .run(
                 "INSERT INTO notes (id, ts, author, kind, body)
