@@ -259,6 +259,22 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
     }
 
+    /// `/dev/full` can be opened as each of the files, but not written, as on a full disk.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_error_of_turso_names_the_database_that_was_to_be_made() {
+        for part in 0..3 {
+            let folder = folder(&format!("full-{part}"));
+            let path = folder.join("crew.db");
+            let unfinished = names(&folder.join("unfinished.db"));
+            std::os::unix::fs::symlink("/dev/full", &unfinished[part]).unwrap();
+            let said = make(&path, &[], &unfinished, &folder).await.unwrap_err();
+            let expected = format!("storage error: cannot make {}: I/O error", path.display());
+            assert!(said.to_string().starts_with(&expected), "{part}: {said}");
+            let _ = fs::remove_dir_all(&folder);
+        }
+    }
+
     #[tokio::test]
     async fn the_wait_for_another_program_ends_and_the_error_names_its_lock() {
         let folder = folder("stuck");
