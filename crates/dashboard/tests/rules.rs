@@ -1,6 +1,6 @@
 use harbormaster_dashboard::rules::{
     Badge, Ended, LastNote, NEWEST_ENDED, NEWEST_WITH_QUESTION, OLD_SECONDS, Placement,
-    QUIET_SECONDS, Section, Task, newest_done, newest_failed, place,
+    QUIET_SECONDS, Section, Task, all_ended, newest_done, newest_failed, place,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -611,5 +611,32 @@ fn ended_tasks_with_a_question_are_shown_besides_the_newest_50() {
                 "{asking} {state}"
             );
         }
+    }
+}
+
+#[test]
+fn a_page_of_all_ended_tasks_leaves_none_out() {
+    let ids = ids(201);
+    for state in ["failed", "done"] {
+        let mut tasks = ended(&ids, state);
+        for task in &mut tasks[..150] {
+            task.open_questions = Some(1);
+        }
+        tasks[7].changed_at = Some(NOW + 1);
+        let mut newest: Vec<usize> = (0..201).rev().filter(|&i| i != 7).collect();
+        newest.insert(0, 7);
+        let mut expected = Ended {
+            with_question: vec![],
+            more_with_question: 0,
+            newest,
+            total: 201,
+            order_known: true,
+        };
+        tasks.push(open());
+        assert_eq!(all_ended(&tasks, state), expected);
+
+        tasks[0].changed_at = None;
+        expected.order_known = false;
+        assert_eq!(all_ended(&tasks, state), expected);
     }
 }

@@ -7,7 +7,7 @@ On 2026-12-22 the database, server, health check, backup and restore steps below
 
 On 2026-12-23 the steps "Back up", "Check a backup" and "Restore" of section 5 were run on one Linux machine, with the same changes: a board went from a Turso file to Postgres 16.2 and back, and both copies were compared with the first through `sqlite3` and `psql`, not harbormaster. Cron, a second machine and the other steps of "Move a board to another machine" were not part of it.
 
-**Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the SSH tunnel and its key options, the host firewall, the mesh, and a second machine.
+**Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the host firewall, the mesh, and a second machine. The SSH tunnel has its own list in [TUNNEL.md](TUNNEL.md).
 
 ## What you need
 - A Linux host for the server (the "hub"). It can be a small cloud machine.
@@ -76,7 +76,7 @@ WantedBy=multi-user.target
 
 The server exits if the mesh address does not exist yet. `Restart=on-failure` with `StartLimitIntervalSec=0` makes systemd keep trying until it does.
 
-Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 to 15 seconds, and systemd starts it again. Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one. Run one server per database with the released `0.2.0-alpha.1` and `0.1.0-alpha.1` too: they do not take this lock, so nothing stops a second one, and the exit and pooler notes above do not apply to them.
+Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 to 15 seconds, and systemd starts it again. The exit can take up to 5 seconds longer, while the last replies are sent (ADR 0032). Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one. Run one server per database with the released `0.2.0-alpha.1` and `0.1.0-alpha.1` too: they do not take this lock, so nothing stops a second one, and the exit and pooler notes above do not apply to them.
 
 ```sh
 sudo systemctl daemon-reload
@@ -85,6 +85,8 @@ journalctl -u harbormaster
 ```
 
 Also block the port with the host firewall for anything but the mesh interface and the loopback interface. Sessions and checks on the hub, even ones that use the mesh address, go over loopback, and so does the SSH tunnel. The allowlist already drops other peers, but a closed port is a second gate.
+
+To see the tasks in a browser, run the dashboard beside the server: [DASHBOARD.md](DASHBOARD.md).
 
 ## 3. Each machine
 Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
@@ -98,24 +100,9 @@ Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code c
 Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
 ### Before the mesh is up: an SSH tunnel
-On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, with `127.0.0.1/32` in `HARBORMASTER_ALLOW`). Give each machine's key only the one forwarded port, not a login. Create a user for tunnels, with a home directory, no password and a `nologin` shell:
+The server stays on loopback and each machine forwards one port to it over SSH, with a key that can do nothing else. [TUNNEL.md](TUNNEL.md) has the steps for a Windows PC, a trial to run first on a throwaway board, and what to do when something fails.
 
-```sh
-sudo useradd --create-home --shell /usr/sbin/nologin tunnel
-sudo install -d -o tunnel -g tunnel -m 700 /home/tunnel/.ssh
-```
-
-Put one line per machine in `/home/tunnel/.ssh/authorized_keys` (owned by `tunnel`, mode 600):
-
-```
-restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="/bin/false" ssh-ed25519 AAAA... machine-name
-```
-
-`restrict` turns everything off, `port-forwarding` turns forwarding back on, `permitopen` limits it to the server's port, `permitlisten` leaves no usable reverse forward and `command` refuses a shell or a command. Neither `permitopen` nor `permitlisten` covers forwarding of Unix sockets, in either direction, so also set `AllowStreamLocalForwarding no` for that user (a `Match User tunnel` block in `sshd_config`).
-
-On the other machine run `ssh -N -L 7878:127.0.0.1:7878 tunnel@hub`, then use `127.0.0.1:7878` in `.mcp.json`. A tunnel that drops fails the call at once, and one that hangs fails it after 30 seconds (5 if it was still connecting); `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A write that got no answer may have gone through, so check the board before repeating it. Add `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` to the `ssh` command so that it gives up on a link that has stopped carrying data without closing.
-
-A session may start before the hub or the tunnel is up: the tools are listed, and calls fail until the server answers. With no tunnel up, or with no tunnel in use and the server down, a call says "cannot reach harbormaster". With the tunnel up but the server down, `ssh` accepts the connection and then closes it, so a call says "the server closed the connection", or gives an error that starts with "io:" (a reset).
+A session may start before the server or the tunnel is up: the tools are listed, and calls fail until the server answers.
 
 ## 4. Check it works
 From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick check is one request:

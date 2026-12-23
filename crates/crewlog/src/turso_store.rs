@@ -162,7 +162,7 @@ impl TursoStore {
         let db = turso::Builder::new_local(path)
             .build()
             .await
-            .map_err(backend)?;
+            .map_err(|e| Error::Backend(format!("cannot open {path}: {e}")))?;
         let conn = db.connect().map_err(backend)?;
         Ok(Self { db, conn })
     }
