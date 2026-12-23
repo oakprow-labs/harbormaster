@@ -131,6 +131,47 @@ pub struct Task {
     pub brief: Option<String>,
 }
 
+/// A task to make with [`Client::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NewTask {
+    pub id: String,
+    pub title: String,
+    /// Who makes the task.
+    pub created_by: String,
+    /// What to do, in full.
+    pub brief: Option<String>,
+    pub repo: Option<String>,
+    /// Who the task is meant for. It is a label: anyone can claim the task.
+    pub assignee: Option<String>,
+}
+
+impl NewTask {
+    /// A task with no brief, repo or assignee.
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        created_by: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            created_by: created_by.into(),
+            brief: None,
+            repo: None,
+            assignee: None,
+        }
+    }
+}
+
+/// The answer of [`Client::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Created {
+    /// False if an earlier call had made the same task.
+    pub created: bool,
+}
+
 /// The answer to a request for a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -309,6 +350,36 @@ impl Client {
     pub async fn insert_task(&mut self, id: &str, title: &str) -> Result<(), Error> {
         self.ok(json!({"op": "insert_task", "id": id, "title": title}))
             .await
+    }
+
+    /// Makes an open task, with its brief if it has one.
+    ///
+    /// Asking again is safe, for example after a connection that broke before the reply.
+    /// If the server has a task with this id and the same title, brief, repo and maker,
+    /// the answer is `created: false` and nothing changes. The assignee is not compared.
+    /// If one of the four differs, it is [`Error::Refused`] with the code `already_exists`.
+    ///
+    /// `Error::Refused` with the code `invalid`: a brief that is empty or over 32,768
+    /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
+    /// has a space, a control character or an empty part around a `/`.
+    ///
+    /// A server that is too old to know this request makes no task and gives
+    /// [`Error::Server`].
+    pub async fn create_task(&mut self, task: &NewTask) -> Result<Created, Error> {
+        let mut request = json!({"op": "create_task", "id": task.id, "title": task.title,
+            "created_by": task.created_by});
+        let optional = [
+            ("brief", &task.brief),
+            ("repo", &task.repo),
+            ("assignee", &task.assignee),
+        ];
+        for (key, value) in optional {
+            if let Some(value) = value {
+                request[key] = value.as_str().into();
+            }
+        }
+        let created = self.field(request, "created").await?;
+        Ok(Created { created })
     }
 
     pub async fn get_task(&mut self, id: &str) -> Result<Option<Task>, Error> {
