@@ -358,8 +358,8 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
             }
             failed => {
                 assert!(
-                    !failed.as_ref().is_err_and(timed_out),
-                    "a full disk must give an error, not a reply that never comes"
+                    failed.as_ref().is_ok_and(|r| r["error"].is_string()),
+                    "a full disk must give an error reply: {failed:?}"
                 );
                 failures += 1;
                 if failures >= 3 {
