@@ -5,6 +5,8 @@ For one organisation: one server and one Postgres database on a machine every me
 ## What has been run
 On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. The request that frees a stuck claim (section 4) was run against a server on loopback with a Turso file. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
 
+On 2026-12-23 the steps "Back up", "Check a backup" and "Restore" of section 5 were run on one Linux machine, with the same changes: a board went from a Turso file to Postgres 16.2 and back, and both copies were compared with the first through `sqlite3` and `psql`, not harbormaster. Cron, a second machine and the other steps of "Move a board to another machine" were not part of it.
+
 **Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the SSH tunnel and its key options, the host firewall, the mesh, and a second machine.
 
 ## What you need
@@ -189,7 +191,7 @@ What it refuses, and what to do:
 
 | Message | What to do |
 |---|---|
-| "the backup is cut off", "is damaged", "was changed to CRLF" | the database was not touched; copy the file again or use another one |
+| "the backup is cut off", "the backup is damaged", "line endings were changed to CRLF" | the database was not touched; copy the file again or use another one |
 | "the backup has schema ...; use a newer one" | install the version that made it, or a newer one |
 | "the database is not empty" | nothing was changed; restore into an empty one |
 | "another harbormaster server is using this database" (Postgres), "Locking error" (Turso) | stop the server |

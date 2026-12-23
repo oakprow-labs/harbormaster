@@ -83,7 +83,7 @@ One test puts a value in every column the database really has and looks for it i
 - Using `harbormaster-client` in the command: that crate's tests need this one, and the command sends one line. Revisit when connections need a token.
 
 ## Consequences
-- The whole board is in memory while it is read, and three times while it is restored.
+- The whole board is in memory while it is read, and several times while it is restored. A board of 100,000 notes of 1 KB (110 MB) took the server to 180 MiB, `backup` to 140 MiB and `restore` to 600 MiB (debug build, 2026-12-23).
 - Anyone who can read the file, or reach the server's port, can read every note and brief.
 - Work done after the backup is gone. A task that was made after it and is made again by hand starts at version 0, so stop every session before a restore.
 - Text that Turso stored before ADR 0060, such as U+0000, is in the file and goes back into Turso. Postgres refuses that board and names the row.
