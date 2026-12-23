@@ -127,7 +127,7 @@ mod contents {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30">
+<meta http-equiv="refresh" content="30; url=/">
 <title>harbormaster</title>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -517,13 +517,39 @@ mod away {
                 })
                 .into_string();
                 assert_nested(&page);
-                let (before, banner, after) = around_first_paragraph(&page);
-                assert!(before.contains("<meta http-equiv=\"refresh\" content=\"30\">"));
+                let (_, banner, after) = around_first_paragraph(&page);
                 assert_eq!(
                     banner,
                     format!(" class=\"away\">{}.", trouble.text()).as_str()
                 );
                 assert_eq!(after, "\n</body>\n</html>\n");
+            }
+        }
+    }
+
+    /// Without a path, the refresh of a page opened at `/#stuck` can be a jump to that
+    /// heading, which loads nothing.
+    #[tokio::test]
+    async fn each_page_names_its_own_path_for_the_refresh() {
+        let last = snapshot(&[open("a")]).await;
+        let failed = |last| View::Failed {
+            trouble: Trouble::Slow,
+            last,
+        };
+        let views = [
+            View::Current(Arc::clone(&last)),
+            failed(Some(last)),
+            failed(None),
+        ];
+        for view in views {
+            let pages = [
+                (page::board(&view), "/"),
+                (page::finished(&view), "/finished"),
+            ];
+            for (page, path) in pages {
+                let tag = format!("<meta http-equiv=\"refresh\" content=\"30; url={path}\">");
+                assert_eq!(page.as_str().matches(&tag).count(), 1, "{path}");
+                assert_eq!(page.as_str().matches("http-equiv").count(), 1, "{path}");
             }
         }
     }
@@ -641,7 +667,6 @@ mod hostile {
                     assert!(!tag.contains(forbidden), "{tag}");
                 }
             }
-            assert!(page.contains("<meta http-equiv=\"refresh\" content=\"30\">"));
         }
     }
 }
