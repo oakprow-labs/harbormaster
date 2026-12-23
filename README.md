@@ -108,7 +108,7 @@ Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.m
 
 ## Licence
 
-harbormaster is source available; neither of its licences is an OSI-approved licence. All four crates are offered under your choice of one of two [PolyForm Project](https://polyformproject.org/) licences, unmodified (`PolyForm-Small-Business-1.0.0 OR PolyForm-Noncommercial-1.0.0`):
+harbormaster is source available; neither of its licences is an OSI-approved licence. All crates here are offered under your choice of one of two [PolyForm Project](https://polyformproject.org/) licences, unmodified (`PolyForm-Small-Business-1.0.0 OR PolyForm-Noncommercial-1.0.0`):
 
 - [PolyForm Small Business 1.0.0](LICENSE-SMALL-BUSINESS.md): use for the benefit of your company is permitted if your company has, in the licence's words, "fewer than 100 total individuals working as employees and independent contractors, and less than 1,000,000 USD (2019) total revenue in the prior tax year". The licence adjusts the revenue figure for inflation and defines "your company" to include related organizations.
 - [PolyForm Noncommercial 1.0.0](LICENSE-NONCOMMERCIAL.md): any noncommercial purpose is permitted. The text also names personal uses and noncommercial organizations.
