@@ -318,6 +318,91 @@ async fn one_session_makes_a_task_with_a_brief_and_another_works_from_the_claim_
     assert_eq!(task["owner"], "pc/alice");
 }
 
+/// The server does not check an owner's name, so the MCP server does, by the rule the
+/// server has for the maker of a task.
+#[tokio::test]
+async fn a_claim_and_a_new_task_need_a_machine_and_a_session_in_the_name() {
+    let addr = start_server().await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let mut client = Client::connect(addr).await.unwrap();
+    let long = |bytes: usize| format!("pc/{}", "a".repeat(bytes - 3));
+    let (longest, too_long) = (long(200), long(201));
+    for (n, (name, fits)) in [
+        ("pc/alice", true),
+        ("pc/alice/tests", true),
+        ("PC-1/\u{fc}", true),
+        (longest.as_str(), true),
+        (too_long.as_str(), false),
+        ("alice", false),
+        ("", false),
+        ("/", false),
+        ("/alice", false),
+        ("pc/", false),
+        ("pc//alice", false),
+        ("pc/alice b", false),
+        ("pc/alice\n", false),
+        ("pc/\u{a0}", false),
+        ("pc/\u{7f}", false),
+        ("pc/\0", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("t{n}");
+        let new = NewTask::new(id.clone(), "x", name);
+        let by_server = client.create_task(&new).await.is_ok();
+        assert_eq!(by_server && name.contains('/'), fits, "{name:?}");
+        if !by_server {
+            client.insert_task(&id, "x").await.unwrap();
+        }
+
+        let claim = tool("task_claim", json!({"id": id, "owner": name}));
+        let create = tool("task_create", json!({"title":"x","created_by":name}));
+        for (argument, request) in [("`owner`", claim), ("`created_by`", create)] {
+            let r = call(&mut m, request).await;
+            assert_eq!(!is_error(&r), fits, "{name:?}: {r}");
+            if !fits {
+                let said = text(&r).as_str().unwrap().to_owned();
+                assert!(said.starts_with(argument), "{said}");
+                assert!(said.contains("`machine/session`"), "{said}");
+            }
+        }
+        let task = client.get_task(&id).await.unwrap().unwrap();
+        assert_eq!(task.owner.as_deref(), fits.then_some(name));
+    }
+}
+
+/// A claim from before names had this form: its holder must still be able to end it.
+#[tokio::test]
+async fn a_claim_under_an_older_name_is_still_renewed_finished_and_released() {
+    let addr = start_server().await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let mut client = Client::connect(addr).await.unwrap();
+    for (id, end) in [
+        ("t1", "task_done"),
+        ("t2", "task_fail"),
+        ("t3", "task_release"),
+    ] {
+        client.insert_task(id, "x").await.unwrap();
+        let claimed = client.claim_task_leased(id, "alice", 0, 60).await;
+        assert!(claimed.unwrap());
+        for request in [
+            tool(
+                "task_renew",
+                json!({"id":id,"owner":"alice","version":1,"ttl_seconds":60}),
+            ),
+            tool(
+                "note_add",
+                json!({"author":"alice","kind":"k","body":"b","task":id,"version":1}),
+            ),
+            tool(end, json!({"id":id,"owner":"alice","version":1})),
+        ] {
+            let r = call(&mut m, request).await;
+            assert!(!is_error(&r), "{id}: {r}");
+        }
+    }
+}
+
 /// The next worker of a task gets the same brief as the first, over each way to connect.
 #[tokio::test]
 async fn the_reply_to_a_claim_has_the_brief_also_after_a_takeover() {

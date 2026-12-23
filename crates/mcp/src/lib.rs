@@ -98,7 +98,7 @@ fn tool_defs() -> Value {
         {"name": "task_create", "description": "Create an open task; returns its id. Say in `brief` what to do: it cannot be changed later.",
          "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its title, repo and brief (what to do).",
-         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
         {"name": "task_get", "description": "Read a task: its brief, repo, assignee, state, owner, version, lease expiry, when it was made and last changed.",
@@ -484,7 +484,7 @@ impl McpServer {
                 Self::read_task(client, &id).await.map(|t| task_json(&t))
             }
             "task_claim" => {
-                let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
+                let (id, owner) = (str_arg(args, "id")?, session_arg(args, "owner")?);
                 let ttl = ttl_arg(args, Some(DEFAULT_TTL))?;
                 Self::claim(client, &id, &owner, ttl).await
             }

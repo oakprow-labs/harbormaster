@@ -768,6 +768,7 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             r#"{"title":"x","created_by":"pc/a","breif":"Run it."}"#,
             "breif",
         ),
+        ("task_claim", r#"{"id":"t1","owner":"alice"}"#, "owner"),
         (
             "task_done",
             r#"{"id":"t1","owner":"a","version":"1"}"#,
