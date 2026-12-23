@@ -79,7 +79,8 @@ fn clear(files: &[PathBuf], database: &Path) -> Result<(), Error> {
 /// made first and removed last, so an existing database without one beside it needs
 /// nothing cleared away.
 pub(crate) async fn make_if_missing(path: &str) -> Result<(), Error> {
-    let [database, logs @ ..] = &files(path);
+    let files = files(path);
+    let database = &files[0];
     let folder = match database.parent() {
         Some(folder) if folder.as_os_str().is_empty() => Path::new("."),
         Some(folder) => folder,
@@ -91,11 +92,23 @@ pub(crate) async fn make_if_missing(path: &str) -> Result<(), Error> {
     if nothing_to_do || !folder.is_dir() {
         return Ok(());
     }
+    match make_under_lock(&files, &lock_file, folder).await {
+        // The lock file guards only the making. Turso takes a lock of its own on every
+        // database it opens, and that one keeps a second server out.
+        Err(_) if database.exists() => Ok(()),
+        made => made,
+    }
+}
 
+async fn make_under_lock(
+    [database, logs @ ..]: &[PathBuf; 4],
+    lock_file: &Path,
+    folder: &Path,
+) -> Result<(), Error> {
     // The log's name replaces the extension, so `.unfinished` alone would give a
     // database without one the same log as its unfinished file.
     let unfinished = names(&with_ending(database, ".unfinished.db"));
-    let _lock = lock(database, &lock_file, LOCK_ATTEMPTS).await?;
+    let _lock = lock(database, lock_file, LOCK_ATTEMPTS).await?;
     clear(&unfinished, database)?;
     let made = if database.exists() {
         Ok(())
@@ -106,7 +119,7 @@ pub(crate) async fn make_if_missing(path: &str) -> Result<(), Error> {
     made?;
     cleared?;
     // Whoever still waits for this lock file finds the database and makes nothing.
-    let _ = fs::remove_file(&lock_file);
+    let _ = fs::remove_file(lock_file);
     Ok(())
 }
 
