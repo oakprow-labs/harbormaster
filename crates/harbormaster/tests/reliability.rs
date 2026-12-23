@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crewlog::PgStore;
 use serde_json::{Value, json};
 
 struct Server {
@@ -107,22 +108,31 @@ fn db_url(name: &str) -> String {
     let Ok(base) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
         return format!("turso://{}", scratch(name).display());
     };
-    let schema = format!("hm_{}_{}", name.replace('-', "_"), std::process::id());
+    let schema = schema_name(name);
+    psql(
+        &base,
+        &format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}"),
+    );
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{sep}options=-csearch_path%3D{schema}")
+}
+
+fn schema_name(name: &str) -> String {
+    format!("hm_{}_{}", name.replace('-', "_"), std::process::id())
+}
+
+fn psql(base: &str, sql: &str) -> String {
     let psql = std::env::var("HARBORMASTER_TEST_PSQL").unwrap_or_else(|_| "psql".into());
     let out = Command::new(psql)
-        .args([&base, "-v", "ON_ERROR_STOP=1", "-c"])
-        .arg(format!(
-            "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}"
-        ))
+        .args([base, "-qAt", "-v", "ON_ERROR_STOP=1", "-c", sql])
         .output()
-        .expect("run psql to create the test schema");
+        .expect("run psql");
     assert!(
         out.status.success(),
         "psql: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let sep = if base.contains('?') { '&' } else { '?' };
-    format!("{base}{sep}options=-csearch_path%3D{schema}")
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -536,4 +546,180 @@ fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
         "a repeated id is a no-op"
     );
     assert_eq!(again.ask(&json!({"op":"count_notes"})).unwrap()["count"], 2);
+}
+
+/// The URL of the test Postgres, for the tests that make sense only there.
+fn postgres() -> Option<String> {
+    let base = std::env::var("HARBORMASTER_TEST_PG_URL").ok();
+    if base.is_none() {
+        assert!(
+            std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+            "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+        );
+        eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+    }
+    base
+}
+
+/// Closes the connection on which the server of the test `name` holds its lock.
+fn cut_lock_connection(base: &str, name: &str) {
+    let schema = schema_name(name);
+    let cut = psql(
+        base,
+        &format!(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_locks
+             WHERE locktype = 'advisory' AND granted AND classid = 1212240450
+             AND objid = '{schema}'::regnamespace::oid"
+        ),
+    );
+    assert_eq!(cut, "t", "one connection must hold the lock");
+}
+
+fn exit_code(server: &mut Server) -> Option<i32> {
+    for _ in 0..600 {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            return status.code();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the server did not exit");
+}
+
+#[test]
+fn a_second_server_on_one_postgres_database_is_refused() {
+    if postgres().is_none() {
+        return;
+    }
+    let url = db_url("second-server");
+    let first = Server::start(&url);
+    assert_refused(&url);
+
+    let mut c = Conn::open(&first.addr).unwrap();
+    assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
+}
+
+/// The schema stays empty only if the server takes the lock before it migrates.
+#[tokio::test]
+async fn a_refused_server_has_not_touched_the_tables() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("refused-migrate");
+    let holder = PgStore::open(&url).await.unwrap();
+    holder.hold().await.unwrap();
+
+    assert_refused(&url);
+
+    let schema = schema_name("refused-migrate");
+    let tables = format!("SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'");
+    assert_eq!(psql(&base, &tables), "0");
+}
+
+/// Starts a server on `url` and expects it to exit because another one has the lock.
+fn assert_refused(url: &str) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args([url, "127.0.0.1:0"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut second = Server {
+        child,
+        addr: String::new(),
+    };
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert_eq!(
+        line.trim(),
+        "harbormaster: another harbormaster server is using this database"
+    );
+    assert_eq!(exit_code(&mut second), Some(1));
+}
+
+#[test]
+fn two_servers_in_two_schemas_of_one_postgres_database_both_run() {
+    if postgres().is_none() {
+        return;
+    }
+    let servers = ["schema-a", "schema-b"].map(|name| Server::start(&db_url(name)));
+    for server in &servers {
+        let mut c = Conn::open(&server.addr).unwrap();
+        assert_eq!(c.ask(&note("n", 1)).unwrap()["ok"], true);
+        assert_eq!(c.ask(&json!({"op":"count_notes"})).unwrap()["count"], 1);
+    }
+}
+
+#[test]
+fn a_server_whose_lock_connection_is_cut_takes_the_lock_again_and_writes() {
+    let Some(base) = postgres() else { return };
+    let server = Server::start(&db_url("cut-lock"));
+    let mut c = Conn::open(&server.addr).unwrap();
+    assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
+    cut_lock_connection(&base, "cut-lock");
+    assert_eq!(c.ask(&note("after", 2)).unwrap()["ok"], true);
+    // Finds the new lock, or fails.
+    cut_lock_connection(&base, "cut-lock");
+}
+
+#[test]
+fn a_server_that_lost_the_database_to_another_exits_and_writes_nothing() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("lost-lock");
+    let mut first = Server::start(&url);
+    cut_lock_connection(&base, "lost-lock");
+    let second = Server::start(&url);
+
+    let mut old = Conn::open(&first.addr).unwrap();
+    if let Ok(reply) = old.ask(&note("late", 1)) {
+        assert!(reply["error"].is_string(), "{reply}");
+    }
+    assert_eq!(exit_code(&mut first), Some(1));
+
+    let mut c = Conn::open(&second.addr).unwrap();
+    assert!(c.ask(&json!({"op":"get_note","id":"late"})).unwrap()["note"].is_null());
+    assert_eq!(c.ask(&note("n", 2)).unwrap()["ok"], true);
+}
+
+/// Postgres finishes the dead server's statement before it frees the lock, so the
+/// new server has to wait for it.
+#[test]
+fn after_kill_9_in_a_slow_write_a_new_server_starts_within_ten_seconds() {
+    let Some(base) = postgres() else { return };
+    let url = db_url("kill-slow");
+    let mut server = Server::start(&url);
+    let schema = schema_name("kill-slow");
+    let blocker = {
+        let (base, schema) = (base.clone(), schema.clone());
+        std::thread::spawn(move || {
+            psql(
+                &base,
+                &format!("BEGIN; LOCK TABLE {schema}.notes; SELECT pg_sleep(4); COMMIT"),
+            )
+        })
+    };
+    let waiting_for_table = |granted: bool| {
+        let sql = format!(
+            "SELECT count(*) FROM pg_locks
+             WHERE relation = '{schema}.notes'::regclass AND granted = {granted}"
+        );
+        while psql(&base, &sql) == "0" {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    waiting_for_table(true);
+    let mut c = Conn::open(&server.addr).unwrap();
+    c.writer
+        .write_all(format!("{}\n", note("slow", 1)).as_bytes())
+        .unwrap();
+    waiting_for_table(false);
+    server.kill9();
+
+    let killed = std::time::Instant::now();
+    let server = Server::start(&url);
+    let took = killed.elapsed();
+    assert!(
+        (Duration::from_secs(1)..Duration::from_secs(10)).contains(&took),
+        "{took:?}"
+    );
+    blocker.join().unwrap();
+    let mut c = Conn::open(&server.addr).unwrap();
+    assert_eq!(c.ask(&note("after", 2)).unwrap()["ok"], true);
 }

@@ -1,12 +1,12 @@
 # Roadmap
 
-Status: draft, 2026-12-22. harbormaster is a local coordination board for agent swarms, not long-term memory. What is planned, by crate. The release order was set by GP on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)); the checklist for the next release is [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md). Every feature not yet built, up to 1.0.0, is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. `0.1.0-alpha.1` is published ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)); `main` has more. The only date is the target for 0.2.0-alpha.1; nothing here is a promise. Each item that changes the data model, the wire format or the public API gets its own ADR first.
+Status: draft, 2026-12-22. harbormaster is a local coordination board for agent swarms, not long-term memory. What is planned, by crate. The release order was set by GP on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)); the checklist for this release is [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md). Every feature not yet built, up to 1.0.0, is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. The current release is `0.2.0-alpha.1` ([release notes](release-0.2.0-alpha.1.md)); the first was `0.1.0-alpha.1` ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). The only date is the one set for 0.2.0-alpha.1; nothing here is a promise. Each item that changes the data model, the wire format or the public API gets its own ADR first.
 
 ## Release order
 
 | Step | What | Date |
 |---|---|---|
-| 0.2.0-alpha.1 | What is built today, for one machine, a default end time for every claim (ADR 0056), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs are planned, not done | December 24, 2026 |
+| 0.2.0-alpha.1 | What is built today, for one machine, a default end time for every claim (ADR 0056), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs passed on December 22, 2026 | December 24, 2026 |
 | 0.2.0-alpha.2 | The rest of the one-machine features: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI. A 12-hour soak runs before it | none yet |
 | Second machine, local | The same build running on a second machine, on Windows, with its own data, before anything connects | none yet |
 | 0.3.0 | One server for the organisation on a cloud machine, a second machine connecting to it, a token per machine, agents on both sharing one task list | none yet |
@@ -46,7 +46,7 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 Links between tasks are planned for 0.2.0-alpha.2 ([ADR 0054](adr/0054-release-order.md)). The rest comes after cross-device sync. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code yet, and no release number for the rest. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Claim-next-unblocked has no release yet. Each phase gets its own ADR first.
 
 ## Releases and the turso pin
-One release train: all four crates are tagged with the same version. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). The source is available under a choice of two PolyForm licences ([ADR 0057](adr/0057-polyform-licences.md)). `0.1.0-alpha.1` of the four crates is on crates.io, under the earlier licence.
+One release train: all four crates are tagged with the same version. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). The source is available under a choice of two PolyForm licences ([ADR 0057](adr/0057-polyform-licences.md)). `0.1.0-alpha.1` of the four crates stays under the earlier licence.
 
 ## Cross-device sync (decided direction, 2026-12-21)
 One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Built, on `main`:

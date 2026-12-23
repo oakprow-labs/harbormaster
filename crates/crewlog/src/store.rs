@@ -55,8 +55,15 @@ pub enum Error {
     Busy { attempts: u32 },
     /// The connection URL is not understood.
     Config(String),
+    /// Refused for a reason that asking again will not cure. `code` is a word for
+    /// programs, such as `invalid`; a caller must accept words it does not know.
+    Refused { code: String, message: String },
     /// A valid request for something this build does not have yet.
     Unsupported(String),
+    /// The store was told to hold its database ([`Db::hold`](crate::Db::hold)) and could
+    /// not: another server has it, or it could not be locked again after a lost
+    /// connection. Nothing was written, and the caller should stop writing.
+    NotHeld(String),
     /// Any other backend failure.
     Backend(String),
 }
@@ -66,7 +73,9 @@ impl std::fmt::Display for Error {
         match self {
             Error::Busy { attempts } => write!(f, "database busy after {attempts} attempts"),
             Error::Config(msg) => write!(f, "bad configuration: {msg}"),
+            Error::Refused { message, .. } => f.write_str(message),
             Error::Unsupported(msg) => write!(f, "not supported: {msg}"),
+            Error::NotHeld(msg) => f.write_str(msg),
             Error::Backend(msg) => write!(f, "storage error: {msg}"),
         }
     }
@@ -75,6 +84,10 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// The operations every backend provides.
+///
+/// What is written must be storable on every backend: an operation that would store
+/// text containing U+0000, or a new note or task id over 1024 bytes, is
+/// `Error::Refused` with the code `invalid` and changes nothing.
 pub trait Store {
     /// Creates the tables if they are missing.
     fn migrate(&self) -> impl Future<Output = Result<(), Error>> + Send;

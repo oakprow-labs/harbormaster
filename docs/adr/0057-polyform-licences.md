@@ -1,6 +1,6 @@
 # 0057. Licence: PolyForm Small Business or PolyForm Noncommercial
 
-Status: decided by GP, 2026-12-22; this PR waits for his approval. Supersedes ADR 0020.
+Status: accepted, 2026-12-22 (GP; merged in #69). Supersedes ADR 0020.
 
 ## Context
 harbormaster was under the Apache License 2.0 with Anti-Hypocrite Exclusion (ADR 0020), and all four crates are on crates.io at `0.1.0-alpha.1` under it. GP ordered a move to a choice of two standard licences, unmodified.
