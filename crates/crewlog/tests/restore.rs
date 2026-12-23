@@ -425,3 +425,38 @@ async fn a_postgres_database_that_a_server_holds_is_refused() {
         assert_eq!(server.snapshot().await.unwrap(), expected);
     }
 }
+
+/// Two restores can both find the database empty before one of them gets the lock.
+#[tokio::test]
+async fn rows_that_come_while_a_restore_waits_for_the_lock_are_kept() {
+    for place in Place::all("waits") {
+        let Place::Postgres { url, schema } = &place else {
+            continue;
+        };
+        let server = place.store().await;
+        server.hold().await.unwrap();
+        let other = PgStore::open_in_schema(url, schema).await.unwrap();
+        let restore = tokio::spawn(async move { other.restore(&odd_board(), NOW).await });
+
+        let mut conn = place::pg_connection(url, schema).await;
+        let asked = Instant::now();
+        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks
+            WHERE locktype = 'advisory' AND NOT granted AND objid = (
+                SELECT oid FROM pg_namespace WHERE nspname = current_schema()))";
+        while !sqlx::query_scalar::<_, bool>(waiting)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+        {
+            assert!(asked.elapsed() < Duration::from_secs(8), "no wait");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        server.insert_task("mine", "x", 1).await.unwrap();
+        let before = server.snapshot().await.unwrap();
+        drop(server);
+
+        assert_not_empty(restore.await.unwrap(), "1 task and 0 notes", &place);
+        let left = place.store().await.snapshot().await.unwrap();
+        assert_eq!(left, before);
+    }
+}

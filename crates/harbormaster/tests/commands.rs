@@ -461,6 +461,30 @@ fn only_the_owner_can_read_the_file() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// A kill leaves the directory, and the database in it can be read by everyone.
+#[cfg(unix)]
+#[test]
+fn only_the_owner_can_open_the_directory_of_a_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1500));
+    let db = Database::new("turso").unwrap();
+    let mut child = Command::new("sh")
+        .args(["-c", "umask 0; exec \"$0\" restore \"$1\" \"$2\""])
+        .args([PROGRAM, &file, &db.url])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let building = db.dir.file("crew.db.restoring");
+    wait_for(&building);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mode = std::fs::metadata(&building).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
 /// Answers one connection with `reply`, then closes it.
 fn fake_server(reply: Vec<u8>) -> String {
     fake_server_that(|| {}, reply)
