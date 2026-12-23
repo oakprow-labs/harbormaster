@@ -98,10 +98,10 @@ impl Store for Db {
             Db::Postgres(s) => s.migrate().await,
         }
     }
-    async fn insert_note(&self, note: &Note) -> Result<(), Error> {
+    async fn insert_note(&self, note: &Note, now: i64) -> Result<(), Error> {
         match self {
-            Db::Turso(s) => s.insert_note(note).await,
-            Db::Postgres(s) => s.insert_note(note).await,
+            Db::Turso(s) => s.insert_note(note, now).await,
+            Db::Postgres(s) => s.insert_note(note, now).await,
         }
     }
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
@@ -128,10 +128,10 @@ impl Store for Db {
             Db::Postgres(s) => s.search_notes_pattern(pattern).await,
         }
     }
-    async fn insert_task(&self, id: &str, title: &str) -> Result<(), Error> {
+    async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         match self {
-            Db::Turso(s) => s.insert_task(id, title).await,
-            Db::Postgres(s) => s.insert_task(id, title).await,
+            Db::Turso(s) => s.insert_task(id, title, now).await,
+            Db::Postgres(s) => s.insert_task(id, title, now).await,
         }
     }
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {

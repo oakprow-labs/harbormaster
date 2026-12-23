@@ -1,17 +1,19 @@
 //! Crash, race and restart checks against the real server binary.
 //!
 //! The invariants: a note the server acknowledged is never lost, an id is
-//! never stored twice, and a task has exactly one winner per claim.
+//! never stored twice, and a task has exactly one winner per claim. A reply that
+//! hangs or is dropped while the server runs is a failure too.
 //! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash test into a soak run.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crewlog::{PgStore, Store};
 use serde_json::{Value, json};
@@ -117,6 +119,13 @@ impl Conn {
     }
 }
 
+/// Whether a call failed because its reply never came, not because the connection
+/// ended. Unix reports the first of these kinds, Windows the second.
+fn timed_out(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    matches!(e.kind(), WouldBlock | TimedOut)
+}
+
 /// The database a test runs on: a fresh Turso file, or, when
 /// `HARBORMASTER_TEST_PG_URL` is set, a fresh schema in that Postgres
 /// (`psql` creates it; `HARBORMASTER_TEST_PSQL` names the binary).
@@ -188,47 +197,75 @@ fn check_notes(addr: &str, acked: &BTreeSet<String>, sent: &BTreeSet<String>) {
     );
 }
 
+type Ids = Arc<Mutex<BTreeSet<String>>>;
+
+/// A client that writes notes until a call fails.
+struct Writer {
+    acked: Ids,
+    thread: JoinHandle<std::io::Error>,
+}
+
+impl Writer {
+    fn start(mut c: Conn, prefix: &str, sent: &Ids, acked: &Ids) -> Self {
+        let (prefix, sent, acks) = (prefix.to_owned(), Arc::clone(sent), Arc::clone(acked));
+        let thread = std::thread::spawn(move || {
+            let mut i = 0;
+            loop {
+                let id = format!("{prefix}-n{i}");
+                sent.lock().unwrap().insert(id.clone());
+                match c.ask(&note(&id, i)) {
+                    Ok(r) if r["ok"] == true => acks.lock().unwrap().insert(id),
+                    Ok(refusal) => return std::io::Error::other(refusal.to_string()),
+                    Err(e) => return e,
+                };
+                i += 1;
+            }
+        });
+        Self {
+            acked: Arc::clone(acked),
+            thread,
+        }
+    }
+
+    /// Waits for another acknowledgement. The error is the call that failed instead: a
+    /// reply that hung or was dropped, or a refusal.
+    fn next_ack(self) -> std::io::Result<Self> {
+        let seen = self.acked.lock().unwrap().len();
+        while !self.thread.is_finished() {
+            if self.acked.lock().unwrap().len() > seen {
+                return Ok(self);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(self.thread.join().unwrap())
+    }
+}
+
 #[test]
 fn kill_9_during_writes_loses_no_acknowledged_note() {
     let db = db_url("kill9");
     let cycles = env_u64("HM_CRASH_CYCLES", 5);
     let cycle_ms = env_u64("HM_CYCLE_MS", 400);
-    let acked = Arc::new(Mutex::new(BTreeSet::new()));
-    let sent = Arc::new(Mutex::new(BTreeSet::new()));
+    let (sent, acked) = (Ids::default(), Ids::default());
     for cycle in 0..cycles {
         let mut server = Server::start(&db);
         {
             let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
             check_notes(&server.addr, &a, &s);
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        let writer = {
-            let (addr, acked, sent, stop) = (
-                server.addr.clone(),
-                Arc::clone(&acked),
-                Arc::clone(&sent),
-                Arc::clone(&stop),
-            );
-            std::thread::spawn(move || {
-                let Ok(mut c) = Conn::open(&addr) else { return };
-                let mut i = 0;
-                while !stop.load(Ordering::Relaxed) {
-                    let id = format!("c{cycle}-n{i}");
-                    sent.lock().unwrap().insert(id.clone());
-                    match c.ask(&note(&id, i)) {
-                        Ok(r) if r["ok"] == true => {
-                            acked.lock().unwrap().insert(id);
-                        }
-                        _ => return,
-                    }
-                    i += 1;
-                }
-            })
-        };
+        let c = Conn::open(&server.addr).unwrap();
+        let writer = Writer::start(c, &format!("c{cycle}"), &sent, &acked);
         std::thread::sleep(Duration::from_millis(cycle_ms));
+        // Only a reply that the kill itself interrupts may be missing.
+        let answers = "the server must answer until the kill";
+        let writer = writer.next_ack().expect(answers);
+        let acked_at = Instant::now();
+        let writer = writer.next_ack().expect(answers);
+        let write = acked_at.elapsed();
+        // The kills hit different moments of a write, however long one takes here.
+        std::thread::sleep(write * u32::try_from(cycle % 5).unwrap() / 4);
         server.kill9();
-        stop.store(true, Ordering::Relaxed);
-        writer.join().unwrap();
+        writer.thread.join().unwrap();
     }
     let server = Server::start(&db);
     let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
@@ -295,9 +332,10 @@ fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly
     let mut c = Conn::open(&server.addr).unwrap();
     assert_eq!(c.ask(&note("before", 1)).unwrap()["ok"], true);
     server.kill9();
+    let during = c.ask(&note("during", 2));
     assert!(
-        c.ask(&note("during", 2)).is_err(),
-        "a dead server must not answer"
+        during.as_ref().is_err_and(|e| !timed_out(e)),
+        "a dead server must end the connection: {during:?}"
     );
     let server = Server::start(&db);
     let mut fresh = Conn::open(&server.addr).unwrap();
@@ -336,7 +374,11 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
             Ok(r) if r["ok"] == true => {
                 acked.insert(id);
             }
-            Ok(_) | Err(_) => {
+            failed => {
+                assert!(
+                    failed.as_ref().is_ok_and(|r| r["error"].is_string()),
+                    "a full disk must give an error reply: {failed:?}"
+                );
                 failures += 1;
                 if failures >= 3 {
                     break;
@@ -364,7 +406,8 @@ fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {
 /// open) to stand in for a network drop.
 struct Link {
     addr: String,
-    cut: Arc<AtomicBool>,
+    /// The sockets of every connection so far; `None` while the link is cut.
+    sockets: Arc<Mutex<Option<Vec<TcpStream>>>>,
     frozen: Arc<AtomicBool>,
 }
 
@@ -372,70 +415,60 @@ impl Link {
     fn to(server: &str) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let (cut, frozen) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let (target, c, f) = (server.to_owned(), Arc::clone(&cut), Arc::clone(&frozen));
+        let sockets = Arc::new(Mutex::new(Some(Vec::new())));
+        let frozen = Arc::new(AtomicBool::new(false));
+        let (target, s, f) = (server.to_owned(), Arc::clone(&sockets), Arc::clone(&frozen));
         std::thread::spawn(move || {
             for inbound in listener.incoming() {
                 let Ok(inbound) = inbound else { return };
-                if c.load(Ordering::Relaxed) {
+                let mut sockets = s.lock().unwrap();
+                let Some(sockets) = sockets.as_mut() else {
                     continue;
-                }
+                };
                 let Ok(outbound) = TcpStream::connect(&target) else {
                     continue;
                 };
-                for (from, to) in [
-                    (inbound.try_clone().unwrap(), outbound.try_clone().unwrap()),
-                    (outbound, inbound),
-                ] {
-                    let (c, f) = (Arc::clone(&c), Arc::clone(&f));
-                    std::thread::spawn(move || pump(from, to, &c, &f));
+                for (from, to) in [(&inbound, &outbound), (&outbound, &inbound)] {
+                    let (from, to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    let f = Arc::clone(&f);
+                    std::thread::spawn(move || pump(from, to, &f));
                 }
+                sockets.extend([inbound, outbound]);
             }
         });
-        Self { addr, cut, frozen }
+        Self {
+            addr,
+            sockets,
+            frozen,
+        }
+    }
+
+    fn cut(&self) {
+        for socket in self.sockets.lock().unwrap().take().into_iter().flatten() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn heal(&self) {
+        *self.sockets.lock().unwrap() = Some(Vec::new());
+        self.frozen.store(false, Ordering::Relaxed);
     }
 }
 
-fn pump(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool, frozen: &AtomicBool) {
+/// Passes on what `from` sends, and its end. The reads have no timeout: Windows leaves
+/// a connection unusable once a receive on it has timed out.
+fn pump(mut from: TcpStream, mut to: TcpStream, frozen: &AtomicBool) {
     use std::io::Read;
-    from.set_read_timeout(Some(Duration::from_millis(50)))
-        .unwrap();
     let mut buf = [0u8; 4096];
-    loop {
-        if cut.load(Ordering::Relaxed) {
-            let _ = from.shutdown(std::net::Shutdown::Both);
-            let _ = to.shutdown(std::net::Shutdown::Both);
-            return;
-        }
-        if frozen.load(Ordering::Relaxed) {
+    while let Ok(n) = from.read(&mut buf) {
+        while frozen.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
-            continue;
         }
-        match from.read(&mut buf) {
-            Ok(0) => return,
-            Ok(n) => {
-                // The freeze may have come while this thread was in `read`.
-                while frozen.load(Ordering::Relaxed) && !cut.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                if cut.load(Ordering::Relaxed) {
-                    continue;
-                }
-                if to.write_all(&buf[..n]).is_err() {
-                    return;
-                }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => return,
+        if n == 0 || to.write_all(&buf[..n]).is_err() {
+            break;
         }
     }
+    let _ = to.shutdown(Shutdown::Write);
 }
 
 fn short_conn(addr: &str) -> Conn {
@@ -445,6 +478,36 @@ fn short_conn(addr: &str) -> Conn {
         .set_read_timeout(Some(Duration::from_millis(800)))
         .unwrap();
     c
+}
+
+/// What the crash test's writer reports when `fault` hits its link.
+fn failure_after(name: &str, fault: impl FnOnce(&Link)) -> std::io::Error {
+    let server = Server::start(&db_url(name));
+    let link = Link::to(&server.addr);
+    let c = Conn::open(&link.addr).unwrap();
+    let wait = Some(Duration::from_secs(3));
+    c.reader.get_ref().set_read_timeout(wait).unwrap();
+    let writer = Writer::start(c, "w", &Ids::default(), &Ids::default())
+        .next_ack()
+        .unwrap();
+    fault(&link);
+    // One more reply may have been on its way, but not two.
+    let after = writer.next_ack().and_then(Writer::next_ack);
+    after.err().expect("replies still come after the fault")
+}
+
+#[test]
+fn the_crash_test_notices_a_reply_that_hangs() {
+    let failure = failure_after("hung-reply", |link| {
+        link.frozen.store(true, Ordering::Relaxed);
+    });
+    assert!(timed_out(&failure), "{failure}");
+}
+
+#[test]
+fn the_crash_test_notices_a_reply_that_is_dropped() {
+    let failure = failure_after("dropped-reply", Link::cut);
+    assert!(!timed_out(&failure), "{failure}");
 }
 
 #[test]
@@ -467,11 +530,12 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
     // Let the link's threads reach their read, so the freeze is tested against them.
     std::thread::sleep(Duration::from_millis(200));
     link_a.frozen.store(true, Ordering::Relaxed);
+    let frozen = a_short.ask(&json!({"op":"get_task","id":"t"}));
     assert!(
-        a_short.ask(&json!({"op":"get_task","id":"t"})).is_err(),
-        "a frozen link must time out, not answer"
+        frozen.as_ref().is_err_and(timed_out),
+        "a frozen link must time out, not answer: {frozen:?}"
     );
-    link_a.cut.store(true, Ordering::Relaxed);
+    link_a.cut();
 
     let early = b
         .ask(&json!({"op":"reclaim_expired","id":"t","owner":"machine-b","version":1,"ttl":60}))
@@ -486,8 +550,7 @@ fn a_partition_longer_than_the_lease_lets_another_machine_take_over_and_the_old_
         "the lease ran out during the partition: {took}"
     );
 
-    link_a.cut.store(false, Ordering::Relaxed);
-    link_a.frozen.store(false, Ordering::Relaxed);
+    link_a.heal();
     let mut healed = Conn::open(&link_a.addr).unwrap();
     let renew = healed
         .ask(&json!({"op":"renew_lease","id":"t","owner":"machine-a","version":1,"ttl":60}))
@@ -544,12 +607,13 @@ fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
     let link = Link::to(&server.addr);
     let mut c = Conn::open(&link.addr).unwrap();
     assert_eq!(c.ask(&note("n1", 1)).unwrap()["ok"], true);
-    link.cut.store(true, Ordering::Relaxed);
+    link.cut();
+    let through_cut = c.ask(&note("n2", 2));
     assert!(
-        c.ask(&note("n2", 2)).is_err(),
-        "a cut link must fail the call"
+        through_cut.as_ref().is_err_and(|e| !timed_out(e)),
+        "a cut link must fail the call: {through_cut:?}"
     );
-    link.cut.store(false, Ordering::Relaxed);
+    link.heal();
     let mut again = Conn::open(&link.addr).unwrap();
     assert_eq!(
         again.ask(&note("n2", 2)).unwrap()["ok"],
@@ -562,6 +626,20 @@ fn a_cut_link_fails_the_call_and_a_new_connection_after_the_heal_works() {
         "a repeated id is a no-op"
     );
     assert_eq!(again.ask(&json!({"op":"count_notes"})).unwrap()["count"], 2);
+}
+
+#[test]
+fn a_connection_the_server_closes_ends_through_a_link_too() {
+    let server = Server::start(&db_url("closed"));
+    let link = Link::to(&server.addr);
+    let mut c = Conn::open(&link.addr).unwrap();
+    // The server answers a line that is not JSON and then closes.
+    c.writer.write_all(b"not json\n").unwrap();
+    let mut line = String::new();
+    c.reader.read_line(&mut line).unwrap();
+    assert!(line.contains("bad request"), "{line}");
+    line.clear();
+    assert_eq!(c.reader.read_line(&mut line).unwrap(), 0, "{line}");
 }
 
 /// The URL of the test Postgres, for the tests that make sense only there.
@@ -1005,7 +1083,7 @@ fn after_kill_9_in_a_slow_write_a_new_server_starts_within_ten_seconds() {
     waiting_for_table(false);
     server.kill9();
 
-    let killed = std::time::Instant::now();
+    let killed = Instant::now();
     let server = Server::start(&url);
     let took = killed.elapsed();
     assert!(

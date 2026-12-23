@@ -186,7 +186,7 @@ async fn a_claim_that_names_no_length_gets_the_default() {
 #[tokio::test]
 async fn a_claimer_that_goes_away_keeps_the_task_only_until_the_default_ends() {
     let db = database().await;
-    db.insert_task("t1", "x").await.unwrap();
+    db.insert_task("t1", "x", 0).await.unwrap();
     let addr = serve(Arc::clone(&db)).await;
     let mut gone = Client::connect(addr).await;
     let r = gone
@@ -262,7 +262,7 @@ async fn a_renewal_or_takeover_over_the_limit_is_an_error_and_changes_nothing() 
 #[tokio::test]
 async fn renewals_may_carry_a_claim_past_8_hours_in_total() {
     let db = database().await;
-    db.insert_task("t1", "x").await.unwrap();
+    db.insert_task("t1", "x", 0).await.unwrap();
     let start = unix_now() - 1_000;
     let claimed = db.claim_task_leased("t1", "ann", 0, start, 28_800).await;
     assert!(claimed.unwrap());
@@ -645,6 +645,119 @@ async fn a_fenced_note_is_written_only_under_a_live_claim() {
         .await;
     assert_eq!(c.ask(note("n3", "ann", 1)).await["written"], false);
     assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 1);
+}
+
+/// What `0.1.0-alpha.1`'s client reads; it ignores the fields it does not know.
+mod older {
+    #[derive(serde::Deserialize)]
+    pub struct Note {
+        pub id: String,
+        pub ts: i64,
+        pub author: String,
+        pub kind: String,
+        pub body: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct Task {
+        pub id: String,
+        pub title: String,
+        pub state: String,
+        pub owner: Option<String>,
+        pub version: i64,
+        pub lease_until: Option<i64>,
+    }
+}
+
+/// `received_at` and `task` in the request are not the sender's to say.
+#[tokio::test]
+async fn a_note_reply_says_when_the_server_got_it_and_which_task_it_is_about() {
+    let mut c = start().await;
+    let before = unix_now();
+    c.ask(json!({"op":"insert_note","id":"n1","ts":5,"author":"a","kind":"k","body":"x","received_at":1,"task":"t9"}))
+        .await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let r = c
+        .ask(json!({"op":"insert_note_fenced","id":"n2","ts":6,"author":"ann","kind":"k","body":"x","task":"t1","owner":"ann","version":1}))
+        .await;
+    assert_eq!(r, json!({"written": true}));
+    let after = unix_now();
+
+    let found = c.ask(json!({"op":"search_notes","keyword":"x"})).await;
+    for (i, id, ts, task) in [(0_usize, "n1", 5, Value::Null), (1, "n2", 6, json!("t1"))] {
+        let n = c.ask(json!({"op":"get_note","id":id})).await["note"].take();
+        assert_eq!(found["notes"][i], n);
+        assert_eq!((&n["ts"], &n["task"]), (&json!(ts), &task), "{n}");
+        let received = n["received_at"].as_i64().unwrap();
+        assert!((before..=after).contains(&received), "{n}");
+        let old: older::Note = serde_json::from_value(n).unwrap();
+        assert_eq!((old.id.as_str(), old.ts, old.body.as_str()), (id, ts, "x"));
+        assert_eq!(old.kind, "k");
+        assert!(!old.author.is_empty());
+    }
+}
+
+/// The task is made and claimed at the store, so that both are long past when the
+/// server renews and finishes it.
+#[tokio::test]
+async fn a_task_reply_says_when_it_last_changed_and_a_renewal_is_no_change() {
+    let db = database().await;
+    let past = unix_now() - 1_000;
+    db.insert_task("t1", "x", past).await.unwrap();
+    let claimed = db.claim_task_leased("t1", "ann", 0, past + 1, 28_800).await;
+    assert!(claimed.unwrap());
+    let mut c = Client::connect(serve(db).await).await;
+    let get = json!({"op":"get_task","id":"t1"});
+
+    let r = c
+        .ask(json!({"op":"renew_lease","id":"t1","owner":"ann","version":1,"ttl":60}))
+        .await;
+    assert_eq!(r["extended"], true);
+    let t = c.ask(get.clone()).await["task"].take();
+    assert_eq!(t["lease_until"], r["lease_until"]);
+    assert_eq!(t["created_at"], past);
+    assert_eq!(t["updated_at"], past + 1);
+
+    let before = unix_now();
+    c.ask(json!({"op":"finish_task","id":"t1","owner":"ann","version":1,"outcome":"done"}))
+        .await;
+    let after = unix_now();
+    let t = c.ask(get).await["task"].take();
+    assert_eq!(t["created_at"], past);
+    let changed = t["updated_at"].as_i64().unwrap();
+    assert!((before..=after).contains(&changed), "{t}");
+}
+
+#[tokio::test]
+async fn a_new_task_carries_the_servers_time_and_older_clients_can_read_it() {
+    let mut c = start().await;
+    let before = unix_now();
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x","created_at":1,"now":1}))
+        .await;
+    let after = unix_now();
+    let mut t = c.ask(json!({"op":"get_task","id":"t1"})).await["task"].take();
+    let made = t["created_at"].as_i64().unwrap();
+    assert!((before..=after).contains(&made), "{t}");
+    assert_eq!(
+        t,
+        json!({"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null,
+            "repo":null,"assignee":null,"created_by":null,
+            "created_at":made,"updated_at":made,"brief":null})
+    );
+
+    t.as_object_mut().unwrap().remove("brief");
+    let listed = c.ask(json!({"op":"list_tasks"})).await;
+    assert_eq!(listed, json!({"tasks": [t]}), "a list leaves briefs out");
+
+    let old: older::Task = serde_json::from_value(t).unwrap();
+    assert_eq!(
+        (old.id.as_str(), old.title.as_str(), old.state.as_str()),
+        ("t1", "x", "open")
+    );
+    assert_eq!((old.owner, old.version, old.lease_until), (None, 0, None));
 }
 
 const ZERO: &str = "a\u{0}b";

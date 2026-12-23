@@ -27,13 +27,10 @@ async fn truncate_checkpoint_empties_the_wal_and_keeps_the_data() {
     s.migrate().await.unwrap();
     for i in 0..500 {
         let body = format!("note number {i} {}", "x".repeat(200));
-        s.insert_note(&crewlog::Note::new(
-            format!("n{i}"),
-            i,
-            "t",
-            "observation",
-            body,
-        ))
+        s.insert_note(
+            &crewlog::Note::new(format!("n{i}"), i, "t", "observation", body),
+            0,
+        )
         .await
         .unwrap();
     }
@@ -67,13 +64,10 @@ async fn scheduled_checkpoints_keep_the_wal_small() {
     s.migrate().await.unwrap();
     for i in 0..300 {
         let body = "y".repeat(300);
-        s.insert_note(&crewlog::Note::new(
-            format!("n{i}"),
-            i,
-            "t",
-            "observation",
-            body,
-        ))
+        s.insert_note(
+            &crewlog::Note::new(format!("n{i}"), i, "t", "observation", body),
+            0,
+        )
         .await
         .unwrap();
     }
@@ -119,7 +113,7 @@ async fn a_connected_database_checkpoints_on_a_schedule() {
     db.migrate().await.unwrap();
     for i in 0..300 {
         let note = crewlog::Note::new(format!("n{i}"), i, "t", "observation", "z".repeat(300));
-        db.insert_note(&note).await.unwrap();
+        db.insert_note(&note, 0).await.unwrap();
     }
     assert!(wal_size(p) > 50_000);
 

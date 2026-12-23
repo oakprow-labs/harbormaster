@@ -8,25 +8,28 @@ Status: draft, 2026-12-22. Every decision made while building goes in `docs/adr/
 - Correct under concurrency and crashes: no task is claimed twice, no note is lost.
 
 ## Non-goals for 0.2.0
-Authentication, clustering, a web UI, power-loss testing.
+Authentication, clustering, a web UI that changes the board, power-loss testing. A view-only page is being built (Dashboard, below).
 
 ## Components
 - `crewlog` (library): the `Store` trait and two backends, `TursoStore` and `PgStore`.
 - `harbormaster` (binary and library): a minimal server over a `Store`, with one internal writer queue so writes never collide (ADR 0002, point 6).
 - `harbormaster-client` (library, `crates/client`): an async client for the server ([ADR 0021](adr/0021-client-library.md)).
 - `harbormaster-mcp` (binary, `crates/mcp`): an MCP server on stdio that forwards to a running server ([ADR 0022](adr/0022-mcp-server.md)).
+- `harbormaster-dashboard` (binary and library, `crates/dashboard`, not published): a view-only web page of the tasks, as a program of its own ([ADR 0070](adr/0070-dashboard-listener.md)).
 
 ## Data model
-Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `ts` and `version`; Turso uses `INTEGER`. Extensions (indexes, an edges table, vectors) each get their own ADR; none are in yet.
+Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for times and `version`; Turso uses `INTEGER`. The columns marked "2" came with schema number 2 ([ADR 0062](adr/0062-times-and-task-columns.md)); all of them can be NULL and are NULL on older rows. Extensions (indexes, an edges table, vectors) each get their own ADR; none are in yet.
 
 `notes`, append-only and idempotent:
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | TEXT primary key | chosen by the writer; any text, a UUID by convention |
-| `ts` | integer, not null | unix seconds, i64 |
+| `ts` | integer, not null | unix seconds, i64, by the writer's clock |
 | `author` | TEXT, not null | who wrote it |
 | `kind` | TEXT, not null | decision, handoff, observation, ... |
 | `body` | TEXT, not null | the text |
+| `task` | TEXT, 2 | the task whose claim the note was written under; NULL for a plain note |
+| `received_at` | integer, 2 | unix seconds at which the note first arrived, by the server's clock |
 
 `tasks`:
 | Column | Type | Meaning |
@@ -37,31 +40,38 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for `
 | `owner` | TEXT | NULL until claimed |
 | `version` | integer, not null | starts at 0, +1 on each claim, reclaim and release |
 | `lease_until` | integer | unix seconds at which the claim ends; NULL when nobody holds the task, and for a claim stored without a lease by `0.1.0-alpha.1` or older ([ADR 0019](adr/0019-claim-leases.md)) |
+| `repo` | TEXT, 2 | shown to readers; no operation writes it yet, nor the next two and `brief` |
+| `assignee` | TEXT, 2 | who the task is meant for |
+| `created_by` | TEXT, 2 | who made the task |
+| `created_at` | integer, 2 | unix seconds at which the task was made |
+| `updated_at` | integer, 2 | unix seconds at which the task was last made, claimed, taken over, released or finished; a renewal does not change it |
+| `brief` | TEXT, 2 | what to do, in full; `list_tasks` leaves it out |
 
 `schema_version`, one row with `id` 1 ([ADR 0059](adr/0059-schema-number.md)):
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | integer primary key | always 1 |
-| `version` | integer, not null | which changes to the tables this database has; now 1 |
+| `version` | integer, not null | which changes to the tables this database has; now 2 |
 
 No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `migrate()`: create the tables if missing, upgrade an older database and write its schema number. A database with a higher number than this version knows is `Error::Unsupported` and nothing changes (ADR 0059).
-- `insert_note(&Note)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op.
+- `insert_note(&Note, now)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op and `received_at` stays the first `now`.
 - `get_note(id) -> Option<Note>`; `count_notes() -> i64`.
 - `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case (Turso: ASCII letters only; Postgres: the database's locale; ADR 0050); `%`, `_` and `\` are ordinary characters.
 - `search_notes_pattern(pattern) -> Vec<Note>`: a SQL `LIKE` pattern for the whole body, ignoring case as `search_notes` does; `%` any run, `_` one character, `\` escapes. A separate, explicit operation, never the default (ADR 0011).
-- `insert_task(id, title)`: starts as `open`, owner NULL, version 0; a repeated id is an error.
-- `get_task(id) -> Option<Task>`; `list_tasks(state) -> Vec<Task>`: in id order, all of them or those in one state.
+- `insert_task(id, title, now)`: starts as `open`, owner NULL, version 0; a repeated id is an error.
+- Every operation that changes a task, except `renew_lease`, sets `updated_at` to its `now`. The store never reads a clock.
+- `get_task(id) -> Option<Task>`; `list_tasks(state) -> Vec<Task>`: in id order, all of them or those in one state. The list has no briefs.
 - `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1, lease_until=? WHERE id=? AND version=? AND state='open'`, where `lease_until` is `now + ttl`; one row updated means the claim won, so of two claimers with the same version only one gets `true`. Only an open task can be claimed (ADR 0052). There is no other way to claim, so every claim ends (ADR 0056).
 - `renew_lease(id, owner, version, now, ttl) -> bool`: moves the end of the owner's live lease (`now < lease_until`) to `now + ttl`. `version` must be the claim's version, which stays the same.
 - `reclaim_expired(id, owner, version, now, ttl) -> bool`: gives a task whose lease has ended (`now >= lease_until`) to `owner` with a new lease. `version` must be the ended claim's version, which rises by one.
 - In these three a `ttl` over `MAX_LEASE_SECS` (28800, 8 hours) is `Error::Config` and nothing changes. `DEFAULT_LEASE_SECS` (900) is the length for a caller that names none.
 - `finish_task(id, owner, version, now, outcome) -> bool`: ends a live claim as `done` or `failed`. Both are final.
 - `release_task(id, owner, version, now) -> bool`: the task is `open` and unowned again, and its version rises.
-- `insert_note_fenced(note, task_id, owner, version, now) -> bool`: writes the note only while the claim at that version is live ([ADR 0044](adr/0044-fenced-notes.md)).
+- `insert_note_fenced(note, task_id, owner, version, now) -> bool`: writes the note, with its task, only while the claim at that version is live ([ADR 0044](adr/0044-fenced-notes.md)).
 
 `connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
 
@@ -78,6 +88,7 @@ Every backend passes the same tests.
 9. Finish, release and fenced notes are refused for another owner, an older version or an expired lease.
 10. Errors: `Busy { attempts }` when retries run out, `Refused { code, message }` for a refusal with a code word, which asking again will not cure, `Backend(msg)` for other backend failures (some of them lasting too); new variants may be added. Text with U+0000 that would be stored, and a new id over 1024 bytes, are refused as `invalid` and write nothing ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)).
 11. An abandoned claim can be taken over from the second it ends. A lease over 8 hours is refused and changes nothing. A stored claim with no lease is left as it is, and only its owner can free it.
+12. A new task has the time given in `created_at` and `updated_at`. Every change of state or holder sets `updated_at`; a renewal, a refused call and a note do not. A note keeps the time it first arrived and, if written under a claim, its task.
 
 ## Turso backend
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.
@@ -86,7 +97,10 @@ Plain WAL by default. MVCC is opt-in, chosen when the database is created, never
 `sqlx` with a connection pool. Statements use `?` and are rewritten to `$n` (`numbered_placeholders`). `claim_task_leased` is the single conditional `UPDATE` above, which is atomic in Postgres. The pool waits at most 5 seconds for a connection. After `hold()`, which the server calls at start, one connection keeps an advisory lock and does every write, so a second server on the same tables is refused ([ADR 0058](adr/0058-one-server-per-postgres-database.md)). Each time the lock is taken, a database with a newer schema number is refused ([ADR 0059](adr/0059-schema-number.md)). Tested against a temporary localhost-only Postgres with dummy data, removed afterwards; CI runs Postgres 18.7 and 19.0.
 
 ## Server (minimal)
-Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases. On the wire `claim_task` takes an optional `ttl`, 900 seconds when left out, and `claim_task_leased` is a second name for it (ADR 0056). It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.2.0 unless GP says so.
+Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases, tasks and `received_at`. On the wire `claim_task` takes an optional `ttl`, 900 seconds when left out, and `claim_task_leased` is a second name for it (ADR 0056). It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.2.0 unless GP says so.
+
+## Dashboard (being built)
+`harbormaster-dashboard <server ip:port> <listen ip:port>`, addresses only. `/` shows every task, but only 50 of the done ones, in sections, with a badge for a claim that ended or has no end and for a task that is passed around; `/finished` shows all failed and done tasks ([ADR 0079](adr/0079-dashboard-page.md)). Not shown yet: questions to a person, last notes, and when a task last changed. The page loads again every 30 seconds. All viewers share one copy of the tasks, read again when somebody asks and it is at least 5 seconds old; a read may take 10 seconds and bring 16 MiB. While the server is away, the last copy stays under a line that says so ([ADR 0072](adr/0072-dashboard-shared-copy.md)). The program listens on loopback only and answers `GET` and `HEAD` for `/`, `/finished` and `/style.css`, one reply per connection, with no JavaScript. It never changes the board. Limits: a request head of at most 8 KiB within 5 seconds, 32 connections at once (more wait), and a reply ends after 10 seconds in which the reader took nothing or 5 minutes in all ([ADR 0070](adr/0070-dashboard-listener.md)). How to run it: [DASHBOARD.md](DASHBOARD.md).
 
 ## Later
 The planned milestones, by crate, are in [roadmap.md](roadmap.md). Open: a C ABI and bindings (above), authentication ([ADR 0016](adr/0016-authentication-proposal.md), proposed). Claim leases ([ADR 0019](adr/0019-claim-leases.md)), the MCP server ([ADR 0022](adr/0022-mcp-server.md)) and the Claude Code skill ([ADR 0023](adr/0023-claude-code-skill.md)) are built.

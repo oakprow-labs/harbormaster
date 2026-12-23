@@ -389,7 +389,7 @@ fn string_and_integer_ids_are_echoed() {
 
 #[test]
 fn note_tools_send_the_documented_lines() {
-    const NOTE: &str = r#"{"id":"n1","ts":1766275200,"author":"ann","kind":"decision","body":"use plain WAL\nnot MVCC \u00fc"}"#;
+    const NOTE: &str = r#"{"id":"n1","ts":1766275200,"author":"ann","kind":"decision","body":"use plain WAL\nnot MVCC \u00fc","task":"t1","received_at":1766275201}"#;
     check_call(
         "note_add",
         r#"{"author":"ann","kind":"decision","body":"use \"plain\" WAL\nnot MVCC \u00fc"}"#,
@@ -423,6 +423,17 @@ fn note_tools_send_the_documented_lines() {
     check_call(
         "note_get",
         r#"{"id":"n1"}"#,
+        &[(
+            get,
+            r#"{"note":{"id":"n1","ts":1,"author":"a","kind":"k","body":"from an older server"}}"#,
+        )],
+        &Says::Json(
+            r#"{"id":"n1","ts":1,"author":"a","kind":"k","body":"from an older server","task":null,"received_at":null}"#,
+        ),
+    );
+    check_call(
+        "note_get",
+        r#"{"id":"n1"}"#,
         &[(get, r#"{"note":null}"#)],
         &Says::Error("no note n1"),
     );
@@ -439,7 +450,8 @@ fn note_tools_send_the_documented_lines() {
 
 #[test]
 fn task_tools_send_the_documented_lines() {
-    const TASK: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null}"#;
+    const TASK: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"do this"}"#;
+    const LISTED: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300}"#;
     let get = r#"{"op":"get_task","id":"t1"}"#;
     check_call(
         "task_create",
@@ -459,6 +471,17 @@ fn task_tools_send_the_documented_lines() {
     check_call(
         "task_get",
         r#"{"id":"t1"}"#,
+        &[(
+            get,
+            r#"{"task":{"id":"t1","title":"from an older server","state":"open","owner":null,"version":0,"lease_until":null}}"#,
+        )],
+        &Says::Json(
+            r#"{"id":"t1","title":"from an older server","state":"open","owner":null,"version":0,"lease_until":null,"repo":null,"assignee":null,"created_by":null,"created_at":null,"updated_at":null,"brief":null}"#,
+        ),
+    );
+    check_call(
+        "task_get",
+        r#"{"id":"t1"}"#,
         &[(get, r#"{"task":null}"#)],
         &Says::Error("no task t1"),
     );
@@ -467,9 +490,9 @@ fn task_tools_send_the_documented_lines() {
         r#"{"state":"open"}"#,
         &[(
             r#"{"op":"list_tasks","state":"open"}"#,
-            &format!(r#"{{"tasks":[{TASK}]}}"#),
+            &format!(r#"{{"tasks":[{LISTED}]}}"#),
         )],
-        &Says::Json(&format!(r#"{{"tasks":[{TASK}]}}"#)),
+        &Says::Json(&format!(r#"{{"tasks":[{LISTED}]}}"#)),
     );
     let renew = r#"{"op":"renew_lease","id":"t1","owner":"ann","version":3,"ttl":300}"#;
     let args = r#"{"id":"t1","owner":"ann","version":3,"ttl_seconds":300}"#;

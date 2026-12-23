@@ -1069,6 +1069,10 @@ dependencies = [
 [[package]]
 name = "harbormaster-dashboard"
 version = "0.2.0-alpha.1"
+dependencies = [
+ "harbormaster-client",
+ "tokio",
+]
 
 [[package]]
 name = "harbormaster-mcp"

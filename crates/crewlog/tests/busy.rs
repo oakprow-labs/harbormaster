@@ -50,7 +50,7 @@ async fn a_write_that_stays_blocked_fails_with_busy_after_eight_attempts() {
     let holder = lock_holder(file.path()).await;
 
     let started = Instant::now();
-    let result = store.insert_task("t1", "blocked").await;
+    let result = store.insert_task("t1", "blocked", 0).await;
     let waited = started.elapsed();
 
     assert!(
@@ -79,7 +79,7 @@ async fn a_write_blocked_for_a_while_succeeds_once_the_lock_is_released() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         holder.execute("COMMIT", ()).await.unwrap();
     });
-    store.insert_task("t1", "waits").await.unwrap();
+    store.insert_task("t1", "waits", 0).await.unwrap();
     release.await.unwrap();
 
     assert!(store.get_task("t1").await.unwrap().is_some());
@@ -91,7 +91,10 @@ async fn a_read_is_not_blocked_by_the_writer() {
     let file = Scratch::new("read");
     let store = TursoStore::open(file.path()).await.unwrap();
     store.migrate().await.unwrap();
-    store.insert_task("seen", "before the lock").await.unwrap();
+    store
+        .insert_task("seen", "before the lock", 0)
+        .await
+        .unwrap();
     let holder = lock_holder(file.path()).await;
 
     assert!(store.get_task("seen").await.unwrap().is_some());
@@ -104,7 +107,7 @@ async fn a_checkpoint_blocked_by_a_writer_fails_with_busy() {
     let file = Scratch::new("ckpt-blocked");
     let store = TursoStore::open(file.path()).await.unwrap();
     store.migrate().await.unwrap();
-    store.insert_task("t0", "first").await.unwrap();
+    store.insert_task("t0", "first", 0).await.unwrap();
     let holder = lock_holder(file.path()).await;
 
     let result = store.checkpoint().await;
@@ -121,7 +124,7 @@ async fn a_checkpoint_succeeds_once_the_writer_is_gone() {
     let file = Scratch::new("ckpt-freed");
     let store = TursoStore::open(file.path()).await.unwrap();
     store.migrate().await.unwrap();
-    store.insert_task("t0", "first").await.unwrap();
+    store.insert_task("t0", "first", 0).await.unwrap();
     let holder = lock_holder(file.path()).await;
     holder.execute("ROLLBACK", ()).await.unwrap();
     drop(holder);
@@ -134,7 +137,7 @@ async fn a_scheduled_checkpoint_reports_its_failure_and_keeps_running() {
     let file = Scratch::new("ckpt-reported");
     let store = Arc::new(TursoStore::open(file.path()).await.unwrap());
     store.migrate().await.unwrap();
-    store.insert_task("t0", "first").await.unwrap();
+    store.insert_task("t0", "first", 0).await.unwrap();
     let holder = lock_holder(file.path()).await;
     let (tx, rx) = mpsc::channel();
 
@@ -152,7 +155,7 @@ async fn a_scheduled_checkpoint_on_a_connected_database_reports_its_failure() {
     let url = format!("turso://{}", file.path());
     let db = Arc::new(connect(&url).await.unwrap());
     db.migrate().await.unwrap();
-    db.insert_task("t0", "first").await.unwrap();
+    db.insert_task("t0", "first", 0).await.unwrap();
     let holder = lock_holder(file.path()).await;
     let (tx, rx) = mpsc::channel();
 
