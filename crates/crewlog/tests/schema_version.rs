@@ -9,7 +9,7 @@ use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Row};
 
 /// The number this build writes, spelled out so that a change to it is noticed.
-const CURRENT: i64 = 1;
+const CURRENT: i64 = 2;
 
 /// What `0.1.0-alpha.1` creates on Turso. `0.2.0-alpha.1` creates the same.
 const ALPHA_TURSO: [&str; 2] = [
@@ -39,6 +39,21 @@ const ALPHA_ROWS: [&str; 2] = [
 const NEWER_TASKS: &str = "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL)";
 const VERSION_TABLE: &str =
     "CREATE TABLE schema_version (id INTEGER PRIMARY KEY, version BIGINT NOT NULL)";
+
+/// Nothing, or what a database at number 1 has besides the tables above.
+const NUMBERS: [&[&str]; 2] = [
+    &[],
+    &[VERSION_TABLE, "INSERT INTO schema_version VALUES (1, 1)"],
+];
+
+/// The columns of number 2 that no operation writes yet.
+const FILL: &str = "UPDATE tasks SET repo = 'org/app', assignee = 'pc', created_by = 'lead',
+     brief = 'do this' WHERE id = 't1'";
+
+const ROUNDS: u32 = 20;
+
+/// Far more than the upgrades ahead of a store need, also where a flush takes 0.1 s.
+const UPGRADE_LIMIT: Duration = Duration::from_secs(120);
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -73,6 +88,40 @@ async fn alpha_rows_are_all_there<S: Store>(s: &S) {
             row("t4", "over", "done", Some("ann"), 2, None),
         ]
     );
+}
+
+/// Rows from before the upgrade have no times, and get one when they next change.
+async fn old_tasks_get_a_time_when_they_change<S: Store>(s: &S) {
+    let tasks = s.list_tasks(None).await.unwrap();
+    for t in &tasks {
+        assert_eq!((t.created_at, t.updated_at), (None, None), "{}", t.id);
+    }
+    assert!(s.renew_lease("t3", "bob", 3, 499, 1).await.unwrap());
+    let renewed = s.get_task("t3").await.unwrap().unwrap();
+    assert_eq!((renewed.lease_until, renewed.updated_at), (Some(500), None));
+    assert!(s.finish_task("t2", "ann", 1, 600, "done").await.unwrap());
+    let done = s.get_task("t2").await.unwrap().unwrap();
+    assert_eq!((done.created_at, done.updated_at), (None, Some(600)));
+}
+
+/// Expects a database in which `FILL` has run.
+async fn every_column_is_read<S: Store>(s: &S) {
+    let t = s.get_task("t1").await.unwrap().unwrap();
+    let text = |v: &str| Some(v.to_owned());
+    assert_eq!(
+        (&t.repo, &t.assignee, &t.created_by, &t.brief),
+        (
+            &text("org/app"),
+            &text("pc"),
+            &text("lead"),
+            &text("do this")
+        )
+    );
+    let mut listed = t;
+    listed.brief = None;
+    let all = s.list_tasks(None).await.unwrap();
+    assert_eq!(all.iter().find(|t| t.id == "t1"), Some(&listed));
+    assert_eq!(s.list_tasks(Some("open")).await.unwrap(), [listed]);
 }
 
 fn assert_too_new(result: Result<(), Error>, found: i64) {
@@ -166,15 +215,93 @@ async fn turso_writes_the_number_once() {
 
 #[tokio::test]
 async fn turso_databases_of_the_alphas_keep_every_row() {
-    for file in TursoFile::both("alpha") {
-        file.sql(&ALPHA_TURSO).await;
-        file.sql(&ALPHA_ROWS).await;
-        for _ in 0..2 {
+    for number in NUMBERS {
+        for file in TursoFile::both("alpha") {
+            file.sql(&ALPHA_TURSO).await;
+            file.sql(&ALPHA_ROWS).await;
+            file.sql(number).await;
+            for _ in 0..2 {
+                let s = file.store().await;
+                s.migrate().await.unwrap();
+                alpha_rows_are_all_there(&s).await;
+            }
+            assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
+            old_tasks_get_a_time_when_they_change(&file.store().await).await;
+            file.sql(&[FILL]).await;
+            every_column_is_read(&file.store().await).await;
+        }
+    }
+}
+
+/// Runs `migrate` again for as long as other stores keep the file busy (ADR 0062). Any
+/// other error fails the test. It ends, because a store that is done writes no more.
+async fn migrate_until_not_busy(store: TursoStore) {
+    let upgrade = async {
+        loop {
+            match store.migrate().await {
+                Err(Error::Busy { .. }) => {}
+                done => return done.unwrap(),
+            }
+        }
+    };
+    tokio::time::timeout(UPGRADE_LIMIT, upgrade)
+        .await
+        .expect("the file should not stay busy");
+}
+
+/// Unlike Postgres, Turso takes no lock for an upgrade, so one store can add a column
+/// just before another does. Repeated, because only some rounds meet like that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turso_stores_that_upgrade_one_file_together_all_finish() {
+    for _ in 0..ROUNDS {
+        for file in TursoFile::both("together") {
+            file.sql(&ALPHA_TURSO).await;
+            file.sql(&ALPHA_ROWS).await;
+            let mut upgrades = tokio::task::JoinSet::new();
+            for _ in 0..3 {
+                let store = file.store().await;
+                upgrades.spawn(migrate_until_not_busy(store));
+            }
+            while let Some(done) = upgrades.join_next().await {
+                done.unwrap();
+            }
+            alpha_rows_are_all_there(&file.store().await).await;
+            assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
+        }
+    }
+}
+
+/// The answer to a file that stays busy, on which `migrate_until_not_busy` relies.
+#[tokio::test]
+async fn a_turso_upgrade_of_a_busy_file_keeps_every_row_and_can_run_again() {
+    for number in NUMBERS {
+        for file in TursoFile::both("busy") {
+            file.sql(&ALPHA_TURSO).await;
+            file.sql(&ALPHA_ROWS).await;
+            file.sql(number).await;
             let s = file.store().await;
+            let db = turso::Builder::new_local(&file.path())
+                .build()
+                .await
+                .unwrap();
+            let holder = db.connect().unwrap();
+            holder.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+
+            let result = s.migrate().await;
+
+            assert!(
+                matches!(result, Err(Error::Busy { attempts: 8 })),
+                "{result:?}"
+            );
+            holder.execute("ROLLBACK", ()).await.unwrap();
+            if !number.is_empty() {
+                assert_eq!(file.version_rows().await, numbers([1, 1]));
+            }
+
             s.migrate().await.unwrap();
             alpha_rows_are_all_there(&s).await;
+            assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
         }
-        assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
     }
 }
 
@@ -261,6 +388,16 @@ impl PgSchema {
             .unwrap()
     }
 
+    /// Every row as text, read without the store, which needs the new columns.
+    async fn data(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT t::text FROM tasks t UNION ALL SELECT n::text FROM notes n ORDER BY 1",
+        )
+        .fetch_all(&mut self.raw().await)
+        .await
+        .unwrap()
+    }
+
     async fn columns(&self) -> Vec<(String, String)> {
         let rows = sqlx::query(
             "SELECT table_name::text, column_name::text FROM information_schema.columns
@@ -287,17 +424,23 @@ async fn postgres_writes_the_number_once() {
 
 #[tokio::test]
 async fn postgres_databases_of_the_alphas_keep_every_row() {
-    let Some(schema) = PgSchema::new("alpha").await else {
-        return;
-    };
-    schema.sql(&ALPHA_PG).await;
-    schema.sql(&ALPHA_ROWS).await;
-    for _ in 0..2 {
-        let s = schema.store().await;
-        s.migrate().await.unwrap();
-        alpha_rows_are_all_there(&s).await;
+    for number in NUMBERS {
+        let Some(schema) = PgSchema::new("alpha").await else {
+            return;
+        };
+        schema.sql(&ALPHA_PG).await;
+        schema.sql(&ALPHA_ROWS).await;
+        schema.sql(number).await;
+        for _ in 0..2 {
+            let s = schema.store().await;
+            s.migrate().await.unwrap();
+            alpha_rows_are_all_there(&s).await;
+        }
+        assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
+        old_tasks_get_a_time_when_they_change(&schema.store().await).await;
+        schema.sql(&[FILL]).await;
+        every_column_is_read(&schema.store().await).await;
     }
-    assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
 }
 
 #[tokio::test]
@@ -330,7 +473,7 @@ async fn a_postgres_database_from_before_leases_gains_the_column_and_keeps_its_t
     assert_eq!((t.title.as_str(), t.state.as_str()), ("kept", "claimed"));
     assert_eq!((t.owner.as_deref(), t.version), (Some("ann"), 1));
     assert_eq!(t.lease_until, None);
-    s.insert_task("new", "x").await.unwrap();
+    s.insert_task("new", "x", 0).await.unwrap();
     assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
 }
 
@@ -365,7 +508,7 @@ async fn a_postgres_upgrade_that_cannot_lock_the_tables_in_ten_seconds_changes_n
     };
     schema.sql(&ALPHA_PG).await;
     schema.sql(&ALPHA_ROWS).await;
-    let before = schema.columns().await;
+    let before = (schema.columns().await, schema.data().await);
     let mut reader = schema.raw().await;
     let mut open = reader.begin().await.unwrap();
     sqlx::query("SELECT id FROM tasks")
@@ -383,12 +526,44 @@ async fn a_postgres_upgrade_that_cannot_lock_the_tables_in_ten_seconds_changes_n
         (Duration::from_secs(10)..Duration::from_secs(15)).contains(&waited),
         "{waited:?}"
     );
-    assert_eq!(schema.columns().await, before);
-    alpha_rows_are_all_there(&s).await;
+    assert_eq!((schema.columns().await, schema.data().await), before);
 
     open.rollback().await.unwrap();
     s.migrate().await.unwrap();
+    alpha_rows_are_all_there(&s).await;
     assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
+}
+
+/// The step for `notes` fails here, after the one for `tasks` has run.
+#[tokio::test]
+async fn a_postgres_upgrade_that_stops_between_the_tables_changes_nothing() {
+    for number in NUMBERS {
+        let Some(schema) = PgSchema::new("halfway").await else {
+            return;
+        };
+        schema.sql(&ALPHA_PG).await;
+        schema.sql(&ALPHA_ROWS).await;
+        schema.sql(number).await;
+        schema
+            .sql(&["ALTER TABLE notes ADD COLUMN received_at BIGINT"])
+            .await;
+        let before = (schema.columns().await, schema.data().await);
+
+        let s = schema.store().await;
+        let e = s.migrate().await.unwrap_err();
+
+        assert!(matches!(e, Error::Backend(_)), "{e:?}");
+        assert_eq!((schema.columns().await, schema.data().await), before);
+        if !number.is_empty() {
+            assert_eq!(schema.version_rows().await, [(1, 1)]);
+        }
+        schema
+            .sql(&["ALTER TABLE notes DROP COLUMN received_at"])
+            .await;
+        s.migrate().await.unwrap();
+        alpha_rows_are_all_there(&s).await;
+        assert_eq!(schema.version_rows().await, [(1, CURRENT)]);
+    }
 }
 
 /// Another program's table of the same name, in a schema that is searched later.

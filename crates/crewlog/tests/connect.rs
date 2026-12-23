@@ -63,7 +63,7 @@ async fn a_path_with_a_space_and_a_non_ascii_letter_opens() {
         let s = connect(&format!("turso://{path}")).await.unwrap();
         s.migrate().await.unwrap();
         let note = Note::new(format!("n{i}"), 1, "a", "k", "b");
-        s.insert_note(&note).await.unwrap();
+        s.insert_note(&note, 0).await.unwrap();
         assert_eq!(
             s.count_notes().await.unwrap(),
             i64::try_from(i).unwrap() + 1

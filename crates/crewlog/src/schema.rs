@@ -3,7 +3,9 @@
 use crate::Error;
 
 /// Statements that take a database from one number to the next. On Turso an upgrade
-/// that was cut off runs them again, so each must be safe to repeat.
+/// that was cut off runs them again, so each must be safe to repeat. There, a column
+/// that is already in the table is not added again, so `ALTER TABLE .. ADD COLUMN ..`
+/// is safe if it adds one column.
 pub(crate) type Step = &'static [&'static str];
 
 /// The steps a database at `found` still needs; its number becomes `steps.len()`.
@@ -41,13 +43,26 @@ mod tests {
     use sqlx::{AssertSqlSafe, Connection};
 
     use super::{Step, missing};
+    use crate::turso_store::STEPS;
     use crate::{Error, Note, PgStore, Store, TursoStore};
 
     const TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY, version BIGINT NOT NULL)";
-    const OLDER: [Step; 1] = [&[TABLE]];
+    /// All that the store itself needs, in one step.
+    const BASE: Step = &[
+        TABLE,
+        "ALTER TABLE tasks ADD COLUMN repo TEXT",
+        "ALTER TABLE tasks ADD COLUMN assignee TEXT",
+        "ALTER TABLE tasks ADD COLUMN created_by TEXT",
+        "ALTER TABLE tasks ADD COLUMN created_at BIGINT",
+        "ALTER TABLE tasks ADD COLUMN updated_at BIGINT",
+        "ALTER TABLE tasks ADD COLUMN brief TEXT",
+        "ALTER TABLE notes ADD COLUMN task TEXT",
+        "ALTER TABLE notes ADD COLUMN received_at BIGINT",
+    ];
+    const OLDER: [Step; 1] = [BASE];
     const NEWER: [Step; 2] = [
-        &[TABLE],
+        BASE,
         &[
             "CREATE TABLE IF NOT EXISTS extra (id TEXT PRIMARY KEY)",
             "CREATE TABLE IF NOT EXISTS more (id TEXT PRIMARY KEY)",
@@ -136,7 +151,7 @@ mod tests {
             let sql = format!("SELECT 1 FROM {table}");
             assert!(s.rows(&sql, vec![], |_| Ok(())).await.unwrap().is_empty());
         }
-        s.insert_task("new", "x").await.unwrap();
+        s.insert_task("new", "x", 0).await.unwrap();
         assert!(s.claim_task_leased("new", "bob", 0, 100, 30).await.unwrap());
         cut
     }
@@ -158,13 +173,98 @@ mod tests {
                         let t = file.store().await.get_task("old").await.unwrap().unwrap();
                         assert_eq!((t.title.as_str(), t.state.as_str()), ("kept", "claimed"));
                         assert_eq!((t.owner.as_deref(), t.version), (Some("ann"), 1));
+                        assert_eq!((t.created_at, t.updated_at), (None, None));
                     }
                     if !cut {
                         break;
                     }
                     done += 1;
                 }
-                assert_eq!(done, if old_rows { 7 } else { 6 });
+                assert_eq!(done, if old_rows { 15 } else { 14 });
+            }
+        }
+    }
+
+    /// What `0.1.0-alpha.1` and `0.2.0-alpha.1` leave on Turso.
+    const ALPHA: [&str; 4] = [
+        "CREATE TABLE notes (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL,
+         kind TEXT NOT NULL, body TEXT NOT NULL)",
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL,
+         owner TEXT, version INTEGER NOT NULL, lease_until INTEGER)",
+        "INSERT INTO notes VALUES ('n', 7, 'ann', 'decision', 'keep me')",
+        "INSERT INTO tasks VALUES ('old', 'kept', 'claimed', 'ann', 1, 500)",
+    ];
+    const NUMBER_ONE: [&str; 2] = [TABLE, "INSERT INTO schema_version VALUES (1, 1)"];
+
+    async fn old_columns(s: &TursoStore) -> Vec<turso::Value> {
+        let sql = "SELECT id, ts, author, kind, body FROM notes
+            UNION ALL SELECT id, title, state, owner, version FROM tasks";
+        s.rows(sql, vec![], |r| {
+            (0..5)
+                .map(|i| r.get_value(i))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .await
+        .unwrap()
+        .concat()
+    }
+
+    /// The real step 2, not the copy in `BASE`.
+    #[tokio::test]
+    async fn a_turso_upgrade_to_the_times_that_is_cut_off_keeps_every_row_and_number() {
+        for mvcc in [false, true] {
+            for (number, sql) in [(0, &[][..]), (1, &NUMBER_ONE[..])] {
+                let mut done = 0;
+                loop {
+                    let file = TursoFile::new("times", mvcc);
+                    for sql in ALPHA.iter().chain(sql) {
+                        file.sql(sql).await;
+                    }
+                    let s = file.store().await;
+                    let before = old_columns(&s).await;
+                    let plan = s.upgrade_plan(&STEPS).await.unwrap();
+                    if done == plan.len() {
+                        break;
+                    }
+                    for sql in &plan[..done] {
+                        s.run(sql, vec![]).await.unwrap();
+                    }
+                    drop(s);
+                    assert_eq!(file.number().await, number, "after {done}");
+                    let s = file.store().await;
+                    assert_eq!(old_columns(&s).await, before, "after {done}");
+
+                    s.migrate().await.unwrap();
+                    assert_eq!(s.schema_number().await.unwrap(), 2, "after {done}");
+                    assert_eq!(old_columns(&s).await, before, "after {done}");
+                    let t = s.get_task("old").await.unwrap().unwrap();
+                    assert_eq!((t.created_at, t.updated_at), (None, None));
+                    let n = s.get_note("n").await.unwrap().unwrap();
+                    assert_eq!((n.task, n.received_at), (None, None));
+                    done += 1;
+                }
+                assert!(done > STEPS[1].len(), "{done}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turso_upgrade_with_a_statement_that_fails_keeps_its_number() {
+        const FAILING: [Step; 2] = [
+            &["ALTER TABLE nowhere ADD COLUMN x TEXT"],
+            &["CREATE TABLE notes (id TEXT)"],
+        ];
+        for mvcc in [false, true] {
+            for step in FAILING {
+                let file = TursoFile::new("failing", mvcc);
+                let s = file.store().await;
+                s.upgrade(&OLDER).await.unwrap();
+                let result = s.upgrade(&[BASE, step]).await;
+                assert!(
+                    matches!(result, Err(Error::Backend(_))),
+                    "{step:?}: {result:?}"
+                );
+                assert_eq!(s.schema_number().await.unwrap(), 1, "{step:?}");
             }
         }
     }
@@ -301,7 +401,7 @@ mod tests {
     /// These steps fail if they run twice.
     #[tokio::test]
     async fn a_postgres_upgrade_runs_only_the_steps_that_are_missing() {
-        const STEPS: [Step; 3] = [
+        const THREE: [Step; 3] = [
             &[TABLE],
             &["CREATE TABLE extra (id TEXT PRIMARY KEY)"],
             &["ALTER TABLE extra ADD COLUMN more TEXT"],
@@ -311,10 +411,10 @@ mod tests {
         };
         let s = pg.store().await;
         for known in 1..=3 {
-            s.upgrade(&STEPS[..known]).await.unwrap();
+            s.upgrade(&THREE[..known]).await.unwrap();
             assert_eq!(pg.number().await, i64::try_from(known).unwrap());
         }
-        assert_refused(s.upgrade(&STEPS[..2]).await);
+        assert_refused(s.upgrade(&THREE[..2]).await);
         pg.sql(format!("SELECT more FROM {}.extra", pg.schema))
             .await;
         pg.drop_schema().await;
@@ -322,7 +422,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_postgres_upgrade_that_cannot_write_its_number_changes_nothing() {
-        const STEPS: [Step; 2] = [
+        const UNWRITABLE: [Step; 2] = [
             &[TABLE],
             &[
                 "CREATE TABLE extra (id TEXT PRIMARY KEY)",
@@ -334,7 +434,7 @@ mod tests {
         };
         let s = pg.store().await;
         s.upgrade(&OLDER).await.unwrap();
-        let result = s.upgrade(&STEPS).await;
+        let result = s.upgrade(&UNWRITABLE).await;
         assert!(matches!(result, Err(Error::Backend(_))), "{result:?}");
         assert_eq!(pg.number().await, 1);
         let mut raw = PgConnection::connect(&pg.url).await.unwrap();
@@ -368,7 +468,7 @@ mod tests {
             if round % 2 == 0 {
                 pg.forget_number().await;
             }
-            s.insert_task("t", "x").await.unwrap();
+            s.insert_task("t", "x", 0).await.unwrap();
             assert!(s.claim_task_leased("t", "ann", 0, 100, 30).await.unwrap());
             let stop = Arc::new(AtomicBool::new(false));
             let writers: Vec<_> = (0..3)

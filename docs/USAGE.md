@@ -32,7 +32,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 ```
-A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
+A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 ### Refusals
 Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The only word so far is `invalid`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
@@ -40,6 +40,13 @@ Some errors also have a `code`, a word for programs; asking again will not cure 
 Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, a task's `id` or `title`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
+
+### Times
+A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task whose claim the note was written under, or null.
+
+A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released or finished, and not by a renewal: on a claimed task it says since when it has been held, on a finished one when it ended.
+
+The server sets `received_at`, `created_at` and `updated_at` from its own clock, in Unix seconds, and ignores them in a request. They are null for what was stored before the server kept them; an older task gets an `updated_at` at its next change. A task also has `repo`, `assignee`, `created_by` and, from `get_task` only, `brief`, which no request sets yet. An older client ignores the fields it does not know (ADR 0062).
 
 ### How long a claim lasts
 Every claim ends, so a session that crashes does not lock its task for good (ADR 0056). A claim lasts `ttl` seconds by the server's clock: 900 if you leave `ttl` out, at most 28800 (8 hours). A renewal or a reclaim must name its `ttl`. A longer or negative `ttl` is an error for a claim, a renewal and a reclaim, and changes nothing. A `ttl` of 0 is allowed and ends at once.
@@ -58,7 +65,7 @@ For longer work, send a longer `ttl` or call `renew_lease` before the end. From 
 - Claims stored without a lease are left as they are. [RUNBOOK.md](RUNBOOK.md) says how to find and free them.
 
 ## Watch progress
-There is no wait or notify: the server never sends anything unasked. A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version` and `lease_until`:
+There is no wait or notify: the server never sends anything unasked. A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version`, `lease_until` and `updated_at`:
 ```
 printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 ```
