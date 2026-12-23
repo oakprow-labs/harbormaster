@@ -8,13 +8,14 @@ Status: draft, 2026-12-22. Every decision made while building goes in `docs/adr/
 - Correct under concurrency and crashes: no task is claimed twice, no note is lost.
 
 ## Non-goals for 0.2.0
-Authentication, clustering, a web UI, power-loss testing.
+Authentication, clustering, a web UI that changes the board, power-loss testing. A view-only page is being built (Dashboard, below).
 
 ## Components
 - `crewlog` (library): the `Store` trait and two backends, `TursoStore` and `PgStore`.
 - `harbormaster` (binary and library): a minimal server over a `Store`, with one internal writer queue so writes never collide (ADR 0002, point 6).
 - `harbormaster-client` (library, `crates/client`): an async client for the server ([ADR 0021](adr/0021-client-library.md)).
 - `harbormaster-mcp` (binary, `crates/mcp`): an MCP server on stdio that forwards to a running server ([ADR 0022](adr/0022-mcp-server.md)).
+- `harbormaster-dashboard` (binary and library, `crates/dashboard`, not published): a view-only web page of the tasks, as a program of its own ([ADR 0070](adr/0070-dashboard-listener.md)).
 
 ## Data model
 Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for times and `version`; Turso uses `INTEGER`. The columns marked "2" came with schema number 2 ([ADR 0062](adr/0062-times-and-task-columns.md)); all of them can be NULL and are NULL on older rows. Extensions (indexes, an edges table, vectors) each get their own ADR; none are in yet.
@@ -97,6 +98,9 @@ Plain WAL by default. MVCC is opt-in, chosen when the database is created, never
 
 ## Server (minimal)
 Operations: the Store trait's operations, except `migrate`, as one JSON object per line over TCP; [USAGE.md](USAGE.md) lists them. The server sets the time used for leases, tasks and `received_at`. On the wire `claim_task` takes an optional `ttl`, 900 seconds when left out, and `claim_task_leased` is a second name for it (ADR 0056). It listens on loopback, or on a private address with a peer allowlist ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)). On SIGINT or SIGTERM it finishes the writes in progress, checkpoints and exits 0 ([ADR 0046](adr/0046-graceful-shutdown.md)). Request lines are capped at 1 MiB (ADR 0013). A non-empty line that is not JSON gets one error reply, then the server closes the connection; JSON that is not a valid request, an empty line and a line over the cap get an error and the connection stays open (ADR 0053). The server runs the scheduled checkpoint on a Turso database, every 60 seconds or `HARBORMASTER_CHECKPOINT_SECS`. The wire format and any C binding are decided in ADRs; OPEN: GP raised a C ABI so other languages can talk to Postgres and Turso quickly. Not in 0.2.0 unless GP says so.
+
+## Dashboard (being built)
+`harbormaster-dashboard <server ip:port> <listen ip:port>`, addresses only. Today it serves an empty page: it does not contact the server. It listens on loopback only and answers `GET` and `HEAD` for `/`, `/finished` and `/style.css`, one reply per connection, with no JavaScript. Limits: a request head of at most 8 KiB within 5 seconds, 32 connections at once (more wait), and a reply ends after 10 seconds in which the reader took nothing or 5 minutes in all ([ADR 0070](adr/0070-dashboard-listener.md)).
 
 ## Later
 The planned milestones, by crate, are in [roadmap.md](roadmap.md). Open: a C ABI and bindings (above), authentication ([ADR 0016](adr/0016-authentication-proposal.md), proposed). Claim leases ([ADR 0019](adr/0019-claim-leases.md)), the MCP server ([ADR 0022](adr/0022-mcp-server.md)) and the Claude Code skill ([ADR 0023](adr/0023-claude-code-skill.md)) are built.
