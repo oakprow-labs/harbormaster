@@ -269,7 +269,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ),
         ("note_get", "id:string", json!(["id"])),
         ("note_search", "keyword:string", json!(["keyword"])),
-        ("task_create", "title:string", json!(["title"])),
+        (
+            "task_create",
+            "assignee:string brief:string created_by:string id:string repo:string title:string",
+            json!(["title", "created_by"]),
+        ),
         ("task_claim", lease, json!(["id", "owner"])),
         (
             "task_renew",
@@ -454,15 +458,6 @@ fn task_tools_send_the_documented_lines() {
     const LISTED: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300}"#;
     let get = r#"{"op":"get_task","id":"t1"}"#;
     check_call(
-        "task_create",
-        r#"{"title":"fix CI"}"#,
-        &[(
-            r#"{"op":"insert_task","id":"<id>","title":"fix CI"}"#,
-            r#"{"ok":true}"#,
-        )],
-        &Says::Json(r#"{"id":"<id>"}"#),
-    );
-    check_call(
         "task_get",
         r#"{"id":"t1"}"#,
         &[(get, &format!(r#"{{"task":{TASK}}}"#))],
@@ -542,6 +537,59 @@ fn task_tools_send_the_documented_lines() {
             &Says::Error("no live claim on t1"),
         );
     }
+}
+
+#[test]
+fn task_create_sends_what_it_was_given_and_nothing_else() {
+    let short = r#"{"op":"create_task","id":"<id>","title":"fix CI","created_by":"server/lead"}"#;
+    for args in [
+        r#"{"title":"fix CI","created_by":"server/lead"}"#,
+        r#"{"title":"fix CI","created_by":"server/lead","brief":null,"repo":null,"assignee":null,"id":null}"#,
+    ] {
+        check_call(
+            "task_create",
+            args,
+            &[(short, r#"{"created":true}"#)],
+            &Says::Json(r#"{"id":"<id>","created":true}"#),
+        );
+    }
+
+    let args = r#"{"id":"t9","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times.\nSay \"why\".","repo":"web","assignee":"pc"}"#;
+    let full = r#"{"op":"create_task","id":"t9","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times.\nSay \"why\".","repo":"web","assignee":"pc"}"#;
+    for (reply, says) in [
+        (
+            r#"{"created":true}"#,
+            Says::Json(r#"{"id":"t9","created":true}"#),
+        ),
+        (
+            r#"{"created":false}"#,
+            Says::Json(r#"{"id":"t9","created":false}"#),
+        ),
+        (
+            r#"{"error":"a task with this `id` exists and has a different `brief`","code":"already_exists"}"#,
+            Says::Error("exists and has a different `brief`"),
+        ),
+        (r#"{"error":"disk full"}"#, Says::Error("disk full")),
+    ] {
+        check_call("task_create", args, &[(full, reply)], &says);
+    }
+}
+
+/// The reply is the one `0.1.0-alpha.1` and `0.2.0-alpha.1` send. `insert_task` would work
+/// there, but it would lose the brief.
+#[test]
+fn task_create_on_a_server_without_it_says_to_upgrade_and_sends_nothing_more() {
+    check_call(
+        "task_create",
+        r#"{"title":"fix CI","created_by":"server/lead"}"#,
+        &[(
+            r#"{"op":"create_task","id":"<id>","title":"fix CI","created_by":"server/lead"}"#,
+            r#"{"error":"bad request: unknown variant `create_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+        )],
+        &Says::Error(
+            "no task was created: the harbormaster server is too old for task_create; upgrade the server",
+        ),
+    );
 }
 
 /// USAGE.md: read the task first, then claim with its version. The server alone
@@ -698,6 +746,28 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             "version",
         ),
         ("task_list", r#"{"state":"lost"}"#, "state"),
+        ("task_create", r#"{"title":"x"}"#, "created_by"),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"lead"}"#,
+            "created_by",
+        ),
+        ("task_create", r#"{"created_by":"pc/a"}"#, "title"),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","brief":""}"#,
+            "brief",
+        ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","repo":5}"#,
+            "repo",
+        ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","breif":"Run it."}"#,
+            "breif",
+        ),
         (
             "task_done",
             r#"{"id":"t1","owner":"a","version":"1"}"#,

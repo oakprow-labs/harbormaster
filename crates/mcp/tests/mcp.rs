@@ -283,6 +283,41 @@ async fn an_expired_claim_is_taken_over_by_claiming_it_again() {
     assert_eq!(t["owner"], "pc/b");
 }
 
+#[tokio::test]
+async fn one_session_makes_a_task_with_a_brief_and_another_works_from_the_claim_alone() {
+    let addr = start_server().await;
+    let mut lead = McpServer::connect(addr).await.unwrap();
+    let mut worker = McpServer::connect(addr).await.unwrap();
+    let brief = "Run it 50 times.\nSay \"why\".";
+    let create = |brief: &str| {
+        tool(
+            "task_create",
+            json!({"id":"t1","title":"fix the login test","brief":brief,"repo":"web",
+                "assignee":"pc","created_by":"server/lead"}),
+        )
+    };
+    let made = call(&mut lead, create(brief)).await;
+    assert_eq!(text(&made), json!({"id":"t1","created":true}));
+
+    let claim = tool("task_claim", json!({"id":"t1","owner":"pc/alice"}));
+    let got = text(&call(&mut worker, claim).await);
+    assert_eq!(got["title"], "fix the login test");
+    assert_eq!(got["repo"], "web");
+    assert_eq!(got["brief"], brief);
+
+    let again = call(&mut lead, create(brief)).await;
+    assert_eq!(text(&again), json!({"id":"t1","created":false}));
+    let other = call(&mut lead, create("Run it once.")).await;
+    assert!(is_error(&other), "{other}");
+    assert!(text(&other).as_str().unwrap().contains("`brief`"));
+
+    let task = text(&call(&mut lead, tool("task_get", json!({"id":"t1"}))).await);
+    assert_eq!(task["brief"], brief);
+    assert_eq!(task["assignee"], "pc");
+    assert_eq!(task["created_by"], "server/lead");
+    assert_eq!(task["owner"], "pc/alice");
+}
+
 /// The next worker of a task gets the same brief as the first, over each way to connect.
 #[tokio::test]
 async fn the_reply_to_a_claim_has_the_brief_also_after_a_takeover() {
