@@ -43,19 +43,29 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
 }
 
 /// The part of the start that can take long: a database that does not answer,
-/// a lock that is held, an upgrade.
+/// a lock that is held, an upgrade. It has a thread of its own, because Turso
+/// opens its file with calls that block, and a stop must not wait for them.
 async fn open(url: &str) -> Result<Db, crewlog::Error> {
-    let db = connect(url).await?;
-    db.hold().await?;
-    db.migrate().await?;
-    Ok(db)
+    let url = url.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    let opened = tokio::task::spawn_blocking(move || {
+        runtime.block_on(async {
+            let db = connect(&url).await?;
+            db.hold().await?;
+            db.migrate().await?;
+            Ok(db)
+        })
+    });
+    opened
+        .await
+        .map_err(|e| crewlog::Error::Backend(e.to_string()))?
 }
 
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let mut stop = std::pin::pin!(stop_signal()?);
     let db = tokio::select! {
         db = open(url) => Arc::new(db?),
-        // A return would wait for a host name lookup that is still running.
+        // A return would wait for the thread that opens the database.
         () = &mut stop => std::process::exit(0),
     };
     let checkpoints = Db::checkpoint_every_with(&db, checkpoint_interval(), |e| {

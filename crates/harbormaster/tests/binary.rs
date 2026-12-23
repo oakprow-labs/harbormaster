@@ -290,6 +290,43 @@ while ($line = [Console]::In.ReadLine()) {
         running.assert_clean_exit().await;
     }
 
+    /// A write lease on the file holds up whoever opens it, for up to 45 seconds,
+    /// so the server is in the middle of opening its database when the stop comes.
+    /// One worker thread, as on a machine with one CPU, leaves none to spare.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_while_a_turso_file_opens_does_not_wait_for_it() {
+        const LEASE: &str = r#"
+import fcntl, os, signal, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)
+signal.signal(signal.SIGIO, lambda *_: os.write(1, b"wanted\n"))
+fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+os.write(1, b"held\n")
+while True:
+    signal.pause()
+"#;
+        let path = Running::database("opening");
+        let mut child = Command::new("python3")
+            .args(["-c", LEASE, &path])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("this test needs python3");
+        let mut lease = BufReader::new(child.stdout.take().unwrap()).lines();
+        let _holder = Server(child);
+        assert_eq!(lease.next().unwrap().unwrap(), "held");
+
+        let mut command = Running::command(&format!("turso://{path}"));
+        command.env("TOKIO_WORKER_THREADS", "1");
+        let mut running = Running::spawn(path, command);
+        assert_eq!(lease.next().unwrap().unwrap(), "wanted");
+        running.ask_to_stop();
+
+        timeout(Duration::from_secs(10), running.assert_clean_exit())
+            .await
+            .expect("the stop must not wait for the file");
+        running.remove();
+    }
+
     /// A client that does not read its replies keeps the server draining
     /// while the second stop arrives.
     #[tokio::test]
