@@ -1,7 +1,8 @@
 //! Crash, race and restart checks against the real server binary.
 //!
 //! The invariants: a note the server acknowledged is never lost, an id is
-//! never stored twice, and a task has exactly one winner per claim.
+//! never stored twice, and a task has exactly one winner per claim. A reply that
+//! hangs or is dropped while the server runs is a failure too.
 //! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash test into a soak run.
 
 use std::collections::BTreeSet;
@@ -183,7 +184,6 @@ fn check_notes(addr: &str, acked: &BTreeSet<String>, sent: &BTreeSet<String>) {
 type Ids = Arc<Mutex<BTreeSet<String>>>;
 
 /// A client that writes notes until a call fails.
-#[derive(Debug)]
 struct Writer {
     acked: Ids,
     thread: JoinHandle<std::io::Error>,
@@ -244,6 +244,8 @@ fn kill_9_during_writes_loses_no_acknowledged_note() {
         let writer = writer
             .next_ack()
             .expect("the server must answer until the kill");
+        // The kills hit different moments of a write, not only its start.
+        std::thread::sleep(Duration::from_millis(cycle % 5));
         server.kill9();
         writer.thread.join().unwrap();
     }
