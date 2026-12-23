@@ -6,43 +6,51 @@
 <rect x="212.0" y="9" width="12" height="12" rx="2" fill="#e3892b"/><text x="229.0" y="19.5" font-size="12" fill="#1f2328">partial</text>
 <rect x="303.0" y="9" width="12" height="12" rx="2" fill="#cf3a35"/><text x="320.0" y="19.5" font-size="12" fill="#1f2328">broken</text>
 <rect x="386.0" y="9" width="12" height="12" rx="2" fill="#c4c9cf"/><text x="403.0" y="19.5" font-size="12" fill="#1f2328">missing</text>
-<text x="5.0" y="43.0" font-size="11.5" font-weight="600" fill="#1f2328">crewlog</text><text x="445.0" y="43.0" font-size="11.5" text-anchor="end" fill="#1f2328">100%</text>
-<rect x="3.0" y="48.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>numbered_placeholders: verified</title></rect>
-<rect x="3.0" y="126.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Store` trait (spike C schema): verified</title></rect>
-<rect x="3.0" y="204.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso backend (notes, tasks): verified</title></rect>
-<rect x="91.8" y="48.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>connect(url)`: Turso, SQLite and MVCC URLs: verified</title></rect>
-<rect x="91.8" y="126.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>connect(url)`: Postgres URLs: verified</title></rect>
-<rect x="91.8" y="204.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso: bounded retries by error type: verified</title></rect>
-<rect x="180.6" y="48.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso: checkpoints and WAL-size test: verified</title></rect>
-<rect x="180.6" y="126.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Note search: literal keywords and explicit patterns: verified</title></rect>
-<rect x="180.6" y="204.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso: MVCC opt-in: verified</title></rect>
-<rect x="269.4" y="48.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Postgres backend (`PgStore`, sqlx): verified</title></rect>
-<rect x="358.2" y="48.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Claim leases: expiry, renew_lease, reclaim: verified</title></rect>
-<rect x="269.4" y="126.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Databases made before leases are migrated: verified</title></rect>
-<rect x="269.4" y="204.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Task lifecycle: list, done, failed, release; claims carry a version: verified</title></rect>
-<rect x="358.2" y="126.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Fenced notes: refused once the claim is gone: verified</title></rect>
-<rect x="358.2" y="204.0" width="88.8" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Every claim has an end time by default: verified</title></rect>
-<text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#1f2328">harbormaster</text><text x="445.0" y="298.0" font-size="11.5" text-anchor="end" fill="#1f2328">67%</text>
-<rect x="3.0" y="303.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
-<rect x="3.0" y="381.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Reads while writes run (plain and MVCC): verified</title></rect>
-<rect x="3.0" y="459.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Writer queue: verified</title></rect>
-<rect x="86.2" y="303.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lease operations over the wire: verified</title></rect>
-<rect x="86.2" y="381.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Claim and renew replies say when the lease ends: verified</title></rect>
-<rect x="86.2" y="459.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Exit when the writer task stops: verified</title></rect>
-<rect x="169.5" y="303.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Clean shutdown on SIGINT and SIGTERM: verified</title></rect>
-<rect x="169.5" y="381.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>No acknowledged note lost and one winner per claim through kills, restarts and cut links: verified</title></rect>
-<rect x="169.5" y="459.0" width="83.2" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>The same reliability tests on Postgres: verified</title></rect>
-<rect x="252.8" y="303.0" width="97.1" height="66.9" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Private-mesh listening with a peer allowlist (experimental): unchecked</title></rect>
-<rect x="349.9" y="303.0" width="97.1" height="66.9" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lightweight MCP server: verified</title></rect>
-<rect x="252.8" y="369.9" width="77.7" height="83.6" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Backup command: missing</title></rect>
-<rect x="252.8" y="453.4" width="77.7" height="83.6" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Limit on workers per repository: missing</title></rect>
-<rect x="330.4" y="369.9" width="58.3" height="111.4" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Tasks with a brief and an addressee: missing</title></rect>
-<rect x="388.7" y="369.9" width="58.3" height="111.4" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Links between tasks: missing</title></rect>
-<rect x="330.4" y="481.3" width="116.5" height="55.7" rx="2" fill="#e3892b" stroke="#ffffff" stroke-width="2"><title>Windows check in CI: partial</title></rect>
-<text x="455.0" y="43.0" font-size="11.5" font-weight="600" fill="#1f2328">client</text><text x="895.0" y="43.0" font-size="11.5" text-anchor="end" fill="#1f2328">75%</text>
-<rect x="453.0" y="48.0" width="222.0" height="234.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Client library: verified</title></rect>
-<rect x="675.0" y="48.0" width="222.0" height="234.0" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Claude Code skill: unchecked</title></rect>
-<text x="455.0" y="298.0" font-size="11.5" font-weight="600" fill="#1f2328">docs</text><text x="895.0" y="298.0" font-size="11.5" text-anchor="end" fill="#1f2328">50%</text>
-<rect x="453.0" y="303.0" width="222.0" height="234.0" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Spec, plan and ADRs: unchecked</title></rect>
-<rect x="675.0" y="303.0" width="222.0" height="234.0" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Progress map and roadmap: unchecked</title></rect>
+<text x="5.0" y="43.0" font-size="11.5" font-weight="600" fill="#1f2328">crewlog</text><text x="355.0" y="43.0" font-size="11.5" text-anchor="end" fill="#1f2328">100%</text>
+<rect x="3.0" y="48.0" width="66.4" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>numbered_placeholders: verified</title></rect>
+<rect x="3.0" y="126.0" width="66.4" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Store` trait (spike C schema): verified</title></rect>
+<rect x="3.0" y="204.0" width="66.4" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso backend (notes, tasks): verified</title></rect>
+<rect x="69.4" y="48.0" width="66.4" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>connect(url)`: Turso, SQLite and MVCC URLs: verified</title></rect>
+<rect x="69.4" y="126.0" width="66.4" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>connect(url)`: Postgres URLs: verified</title></rect>
+<rect x="69.4" y="204.0" width="66.4" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso: bounded retries by error type: verified</title></rect>
+<rect x="135.8" y="48.0" width="73.8" height="70.2" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso: checkpoints and WAL-size test: verified</title></rect>
+<rect x="209.5" y="48.0" width="73.8" height="70.2" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Note search: literal keywords and explicit patterns: verified</title></rect>
+<rect x="283.2" y="48.0" width="73.8" height="70.2" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Turso: MVCC opt-in: verified</title></rect>
+<rect x="135.8" y="118.2" width="63.2" height="81.9" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Postgres backend (`PgStore`, sqlx): verified</title></rect>
+<rect x="135.8" y="200.1" width="63.2" height="81.9" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Claim leases: expiry, renew_lease, reclaim: verified</title></rect>
+<rect x="199.0" y="118.2" width="79.0" height="65.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Databases made before leases are migrated: verified</title></rect>
+<rect x="278.0" y="118.2" width="79.0" height="65.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Task lifecycle: list, done, failed, release; claims carry a version: verified</title></rect>
+<rect x="199.0" y="183.7" width="52.7" height="98.3" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Fenced notes: refused once the claim is gone: verified</title></rect>
+<rect x="251.6" y="183.7" width="52.7" height="98.3" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Text that Postgres cannot store is refused on both backends: verified</title></rect>
+<rect x="304.3" y="183.7" width="52.7" height="98.3" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Every claim has an end time by default: verified</title></rect>
+<text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#1f2328">harbormaster</text><text x="355.0" y="298.0" font-size="11.5" text-anchor="end" fill="#1f2328">69%</text>
+<rect x="3.0" y="303.0" width="62.5" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
+<rect x="3.0" y="381.0" width="62.5" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Reads while writes run (plain and MVCC): verified</title></rect>
+<rect x="3.0" y="459.0" width="62.5" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Writer queue: verified</title></rect>
+<rect x="65.5" y="303.0" width="62.5" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>One server per Postgres database: verified</title></rect>
+<rect x="65.5" y="381.0" width="62.5" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lease operations over the wire: verified</title></rect>
+<rect x="65.5" y="459.0" width="62.5" height="78.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Claim and renew replies say when the lease ends: verified</title></rect>
+<rect x="127.9" y="303.0" width="76.4" height="63.8" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Exit when the writer task stops: verified</title></rect>
+<rect x="204.3" y="303.0" width="76.4" height="63.8" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Clean shutdown on SIGINT, SIGTERM and Ctrl+Break: verified</title></rect>
+<rect x="280.6" y="303.0" width="76.4" height="63.8" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>No acknowledged note lost and one winner per claim through kills, restarts and cut links: verified</title></rect>
+<rect x="127.9" y="366.8" width="57.3" height="85.1" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>The same reliability tests on Postgres: verified</title></rect>
+<rect x="127.9" y="451.9" width="57.3" height="85.1" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Private-mesh listening with a peer allowlist (experimental): unchecked</title></rect>
+<rect x="185.2" y="366.8" width="57.3" height="85.1" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lightweight MCP server: verified</title></rect>
+<rect x="185.2" y="451.9" width="57.3" height="85.1" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Backup command: missing</title></rect>
+<rect x="242.5" y="366.8" width="57.3" height="85.1" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Limit on workers per repository: missing</title></rect>
+<rect x="299.7" y="366.8" width="57.3" height="85.1" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Tasks with a brief and an addressee: missing</title></rect>
+<rect x="242.5" y="451.9" width="57.3" height="85.1" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Links between tasks: missing</title></rect>
+<rect x="299.7" y="451.9" width="57.3" height="85.1" rx="2" fill="#e3892b" stroke="#ffffff" stroke-width="2"><title>Windows check in CI: partial</title></rect>
+<text x="365.0" y="43.0" font-size="11.5" font-weight="600" fill="#1f2328">client</text><text x="715.0" y="43.0" font-size="11.5" text-anchor="end" fill="#1f2328">83%</text>
+<rect x="363.0" y="48.0" width="118.0" height="234.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Client library: verified</title></rect>
+<rect x="481.0" y="48.0" width="118.0" height="234.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Limit on the size of a reply: verified</title></rect>
+<rect x="599.0" y="48.0" width="118.0" height="234.0" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Claude Code skill: unchecked</title></rect>
+<text x="365.0" y="298.0" font-size="11.5" font-weight="600" fill="#1f2328">dashboard</text><text x="715.0" y="298.0" font-size="11.5" text-anchor="end" fill="#1f2328">75%</text>
+<rect x="363.0" y="303.0" width="177.0" height="117.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Reading a browser&#x27;s request and heading a reply: verified</title></rect>
+<rect x="363.0" y="420.0" width="177.0" height="117.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>HTML in which task text cannot act as markup: verified</title></rect>
+<rect x="540.0" y="303.0" width="177.0" height="117.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Task rules: section, badges, newest ended tasks: verified</title></rect>
+<rect x="540.0" y="420.0" width="177.0" height="117.0" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Task page and its server: missing</title></rect>
+<text x="725.0" y="43.0" font-size="11.5" font-weight="600" fill="#1f2328">docs</text><text x="895.0" y="43.0" font-size="11.5" text-anchor="end" fill="#1f2328">50%</text>
+<rect x="723.0" y="48.0" width="174.0" height="244.5" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Spec, plan and ADRs: unchecked</title></rect>
+<rect x="723.0" y="292.5" width="174.0" height="244.5" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Progress map and roadmap: unchecked</title></rect>
 </svg>
