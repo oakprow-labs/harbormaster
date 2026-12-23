@@ -11,7 +11,7 @@ Nothing in a database said which version of harbormaster had last changed its ta
 - `migrate` does nothing if the number is the one it knows. If the number is lower or absent, it creates missing tables, runs the missing steps and writes the number. The number is never lowered.
 - If the number is higher, `migrate` changes nothing and gives `Error::Unsupported`: "this database has schema 2; this harbormaster knows up to 1; use a newer one". The server exits 1.
 
-The server takes the lock of ADR 0058 before it calls `migrate`, so the number it checks cannot be raised by another server while it runs. If the order were the other way, a newer server could upgrade between the check and the lock.
+The server takes the lock of ADR 0058 before it calls `migrate`, so no other server can raise the number between its check and the lock. A server that loses the lock's connection and takes the lock back does not read the number again, so it would not notice a newer server that upgraded and stopped in between.
 
 On Postgres an upgrade is one transaction:
 1. It takes the lock of ADR 0058 until the transaction ends, so a store that never called `hold()` keeps no lock afterwards. A server already has the lock and upgrades on the connection that holds it. If another server keeps the lock for 10 seconds, the upgrade fails with `Error::NotHeld`.

@@ -194,7 +194,7 @@ Stop the server and every `harbormaster-mcp`, back up, install the new binaries 
 
 The database keeps the number of its schema (ADR 0059). A server that is older than the database changes nothing and exits 1 with "this database has schema 2; this harbormaster knows up to 1; use a newer one" (with the real numbers): install the newer version, or restore the backup.
 
-No version up to `0.2.0-alpha.1` checks the number or takes the lock of ADR 0058, so `0.1.0-alpha.1` and `0.2.0-alpha.1` open an upgraded database without an error. Stop all of them before the upgrade and never start one on an upgraded database. To go back to one, first restore the backup made before the upgrade.
+No version up to `0.2.0-alpha.1` checks the number or takes the lock of ADR 0058, so `0.1.0-alpha.1` and `0.2.0-alpha.1` open an upgraded database without an error or a warning, and read and write it. Stop all of them before the upgrade and never start one on an upgraded database. To go back to one, first restore the backup made before the upgrade.
 
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
