@@ -685,4 +685,39 @@ impl Store for TursoStore {
             .await?;
         Ok(changed == 1 || self.get_note(&n.id).await?.is_some())
     }
+
+    async fn insert_note_on_task(&self, n: &Note, task_id: &str, now: i64) -> Result<(), Error> {
+        crate::check_note(n)?;
+        crate::check_text("task", task_id)?;
+        let changed = self
+            .run(
+                "INSERT INTO notes (id, ts, author, kind, body, task, received_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                 WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?6)
+                 ON CONFLICT (id) DO NOTHING",
+                vec![
+                    s(&n.id),
+                    Value::Integer(n.ts),
+                    s(&n.author),
+                    s(&n.kind),
+                    s(&n.body),
+                    s(task_id),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        if changed == 1 || self.get_note(&n.id).await?.is_some() {
+            return Ok(());
+        }
+        Err(crate::no_such_task(task_id))
+    }
+
+    async fn list_notes(&self, task_id: &str) -> Result<Vec<Note>, Error> {
+        self.rows(
+            &format!("SELECT {NOTE} FROM notes WHERE task = ?1 ORDER BY ts, id"),
+            vec![s(task_id)],
+            note,
+        )
+        .await
+    }
 }

@@ -181,6 +181,14 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
     }
 }
 
+/// The answer to a note for a task that does not exist.
+pub(crate) fn no_such_task(id: &str) -> Error {
+    Error::Refused {
+        code: "no_such_task".into(),
+        message: format!("there is no task {id}"),
+    }
+}
+
 pub(crate) fn check_outcome(outcome: &str) -> Result<(), Error> {
     match outcome {
         "done" | "failed" => Ok(()),

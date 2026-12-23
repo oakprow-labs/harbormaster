@@ -607,4 +607,44 @@ impl Store for PgStore {
             .await?;
         Ok(changed == 1 || self.get_note(&n.id).await?.is_some())
     }
+
+    async fn insert_note_on_task(&self, n: &Note, task_id: &str, now: i64) -> Result<(), Error> {
+        crate::check_note(n)?;
+        crate::check_text("task", task_id)?;
+        let changed = self
+            .run(
+                "INSERT INTO notes (id, ts, author, kind, body, task, received_at)
+                 SELECT ?, ?, ?, ?, ?, ?, ?
+                 WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?)
+                 ON CONFLICT (id) DO NOTHING",
+                |q| {
+                    q.bind(&n.id)
+                        .bind(n.ts)
+                        .bind(&n.author)
+                        .bind(&n.kind)
+                        .bind(&n.body)
+                        .bind(task_id)
+                        .bind(now)
+                        .bind(task_id)
+                },
+            )
+            .await?;
+        if changed == 1 || self.get_note(&n.id).await?.is_some() {
+            return Ok(());
+        }
+        Err(crate::no_such_task(task_id))
+    }
+
+    async fn list_notes(&self, task_id: &str) -> Result<Vec<Note>, Error> {
+        let sql = format!("SELECT {NOTE} FROM notes WHERE task = $1 ORDER BY ts, id");
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(task_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        rows.iter()
+            .map(note)
+            .collect::<Result<_, _>>()
+            .map_err(backend)
+    }
 }
