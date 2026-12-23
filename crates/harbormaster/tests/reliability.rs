@@ -594,8 +594,9 @@ async fn a_refused_server_has_not_touched_the_tables() {
     assert_eq!(psql(&base, &tables), "0");
 }
 
-/// The server takes the lock before it reads the schema number, so a newer server
-/// cannot upgrade the database between that read and the lock.
+/// The number is raised while the server waits for the lock, and the server refuses
+/// it: a number read before the lock was had is not the last word. `hold` and
+/// `migrate` both read it under the lock, so this does not pin their order.
 #[tokio::test]
 async fn a_server_that_waited_for_the_lock_reads_the_number_once_it_has_it() {
     let Some(base) = postgres() else { return };
