@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -151,6 +152,15 @@ CREATED = [("ok", {"id": "t1"})]
 
 def claimed(version):
     return "ok", {"version": version}
+
+
+class Processes(unittest.TestCase):
+    def test_closing_a_killed_session_closes_its_pipes(self):
+        session = tt.Session(sys.executable, "-", "trial-a", lambda *_: None)
+        session.kill()
+        session.close()
+        self.assertTrue(session.process.stdin.closed)
+        self.assertTrue(session.process.stdout.closed)
 
 
 class Wiring(unittest.TestCase):

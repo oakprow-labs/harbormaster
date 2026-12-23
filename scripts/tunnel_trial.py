@@ -158,8 +158,8 @@ class Session:
         self.process.wait()
 
     def close(self):
+        self.process.stdin.close()
         if self.process.poll() is None:
-            self.process.stdin.close()
             try:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
