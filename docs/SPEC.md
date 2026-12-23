@@ -91,7 +91,7 @@ Every backend passes the same tests.
 11. An abandoned claim can be taken over from the second it ends. A lease over 8 hours is refused and changes nothing. A stored claim with no lease is left as it is, and only its owner can free it.
 12. A new task has the time given in `created_at` and `updated_at`. Every change of state or holder sets `updated_at`; a renewal, a refused call and a note do not. A note keeps the time it first arrived and, if written under a claim, its task.
 13. A snapshot has every row and every column of the board, all from one moment while others write.
-14. A restored board has every field of the snapshot except the raised versions, also from one database to the other. No claim from before the restore counts. A database with rows is refused, and a restore that fails keeps nothing.
+14. A restored board has every field of the snapshot except the raised versions, also from one database to the other. No claim from before the restore counts; after a second restore of the same snapshot this needs a `now` that is later than the last one and past the versions. A database with rows is refused, and a restore that fails keeps nothing.
 
 ## Turso backend
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.

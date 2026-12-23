@@ -60,9 +60,16 @@ The command writes `<new-file>.partial`, which only its owner can read (on Unix;
 ### Claims from before a restore
 After the backup was taken, the server may have given out higher versions of the tasks. If the restore brought back the old ones, it would give the same numbers out again, and a session that still works on an old claim could write under a new claim of the same name.
 
-So a restore changes one field. The version of every task that is not `done` or `failed` becomes the time of the restore in milliseconds, or one more than it was if that is higher. The time is the later of this machine's clock and the backup's `taken_at`. Every earlier holder is then refused, also one from an earlier restore of the same file, and claims go on from the new number. Owner, state and lease stay. A task that was claimed can be taken over when its lease ends, or freed by its owner's name with the new version, as after a crash.
+So a restore changes one field. The version of every task that is not `done` or `failed` becomes the time of the restore in milliseconds, or one more than it was if that is higher. The time is the later of this machine's clock and the backup's `taken_at`. Every earlier holder is then refused, with the limit named below, and claims go on from the new number. Owner, state and lease stay. A task that was claimed can be taken over when its lease ends, or freed by its owner's name with the new version, as after a crash.
 
 All other fields come back exactly as they were.
+
+**The limit: one file restored twice.** A holder from the first restore is refused after the second only if the second gives higher numbers. It does not in two cases:
+
+- Both restores are in the same second.
+- This machine's clock is behind the times in the file in both, so both count from the file. These times are `taken_at` and, in a board that was restored before, the versions. `restore` then does its work and prints a warning.
+
+A session that was left running since the first restore could then write under a claim of the same task by the same owner's name. Stopping every session before a restore, as the runbook says, prevents it.
 
 ### No column is forgotten
 One test puts a value in every column the database really has and looks for it in the snapshot. Another compares the fields of `Task` and `Note` with the keys in the file.
@@ -81,6 +88,7 @@ One test puts a value in every column the database really has and looks for it i
 - A cryptographic hash: a new dependency, and without a key it does not stop tampering either.
 - A path in the request: any program that reaches the port could make the server write files.
 - Restoring the versions exactly: an old holder could write again, as above. Raising them by a fixed amount fails when one file is restored twice.
+- Refusing a restore while this machine's clock is behind the file: it would block a repair for a clock that may be wrong on the lost machine. Revisit: a random part in the raised version would close the gap without a clock; the file would not change.
 - Ending every claim in a restore: it loses who held a task, and the raised version already stops the holder.
 - Restoring into a board that has rows: ids can clash, and a half-merged board is hard to undo.
 - Making a new Turso file in place: of 200 restores into MVCC that were killed in their first 60 ms, 39 left files that the next restore could not open.

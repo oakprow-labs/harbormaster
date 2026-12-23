@@ -56,14 +56,32 @@ pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
 /// Puts the board in `file` in the empty database at `url`, after checking all of the file.
 pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
     let backup = read(file)?;
+    let ahead = latest_time(&backup).saturating_sub(now());
     match TursoFile::named_by(url) {
         Some(target) => restore_to_turso_file(&backup, url, &target).await?,
         None => {
             fill(&backup, url).await?;
         }
     }
+    if ahead > 0 {
+        warn(&format!(
+            "one of two clocks is wrong: the backup has a time {ahead} seconds after the time \
+             on this machine. Until then, each restore of this file gives the tasks the same \
+             versions, and a claim from after one restore still counts after the next"
+        ));
+    }
     say(&format!("restored {}", size(&backup.snapshot)));
     Ok(())
+}
+
+/// The latest time in the backup, in Unix seconds. After a restore the version of a task is
+/// a time too, and `Store::restore` counts on from it if the task is not finished.
+fn latest_time(backup: &Backup) -> i64 {
+    let tasks = backup.snapshot.tasks.iter();
+    tasks
+        .filter(|t| !matches!(t.state.as_str(), "done" | "failed"))
+        .map(|t| t.version / 1000)
+        .fold(backup.taken_at, i64::max)
 }
 
 async fn fill(backup: &Backup, url: &str) -> Result<Db, Failure> {
@@ -108,7 +126,9 @@ async fn restore_to_turso_file(
     if let Db::Turso(store) = fill(backup, url).await?
         && let Err(e) = store.checkpoint().await
     {
-        eprintln!("harbormaster: the board is restored, but a checkpoint failed: {e}");
+        warn(&format!(
+            "the board is restored, but a checkpoint failed: {e}"
+        ));
     }
     Ok(())
 }
@@ -178,9 +198,7 @@ impl Building {
         }
         let lock = File::create(dir.join("lock")).map_err(cannot)?;
         lock.try_lock().map_err(|e| match e {
-            TryLockError::WouldBlock => {
-                format!("another restore into {} is running", path.display())
-            }
+            TryLockError::WouldBlock => running(),
             TryLockError::Error(e) => cannot(e),
         })?;
         let building = Self {
@@ -231,6 +249,10 @@ fn now() -> i64 {
 
 fn say(text: &str) {
     let _ = writeln!(io::stdout(), "{text}");
+}
+
+fn warn(text: &str) {
+    let _ = writeln!(io::stderr(), "harbormaster: {text}");
 }
 
 fn size(board: &Snapshot) -> String {

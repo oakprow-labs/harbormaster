@@ -244,7 +244,9 @@ pub trait Store {
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if
-    /// that is higher, so no claim from before the restore still counts.
+    /// that is higher, so no claim from before the restore still counts. If the same board
+    /// is restored a second time, that needs a `now` that is later than the last one and
+    /// past the versions in `board`.
     ///
     /// On Postgres this takes the lock that `migrate` takes, with the same errors.
     fn restore(&self, board: &Snapshot, now: i64)

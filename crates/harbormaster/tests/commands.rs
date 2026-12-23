@@ -691,6 +691,34 @@ fn a_restore_counts_from_the_later_of_two_clocks() {
     }
 }
 
+/// Until this clock is past the times in the file, each restore of it gives the same
+/// numbers. A version is such a time too, after a restore.
+#[test]
+fn a_restore_warns_when_this_clock_is_behind_the_backup() {
+    let files = Dir::new("behind");
+    let file = files.file("board");
+    let later = now() + 100_000;
+    for (taken_at, state, version, warns) in [
+        (later, "open", 0, true),
+        (now(), "open", 0, false),
+        (5, "claimed", later * 1000, true),
+        (5, "open", now() * 1000, false),
+        (5, "done", later * 1000, false),
+    ] {
+        let mut board = large_board(1);
+        board.tasks[0].state = state.into();
+        board.tasks[0].version = version;
+        write_taken_at(&file, &board, taken_at);
+        for db in Database::all() {
+            let out = harbormaster(&["restore", &file, &db.url]);
+            assert!(out.status.success(), "{}: {}", db.kind, said(&out));
+            let said = said(&out);
+            assert_eq!(said.contains("the same versions"), warns, "{said}");
+            assert_eq!(said.is_empty(), !warns, "{said}");
+        }
+    }
+}
+
 #[test]
 fn a_backup_says_when_it_was_taken() {
     let dir = Dir::new("when");
