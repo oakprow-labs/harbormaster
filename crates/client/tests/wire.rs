@@ -337,6 +337,110 @@ async fn a_reply_cut_off_before_its_newline_is_closed_not_an_answer() {
 }
 
 #[tokio::test]
+async fn a_reply_that_is_not_utf8_is_invalid_data_and_keeps_no_bytes() {
+    let mut c = raw(b"{\"count\":\xff}\n").await;
+    match c.count_notes().await {
+        Err(Error::Io(e)) => {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+            assert!(e.get_ref().unwrap().is::<std::str::Utf8Error>(), "{e:?}");
+        }
+        got => panic!("{got:?}"),
+    }
+}
+
+/// `{"count":1}` is 11 bytes before its newline.
+const COUNT_REPLY: &[u8] = b"{\"count\":1}\n";
+
+#[tokio::test]
+async fn a_reply_under_or_at_the_limit_is_read() {
+    for limit in [12, 11] {
+        let mut c = raw(COUNT_REPLY).await;
+        c.set_reply_limit(Some(limit));
+        assert_eq!(c.count_notes().await.unwrap(), 1, "limit {limit}");
+        assert!(c.is_usable());
+    }
+}
+
+#[tokio::test]
+async fn a_reply_over_the_limit_is_refused_and_the_connection_is_unusable() {
+    let mut c = raw(COUNT_REPLY).await;
+    c.set_reply_limit(Some(10));
+    let got = c.count_notes().await;
+    assert!(
+        matches!(got, Err(Error::ReplyTooLarge { limit: 10 })),
+        "{got:?}"
+    );
+    assert!(!c.is_usable());
+    let next = c.count_notes().await;
+    assert!(matches!(next, Err(Error::Interrupted)), "{next:?}");
+}
+
+#[tokio::test]
+async fn reading_stops_at_the_limit_without_waiting_for_the_newline() {
+    let (addr, server) = listen(|mut stream| {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        stream.write_all(b"{\"count\":1}").unwrap();
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "");
+    });
+    let mut c = Client::connect(addr).await.unwrap();
+    c.set_reply_limit(Some(10));
+    let got = tokio::time::timeout(Duration::from_secs(5), c.count_notes())
+        .await
+        .expect("the client must not wait for the rest of the reply");
+    assert!(
+        matches!(got, Err(Error::ReplyTooLarge { limit: 10 })),
+        "{got:?}"
+    );
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_limit_that_cuts_a_character_in_two_still_says_too_large() {
+    let mut c = raw("{\"error\":\"\u{e9}\"}\n".as_bytes()).await;
+    c.set_reply_limit(Some(10));
+    let got = c.count_notes().await;
+    assert!(
+        matches!(got, Err(Error::ReplyTooLarge { limit: 10 })),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_cut_off_within_the_limit_is_closed() {
+    let mut c = raw(b"{\"count\":1}").await;
+    c.set_reply_limit(Some(11));
+    let got = c.count_notes().await;
+    assert!(matches!(got, Err(Error::Closed)), "{got:?}");
+}
+
+#[tokio::test]
+async fn the_limit_counts_each_reply_on_its_own() {
+    let count = r#"{"op":"count_notes"}"#;
+    let (mut c, server) =
+        scripted(vec![(count, r#"{"count":1}"#), (count, r#"{"count":2}"#)]).await;
+    c.set_reply_limit(Some(11));
+    assert_eq!(c.count_notes().await.unwrap(), 1);
+    assert_eq!(c.count_notes().await.unwrap(), 2);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_long_reply_is_read_when_there_is_no_limit() {
+    let long = format!("{{\"count\":1,\"pad\":\"{}\"}}\n", "x".repeat(2 << 20));
+    let long: &'static [u8] = long.leak().as_bytes();
+    let mut never_set = raw(long).await;
+    assert_eq!(never_set.count_notes().await.unwrap(), 1);
+    let mut cleared = raw(long).await;
+    cleared.set_reply_limit(Some(10));
+    cleared.set_reply_limit(None);
+    assert_eq!(cleared.count_notes().await.unwrap(), 1);
+}
+
+#[tokio::test]
 async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open() {
     let insert = r#"{"op":"insert_task","id":"t1","title":"x"}"#;
     let (mut c, server) = scripted(vec![
