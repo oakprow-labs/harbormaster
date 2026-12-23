@@ -29,4 +29,4 @@ On a PC:
 
 Revisit: once the job has been green for a while, require it in the gate; that is a change to the workflows. A PC that has to host the server for good would want a service.
 
-Edit (2026-12-23): the handlers are now registered before the database is opened, so a stop during the start is clean too ([ADR 0077](0077-stop-while-starting-and-windows-tools.md)).
+Edit (2026-12-23): the handlers are now registered before the database is opened, so a stop during the start is clean too ([ADR 0077](0077-stop-while-starting-and-windows-tools.md)). The database is now opened and upgraded on a thread of its own, not on the main thread. That thread has [2 MiB](https://doc.rust-lang.org/std/thread/index.html#stack-size) of stack by default; on Linux, with the debug binary, a start also works with 384 KiB there, plain and with MVCC.
