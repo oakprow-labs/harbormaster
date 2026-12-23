@@ -320,6 +320,35 @@ mod tests {
         pg.drop_schema().await;
     }
 
+    #[tokio::test]
+    async fn a_postgres_upgrade_that_cannot_write_its_number_changes_nothing() {
+        const STEPS: [Step; 2] = [
+            &[TABLE],
+            &[
+                "CREATE TABLE extra (id TEXT PRIMARY KEY)",
+                "ALTER TABLE schema_version ADD CHECK (version < 2)",
+            ],
+        ];
+        let Some(pg) = Pg::new("unwritten").await else {
+            return;
+        };
+        let s = pg.store().await;
+        s.upgrade(&OLDER).await.unwrap();
+        let result = s.upgrade(&STEPS).await;
+        assert!(matches!(result, Err(Error::Backend(_))), "{result:?}");
+        assert_eq!(pg.number().await, 1);
+        let mut raw = PgConnection::connect(&pg.url).await.unwrap();
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = $1 AND tablename = 'extra'",
+        )
+        .bind(&pg.schema)
+        .fetch_one(&mut raw)
+        .await
+        .unwrap();
+        assert_eq!(tables, 0);
+        pg.drop_schema().await;
+    }
+
     /// The step takes the tables in the opposite order to a fenced note.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_postgres_upgrade_and_fenced_notes_do_not_deadlock() {
