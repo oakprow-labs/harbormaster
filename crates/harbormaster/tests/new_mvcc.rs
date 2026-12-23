@@ -20,8 +20,22 @@ impl Folder {
         Self(folder)
     }
 
+    /// The server is given `link.db`, which leads to the database that is still to be made.
+    #[cfg(unix)]
+    fn with_link(tag: &str) -> Self {
+        let folder = Self::new(tag);
+        std::os::unix::fs::symlink("crew.db", folder.0.join("link.db")).unwrap();
+        folder
+    }
+
     fn start(&self) -> Server {
-        let url = format!("turso://{}?mvcc", self.0.join("crew.db").display());
+        let link = self.0.join("link.db");
+        let path = if link.is_symlink() {
+            link
+        } else {
+            self.0.join("crew.db")
+        };
+        let url = format!("turso://{}?mvcc", path.display());
         let child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
             .args([&url, "127.0.0.1:0"])
             .stderr(Stdio::piped())
@@ -111,11 +125,11 @@ fn first_start(tag: &str) -> Duration {
 
 /// Cuts off 60 first starts, spread over the time one takes here, and starts each
 /// server again on what the cut left.
-fn cut_off_first_starts(tag: &str, cut: fn(&mut Server)) {
+fn cut_off_first_starts(tag: &str, new: fn(&str) -> Folder, cut: fn(&mut Server)) {
     let takes = first_start(tag);
     let mut while_it_was_made = 0;
     for i in 0..CUTS {
-        let folder = Folder::new(tag);
+        let folder = new(tag);
         let after = takes * i / CUTS;
         let mut server = folder.start();
         std::thread::sleep(after);
@@ -139,13 +153,19 @@ fn cut_off_first_starts(tag: &str, cut: fn(&mut Server)) {
 
 #[test]
 fn a_server_killed_during_its_first_start_can_start_again() {
-    cut_off_first_starts("killed", Server::kill);
+    cut_off_first_starts("killed", Folder::new, Server::kill);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_killed_while_it_makes_a_database_behind_a_link_can_start_again() {
+    cut_off_first_starts("link", Folder::with_link, Server::kill);
 }
 
 #[cfg(unix)]
 #[test]
 fn a_server_stopped_during_its_first_start_can_start_again() {
-    cut_off_first_starts("stopped", Server::stop);
+    cut_off_first_starts("stopped", Folder::new, Server::stop);
 }
 
 /// An empty file is filled in place, as every version up to `0.2.0-alpha.1` made every

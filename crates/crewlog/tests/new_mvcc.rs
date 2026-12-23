@@ -190,6 +190,64 @@ async fn the_logs_of_a_missing_database_are_not_overwritten() {
     }
 }
 
+/// `link.db`, which leads to `crew.db` by way of a second link. Turso puts the WAL beside
+/// the link that it is given, and the MVCC log beside the database.
+#[cfg(unix)]
+fn link(folder: &Folder) -> String {
+    for (from, to) in [("link.db", "second.db"), ("second.db", "crew.db")] {
+        std::os::unix::fs::symlink(to, folder.file(from)).unwrap();
+    }
+    folder.file("link.db")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_database_behind_a_link_is_made_beside_its_own_name() {
+    let folder = Folder::new("link");
+    let link = link(&folder);
+    leave_an_unfinished_database(&folder);
+    write(&TursoStore::open_mvcc(&link).await.unwrap(), "n1").await;
+    let expected = [
+        "crew.db",
+        "crew.db-log",
+        "link.db",
+        "link.db-wal",
+        "second.db",
+    ];
+    assert_eq!(folder.names(), expected);
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+
+    let store = TursoStore::open_mvcc(&link).await.unwrap();
+    assert!(store.get_note("n1").await.unwrap().is_some());
+}
+
+/// Turso would read an old WAL beside the link into the new database.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_logs_of_a_missing_database_behind_a_link_are_not_overwritten() {
+    for log in ["link.db-wal", "crew.db-wal", "crew.db-log"] {
+        let folder = Folder::new("link-orphan");
+        let link = link(&folder);
+        fs::write(folder.file(log), "frames").unwrap();
+        let said = refusal(&link).await;
+        assert!(said.contains(&folder.file(log)), "{said}");
+        assert!(!folder.names().contains(&"crew.db".to_owned()));
+        assert_eq!(fs::read(folder.file(log)).unwrap(), b"frames");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn links_that_lead_nowhere_are_refused() {
+    let folder = Folder::new("loop");
+    for (from, to) in [("crew.db", "other.db"), ("other.db", "crew.db")] {
+        std::os::unix::fs::symlink(to, folder.file(from)).unwrap();
+    }
+    let said = refusal(&folder.file("crew.db")).await;
+    assert!(said.contains("cannot open"), "{said}");
+    assert_eq!(folder.names(), ["crew.db", "other.db"]);
+}
+
 /// Every version up to `0.2.0-alpha.1` made the database under its real name. Cut off
 /// before Turso had counted the first page, it left a file on which Turso panics.
 fn cut_off_before_the_first_page_counted(path: &str) {
@@ -204,20 +262,23 @@ fn cut_off_before_the_first_page_counted(path: &str) {
     fs::write(path, page).unwrap();
 }
 
+/// Two pages: the schema and one empty table.
+async fn make_a_plain_database(path: &str, table: &str) {
+    let db = turso::Builder::new_local(path).build().await.unwrap();
+    let connection = db.connect().unwrap();
+    let table = format!("CREATE TABLE {table}(k TEXT, v INTEGER NOT NULL)");
+    connection.execute(table, ()).await.unwrap();
+    let checkpoint = "PRAGMA wal_checkpoint(TRUNCATE)";
+    let mut rows = connection.query(checkpoint, ()).await.unwrap();
+    while rows.next().await.unwrap().is_some() {}
+}
+
 /// Cut off a little later, it left Turso's own table without its only row. Turso refuses
 /// the name of that table to others, so it is put into the finished file.
 async fn cut_off_before_the_first_row(path: &str) {
     const OWN: &str = "__turso_internal_mvcc_meta";
     let other = OWN.replace("__", "zz");
-    {
-        let db = turso::Builder::new_local(path).build().await.unwrap();
-        let connection = db.connect().unwrap();
-        let table = format!("CREATE TABLE {other}(k TEXT, v INTEGER NOT NULL)");
-        connection.execute(table, ()).await.unwrap();
-        let checkpoint = "PRAGMA wal_checkpoint(TRUNCATE)";
-        let mut rows = connection.query(checkpoint, ()).await.unwrap();
-        while rows.next().await.unwrap().is_some() {}
-    }
+    make_a_plain_database(path, &other).await;
     let mut content = fs::read(path).unwrap();
     for at in 0..content.len() - OWN.len() {
         if content[at..].starts_with(other.as_bytes()) {
@@ -276,15 +337,85 @@ async fn a_damaged_database_that_was_in_use_is_not_called_empty() {
                 store.checkpoint().await.unwrap();
             }
         }
-        let mut content = fs::read(&path).unwrap();
-        // The largest share of a page that one row may take: 64 in every database.
-        content[21] = 0;
-        fs::write(&path, content).unwrap();
-
-        let said = refusal(&path).await;
-        assert!(said.contains(&format!("cannot open {path}: ")), "{said}");
-        assert!(!said.contains("Delete"), "{said}");
+        damage(&path);
+        assert_not_called_empty(&path).await;
     }
+}
+
+fn damage(path: &str) {
+    let mut content = fs::read(path).unwrap();
+    // The largest share of a page that one row may take: 64 in every database.
+    content[21] = 0;
+    fs::write(path, content).unwrap();
+}
+
+async fn assert_not_called_empty(path: &str) {
+    let said = refusal(path).await;
+    assert!(said.contains(&format!("cannot open {path}: ")), "{said}");
+    assert!(!said.contains("Delete"), "{said}");
+}
+
+#[tokio::test]
+async fn a_damaged_small_database_of_another_program_is_not_called_empty() {
+    let folder = Folder::new("other-program");
+    let path = folder.file("crew.db");
+    make_a_plain_database(&path, "theirs").await;
+    assert_eq!(fs::metadata(&path).unwrap().len(), 2 * 4096);
+    damage(&path);
+    assert_not_called_empty(&path).await;
+}
+
+/// Turso empties a WAL without a commit itself, but not when it already refuses the header.
+#[tokio::test]
+async fn a_damaged_file_with_a_wal_that_holds_data_is_not_called_empty() {
+    let folder = Folder::new("wal");
+    let path = folder.file("crew.db");
+    cut_off_before_the_first_page_counted(&path);
+    damage(&path);
+    fs::write(folder.file("crew.db-wal"), "frames").unwrap();
+    assert_not_called_empty(&path).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_damaged_database_behind_a_link_that_was_in_use_is_not_called_empty() {
+    let folder = Folder::new("link-used");
+    let link = link(&folder);
+    write(&TursoStore::open_mvcc(&link).await.unwrap(), "n1").await;
+    assert!(fs::metadata(folder.file("crew.db-log")).unwrap().len() > 56);
+    damage(&link);
+    assert_not_called_empty(&link).await;
+}
+
+/// To delete the link would not help: the next start would make its database elsewhere.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_error_about_a_damaged_file_behind_a_link_names_the_files_and_not_the_link() {
+    let folder = Folder::new("link-damaged");
+    let link = link(&folder);
+    let path = folder.file("crew.db");
+    cut_off_before_the_first_page_counted(&path);
+    let said = refusal(&link).await;
+    let files = format!("Delete {path}, {link}-wal and {path}-log, then");
+    assert!(said.contains(&files), "{files:?} not in {said:?}");
+
+    for name in ["crew.db", "link.db-wal", "crew.db-log"] {
+        let _ = fs::remove_file(folder.file(name));
+    }
+    write(&TursoStore::open_mvcc(&link).await.unwrap(), "n1").await;
+    assert!(Path::new(&path).exists());
+}
+
+/// Its owner may make files in it but not list them, so it cannot be flushed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_flushed_does_not_fail_the_first_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new("unreadable");
+    fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o300)).unwrap();
+    let opened = TursoStore::open_mvcc(&folder.file("crew.db")).await;
+    fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o700)).unwrap();
+    write(&opened.unwrap(), "n1").await;
 }
 
 #[tokio::test]

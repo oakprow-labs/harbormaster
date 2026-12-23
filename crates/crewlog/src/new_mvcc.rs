@@ -192,6 +192,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hard_link_that_fails_for_another_reason_does_not_blame_the_file_system() {
+        let folder = folder("no-link");
+        let path = folder.join("missing/crew.db").to_str().unwrap().to_owned();
+        let unfinished = folder.join("unfinished.db").to_str().unwrap().to_owned();
+        let said = make(&path, &unfinished, &folder).await.unwrap_err();
+        let said = said.to_string();
+        assert!(said.contains("hard link"), "{said}");
+        assert!(!said.contains("file system"), "{said}");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
     async fn the_wait_for_another_program_ends_and_the_error_names_its_lock() {
         let folder = folder("stuck");
         let lock_file = folder.join("crew.db.unfinished.lock");
