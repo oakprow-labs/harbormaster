@@ -14,7 +14,7 @@ Two pages, written by `page::board` and `page::finished`:
 - **What is missing is said once,** in the section it matters to. Waiting on a person says that questions are not shown yet, and gives no count, because "0" would read as "nobody waits". Stuck says that a holder who has gone quiet and a task open for days are not found yet.
 - **Text from a task** goes only between tags, through `Html::text`. A title is cut after 200 characters, an id after 1,024 and the rest after 100.
 - **Times** are UTC without a date, with the time left or passed beside them where that is known. The page says that the clock is the one of its own machine.
-- **Refresh:** a tag in the page loads it again every 30 seconds, also after a failure.
+- **Refresh:** a tag in the page loads it again every 30 seconds, also after a failure. The tag names the path, `/` or `/finished`. Without a path it stands for the address the page was opened with. If that is `/#stuck`, as after a click on "Stuck" and F5, the refresh is only a jump to that heading, once, and the page then stays old without a sign (the HTML standard on [the refresh](https://html.spec.whatwg.org/multipage/semantics.html#shared-declarative-refresh-steps) and [the jump](https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid-step); [Chromium 159](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/third_party/blink/renderer/core/loader/http_refresh_scheduler.cc#125)). So the first refresh takes `#stuck` out of the address.
 - **After a failure** the page gives the reason, then the last whole copy unchanged, with its time and age. Without a copy there is only the reason.
 - **Phones:** up to 40rem wide, each task is a card, and each value has the name of its column in front. This is CSS only. The names are in fixed attributes, and nothing from a task is.
 
@@ -35,3 +35,4 @@ Two pages, written by `page::board` and `page::finished`:
 Revisit:
 - When the server gives change times, notes and questions: fill them in `page::known`, and show the unknown badges of the tasks that have none.
 - If the page is too long to load every 30 seconds, make Failed shorter first.
+- No browser has opened these pages yet, and no test sees a broken phone layout. The browser test must open `/#stuck` and wait for the refresh, and look at the cards at 360 pixels.
