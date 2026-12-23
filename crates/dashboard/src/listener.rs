@@ -19,7 +19,7 @@ use crate::http::{Content, MAX_HEAD, Request, Route, Status, parse, response_hea
 pub struct Limits {
     /// How many connections are served at once. More wait until one ends.
     pub connections: usize,
-    /// The time to send the whole request head, from the start of the connection.
+    /// The time to send the whole request head, from when the connection gets its place.
     pub head: Duration,
     /// The time in which a reader must take some of the reply.
     pub idle: Duration,

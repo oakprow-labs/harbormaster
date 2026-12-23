@@ -17,7 +17,7 @@ Limits:
 | What | Limit | Past it |
 |---|---|---|
 | Request head | 8 KiB | 431 |
-| Time to send it, from the start of the connection | 5 seconds | 408, or no reply if nothing was sent |
+| Time to send it, from when the connection gets its place | 5 seconds | 408, or no reply if nothing was sent |
 | Connections at once | 32 | the next one waits for a place |
 | Time in which the reader takes none of the reply | 10 seconds | the connection is dropped |
 | Whole reply | 5 minutes | the connection is dropped |
@@ -34,7 +34,7 @@ Limits:
 
 ## Consequences
 - Every user and program on the machine can open the page.
-- 32 silent connections hold the page up for 5 seconds, and can do so again. Only something on the same machine, or at the other end of a tunnel to it, can do that.
+- 32 silent connections hold the page up for 5 seconds, and can do so again. Once the page is long, 32 slow readers can hold it up for 5 minutes. Only something on the same machine, or at the other end of a tunnel to it, can do either.
 - A reader slower than about 16 KB a second can still look stopped. A reply of 20 MB needs about 70 KB a second to end within 5 minutes.
 - A signal ends the program at once: it has nothing to save.
 

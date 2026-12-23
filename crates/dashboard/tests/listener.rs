@@ -405,6 +405,8 @@ mod slow_readers {
     async fn a_slow_but_steady_reader_gets_the_whole_reply() {
         let limits = Limits {
             idle: ms(1_000),
+            // Reading takes 10 seconds, and longer where the system's timer is coarse.
+            reply: LONG * 4,
             ..RELAXED
         };
         let addr = start_with(limits, &"a".repeat(LENGTH)).await;
