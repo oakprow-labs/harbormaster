@@ -406,6 +406,23 @@ async fn the_error_about_a_damaged_file_behind_a_link_names_the_files_and_not_th
     assert!(Path::new(&path).exists());
 }
 
+/// Turso replaces such bytes in the name of the MVCC log only.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_link_to_a_name_that_is_not_utf8_is_refused_or_not_called_empty() {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = Folder::new("bytes");
+    let link = folder.file("link.db");
+    let name = std::ffi::OsStr::from_bytes(b"crew\xff.db");
+    std::os::unix::fs::symlink(name, &link).unwrap();
+    let said = refusal(&link).await;
+    assert!(said.contains("not UTF-8"), "{said}");
+
+    let _ = fs::remove_file(folder.0.join(name));
+    cut_off_before_the_first_page_counted(&link);
+    assert_not_called_empty(&link).await;
+}
+
 /// Its owner may make files in it but not list them, so it cannot be flushed.
 #[cfg(unix)]
 #[tokio::test]
