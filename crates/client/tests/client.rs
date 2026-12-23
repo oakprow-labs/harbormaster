@@ -243,6 +243,50 @@ async fn text_that_cannot_be_stored_everywhere_is_refused() {
     assert!(c.get_task("t1").await.unwrap().is_none());
 }
 
+#[tokio::test]
+async fn a_note_put_on_a_task_is_listed_with_those_written_under_its_claim() {
+    let mut c = start().await;
+    c.insert_task("t1", "x").await.unwrap();
+    assert!(c.claim_task_leased("t1", "pc/ann", 0, 60).await.unwrap());
+    let held = c.get_task("t1").await.unwrap();
+    let progress = Note::new("n1", 9, "pc/ann", "handoff", "half done");
+    let fenced = c.insert_note_fenced(&progress, "t1", "pc/ann", 1).await;
+    assert!(fenced.unwrap());
+    let correction = Note::new("n2", 5, "server/lead", "decision", "not the old table");
+    for _ in 0..2 {
+        c.insert_note_on_task(&correction, "t1").await.unwrap();
+    }
+    c.insert_note(&Note::new("n3", 1, "pc/ann", "k", "t1"))
+        .await
+        .unwrap();
+
+    let listed = c.list_notes("t1").await.unwrap();
+    let stored = [
+        c.get_note("n2").await.unwrap().unwrap(),
+        c.get_note("n1").await.unwrap().unwrap(),
+    ];
+    assert_eq!(listed, stored);
+    assert_eq!(listed[0].author, "server/lead");
+    assert_eq!(listed[0].body, correction.body);
+    assert_eq!(listed[0].task.as_deref(), Some("t1"));
+    assert_eq!(c.get_task("t1").await.unwrap(), held);
+}
+
+#[tokio::test]
+async fn a_note_on_a_task_that_does_not_exist_is_a_refusal() {
+    let mut c = start().await;
+    let note = Note::new("n1", 5, "server/lead", "decision", "x");
+    let err = c.insert_note_on_task(&note, "t9").await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "no_such_task"),
+        "{err:?}"
+    );
+    assert_eq!(err.to_string(), "server: there is no task t9");
+    assert!(c.is_usable());
+    assert_eq!(c.count_notes().await.unwrap(), 0);
+    assert_eq!(c.list_notes("t9").await.unwrap(), []);
+}
+
 fn with_brief() -> NewTask {
     let mut task = NewTask::new("t1", "fix the login test", "server/lead");
     task.brief = Some("Run it 50 times.\nThen say \"why\".".into());

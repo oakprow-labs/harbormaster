@@ -1,9 +1,9 @@
 //! The client against a hand-written server that shares no code with harbormaster.
 //! It checks every request line and answers with fixed lines. Exchanges given to
 //! `documented` must appear in docs/USAGE.md. The rest are written by hand and
-//! not compared with that file, among them every `get_note`, `search_notes`,
-//! `search_notes_pattern`, `get_task` and `list_tasks`, whose replies USAGE.md
-//! abbreviates with `...`.
+//! not compared with that file, among them every `get_note`, `list_notes`,
+//! `search_notes`, `search_notes_pattern`, `get_task` and `list_tasks`, whose
+//! replies USAGE.md abbreviates with `...`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -126,6 +126,80 @@ async fn notes_are_sent_and_read_as_documented() {
         ]
     );
     assert_eq!(c.search_notes_pattern("%WAL%").await.unwrap(), []);
+    finish(c, server);
+}
+
+/// `task` and `received_at` of the note are the server's to say, so they are not sent.
+#[tokio::test]
+async fn a_note_is_put_on_a_task_as_documented_and_a_tasks_notes_are_read() {
+    let put = r#"{"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}"#;
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    let (mut c, server) = scripted(vec![
+        documented(put, r#"{"ok":true}"#),
+        (put, r#"{"ok":false}"#),
+        (put, r#"{"error":"no t1","code":"no_such_task"}"#),
+        (
+            list,
+            r#"{"notes":[{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1","received_at":1766275201},{"id":"n4","ts":1766275300,"author":"a","kind":"k","body":"b","task":"t1","received_at":7}]}"#,
+        ),
+        (list, r#"{"notes":[]}"#),
+        (list, r#"{"note":null}"#),
+    ])
+    .await;
+    let mut note = Note::new(
+        "n3",
+        1_766_275_200,
+        "server/lead",
+        "decision",
+        "Leave the old table alone.",
+    );
+    note.task = Some("other".into());
+    note.received_at = Some(1);
+    c.insert_note_on_task(&note, "t1").await.unwrap();
+    let got = c.insert_note_on_task(&note, "t1").await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    let got = c.insert_note_on_task(&note, "t1").await;
+    assert!(
+        matches!(&got, Err(Error::Refused { code, .. }) if code == "no_such_task"),
+        "{got:?}"
+    );
+
+    note.task = Some("t1".into());
+    note.received_at = Some(1_766_275_201);
+    let mut other = Note::new("n4", 1_766_275_300, "a", "k", "b");
+    other.task = Some("t1".into());
+    other.received_at = Some(7);
+    assert_eq!(c.list_notes("t1").await.unwrap(), [note, other]);
+    assert_eq!(c.list_notes("t1").await.unwrap(), []);
+    let got = c.list_notes("t1").await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    finish(c, server);
+}
+
+/// The client must not fall back to `insert_note`: the note would have no task.
+#[tokio::test]
+async fn a_server_without_the_requests_for_a_tasks_notes_is_an_error_and_nothing_else_is_sent() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"insert_note_on_task","id":"n1","ts":5,"author":"a","kind":"k","body":"b","task":"t1"}"#,
+            r#"{"error":"bad request: unknown variant `insert_note_on_task`, expected one of `insert_note`, `insert_task` at line 1 column 27"}"#,
+        ),
+        (
+            r#"{"op":"list_notes","task":"t1"}"#,
+            r#"{"error":"bad request: unknown variant `list_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
+        ),
+    ])
+    .await;
+    let note = Note::new("n1", 5, "a", "k", "b");
+    let put = c.insert_note_on_task(&note, "t1").await.unwrap_err();
+    let list = c.list_notes("t1").await.unwrap_err();
+    for err in [put, list] {
+        assert!(
+            matches!(&err, Error::Server(m) if m.contains("unknown variant")),
+            "{err:?}"
+        );
+    }
+    assert!(c.is_usable());
     finish(c, server);
 }
 

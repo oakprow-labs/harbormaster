@@ -75,8 +75,9 @@ pub struct Note {
     /// decision, handoff, observation, ...
     pub kind: String,
     pub body: String,
-    /// The task whose claim the note was written under. The server sets it and
-    /// `received_at`; neither is sent.
+    /// The task the note belongs to: the one whose claim it was written under, or the one
+    /// it was put on with [`Client::insert_note_on_task`]. The server sets it and
+    /// `received_at`; neither is sent from here.
     pub task: Option<String>,
     /// Unix seconds at which the server first got the note, by its own clock. `None` for
     /// a note stored before servers kept it, or from a server that does not.
@@ -341,6 +342,32 @@ impl Client {
             "written",
         )
         .await
+    }
+
+    /// Writes a note that belongs to `task`, whatever the task's state and whoever holds
+    /// it. To write only while you hold the claim, use
+    /// [`insert_note_fenced`](Self::insert_note_fenced).
+    ///
+    /// If there is no such task it is [`Error::Refused`] with the code `no_such_task`, and
+    /// nothing is written. Sending the same note again is safe. If the id is that of
+    /// another note, the answer is `Ok` and that note stays as it was.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn insert_note_on_task(&mut self, note: &Note, task: &str) -> Result<(), Error> {
+        self.ok(
+            json!({"op": "insert_note_on_task", "id": note.id, "ts": note.ts,
+            "author": note.author, "kind": note.kind, "body": note.body, "task": task}),
+        )
+        .await
+    }
+
+    /// The notes that belong to `task`, oldest first by their `ts`, then by id. A task
+    /// without notes and one that does not exist give none. A server that is too old to
+    /// know this request gives [`Error::Server`].
+    pub async fn list_notes(&mut self, task: &str) -> Result<Vec<Note>, Error> {
+        self.field(json!({"op": "list_notes", "task": task}), "notes")
+            .await
     }
 
     pub async fn get_note(&mut self, id: &str) -> Result<Option<Note>, Error> {
