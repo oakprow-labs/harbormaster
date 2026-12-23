@@ -4,7 +4,7 @@ All notable changes to harbormaster. The four crates on crates.io (`crewlog`, `h
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every release so far is an alpha, so any of them may break the API, the wire format or the file format.
 
-**This file is written once per release, in the release's own pull request. Other pull requests do not change it**, so that open ones do not conflict with each other ([ADR 0075](docs/adr/0075-changelog-once-per-release.md)). Between releases the list under Unreleased can be behind; the link on its heading shows what has been merged since the last release.
+**This file is written once per release, in the release's own pull request. Other pull requests do not change it, except to correct it**, so that open ones do not conflict with each other ([ADR 0075](docs/adr/0075-changelog-once-per-release.md)). Between releases the list under Unreleased can be behind; the link on its heading shows what has been merged since the last release.
 
 Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI are listed only if they matter to someone who uses harbormaster.
 
@@ -55,6 +55,7 @@ As of 2026-12-23.
 - **Breaking:** only an open task can be claimed. ([#48], [#65])
 - **Breaking:** renewing and taking over need the claim's `version`. A `0.1.0-alpha.1` client or `harbormaster-mcp` can do neither. ([#65])
 - **Breaking:** the server closes the connection after a line that is not JSON. ([#64])
+- If you use the [Claude Code skill](skills/harbormaster/SKILL.md), copy it again: the old one renews without a `version`. The new one also tells agents to pick a name no other session uses, and to release a claim they cannot finish. ([#48], [#50], [#65], [#67], [#70])
 - **Breaking, Rust:** your own `Store` implementation needs the new methods and takes the `version` in its lease methods. ([#48], [#50], [#65])
 - Rust: dropping `Server::serve` also closes the open connections. ([#55])
 - Each crate depends on the exact same version of the others. ([#71])
@@ -124,6 +125,7 @@ The first release, an experiment for people to try. It has no notes file; its [r
 [#64]: https://github.com/oakprow-labs/harbormaster/pull/64
 [#65]: https://github.com/oakprow-labs/harbormaster/pull/65
 [#66]: https://github.com/oakprow-labs/harbormaster/pull/66
+[#67]: https://github.com/oakprow-labs/harbormaster/pull/67
 [#69]: https://github.com/oakprow-labs/harbormaster/pull/69
 [#70]: https://github.com/oakprow-labs/harbormaster/pull/70
 [#71]: https://github.com/oakprow-labs/harbormaster/pull/71
