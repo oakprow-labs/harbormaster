@@ -417,6 +417,29 @@ async fn assert_not_called_empty(path: &str) {
     assert!(!said.contains("Delete"), "{said}");
 }
 
+/// A cut leaves two pages at most. A third one, counted in the header or there in the file,
+/// may hold somebody's tables.
+#[tokio::test]
+async fn a_damaged_file_with_more_than_two_pages_is_not_called_empty() {
+    for (counted, bytes, empty) in [(2, 8192, true), (3, 8192, false), (2, 8193, false)] {
+        let folder = Folder::new("third-page");
+        let path = folder.file("crew.db");
+        cut_off_before_the_first_row(&path).await;
+        damage(&path);
+        let mut content = fs::read(&path).unwrap();
+        assert_eq!((content[31], content.len()), (2, 8192));
+        content[31] = counted;
+        content.resize(bytes, 0);
+        fs::write(&path, content).unwrap();
+        let said = refusal(&path).await;
+        assert_eq!(
+            said.contains("Delete"),
+            empty,
+            "{counted} pages counted, {bytes} bytes: {said}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_damaged_small_database_of_another_program_is_not_called_empty() {
     let folder = Folder::new("other-program");
