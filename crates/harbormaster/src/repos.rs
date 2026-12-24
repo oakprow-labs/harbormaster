@@ -79,8 +79,9 @@ fn line(r: &Repo) -> String {
     format!("{} limit {limit} claimed {}\n", word(&r.repo), r.claimed)
 }
 
-/// `name` as one word on one line. It is quoted if it is empty or has a space or a character
-/// that nobody would see: a backup that was changed by hand can bring any name.
+/// `name` as one word on one line. It is quoted if it is empty or has a space, a quote, a
+/// backslash, a combining accent or a character that nobody would see. A backup that was
+/// changed by hand can bring any name.
 fn word(name: &str) -> String {
     let quoted = format!("{name:?}").replace(' ', "\\u{20}");
     if name.is_empty() || quoted.len() != name.len() + 2 {
