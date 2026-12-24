@@ -66,6 +66,8 @@ Revisit: let others take over an ended claim if such tasks are often left waitin
 
 Edit (2026-12-24): with [ADR 0066](0066-a-repo-can-limit-its-claims.md) the schema number is 3, in the same release. So `0.2.0-alpha.2` no longer opens the database, and a claim can also be refused because its repo is full.
 
+Edit (2026-12-24): with [ADR 0067](0067-a-task-can-wait-for-other-tasks.md) a claim can also be refused because the task waits for others. `not_for_you` comes before both, so it no longer means that another name would have won.
+
 Edit (2026-12-24): on the wire, in the server and the client library. This is the next change that the Decision names.
 - `assign_task {id, assignee, expected_version}` answers `{"assigned": bool}`. The time is the server's. A name that breaks the rule is `invalid`, as in the store.
 - `assignee` must be there: a name, or `null` for anyone. Without it the request is a bad request, and so is one with a field that the server does not know ([ADR 0076](0076-create-task-refuses-unknown-fields.md)). Nothing changes in either case.

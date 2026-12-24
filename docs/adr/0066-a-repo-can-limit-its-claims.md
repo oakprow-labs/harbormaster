@@ -131,3 +131,5 @@ Edit (2026-12-24): limits of the hint of a new task:
 - Because of that read, two creates at one moment can fail on a Postgres database whose default isolation level is `SERIALIZABLE`, if two stores without `hold()` make them: "could not serialize access". Nothing is written, and asking again is safe. A server has one writer, so its creates do not fail this way.
 
 Edit (2026-12-24): tests for the hint of a new task: `crewlog/tests/repo_limits.rs` (also 300 random calls whose answer is worked out from the list before), `harbormaster/tests/server.rs`, `client/tests/wire.rs` and `client.rs`, `mcp/tests/spec.rs` and `skill.rs`. Sources: PostgreSQL, [`INSERT`](https://www.postgresql.org/docs/18/sql-insert.html) ("Only rows that were successfully inserted or updated will be returned"), and SQLite, whose form Turso takes, [`RETURNING`](https://sqlite.org/lang_returning.html) (a subquery there that reads the changed table "might depend on unspecified behavior").
+
+Edit (2026-12-24): with [ADR 0067](0067-a-task-can-wait-for-other-tasks.md) there is one more reason. `waiting` comes after `not_for_you` and before `repo_full`.
