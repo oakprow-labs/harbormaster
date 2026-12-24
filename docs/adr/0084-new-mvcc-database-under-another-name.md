@@ -25,6 +25,7 @@ We killed the server at each call it makes on a file or a lock during a first st
 - **A missing database whose `-wal` or `.db-log` file still holds data is refused** with `Error::Config`, which names the file. Until now Turso dropped such a WAL without a word, and refused such a log after it had made an empty database.
 - **A file that an older version left damaged is kept.** The error says that it holds no notes or tasks and which three files to delete. It says so only if Turso calls the file damaged, the file has at most Turso's own two pages, and neither log holds a commit. A database that a server has used does not fit that: its tables are on later pages or in a log. A panic of Turso while it opens the file becomes this error too.
 - Plain databases (without `?mvcc`) are made and opened as before.
+- **`harbormaster restore` makes a new `?mvcc` file this way too**, inside `<path>.restoring` (ADR 0063). The next restore also clears the unfinished files that a killed one left there.
 
 ## Rejected
 - Renaming the finished file: a [rename replaces](https://doc.rust-lang.org/std/fs/fn.rename.html) a file that another program has made there in the meantime, and with it that program's notes.
@@ -40,7 +41,7 @@ We killed the server at each call it makes on a file or a lock during a first st
 
 ## Limits
 - An empty file at `<path>` is filled in place, as before, so a cut can still damage it. The error above then says what to do.
-- A new `?mvcc` database needs a file system with hard links. On Windows, [NTFS has them; exFAT and FAT32 do not](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison). An existing database does not need them.
+- A new `?mvcc` database needs a file system with hard links. On Windows, [NTFS has them; exFAT and FAT32 do not](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison). An existing database does not need them. `restore` into a new `?mvcc` file needs them too, although a plain file gets a rename there.
 - A new database behind a link to a name that is not UTF-8 is refused.
 - After a creation that failed or was cut off, `<path>.unfinished.*` files can remain until a start that succeeds. Those that the server may not remove stay until somebody deletes them.
 - On one of the two damaged states Turso also prints its own panic text to stderr, before our error.
@@ -49,7 +50,7 @@ We killed the server at each call it makes on a file or a lock during a first st
 - A power loss was not tested, nor a real file system without hard links: the refused link was simulated. The Windows job in CI has the same tests, without the stop signal, the links and the full disk. They were written and tried on Linux.
 
 ## Tried
-On Linux, with debug builds. "Before" is commit `ce7e719`, "after" is `da0b9e8`, the last commit of this change that touches code. The next start after a cut:
+On Linux, with debug builds. "Before" is commit `ce7e719`, "after" is `da0b9e8`, from before the backup and restore commands were merged in. The next start after a cut:
 
 | Cut | Before | After |
 |---|---|---|
