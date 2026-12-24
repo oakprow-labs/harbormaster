@@ -624,7 +624,12 @@ mod tests {
             };
             let s = pg.store().await;
             s.upgrade(&pg_store::STEPS[..2]).await.unwrap();
-            s.insert_task("t", "x", 5).await.unwrap();
+            pg.sql(format!(
+                "INSERT INTO {}.tasks (id, title, state, version, created_at)
+                 VALUES ('t', 'x', 'open', 0, 5)",
+                pg.schema
+            ))
+            .await;
 
             let told = format!("{at} {}", pg.schema);
             let program = start("the_postgres_upgrade_that_is_killed", KILLED_SCHEMA, &told);
