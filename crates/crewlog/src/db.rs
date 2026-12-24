@@ -200,6 +200,7 @@ impl Store for Db {
             Db::Postgres(s) => s.remove_blocker(id, blocker).await,
         }
     }
+
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
         match self {
             Db::Turso(s) => s.list_tasks(state).await,
