@@ -117,3 +117,10 @@ fn it_says_what_to_do_when_a_repo_is_full_and_not_to_change_its_limit() {
     assert!(s.contains("full or paused"));
     assert!(s.contains("never change the limit of a repo yourself"));
 }
+
+#[test]
+fn it_says_what_to_do_about_a_task_in_a_misspelled_repo() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("if the reply has a `hint`"));
+    assert!(s.contains("create it again with the right `repo` and another `id`"));
+}

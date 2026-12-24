@@ -625,6 +625,12 @@ fn task_create_sends_what_it_was_given_and_nothing_else() {
             Says::Json(r#"{"id":"t9","created":true}"#),
         ),
         (
+            r#"{"created":true,"hint":"is web spelled right? It has no limit"}"#,
+            Says::Json(
+                r#"{"id":"t9","created":true,"hint":"is web spelled right? It has no limit"}"#,
+            ),
+        ),
+        (
             r#"{"created":false}"#,
             Says::Json(r#"{"id":"t9","created":false}"#),
         ),
