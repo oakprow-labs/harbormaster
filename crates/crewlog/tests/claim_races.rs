@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crewlog::{Error, Link, NewTask, Note, PgStore, Snapshot, Store, Task, TursoStore};
 use tokio::sync::Barrier;
+use tokio::task::JoinSet;
 
 const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
 const ROUNDS: usize = 25;
@@ -473,19 +474,20 @@ async fn the_end_of_a_blocker_against_claims<S: Store + Send + Sync + 'static>(s
 /// Which tasks each one waits for: a chain of five, and a diamond.
 const DRAINED: [&[usize]; 9] = [&[], &[0], &[1], &[2], &[3], &[], &[5], &[5], &[6, 7]];
 
-/// Asks for every unfinished task, ready or not, until all are done. Gives how often it was told
-/// to wait, and the tasks that it got too early. `ending` says of which tasks someone has begun
-/// to write the end.
+/// Asks for every unfinished task, ready or not, until all are done. The first time that it is
+/// told to wait, it stops at `told` until all are there. `ending` says of which tasks someone
+/// has begun to write the end: only then may what waits for them begin.
 async fn drain<S: Store>(
     s: &S,
     who: &'static str,
+    told: &Barrier,
     ending: &[AtomicBool; DRAINED.len()],
-) -> (usize, Vec<usize>) {
-    let (mut waits, mut early) = (0, Vec::new());
+) {
+    let mut asked_early = false;
     loop {
         let tasks = s.list_tasks(None).await.unwrap();
         if tasks.iter().all(|t| t.state == "done") {
-            return (waits, early);
+            return;
         }
         for t in tasks {
             if matches!(&*t.state, "claimed" | "done") {
@@ -495,16 +497,17 @@ async fn drain<S: Store>(
                 Ok(true) => {}
                 Ok(false) | Err(Error::Busy { .. }) => continue,
                 Err(Error::Refused { code, .. }) if code == "waiting" => {
-                    waits += 1;
+                    if !asked_early {
+                        asked_early = true;
+                        told.wait().await;
+                    }
                     continue;
                 }
                 Err(e) => panic!("{e}"),
             }
             let i: usize = t.id.parse().unwrap();
             let ended = |blocker: &usize| ending[*blocker].load(Ordering::SeqCst);
-            if !DRAINED[i].iter().all(ended) {
-                early.push(i);
-            }
+            assert!(DRAINED[i].iter().all(ended), "{who} began {i} too early");
             tokio::time::sleep(Duration::from_millis(2)).await;
             ending[i].store(true, Ordering::SeqCst);
             assert!(run(s, &t.id, Op::Finish(who, 1, 110, "done")).await);
@@ -513,6 +516,9 @@ async fn drain<S: Store>(
     }
 }
 
+/// The first store holds the first task of the chain and that of the diamond until the workers
+/// on the other five were each told to wait. Without that, a worker that has the file for itself
+/// can come to every task when it is ready, and nobody ever asks too early.
 async fn workers_that_drain_a_chain_and_a_diamond<S: Store + Send + Sync + 'static>(
     stores: &[Arc<S>],
 ) {
@@ -522,22 +528,28 @@ async fn workers_that_drain_a_chain_and_a_diamond<S: Store + Send + Sync + 'stat
         let new = blocked(&i.to_string(), &blockers);
         assert_eq!(create(&*stores[0], &new).await, Some(true));
     }
-    let ending: Arc<[AtomicBool; DRAINED.len()]> = Arc::default();
-    let start = Arc::new(Barrier::new(OWNERS.len()));
-    let workers = OWNERS.iter().zip(stores).map(|(who, s)| {
-        let (start, s, ending) = (Arc::clone(&start), Arc::clone(s), Arc::clone(&ending));
-        tokio::spawn(async move {
-            start.wait().await;
-            drain(&*s, who, &ending).await
-        })
-    });
-    let mut waits = 0;
-    for worker in workers.collect::<Vec<_>>() {
-        let (waited, early) = worker.await.unwrap();
-        assert!(early.is_empty(), "{early:?} began too early");
-        waits += waited;
+    let (lead, firsts) = (&*stores[0], ["0", "5"]);
+    for id in firsts {
+        assert!(run(lead, id, Op::ClaimLeased("lead", 0, 100, 30)).await);
     }
-    assert!(waits > 0, "nobody asked too early");
+    let ending: Arc<[AtomicBool; DRAINED.len()]> = Arc::default();
+    let told = Arc::new(Barrier::new(stores.len()));
+    let mut workers = JoinSet::new();
+    for (who, s) in OWNERS.into_iter().zip(stores).skip(1) {
+        let (s, told, ending) = (Arc::clone(s), Arc::clone(&told), Arc::clone(&ending));
+        workers.spawn(async move { drain(&*s, who, &told, &ending).await });
+    }
+    tokio::select! {
+        _ = told.wait() => {}
+        ended = workers.join_next() => panic!("one did not have to wait: {ended:?}"),
+    }
+    for id in firsts {
+        ending[id.parse::<usize>().unwrap()].store(true, Ordering::SeqCst);
+        assert!(run(lead, id, Op::Finish("lead", 1, 110, "done")).await);
+    }
+    while let Some(ended) = workers.join_next().await {
+        ended.unwrap();
+    }
     let tasks = stores[0].list_tasks(None).await.unwrap();
     let once = tasks.iter().all(|t| (&*t.state, t.version) == ("done", 1));
     assert!(once && tasks.len() == DRAINED.len(), "{tasks:?}");
