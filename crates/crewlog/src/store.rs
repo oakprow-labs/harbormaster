@@ -150,6 +150,17 @@ impl RepoLimit {
     }
 }
 
+/// A repo in the answer of [`Store::list_repos`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Repo {
+    pub repo: String,
+    /// How many of its tasks may be claimed at once. `None` is no limit.
+    pub limit: Option<i64>,
+    /// How many of its tasks are claimed, without those whose lease has ended.
+    pub claimed: i64,
+}
+
 /// Every task, note and limit of a board, all as they were at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -189,8 +200,9 @@ pub enum Error {
     Busy { attempts: u32 },
     /// The connection URL is not understood.
     Config(String),
-    /// Refused for a reason that asking again will not cure. `code` is a word for
-    /// programs, such as `invalid`; a caller must accept words it does not know.
+    /// Refused. Asking again at once will not help: `message` says what has to change, or
+    /// when to come back. `code` is a word for programs, such as `invalid`; a caller must
+    /// accept words it does not know.
     Refused { code: String, message: String },
     /// A valid request for something this build does not have yet.
     Unsupported(String),
@@ -285,6 +297,10 @@ pub trait Store {
     /// A task that has an assignee goes only to that name and to names that begin with it
     /// and a `/`. For any other `owner` it is `Error::Refused` with the code `not_for_you`
     /// if the claim could have won otherwise, here and in `reclaim_expired` (ADR 0065).
+    ///
+    /// If only the limit of the task's repo is in the way, it is `Error::Refused` with the
+    /// code `repo_full`, here and in `reclaim_expired`. The message says when the next lease
+    /// in that repo ends (ADR 0066).
     fn claim_task_leased(
         &self,
         id: &str,
@@ -372,6 +388,21 @@ pub trait Store {
         expected_version: i64,
         now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Sets how many tasks of `repo` may be claimed at once. 0 pauses the repo, and `None`
+    /// takes the limit away. A claim whose lease has ended does not count. The limit is a
+    /// part of each claim and takeover, so claims at the same moment cannot pass it. It
+    /// ends no claim, and a renewal, a finish and a release do not look at it (ADR 0066).
+    ///
+    /// `Error::Refused` with the code `invalid`: a limit below 0, or a `repo` that
+    /// `create_task` would refuse.
+    fn set_repo_limit(
+        &self,
+        repo: &str,
+        limit: Option<i64>,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Every repo that has a limit or a task that is not finished, in the order of the
+    /// repos' bytes. `now` says which leases have ended.
+    fn list_repos(&self, now: i64) -> impl Future<Output = Result<Vec<Repo>, Error>> + Send;
     /// Appends `note` only while `owner` holds a live claim on `task_id` at `version`
     /// (the rules of `finish_task`); false means nothing was written. Repeating an
     /// id that was already written is accepted and changes nothing. The note keeps

@@ -8,7 +8,8 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Created, Error, NewTask, Note, RepoLimit, Snapshot, Store, Task, numbered_placeholders,
+    Claims, Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
+    numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -65,6 +66,11 @@ const TASK: &str = "id, title, state, owner, version, lease_until, repo, assigne
 /// Whether the task is for the owner, who is bound twice, as in `crate::is_for`.
 const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?
      OR substr(?, 1, length(assignee) + 1) = assignee || '/')";
+
+/// Whether the task's repo has no limit or a place left at the time that is bound.
+const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
+     AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
+       AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?)))";
 
 const IN_USE: &str = "another harbormaster server is using this database";
 
@@ -130,6 +136,22 @@ fn repo_limit(row: &PgRow) -> Result<RepoLimit, sqlx::Error> {
     Ok(RepoLimit {
         repo: row.try_get(0)?,
         max_claims: row.try_get(1)?,
+    })
+}
+
+fn repo(row: &PgRow) -> Result<Repo, sqlx::Error> {
+    Ok(Repo {
+        repo: row.try_get(0)?,
+        limit: row.try_get(1)?,
+        claimed: row.try_get(2)?,
+    })
+}
+
+fn claims(row: &PgRow) -> Result<Claims, sqlx::Error> {
+    Ok(Claims {
+        limit: row.try_get(0)?,
+        claimed: row.try_get(1)?,
+        next_end: row.try_get(2)?,
     })
 }
 
@@ -281,6 +303,69 @@ impl PgStore {
         };
         done.map(|r| r.rows_affected()).map_err(backend)
     }
+
+    /// `run` for the statement of a claim or takeover of the task `id`.
+    async fn run_claim(
+        &self,
+        id: &str,
+        sql: &str,
+        bind: impl FnOnce(Query<'_>) -> Query<'_>,
+    ) -> Result<u64, Error> {
+        let sql = numbered_placeholders(sql);
+        let query = bind(sqlx::query(AssertSqlSafe(sql)));
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            claim(self.locked(&mut holder).await?, id, query).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            claim(&mut conn, id, query).await
+        }
+    }
+
+    /// The answer to a claim or takeover that changed nothing. `free` is the task if it
+    /// could be had at the version the caller named. It was read after the claim, so the
+    /// reason can be a moment newer.
+    async fn lost(&self, free: Option<Task>, owner: &str, now: i64) -> Result<bool, Error> {
+        let Some(task) = free else { return Ok(false) };
+        crate::check_is_for(&task, owner)?;
+        let Some(repo) = &task.repo else {
+            return Ok(false);
+        };
+        let row = sqlx::query(
+            "SELECT (SELECT max_claims FROM repo_limits WHERE repo = $1), COUNT(*),
+             MIN(lease_until) FROM tasks
+             WHERE repo = $1 AND state = 'claimed' AND (lease_until IS NULL OR lease_until > $2)",
+        )
+        .bind(repo)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(backend)?;
+        crate::check_room(repo, &claims(&row).map_err(backend)?)?;
+        Ok(false)
+    }
+}
+
+/// Runs the statement of a claim. In a repo with a limit it first waits for every other
+/// claim there: two at once would not see each other, and each could take the last place.
+async fn claim(conn: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
+    // At a stricter level the statement would count what was there before the wait.
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await
+        .map_err(backend)?;
+    // `tasks` comes first, as in an upgrade, so that the two cannot deadlock.
+    sqlx::query(
+        "SELECT 1 FROM tasks t JOIN repo_limits l ON l.repo = t.repo WHERE t.id = $1
+         FOR UPDATE OF l",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(backend)?;
+    let done = query.execute(&mut *tx).await.map_err(backend)?;
+    tx.commit().await.map_err(backend)?;
+    Ok(done.rows_affected())
 }
 
 async fn table_exists(conn: &mut PgConnection, table: &str) -> Result<bool, Error> {
@@ -582,11 +667,12 @@ impl Store for PgStore {
         crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
-            .run(
+            .run_claim(
+                id,
                 &format!(
                     "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
                      lease_until = ?, updated_at = ? WHERE id = ? AND version = ?
-                     AND state = 'open' AND {FOR_OWNER}"
+                     AND state = 'open' AND {FOR_OWNER} AND {HAS_ROOM}"
                 ),
                 |q| {
                     q.bind(owner)
@@ -596,13 +682,15 @@ impl Store for PgStore {
                         .bind(expected_version)
                         .bind(owner)
                         .bind(owner)
+                        .bind(now)
                 },
             )
             .await?;
         if changed == 1 {
             return Ok(true);
         }
-        crate::lost_claim(self.get_task(id).await?, owner, expected_version)
+        let free = crate::claimable(self.get_task(id).await?, expected_version);
+        self.lost(free, owner, now).await
     }
 
     async fn renew_lease(
@@ -636,12 +724,14 @@ impl Store for PgStore {
         crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
-            .run(
+            .run_claim(
+                id,
                 &format!(
                     "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
                      updated_at = ?
                      WHERE id = ? AND version = ? AND state = 'claimed'
-                     AND lease_until IS NOT NULL AND lease_until <= ? AND {FOR_OWNER}"
+                     AND lease_until IS NOT NULL AND lease_until <= ?
+                     AND {FOR_OWNER} AND {HAS_ROOM}"
                 ),
                 |q| {
                     q.bind(owner)
@@ -652,13 +742,15 @@ impl Store for PgStore {
                         .bind(now)
                         .bind(owner)
                         .bind(owner)
+                        .bind(now)
                 },
             )
             .await?;
         if changed == 1 {
             return Ok(true);
         }
-        crate::lost_takeover(self.get_task(id).await?, owner, version, now)
+        let free = crate::lapsed(self.get_task(id).await?, version, now);
+        self.lost(free, owner, now).await
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
@@ -780,6 +872,44 @@ impl Store for PgStore {
             )
             .await?;
         Ok(changed == 1)
+    }
+
+    async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
+        crate::check_repo_limit(repo, limit)?;
+        match limit {
+            None => {
+                self.run("DELETE FROM repo_limits WHERE repo = ?", |q| q.bind(repo))
+                    .await
+            }
+            Some(limit) => {
+                self.run(
+                    "INSERT INTO repo_limits (repo, max_claims) VALUES (?, ?)
+                     ON CONFLICT (repo) DO UPDATE SET max_claims = excluded.max_claims",
+                    |q| q.bind(repo).bind(limit),
+                )
+                .await
+            }
+        }
+        .map(drop)
+    }
+
+    async fn list_repos(&self, now: i64) -> Result<Vec<Repo>, Error> {
+        let rows = sqlx::query(
+            "SELECT repo, MAX(max_claims), SUM(live) FROM (
+               SELECT repo, CAST(NULL AS BIGINT) AS max_claims, CASE WHEN state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > $1) THEN 1 ELSE 0 END AS live
+               FROM tasks WHERE repo IS NOT NULL AND state NOT IN ('done', 'failed')
+               UNION ALL SELECT repo, max_claims, 0 FROM repo_limits) r
+             GROUP BY repo ORDER BY repo COLLATE \"C\"",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(backend)?;
+        rows.iter()
+            .map(repo)
+            .collect::<Result<_, _>>()
+            .map_err(backend)
     }
 
     async fn insert_note_fenced(
