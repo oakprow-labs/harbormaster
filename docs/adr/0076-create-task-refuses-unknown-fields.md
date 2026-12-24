@@ -29,3 +29,5 @@ In the server the request is a struct with serde's [`deny_unknown_fields`](https
 Tests: `harbormaster/tests/server.rs`, `harbormaster/tests/queue.rs`, `client/tests/client.rs`, and `client/tests/wire.rs` for the exact lines sent and for a server without the operation.
 
 Revisit: a `code` for a bad request, if programs need to tell one apart. Adding it breaks nobody. Tolerating unknown fields later would break nobody either; the reverse would.
+
+Edit (2026-12-24): not every operation added since refuses a field it does not know. `insert_note_on_task` and `list_notes` do ([ADR 0081](0081-notes-by-task.md)). `backup` ([ADR 0063](0063-backup-file.md)) does not: it takes no fields, ignores any that come with it, and sends the whole board. It only reads, so nothing is stored without the field. But a field that a later version adds to it, for example to leave something out, would be ignored by a server that does not know it.
