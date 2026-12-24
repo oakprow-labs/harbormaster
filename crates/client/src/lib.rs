@@ -143,7 +143,8 @@ pub struct NewTask {
     /// What to do, in full.
     pub brief: Option<String>,
     pub repo: Option<String>,
-    /// Who the task is meant for. It is a label: anyone can claim the task.
+    /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`. The
+    /// server refuses it to anyone else. Up to `0.2.0-alpha.2` it does not.
     pub assignee: Option<String>,
 }
 

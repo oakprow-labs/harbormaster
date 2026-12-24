@@ -1,0 +1,65 @@
+# 0065. A task for someone is kept for them
+
+Status: proposed, 2026-12-24. Updates ADR 0052, 0062 and 0071.
+
+## Context
+- A task can have an assignee since [ADR 0071](0071-create-a-task-with-its-brief.md), but it is only a label. Whoever claims first gets the task, so nobody can rely on handing one to a machine or a session.
+- Nothing changes the assignee of a task that is there.
+
+## Decision
+**Whom a task is for.** A task for `pc` is for `pc` and for every name that begins with `pc/`, such as `pc/alice`. It is not for `pc2`, `PC`, `box/pc` or an empty name. A task for `pc/alice` is not for `pc`. A task with no assignee is for anyone. This is the rule that the filter `for` of `task_list` has already ([ADR 0080](0080-briefs-names-and-filters-in-the-mcp-tools.md)).
+
+**A claim and a takeover need the task to be for their `owner`.** The rule is a part of the one statement that claims, on both databases, so nothing can slip in between:
+
+```sql
+AND (assignee IS NULL OR assignee = :owner
+     OR substr(:owner, 1, length(assignee) + 1) = assignee || '/')
+```
+
+- Anyone else is refused with the new code word `not_for_you` ([ADR 0060](0060-refusal-codes-and-portable-text.md)): `t1 is for pc/alice, not box/w3`. A long or odd name is shown as ids are (the edit of 2026-12-24 in [ADR 0081](0081-notes-by-task.md)).
+- `claim_task_leased` and `reclaim_expired` keep their signatures. If the version or the state is wrong, or the lease has not ended, the answer is `false`, as before, whoever asks. Only a call that would have won under another name is refused.
+- A takeover has the same rule: the task of a machine that went to sleep waits for a session on that machine.
+- A client that does not show briefs still gets `brief_not_shown` first for a task that has one ([ADR 0078](0078-a-brief-goes-only-to-a-client-that-shows-it.md)), whoever the task is for.
+- Renewing, finishing and releasing do not look at the assignee. A task that is given back is still for the same name.
+
+**`Store::assign_task(id, assignee: Option<&str>, expected_version, now) -> bool`** changes whom a task is for. `None` is anyone.
+
+- It works on an open task, and on a claim whose lease has ended (`now >= lease_until`, as for a takeover). Such a claim it also gives back: the task is `open` and unowned.
+- The version always rises by one, also if the name is the same. A claim at the version read before is refused, and so is every write of the old holder.
+- `false` means that nothing changed: another version, a live claim, a claim without a lease, a finished task, or no such task.
+- The new name follows the rule of ADR 0071 for an assignee, so U+0000, a space, an empty name or more than 200 bytes is `invalid`.
+- `now` becomes `updated_at`, one more change than [ADR 0062](0062-times-and-task-columns.md) lists.
+- The argument is `expected_version`, not `version`. By [ADR 0052](0052-only-an-open-task-can-be-claimed.md) `version` names a claim that the caller speaks about; here the caller holds none and passes the version it read.
+- Anyone may assign any task.
+
+There is no request for `assign_task` yet. The server, the client and the MCP tools get it in the next change. The refusal needs nothing new: the server, the client library and `harbormaster-mcp` pass it on as they do every refusal.
+
+## Breaks
+- **This is stricter than `0.2.0-alpha.2`**, where anyone can claim a task that has an assignee, and take it over. A program that relied on this now gets an error.
+- Whoever has their own `Store` in Rust must add `assign_task`.
+- No request, reply, table or backup file changes, and the schema number stays 2.
+
+## Rejected
+- Keeping the label only: a handoff that anyone can take is not a handoff.
+- Letting anyone take over a claim that has ended. When a machine sleeps past its lease, another one would get its task, and could mark it failed.
+- `false` with no reason for a task that is for someone else: the caller would take it for a lost race and come back.
+- Checking the name before the claim, in a statement of its own: the task could be assigned to someone else in between.
+- An assignment that leaves the version of an open task alone: a claim at the version from before would then still win, by a session that read the task under its old name.
+- An error in place of `false` when a task cannot be assigned: a claim, a release and a finish answer `false` too.
+- A "claim anyway" switch: it hides a reassignment in an ordinary claim.
+- Reassigning a live claim: its holder is at work. It can release the task first.
+
+## Consequences
+- A task for one session that never comes back waits until someone assigns it. A task for a machine (`pc`) avoids that.
+- To hand on a task that you hold, make a new one for the other session and then finish your own.
+- A claim that `0.1.0-alpha.1` stored without a lease never ends (ADR 0056), so it cannot be assigned. Only its owner's name frees it.
+- There is no authentication yet. A name is what the caller says, so the rule stops a mistake and not an attack. Nothing records who assigned a task.
+- On a board from `0.2.0-alpha.2`, a task may be held by someone it is not for. That holder can go on, renew and finish. Once the lease has ended it cannot take the task back.
+- A server of version `0.2.0-alpha.2` still opens the database, because the schema number is the same, and lets anyone claim any task.
+- A claim that is not granted costs one more read, to tell `false` from a refusal. What it says can be a moment newer than the claim: if the task was assigned in between, the answer is `false`.
+- A restore keeps the assignee and raises the version ([ADR 0063](0063-backup-file.md)), so an assignment at a version from before it is refused.
+- The dashboard reads the version as how often a task was claimed or released ([ADR 0079](0079-dashboard-page.md)). Assignments count too, so its words have to change together with the request.
+
+Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres, with a table of names; claims, takeovers, renewals and assignments at the same moment in `crewlog/tests/claim_races.rs`; `kill -9` in `crewlog/tests/assign_crash.rs`; `crewlog/tests/restore.rs`; `harbormaster/tests/server.rs` for the refusal on the wire.
+
+Revisit: let others take over an ended claim if such tasks are often left waiting. That breaks nobody; making the rule stricter later would.

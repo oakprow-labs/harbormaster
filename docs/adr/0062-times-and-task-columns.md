@@ -40,3 +40,5 @@ In Rust, `insert_task` and `insert_note` take `now` as a last argument, in `Stor
 Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres; `crewlog/tests/schema_version.rs` for older databases; `harbormaster/tests/server.rs` and `client/tests/wire.rs` for older clients and servers.
 
 Revisit: an index on `notes.task` or `received_at`, if reading by them becomes slow. That needs no new column.
+
+Edit (2026-12-24): `assign_task` sets `updated_at` too ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)).
