@@ -1,5 +1,7 @@
 //! Tasks that wait for other tasks (ADR 0067). Each test runs on every database in `place`.
 
+use std::task::Poll;
+
 use crewlog::{Db, Error, Link, NewTask, Store, Task};
 
 mod place;
@@ -339,5 +341,469 @@ async fn a_restored_board_waits_for_the_same_tasks() {
                 "{name}"
             );
         }
+    }
+}
+
+/// A task that `lead` makes and that waits for `blockers`.
+fn new_task(id: &str, blockers: &[&str]) -> NewTask {
+    let mut new = NewTask::new(id, "x", "lead");
+    new.blocked_by = blockers.iter().map(|b| (*b).into()).collect();
+    new
+}
+
+/// Whether the call made the task.
+async fn make(s: &Db, id: &str, blockers: &[&str]) -> bool {
+    let made = s.create_task(&new_task(id, blockers), 10).await;
+    made.unwrap().created
+}
+
+async fn finish(s: &Db, id: &str, outcome: &str) {
+    let t = s.get_task(id).await.unwrap().unwrap();
+    let claimed = s.claim_task_leased(id, "ann", t.version, 20, 30).await;
+    assert!(claimed.unwrap());
+    let done = s.finish_task(id, "ann", t.version + 1, 21, outcome).await;
+    assert!(done.unwrap());
+}
+
+#[track_caller]
+fn assert_refused<T: std::fmt::Debug>(got: Result<T, Error>, word: &str, says: &str) {
+    match got {
+        Err(Error::Refused { code, message }) => {
+            assert_eq!((code.as_str(), message.as_str()), (word, says));
+        }
+        other => panic!("{other:?} and not {says}"),
+    }
+}
+
+#[tokio::test]
+async fn a_new_task_keeps_every_field_and_waits_for_the_tasks_it_names() {
+    for (place, s) in boards("new").await {
+        for id in ["é", "B", "a"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        finish(&s, "B", "done").await;
+        let mut other_repo = new_task("other", &[]);
+        other_repo.repo = Some("api".into());
+        s.create_task(&other_repo, 10).await.unwrap();
+
+        let mut new = new_task("t", &["é", "a", "B"]);
+        new.brief = Some("do this".into());
+        new.repo = Some("web".into());
+        new.assignee = Some("pc".into());
+        let made = s.create_task(&new, 10).await.unwrap();
+
+        let name = place.name();
+        assert!(made.created && made.new_repo, "{name}: {made:?}");
+        let t = s.get_task("t").await.unwrap().unwrap();
+        let blockers = [("B", "done"), ("a", "open"), ("é", "open")];
+        assert_eq!(seen(&t), row("t", "waiting", &blockers), "{name}");
+        let texts = [&t.brief, &t.repo, &t.assignee, &t.created_by].map(Option::as_deref);
+        let wanted = ["do this", "web", "pc", "lead"].map(Some);
+        assert_eq!((t.title.as_str(), texts), ("x", wanted), "{name}");
+        assert_eq!((t.version, &t.owner), (0, &None), "{name}");
+        assert_eq!((t.created_at, t.updated_at), (Some(10), Some(10)), "{name}");
+
+        assert!(make(&s, "ready", &["B"]).await);
+        assert_eq!(get(&s, "ready").await.1, "open", "{name}");
+    }
+}
+
+#[tokio::test]
+async fn one_unknown_blocker_of_three_stores_neither_the_task_nor_a_link() {
+    for (place, s) in boards("unknown").await {
+        for id in ["a", "b"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        let before = s.snapshot().await.unwrap();
+        for blockers in [["gone", "a", "b"], ["a", "gone", "b"], ["a", "b", "gone"]] {
+            let refused = s.create_task(&new_task("t", &blockers), 10).await;
+            assert_refused(refused, "no_such_task", "there is no task gone");
+            assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+        }
+        let refused = s.create_task(&new_task("t", &["z 2", "a", "z1"]), 10).await;
+        assert_refused(refused, "no_such_task", "there is no task \"z 2\"");
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+
+        assert!(make(&s, "gone", &[]).await);
+        assert!(make(&s, "t", &["a", "b", "gone"]).await);
+        assert_eq!(get(&s, "t").await.2.len(), 3, "{}", place.name());
+    }
+}
+
+/// The links are not compared, because one may have been removed since.
+#[tokio::test]
+async fn asking_again_for_a_task_with_links_gives_false_and_changes_nothing() {
+    for (place, s) in boards("again").await {
+        for id in ["a", "b", "c"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        assert!(make(&s, "t", &["a", "b"]).await);
+        assert!(make(&s, "after-t", &["t"]).await);
+        let same = async |left: &str| {
+            let before = s.snapshot().await.unwrap();
+            let asked: [&[&str]; 5] = [&["a", "b"], &["b", "a"], &[], &["c"], &["gone"]];
+            for blockers in asked {
+                assert!(!make(&s, "t", blockers).await, "{left}, {}", place.name());
+            }
+            let mut other = new_task("t", &["a", "b"]);
+            other.title = "y".into();
+            let says = "a task with this `id` exists and has a different `title`";
+            assert_refused(s.create_task(&other, 10).await, "already_exists", says);
+            assert_eq!(
+                s.snapshot().await.unwrap(),
+                before,
+                "{left}, {}",
+                place.name()
+            );
+        };
+        same("both").await;
+        for blocker in ["a", "b"] {
+            assert!(s.remove_blocker("t", blocker).await.unwrap());
+            same(blocker).await;
+        }
+        finish(&s, "t", "done").await;
+        same("done").await;
+    }
+}
+
+#[tokio::test]
+async fn a_task_cannot_wait_for_itself() {
+    for (place, s) in boards("itself").await {
+        assert!(make(&s, "a", &[]).await);
+        let before = s.snapshot().await.unwrap();
+        let says = "a task cannot wait for itself";
+        for blockers in [&["t"][..], &["a", "t"]] {
+            let refused = s.create_task(&new_task("t", blockers), 10).await;
+            assert_refused(refused, "invalid", says);
+        }
+        let refused = s.create_task(&new_task("a", &["a"]), 10).await;
+        assert_refused(refused, "invalid", says);
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+    }
+}
+
+/// The two callers of `claim_races.rs` one after the other, in both orders and again.
+#[tokio::test]
+async fn two_tasks_never_wait_for_each_other() {
+    for (place, s) in boards("circle").await {
+        for _ in 0..2 {
+            for (id, blocker) in [("a", "b"), ("b", "a")] {
+                let refused = s.create_task(&new_task(id, &[blocker]), 10).await;
+                assert_refused(
+                    refused,
+                    "no_such_task",
+                    &format!("there is no task {blocker}"),
+                );
+            }
+        }
+        assert!(make(&s, "a", &[]).await);
+        assert!(make(&s, "b", &["a"]).await);
+        assert!(!make(&s, "a", &["b"]).await);
+        let links = s.snapshot().await.unwrap().links;
+        assert_eq!(links, [Link::new("b", "a")], "{}", place.name());
+    }
+}
+
+/// Up to 100 blockers, and each of them once.
+#[tokio::test]
+async fn the_number_of_blockers_has_an_exact_limit() {
+    for (place, s) in boards("number").await {
+        let ids: Vec<_> = (0..101).map(|i| format!("b{i:03}")).collect();
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        for id in &ids {
+            assert!(make(&s, id, &[]).await);
+        }
+        let says = "`blocked_by` must have at most 100 ids, not 101";
+        let refused = s.create_task(&new_task("t101", &ids), 10).await;
+        assert_refused(refused, "invalid", says);
+        assert!(s.get_task("t101").await.unwrap().is_none());
+        for n in [99, 100] {
+            let id = format!("t{n}");
+            assert!(make(&s, &id, &ids[..n]).await);
+            let blockers: Vec<_> = ids[..n].iter().map(|b| (*b, "open")).collect();
+            let shown = row(&id, "waiting", &blockers);
+            assert_eq!(get(&s, &id).await, shown, "{}", place.name());
+        }
+        assert_eq!(s.snapshot().await.unwrap().links.len(), 199);
+    }
+}
+
+#[tokio::test]
+async fn a_blocker_that_is_named_twice_or_cannot_be_stored_is_refused() {
+    for (place, s) in boards("twice").await {
+        for id in ["a", "b"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        let before = s.snapshot().await.unwrap();
+        for (blockers, says) in [
+            (&["a", "b", "a"][..], "`blocked_by` has a twice"),
+            (&["a", "b\0"], "`blocked_by` must not contain U+0000"),
+        ] {
+            let refused = s.create_task(&new_task("t", blockers), 10).await;
+            assert_refused(refused, "invalid", says);
+        }
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+    }
+}
+
+/// The longest ids there are, both in one row of the index. They look random, because
+/// Postgres would make others smaller.
+#[tokio::test]
+async fn a_link_between_two_ids_of_1024_bytes_is_stored() {
+    let mut random = Random(7);
+    let mut long = || -> String {
+        let mut letter = || char::from(b'!' + u8::try_from(random.below(94)).unwrap());
+        (0..1024).map(|_| letter()).collect()
+    };
+    let (task, blocker) = (long(), long());
+    for (place, s) in boards("long").await {
+        assert!(make(&s, &blocker, &[]).await);
+        assert!(make(&s, &task, &[&blocker]).await);
+        let shown = row(&task, "waiting", &[(&blocker, "open")]);
+        assert_eq!(get(&s, &task).await, shown, "{}", place.name());
+
+        let longer = format!("{blocker}!");
+        let refused = s.create_task(&new_task("t", &[&longer]), 10).await;
+        let says = format!("there is no task {}... (1025 bytes)", &longer[..100]);
+        let code = matches!(&refused, Err(Error::Refused { code, .. }) if code == "no_such_task");
+        assert!(code, "{refused:?} and not {says}");
+    }
+}
+
+/// Without the refusal a new task would wait for another one, or hold others up, because of
+/// links that nobody gave it.
+#[tokio::test]
+async fn an_id_that_is_left_in_a_link_is_refused_until_the_link_is_removed() {
+    let left: [(&[(&str, &str)], &str); 5] = [
+        (&[("t", "a")], "t waits for a"),
+        (&[("b", "t")], "b waits for t"),
+        (&[("b", "t"), ("t", "a")], "b waits for t, t waits for a"),
+        (
+            &[
+                ("b1", "t"),
+                ("b2", "t"),
+                ("b3", "t"),
+                ("b4", "t"),
+                ("t", "a"),
+            ],
+            "b1 waits for t, b2 waits for t, b3 waits for t, b4 waits for t, t waits for a",
+        ),
+        (
+            &[
+                ("b1", "t"),
+                ("b2", "t"),
+                ("b3", "t"),
+                ("b4", "t"),
+                ("b5", "t"),
+                ("t", "a"),
+            ],
+            "b1 waits for t, b2 waits for t, b3 waits for t, b4 waits for t, b5 waits for t \
+             and 1 more",
+        ),
+    ];
+    for (place, s) in boards("left").await {
+        assert!(make(&s, "a", &[]).await);
+        for (links, named) in left {
+            assert!(make(&s, "t", &[]).await);
+            put(&place, &[], links).await;
+            place
+                .sql(&["DELETE FROM tasks WHERE id = 't'".into()])
+                .await;
+            let before = s.snapshot().await.unwrap();
+            let says =
+                format!("t is in links that a deleted task left: {named}; remove them first");
+            for blockers in [&[][..], &["a"], &["gone"]] {
+                let refused = s.create_task(&new_task("t", blockers), 10).await;
+                assert_refused(refused, "has_links", &says);
+            }
+            assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+
+            for (i, (task, blocker)) in links.iter().enumerate() {
+                assert!(s.create_task(&new_task("t", &[]), 10).await.is_err(), "{i}");
+                assert!(s.remove_blocker(task, blocker).await.unwrap());
+            }
+            assert!(make(&s, "t", &[]).await);
+            assert_eq!(
+                get(&s, "t").await,
+                row("t", "open", &[]),
+                "{}",
+                place.name()
+            );
+            place
+                .sql(&["DELETE FROM tasks WHERE id = 't'".into()])
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn removing_a_blocker_takes_away_one_link_and_changes_no_task() {
+    for (place, s) in boards("remove").await {
+        for id in ["a", "b"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        for id in ["t", "u"] {
+            assert!(make(&s, id, &["a", "b"]).await);
+        }
+        let before = s.snapshot().await.unwrap();
+        for (task, blocker) in [
+            ("a", "t"),
+            ("t", "t"),
+            ("t", "gone"),
+            ("gone", "a"),
+            ("", ""),
+        ] {
+            assert!(!s.remove_blocker(task, blocker).await.unwrap());
+        }
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+
+        for (blocker, state) in [("a", "waiting"), ("b", "open")] {
+            assert!(s.remove_blocker("t", blocker).await.unwrap());
+            assert!(!s.remove_blocker("t", blocker).await.unwrap());
+            assert_eq!(get(&s, "t").await.1, state, "{}", place.name());
+        }
+        let after = s.snapshot().await.unwrap();
+        assert_eq!(after.tasks, before.tasks, "{}", place.name());
+        assert_eq!(after.links, [Link::new("u", "a"), Link::new("u", "b")]);
+    }
+}
+
+/// One failure would otherwise hold up the rest of the chain for good.
+#[tokio::test]
+async fn removing_a_failed_blocker_lets_the_task_go_on() {
+    for (place, s) in boards("failed").await {
+        assert!(make(&s, "a", &[]).await);
+        assert!(make(&s, "t", &["a"]).await);
+        finish(&s, "a", "failed").await;
+        assert_eq!(get(&s, "t").await, row("t", "waiting", &[("a", "failed")]));
+        assert!(s.remove_blocker("t", "a").await.unwrap());
+        assert_eq!(
+            get(&s, "t").await,
+            row("t", "open", &[]),
+            "{}",
+            place.name()
+        );
+        finish(&s, "t", "done").await;
+    }
+}
+
+/// A caller can give up on a call at any point. What it began must be there as a whole or
+/// not at all, and the next call must not be held up by it.
+#[tokio::test]
+async fn a_creation_that_is_given_up_leaves_a_whole_task_or_nothing() {
+    for (place, s) in boards("given_up").await {
+        for id in ["a", "b", "c"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        let (mut whole, mut nothing) = (0, 0);
+        for polls in 1.. {
+            let id = format!("t{polls}");
+            let new = new_task(&id, &["a", "b", "c"]);
+            let finished = {
+                let mut creating = std::pin::pin!(s.create_task(&new, 10));
+                let mut polled = 0;
+                std::future::poll_fn(|cx| {
+                    polled += 1;
+                    match creating.as_mut().poll(cx) {
+                        Poll::Ready(made) => Poll::Ready(Some(made.unwrap().created)),
+                        Poll::Pending if polled == polls => Poll::Ready(None),
+                        Poll::Pending => Poll::Pending,
+                    }
+                })
+                .await
+            };
+            let after = format!("after {polls} polls, {}", place.name());
+            assert!(make(&s, &format!("next{polls}"), &["a"]).await, "{after}");
+            match s.get_task(&id).await.unwrap() {
+                Some(t) => {
+                    assert_eq!(t.blocked_by.len(), 3, "{after}");
+                    whole += 1;
+                }
+                None => nothing += 1,
+            }
+            let links = s.snapshot().await.unwrap().links;
+            let of_it = links.iter().filter(|l| l.task == id).count();
+            assert!(of_it == 0 || of_it == 3, "{after}: {of_it} links");
+            if let Some(created) = finished {
+                assert!(created && whole > 0, "{after}");
+                break;
+            }
+        }
+        println!("{}: {nothing} without a trace, {whole} whole", place.name());
+    }
+}
+
+/// Every blocker is older than its task, so no chain of links comes back to its start.
+fn assert_no_circle(links: &[Link], order: &[String], at: &str) {
+    let age = |id: &str| order.iter().position(|o| o == id).unwrap();
+    for l in links {
+        assert!(age(&l.blocker) < age(&l.task), "{at}: {l:?}");
+    }
+}
+
+/// Calls that nobody chose, each compared with what the rule says it must do.
+#[tokio::test]
+async fn random_calls_give_what_the_rule_says_and_never_a_circle() {
+    const IDS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let mut random = Random(0x4714);
+    for (place, s) in boards("calls").await {
+        let mut circles_asked = 0;
+        for board in 0..6 {
+            let clear = ["DELETE FROM tasks", "DELETE FROM task_blockers"];
+            place.sql(&clear.map(str::to_owned)).await;
+            let (tasks, links) = (Vec::new(), Vec::new());
+            let mut model = Model { tasks, links };
+            let mut order: Vec<String> = Vec::new();
+            for call in 0..60 {
+                let at = format!("{}, board {board}, call {call}", place.name());
+                let id = IDS[random.below(IDS.len())];
+                let there = model.stored(id) != "missing";
+                match random.below(5) {
+                    0..3 => {
+                        let mut blockers: Vec<&str> = IDS.to_vec();
+                        blockers.retain(|b| *b != id && random.below(5) == 0);
+                        let unknown = blockers.iter().any(|b| model.stored(b) == "missing");
+                        circles_asked += usize::from(unknown);
+                        let made = s.create_task(&new_task(id, &blockers), 10).await;
+                        if !there && unknown {
+                            let code = match made {
+                                Err(Error::Refused { code, .. }) => code,
+                                other => panic!("{at}: {other:?}"),
+                            };
+                            assert_eq!(code, "no_such_task", "{at}");
+                        } else {
+                            assert_eq!(made.unwrap().created, !there, "{at}");
+                        }
+                        if !there && !unknown {
+                            model.tasks.push((id.into(), "open"));
+                            order.push(id.into());
+                            let new = blockers.iter().map(|b| (id.into(), (*b).into()));
+                            model.links.extend(new);
+                        }
+                    }
+                    3 => {
+                        let blocker = IDS[random.below(IDS.len())];
+                        let link = (id.to_owned(), blocker.to_owned());
+                        let has = model.links.contains(&link);
+                        let removed = s.remove_blocker(id, blocker).await.unwrap();
+                        assert_eq!(removed, has, "{at}");
+                        model.links.retain(|l| *l != link);
+                    }
+                    _ if model.reported(id) == "open" => {
+                        let outcome = ["done", "done", "failed"][random.below(3)];
+                        finish(&s, id, outcome).await;
+                        let t = model.tasks.iter_mut().find(|(t, _)| t == id).unwrap();
+                        t.1 = outcome;
+                    }
+                    _ => {}
+                }
+                model.tasks.sort();
+                model.links.sort();
+                assert_eq!(list(&s, None).await, model.seen(), "{at}");
+            }
+            let links = s.snapshot().await.unwrap().links;
+            assert_no_circle(&links, &order, place.name());
+        }
+        assert!(circles_asked > 20, "{circles_asked}");
     }
 }
