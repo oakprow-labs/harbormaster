@@ -363,3 +363,29 @@ async fn a_task_with_a_brief_goes_only_to_a_program_that_shows_briefs() {
     assert!(c.claim_task_leased("t1", "pc/ann", 0, 0).await.unwrap());
     assert!(c.reclaim_expired("t1", "pc/bob", 1, 60).await.unwrap());
 }
+
+/// Assigning hands no work to anyone, so it needs no `show_briefs`.
+#[tokio::test]
+async fn a_task_is_assigned_at_the_version_that_was_read_to_a_name_or_to_anyone() {
+    let mut c = start().await;
+    c.create_task(&with_brief()).await.unwrap();
+    let mut expected = c.get_task("t1").await.unwrap().unwrap();
+    for (assignee, version) in [(Some("box/w3"), 0), (None, 1)] {
+        assert!(c.assign_task("t1", assignee, version).await.unwrap());
+        let again = c.assign_task("t1", Some("pc"), version).await;
+        assert!(!again.unwrap(), "that version is gone");
+        let task = c.get_task("t1").await.unwrap().unwrap();
+        expected.assignee = assignee.map(str::to_owned);
+        expected.version = version + 1;
+        expected.updated_at = task.updated_at;
+        assert_eq!(task, expected);
+    }
+
+    let err = c.assign_task("t1", Some("p c"), 2).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "invalid"),
+        "{err:?}"
+    );
+    assert!(c.is_usable());
+    assert_eq!(c.get_task("t1").await.unwrap(), Some(expected));
+}

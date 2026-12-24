@@ -1069,6 +1069,10 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
             json!({"op":"release_task","id":"held","owner":"ann","version":1}),
             &["id", "owner"],
         ),
+        (
+            json!({"op":"assign_task","id":"open","assignee":"pc","expected_version":0}),
+            &["id"],
+        ),
     ]
 }
 
@@ -1254,6 +1258,100 @@ async fn a_task_for_someone_else_is_refused_with_the_name_it_is_for() {
         request["owner"] = "pc/alice".into();
         assert_eq!(c.ask(request).await[granted], true);
     }
+}
+
+/// The first request is the one docs/USAGE.md shows. The task is made at the store, long
+/// before the server changes it.
+#[tokio::test]
+async fn an_open_task_and_an_ended_claim_can_be_assigned_to_a_name_or_to_anyone() {
+    let shown = r#"{"op":"assign_task","id":"t1","assignee":"box","expected_version":0}"#;
+    assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    let db = database().await;
+    db.insert_task("t1", "x", 0).await.unwrap();
+    let mut c = Client::connect(serve(db).await).await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let mut expected = c.ask(get.clone()).await["task"].take();
+
+    let before = unix_now();
+    assert_eq!(c.raw(shown).await, json!({"assigned": true}));
+    let task = c.ask(get.clone()).await["task"].take();
+    let changed = task["updated_at"].as_i64().unwrap();
+    assert!((before..=unix_now()).contains(&changed), "{task}");
+    expected["assignee"] = "box".into();
+    expected["version"] = 1.into();
+    expected["updated_at"] = changed.into();
+    assert_eq!(task, expected);
+
+    let claim = |owner: &str, version: i64| json!({"op":"claim_task","id":"t1","owner":owner,"expected_version":version,"ttl":0});
+    let stale = c.ask(claim("box/w3", 0)).await;
+    assert_eq!(stale, json!({"claimed": false}));
+    assert_eq!(c.ask(claim("box/w3", 1)).await["claimed"], true);
+    let to_anyone = json!({"op":"assign_task","id":"t1","assignee":null,"expected_version":2});
+    assert_eq!(c.ask(to_anyone).await, json!({"assigned": true}));
+    let task = c.ask(get).await["task"].take();
+    expected["assignee"] = Value::Null;
+    expected["version"] = 3.into();
+    expected["updated_at"] = task["updated_at"].clone();
+    assert_eq!(task, expected, "open and unowned again");
+    assert_eq!(c.ask(claim("pc/alice", 3)).await["claimed"], true);
+}
+
+#[tokio::test]
+async fn an_assignment_that_cannot_be_made_is_false_and_changes_nothing() {
+    let mut c = board().await;
+    c.ask(json!({"op":"insert_task","id":"new","title":"x"}))
+        .await;
+    let claim = json!({"op":"claim_task","id":"open","owner":"ann","expected_version":0});
+    assert_eq!(c.ask(claim).await["claimed"], true);
+    let done = json!({"op":"finish_task","id":"open","owner":"ann","version":1,"outcome":"done"});
+    assert_eq!(c.ask(done).await["finished"], true);
+    let before = contents(&mut c).await;
+    for (why, id, version) in [
+        ("another version", "new", 1),
+        ("the version before the claim", "lapsed", 0),
+        ("a live claim", "held", 1),
+        ("a finished task", "open", 1),
+        ("no such task", "t9", 0),
+    ] {
+        let r = c
+            .ask(json!({"op":"assign_task","id":id,"assignee":"pc","expected_version":version}))
+            .await;
+        assert_eq!(r, json!({"assigned": false}), "{why}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+}
+
+/// Without an `assignee` the sender may have forgotten or misspelled it. Read as null, that
+/// would open the task to everyone.
+#[tokio::test]
+async fn assign_task_needs_every_field_and_refuses_one_it_does_not_know() {
+    let mut c = board().await;
+    let before = contents(&mut c).await;
+    let request = json!({"op":"assign_task","id":"open","assignee":"pc","expected_version":0});
+    let mut bad = Vec::new();
+    for field in ["id", "assignee", "expected_version"] {
+        let mut less = request.clone();
+        less.as_object_mut().unwrap().remove(field);
+        bad.push((less, format!("missing field `{field}`")));
+    }
+    for field in ["owner", "version", "now"] {
+        let mut more = request.clone();
+        more[field] = 0.into();
+        bad.push((more, format!("unknown field `{field}`")));
+    }
+    let mut number = request;
+    number["assignee"] = 5.into();
+    bad.push((number, "invalid type: integer `5`".into()));
+    for (request, says) in bad {
+        let r = c.ask(request).await;
+        let text = r["error"].as_str().unwrap();
+        assert!(
+            text.starts_with("bad request: ") && text.contains(&says),
+            "{r}"
+        );
+        assert_eq!(r.get("code"), None, "{r}");
+    }
+    assert_eq!(contents(&mut c).await, before);
 }
 
 /// Renewing, finishing and releasing hand nothing out.
