@@ -1072,3 +1072,143 @@ fn a_missing_name_is_named_with_an_example_of_a_right_one() {
         );
     }
 }
+
+/// A good call of each tool with only what it needs, and the server's replies to it.
+const CALLS: [(&str, &str, &[&str]); 12] = {
+    const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
+    const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
+    const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
+    const HELD: &str = r#"{"id":"t1","owner":"pc/a","version":1}"#;
+    [
+        (
+            "note_add",
+            r#"{"author":"pc/a","kind":"k","body":"b"}"#,
+            &[r#"{"ok":true}"#],
+        ),
+        ("note_get", r#"{"id":"n1"}"#, &[NOTE]),
+        ("note_search", r#"{"keyword":"b"}"#, &[NOTES]),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a"}"#,
+            &[r#"{"created":true}"#],
+        ),
+        (
+            "task_claim",
+            r#"{"id":"t1","owner":"pc/a"}"#,
+            &[TASK, r#"{"claimed":true,"lease_until":1}"#, NOTES],
+        ),
+        (
+            "task_renew",
+            r#"{"id":"t1","owner":"pc/a","version":1,"ttl_seconds":300}"#,
+            &[r#"{"extended":true,"lease_until":1}"#],
+        ),
+        ("task_get", r#"{"id":"t1"}"#, &[TASK]),
+        ("task_list", "{}", &[r#"{"tasks":[]}"#]),
+        ("task_notes", r#"{"id":"t1"}"#, &[NOTES]),
+        ("task_done", HELD, &[r#"{"finished":true}"#]),
+        ("task_fail", HELD, &[r#"{"finished":true}"#]),
+        ("task_release", HELD, &[r#"{"released":true}"#]),
+    ]
+};
+
+/// The requests that a call which must succeed sends to the server. An id or a time that
+/// the MCP server makes up is taken out, so that two calls can be compared.
+fn sent(tool: &str, arguments: &Value, replies: &[&str]) -> Vec<Value> {
+    let mut mcp = Mcp::start(replies);
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":tool,"arguments":arguments}});
+    let reply = mcp.ask(&call.to_string());
+    assert_eq!(reply["result"]["isError"], false, "{call}: {reply}");
+    let mut seen = mcp.finish();
+    assert_eq!(seen.len(), replies.len(), "{call}: {seen:?}");
+    for request in &mut seen {
+        if ["insert_note", "create_task"].contains(&request["op"].as_str().unwrap()) {
+            request["id"] = json!("made up");
+            request["ts"] = json!("made up");
+        }
+    }
+    seen
+}
+
+/// Which arguments are optional is read from the server's own list, so a new one is covered.
+#[test]
+fn null_for_an_optional_argument_is_the_same_as_leaving_it_out() {
+    let mut mcp = Mcp::start(&[]);
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    mcp.finish();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), CALLS.len());
+    for (tool, (name, needed, replies)) in tools.iter().zip(CALLS) {
+        assert_eq!(tool["name"], name);
+        let mut arguments: Value = serde_json::from_str(needed).unwrap();
+        let left_out = sent(name, &arguments, replies);
+        let schema = &tool["inputSchema"];
+        for key in schema["properties"].as_object().unwrap().keys() {
+            if !schema["required"].as_array().unwrap().contains(&json!(key)) {
+                arguments[key] = Value::Null;
+            }
+        }
+        assert_eq!(sent(name, &arguments, replies), left_out, "{arguments}");
+    }
+}
+
+#[test]
+fn a_null_ttl_is_the_default_for_a_claim_and_missing_for_a_renewal() {
+    let (_, _, replies) = CALLS[4];
+    for (ttl, asked) in [("null", 900), ("0", 0), ("1", 1)] {
+        let arguments = format!(r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#);
+        let arguments = serde_json::from_str(&arguments).unwrap();
+        assert_eq!(sent("task_claim", &arguments, replies)[1]["ttl"], asked);
+    }
+    for ttl in [r#""""#, r#""900""#, "false", "1.5", "-1"] {
+        check_call(
+            "task_claim",
+            &format!(r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#),
+            &[],
+            &Says::Error("`ttl_seconds` must be an integer >= 0"),
+        );
+    }
+    check_call(
+        "task_renew",
+        r#"{"id":"t1","owner":"pc/a","version":1,"ttl_seconds":null}"#,
+        &[],
+        &Says::Error("`ttl_seconds` is required"),
+    );
+}
+
+/// Gemini CLI adds `wait_for_previous`, true or false, to every tool (ADR 0086).
+#[test]
+fn the_argument_that_one_client_adds_to_every_tool_changes_nothing() {
+    for (tool, needed, replies) in CALLS {
+        let mut arguments: Value = serde_json::from_str(needed).unwrap();
+        let without = sent(tool, &arguments, replies);
+        for wait in [true, false] {
+            arguments["wait_for_previous"] = json!(wait);
+            assert_eq!(sent(tool, &arguments, replies), without, "{arguments}");
+        }
+    }
+}
+
+#[test]
+fn only_that_name_is_let_through() {
+    for (tool, known) in [
+        ("note_add", "author, kind, body, about, task, version"),
+        (
+            "task_create",
+            "title, created_by, brief, repo, assignee, id",
+        ),
+        ("task_list", "state, repo, for"),
+        ("task_notes", "id"),
+    ] {
+        for (arguments, unknown) in [
+            (r#"{"wait_for_previous":true,"breif":"x"}"#, "breif"),
+            (r#"{"wait_for_previous":true,"z":1}"#, "z"),
+            (r#"{"wait_for_previou":true}"#, "wait_for_previou"),
+            (r#"{"wait_for_previous_":true}"#, "wait_for_previous_"),
+            (r#"{"Wait_for_previous":true}"#, "Wait_for_previous"),
+        ] {
+            let says = format!("unknown argument `{unknown}`; the arguments are {known}");
+            check_call(tool, arguments, &[], &Says::Error(&says));
+        }
+    }
+}
