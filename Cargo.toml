@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/crewlog", "crates/harbormaster", "crates/client", "crates/mcp", "crates/dashboard"]
 
 [workspace.package]
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR PolyForm-Noncommercial-1.0.0"
 readme = "README.md"
