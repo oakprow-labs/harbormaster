@@ -21,7 +21,9 @@ AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
 
 - On Turso this is enough. Writes run one after the other, also with MVCC and from several connections.
 - On Postgres it is not. Two claims at once do not see each other, and each could take the last place. So a claim is now a short transaction: it locks the row of the repo's limit, runs the statement and commits. It is `READ COMMITTED` whatever the database's default is, so the statement counts what was committed while it waited. A server writes on one connection (ADR 0058) and would not need the lock; it is for programs that use `crewlog` without `hold()`.
-- Only claims and takeovers in the same repo wait for each other, and only if it has a limit.
+- If the task is not there when the lock is asked for, the claim wins nothing and the statement does not run. It could see a task that was made in between, and would claim it with no lock. If the task is there, its repo is known, since that never changes.
+- Only claims and takeovers in the same repo ask for the same lock, and only if it has a limit. But a server has one writer, so while its claim waits, all its other writes wait too.
+- So nobody can keep the lock for long. If a program stops in the middle of a claim, Postgres ends its connection after 3 seconds, and nothing of that claim is written. Whoever waits then goes on. A claim that waits for one lock for 5 seconds gives `Busy`, has written nothing, and can be asked again.
 
 **The answer** to a claim that would have won with a place left is a refusal with the new code word `repo_full`: `web is full: 2 claimed, the limit is 2; the next lease ends at 1766275500`. The last part is left out if no claim there has an end. For a limit of 0 it is `web is paused: its limit is 0`.
 
@@ -58,28 +60,30 @@ What older versions do after the upgrade:
 ## Rejected
 - Counting names of workers: helpers that share a name would count as one.
 - A counter that is stored: nothing runs when a lease ends, so it would be wrong from that second on.
-- Reading the repo or the count before the claim, in a statement of its own: a claim could come in between.
+- Reading the count before the claim, in a statement of its own: another claim could come in between.
 - The statement alone on Postgres, exact only for a store that called `hold()`. Two programs that share a database would pass the limit without a sign.
-- A lock on the whole table: one claim that hangs would hold up every claim of every repo. This is also why `set_repo_limit` takes none (see the second limit below).
+- No limit on the time a claim may stand still or wait. A program that is paused at the wrong moment would stop every write of a server, and leases would run out.
+- A lock on the whole table: one claim that hangs would hold up the claims of every repo until it is ended. This is also why `set_repo_limit` takes none (see the second limit below).
 - `SERIALIZABLE` transactions: a claim could fail for a reason that is not its own, and would need a retry.
 - `false` with no reason: the caller would take it for a lost race and try the next task of the same repo.
 - Refusing renewals, or ending claims, when a limit is lowered: work that is half done would be lost.
 - A limit in the server's start options: a restart for each change, and a backup would not have it.
 
 ## Consequences
-- Each claim on Postgres is now four statements and not one.
+- Each claim on Postgres is now four round trips and not one.
+- A server that stands still for 3 seconds in the middle of a claim loses its connection and with it the lock on its database. Its next write takes the lock again, as after any lost connection (ADR 0058).
 - In a repo with a limit, a claim reads the whole table `tasks` to count, as there is no index. With 10,000 finished tasks, a claim took 3.7 ms at the median and not 3.0 on Turso, 4.6 and not 2.9 with MVCC, and 1.6 and not 1.0 on Postgres (100 claims each, in one run on a small shared machine).
 - What a refusal says is read just after the claim. If a place became free in between, the answer is `false`.
 
 Known limits:
-- **One claim too many is possible if a renewal comes too late.** A renewal with the time of the last second of its lease can be written after a claim that already saw the lease as ended. The server takes the time when a request arrives and then queues it, so this needs two requests in the same moment around the end of a lease.
-- With several Postgres stores and no `hold()`: claims that are being written while a repo gets its first limit do not wait for each other, so they can pass it.
+- **Each renewal that comes too late can put a repo one claim over its limit.** A renewal with the time of the last second of its lease can be written after a claim that already saw the lease as ended. With a limit of 2, two such renewals beside two new claims make 4. The server takes the time when a request arrives and then queues it, so each of them needs two requests in the same moment around the end of a lease. Programs that share a database without a server need clocks that agree, for the same reason.
+- With several Postgres stores and no `hold()`: claims that are being written while a repo without a limit gets one do not wait for each other, so they can pass it.
 - A worker that lost its lease and works on is not counted.
 - There is no authentication yet, so any program that can write to the database can change a limit.
 
-Tests: `crewlog/tests/repo_limits.rs` (the rules, the second a lease ends, 1,000 random calls, a claim that hangs), `claim_races.rs` (claims and takeovers at once, two Postgres stores at three isolation levels), `restore.rs`, `snapshot.rs` and `schema_version.rs`, all on Turso, MVCC and Postgres; the unit tests in `crewlog/src/schema.rs` for `kill -9` around each statement of the upgrade and for the older version's rule; `harbormaster/tests/backup.rs`, `queue.rs` and `server.rs`.
+Tests: `crewlog/tests/repo_limits.rs` (the rules, the second a lease ends, 1,000 random calls, a lock that is not given back, a program that stops in a claim), `claim_races.rs` (claims and takeovers at once, claims of tasks that are being made, two Postgres stores at three isolation levels), `hold_pg.rs` (a claim's time limits end with it), `restore.rs`, `snapshot.rs` and `schema_version.rs`, all on Turso, MVCC and Postgres; the unit tests in `crewlog/src/schema.rs` for `kill -9` around each statement of the upgrade and for the older version's rule; `harbormaster/tests/backup.rs`, `queue.rs` and `server.rs`.
 
-Sources: PostgreSQL, [transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html) (each statement at `READ COMMITTED` sees what was committed before it began) and [row locks](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS).
+Sources: PostgreSQL, [transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html) (each statement at `READ COMMITTED` sees what was committed before it began), [row locks](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS), [`lock_timeout`](https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-LOCK-TIMEOUT) and [`idle_in_transaction_session_timeout`](https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-IDLE-IN-TRANSACTION-SESSION-TIMEOUT).
 
 Revisit:
 - An index on `tasks`, if claims in a repo with a limit become slow. It is a new schema number and breaks nobody.
