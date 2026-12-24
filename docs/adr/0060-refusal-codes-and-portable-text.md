@@ -25,4 +25,4 @@ Status: accepted, 2026-12-22.
 - Older clients read only `error`, so they show the text as before.
 - Revisit: the id limit can be raised up to what a Postgres index holds, which breaks nobody.
 
-Edit (2026-12-24): a code can also mean "not now". `repo_full` ([ADR 0066](0066-a-repo-can-limit-its-claims.md)) passes when a lease ends, and its text says when that is. So "asking again will not cure it" is now "asking again at once will not help; the text says what has to change".
+Edit (2026-12-24): a code can also mean "not now". `repo_full` ([ADR 0066](0066-a-repo-can-limit-its-claims.md)) passes when enough claims of the repo have ended, and its text names the next lease to end, if a claim there has one. For a paused repo it passes only when the limit is raised, and its text names no lease. So "asking again will not cure it" is now "asking again at once will not help; the text says what has to change".
