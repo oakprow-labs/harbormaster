@@ -441,7 +441,8 @@ mod ended {
             assert_eq!(shown.len(), count.min(50));
             assert_eq!((shown[0], shown[shown.len() - 1]), (first, last));
             let why = "this page does not read yet when a task ended.";
-            let text = format!("<p>{text}, sorted by id, last first, because {why}");
+            let not_counted = "\"Times changed\" leaves out the end.";
+            let text = format!("<p>{text}, sorted by id, last first, because {why} {not_counted}");
             assert!(part.contains(&text), "{part}");
             let link = " <a href=\"/finished\">Show all</a></p>";
             assert_eq!(part.contains(link), count > 50);
