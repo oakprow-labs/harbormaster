@@ -1326,19 +1326,25 @@ fn a_name_that_no_task_can_have_is_refused() {
 fn an_odd_name_is_one_word_on_one_line_of_the_list() {
     let dir = Dir::new("odd");
     let mut board = Snapshot::default();
-    for (repo, limit) in [("a b\nweb limit 9", 1), ("é", 2), ("", 3)] {
-        board.repo_limits.push(RepoLimit::new(repo, limit));
+    let names = [
+        ("", r#""""#),
+        ("a b\nweb limit 9", r#""a\u{20}b\nweb\u{20}limit\u{20}9""#),
+        ("a\"b", r#""a\"b""#),
+        ("a\\b", r#""a\\b""#),
+        ("a\u{200b}", r#""a\u{200b}""#),
+        ("e\u{301}", r#""e\u{301}""#),
+        ("it's", "it's"),
+        ("\u{e9}", "\u{e9}"),
+    ];
+    for (name, _) in names {
+        board.repo_limits.push(RepoLimit::new(name, 1));
     }
     write(&dir.file("board"), &board);
     let url = format!("turso://{}", dir.file("crew.db"));
     succeeds(&["restore", &dir.file("board"), &url]);
     let server = Server::start(&url);
     let (told, _) = tells(&["list-repos", &server.addr]);
-    let lines = [
-        r#""" limit 3 claimed 0"#,
-        r#""a\u{20}b\nweb\u{20}limit\u{20}9" limit 1 claimed 0"#,
-        "é limit 2 claimed 0",
-    ];
+    let lines = names.map(|(_, word)| format!("{word} limit 1 claimed 0"));
     assert_eq!(told.lines().collect::<Vec<_>>(), lines);
 }
 
