@@ -52,6 +52,8 @@ const READ_ONLY_TOOLS: [&str; 5] = [
 const DEFAULT_TTL: i64 = 900;
 /// The longest name the server takes, in bytes.
 const MAX_NAME_BYTES: usize = 200;
+/// The most characters of an id that [`shown_id`] shows.
+const SHOWN_ID_CHARS: usize = 100;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -145,15 +147,19 @@ fn optional_arg(args: &Map<String, Value>, key: &str) -> Result<Option<String>, 
 /// The caller's own name. Its first part will be matched to a machine once there is
 /// authentication, so a name without one is refused.
 fn session_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
-    let name = str_arg(args, key)?;
+    const FORM: &str = "must be your name as `machine/session`, for example `pc/alice`";
+    let Some(value) = args.get(key).filter(|v| !v.is_null()) else {
+        return Err(format!("`{key}` is missing; it {FORM}"));
+    };
+    let name = value.as_str().unwrap_or_default();
     let whole = name.contains('/') && name.split('/').all(|part| !part.is_empty());
     let odd = name.contains(|c: char| c.is_whitespace() || c.is_control());
     if !whole || odd || name.len() > MAX_NAME_BYTES {
         return Err(format!(
-            "`{key}` must be your name as `machine/session`, for example `pc/alice`, with no spaces and at most {MAX_NAME_BYTES} bytes"
+            "`{key}` {FORM}, with no spaces and at most {MAX_NAME_BYTES} bytes"
         ));
     }
-    Ok(name)
+    Ok(name.to_owned())
 }
 
 /// Refuses an argument the tool does not have. A misspelled `brief` would otherwise be
@@ -193,8 +199,24 @@ fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
 
 fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
     format!(
-        "{owner} holds no live claim on {id} at version {version}; it expired, was taken over, or is already final"
+        "{owner} holds no live claim on {} at version {version}; it expired, was taken over, or is already final",
+        shown_id(id)
     )
+}
+
+/// An id that may be on no task, so it can be anything and as long as a request. It is
+/// shown as in the server's refusal `no_such_task`: cut if it is long, and written as a
+/// Rust string if it is empty or has a space or a character to escape.
+fn shown_id(id: &str) -> String {
+    let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
+    let quoted = format!("{start:?}");
+    let plain = !start.is_empty() && !start.contains(' ') && quoted.len() == start.len() + 2;
+    let cut = start.len() < id.len();
+    let mut shown = if plain { start } else { quoted };
+    if cut {
+        shown.push_str(&format!("... ({} bytes)", id.len()));
+    }
+    shown
 }
 
 fn note_json(n: &Note) -> Value {
@@ -619,7 +641,7 @@ impl McpServer {
     async fn read_task(client: &mut Client, id: &str) -> Result<Task, String> {
         match client.get_task(id).await {
             Ok(Some(t)) => Ok(t),
-            Ok(None) => Err(format!("no task {id}")),
+            Ok(None) => Err(format!("there is no task {}", shown_id(id))),
             Err(e) => Err(fail(&e)),
         }
     }

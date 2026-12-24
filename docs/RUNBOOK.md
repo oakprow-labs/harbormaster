@@ -7,6 +7,8 @@ On 2026-12-22 the database, server, health check, backup and restore steps below
 
 On 2026-12-23 the steps "Back up", "Check a backup" and "Restore" of section 5 were run on one Linux machine, with the same changes: a board went from a Turso file to Postgres 16.2 and back, and both copies were compared with the first through `sqlite3` and `psql`, not harbormaster. Cron, a second machine and the other steps of "Move a board to another machine" were not part of it.
 
+On 2026-12-24 the commands of sections 5 and 6 and of "Back up" in [USAGE.md](USAGE.md) were run once on one Linux machine, on Turso and on Postgres 16.2, with a debug build of `0211dd9`: with other paths and ports, small scripts in place of `sudo` and `systemctl`, and without cron, `journalctl` and `scp`. The upgrades started from databases written by the released `0.2.0-alpha.1` (on Turso also with `?mvcc`) and `0.1.0-alpha.1`. Every row was there afterwards, going back to `0.2.0-alpha.1` from the backup worked, and no command had to be corrected.
+
 **Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the host firewall, the mesh, and a second machine. The SSH tunnel has its own list in [TUNNEL.md](TUNNEL.md).
 
 ## What you need

@@ -56,3 +56,5 @@ Edit (2026-12-23): consequences of the requests on the wire:
 Edit (2026-12-23): tests for the requests on the wire: `harbormaster/tests/server.rs`, `harbormaster/tests/queue.rs`, `client/tests/client.rs` and `client/tests/wire.rs`.
 
 Edit (2026-12-23): the MCP tools use the two requests since [ADR 0083](0083-a-tasks-notes-in-the-mcp-tools.md).
+
+Edit (2026-12-24): the text of `no_such_task` stays short, because the id was only looked for and can be as long as a request. It shows the first 100 characters and then the length, as in `there is no task xxx... (5000 bytes)`. An id that is empty, or has a space, a quotation mark, a backslash or a character that does not show, is in quotes, written as in a Rust string. The code and the text for an ordinary id, `there is no task t9`, are as before. The MCP server shows the id by the same rule when it says that the caller `holds no live claim on` a task, for the same reason. Rejected: refusing a long id as `invalid`, which would change the code that a client gets.

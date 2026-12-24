@@ -15,12 +15,12 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | Ctrl+Break while the database is being opened | CI, with a Postgres address that does not answer. A slow Turso file was tried on Linux only, with the signals that stop a server there |
 | A second server on the same file is refused | CI |
 | A server killed during writes keeps every write it confirmed | CI |
-| A server killed while it makes a new `?mvcc` database can start again | CI has a test for it, which was written and tried on Linux |
+| A server killed while it makes a new `?mvcc` database can start again | CI |
 | Closing the window, signing out, restarting Windows, a power cut, sleep | no |
 | `harbormaster-mcp` | CI, but not with Claude Code |
-| The `backup` and `restore` lines under "Back up" | no |
+| The `backup` and `restore` lines under "Back up" | CI runs the two commands, but not these lines |
 | Copying the files as a backup | not on Windows |
-| The messages under "When something fails" | CI, except the ones about `aegis`, the port and hard links, which nobody has seen there. The one about a program that was cut off has a CI test, which was written and tried on Linux |
+| The messages under "When something fails" | CI, except the ones about `aegis`, the port and hard links, which nobody has seen there |
 
 ## Install
 For an x64 PC. You install these yourself, in this order; all commands are for PowerShell.
