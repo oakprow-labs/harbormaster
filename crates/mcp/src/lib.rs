@@ -145,15 +145,19 @@ fn optional_arg(args: &Map<String, Value>, key: &str) -> Result<Option<String>, 
 /// The caller's own name. Its first part will be matched to a machine once there is
 /// authentication, so a name without one is refused.
 fn session_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
-    let name = str_arg(args, key)?;
+    const FORM: &str = "must be your name as `machine/session`, for example `pc/alice`";
+    let Some(value) = args.get(key).filter(|v| !v.is_null()) else {
+        return Err(format!("`{key}` is missing; it {FORM}"));
+    };
+    let name = value.as_str().unwrap_or_default();
     let whole = name.contains('/') && name.split('/').all(|part| !part.is_empty());
     let odd = name.contains(|c: char| c.is_whitespace() || c.is_control());
     if !whole || odd || name.len() > MAX_NAME_BYTES {
         return Err(format!(
-            "`{key}` must be your name as `machine/session`, for example `pc/alice`, with no spaces and at most {MAX_NAME_BYTES} bytes"
+            "`{key}` {FORM}, with no spaces and at most {MAX_NAME_BYTES} bytes"
         ));
     }
-    Ok(name)
+    Ok(name.to_owned())
 }
 
 /// Refuses an argument the tool does not have. A misspelled `brief` would otherwise be
