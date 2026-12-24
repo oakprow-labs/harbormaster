@@ -444,7 +444,7 @@ async fn random_calls_never_pass_a_limit_and_get_the_right_answer() {
         create(&s, Some("api"), &["a1", "a2", "a3"]).await;
         let (mut rolls, mut now) = (Rolls(1), 100);
         let (mut granted, mut refused, mut renewed_while_full) = (0, 0, 0);
-        for step in 0..600 {
+        for step in 0..1000 {
             now += [0, 0, 1, 3][rolls.below(4)];
             let tasks = s.list_tasks(None).await.unwrap();
             let live = |t: &Task| t.state == "claimed" && t.lease_until.unwrap() > now;
@@ -455,7 +455,7 @@ async fn random_calls_never_pass_a_limit_and_get_the_right_answer() {
 
             let t = &tasks[rolls.below(tasks.len())];
             let owner = t.owner.as_deref().unwrap_or("ann");
-            let ttl = i64::try_from(rolls.below(12)).unwrap();
+            let ttl = i64::try_from(rolls.below(40)).unwrap();
             let (id, v) = (t.id.as_str(), t.version);
             let (got, possible, takes) = match rolls.below(7) {
                 0..3 => {
