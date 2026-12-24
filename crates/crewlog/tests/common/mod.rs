@@ -1,4 +1,4 @@
-use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, NewTask, Note, Store};
+use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, NewTask, Note, Snapshot, Store, Task};
 
 pub fn note(id: &str, ts: i64, body: &str) -> Note {
     Note::new(id, ts, "tester", "observation", body)
@@ -1162,6 +1162,33 @@ pub async fn a_task_given_back_is_still_for_the_same_name<S: Store>(s: &S) {
     let other = s.claim_task_leased("t1", "box/w3", 2, 120, 30).await;
     assert_refused(other, "not_for_you", "t1 is for pc, not box/w3");
     let theirs = s.claim_task_leased("t1", "pc/bob", 2, 120, 30).await;
+    assert!(theirs.unwrap());
+}
+
+/// Up to `0.2.0-alpha.2` anyone could claim a task, so a board can have such claims.
+pub async fn a_holder_that_the_task_is_not_for_can_go_on_until_its_claim_ends<S: Store>(s: &S) {
+    let mut board = Snapshot::default();
+    for id in ["done", "given back", "lapsed"] {
+        let mut t = Task::new(id, "x");
+        t.state = "claimed".into();
+        t.owner = Some("box/w3".into());
+        t.assignee = Some("pc".into());
+        t.lease_until = Some(130);
+        board.tasks.push(t);
+    }
+    s.restore(&board, 0).await.unwrap();
+    let w3 = "box/w3";
+    for id in ["done", "given back", "lapsed"] {
+        assert!(s.renew_lease(id, w3, 1, 129, 30).await.unwrap(), "{id}");
+        let n = note(id, 1, "x");
+        let written = s.insert_note_fenced(&n, id, w3, 1, 158).await;
+        assert!(written.unwrap(), "{id}");
+    }
+    assert!(s.finish_task("done", w3, 1, 158, "done").await.unwrap());
+    assert!(s.release_task("given back", w3, 1, 158).await.unwrap());
+    let again = s.reclaim_expired("lapsed", w3, 1, 159, 30).await;
+    assert_refused(again, "not_for_you", "lapsed is for pc, not box/w3");
+    let theirs = s.reclaim_expired("lapsed", "pc/ann", 1, 159, 30).await;
     assert!(theirs.unwrap());
 }
 

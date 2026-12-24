@@ -74,6 +74,7 @@ contract!(
     a_task_for_nobody_goes_to_anyone,
     a_task_whose_claim_ends_still_waits_for_whom_it_is_for,
     a_task_given_back_is_still_for_the_same_name,
+    a_holder_that_the_task_is_not_for_can_go_on_until_its_claim_ends,
     a_claim_that_nobody_could_win_is_false_and_not_a_refusal,
     a_refusal_shows_an_odd_or_long_name_in_quotes_or_cut,
     assigning_an_open_task_changes_whom_it_is_for,
