@@ -670,7 +670,9 @@ impl McpServer {
                     .and_then(Value::as_i64)
                     .ok_or("`expected_version` must be the integer task_get shows as `version`")?;
                 match client.assign_task(&id, assignee.as_deref(), version).await {
-                    Ok(true) => Ok(json!({"assigned": true, "version": version + 1})),
+                    Ok(true) => Ok(
+                        json!({"assigned": true, "version": version + 1, "assignee": assignee}),
+                    ),
                     Ok(false) => {
                         let task = Self::read_task(client, &id).await?;
                         Err(why_not_assigned(&task, version))
