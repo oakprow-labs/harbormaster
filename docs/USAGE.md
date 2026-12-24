@@ -87,7 +87,7 @@ A task with an `assignee` can be claimed and taken over only by whom it is for (
 - `0.2.0-alpha.2` and older do not have `assign_task`. They answer `unknown variant` and change nothing.
 - In `0.2.0-alpha.2` the assignee was only a label, and anyone could claim the task.
 
-In Rust it is `assign_task`, in the client and in `crewlog`.
+In Rust it is `assign_task`, in the client and in `crewlog`. For an MCP session it is the tool `task_assign`.
 
 ### A limit on the claims of a repo
 A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)). Without one, nothing changes.
@@ -173,7 +173,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Twelve tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, or whom the task is for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Thirteen tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, or whom the task is for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
@@ -191,7 +191,9 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 - `note_add` puts the note on a task in one of two ways. `about`, the task's id, needs no claim and works in every state of the task. `task` with `version` writes only while `author` holds that claim. Giving `about` together with either of these is an error. With none of them the note is on no task, even if its text names one.
 - With a server that is too old, `task_notes` and `about` say to upgrade the server, and no note is written.
 
-`task_create`, `task_list`, `task_notes` and `note_add` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. Leave an optional argument out, or send null; an empty string is an error.
+**`task_assign`** changes [whom a task is for](#a-task-for-someone). It needs all three arguments: the task's `id`, the new `assignee` (a machine, one session, or null for anyone) and `expected_version`, the `version` that `task_get` or `task_list` shows. It answers `{"assigned":true,"version":2}`, with the new version. If nothing changed, the error says why: who holds the task and until when, that it is finished, or that its version is another one by now. With a server that is too old for it, nothing changes and it says to upgrade the server.
+
+`task_create`, `task_list`, `task_notes`, `note_add` and `task_assign` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. Leave an optional argument out, or send null; an empty string is an error.
 
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 
