@@ -702,6 +702,46 @@ mod tests {
         assert_eq!(unanswered, 0, "of {CLIENTS} clients");
     }
 
+    /// A write that went straight to the store would still be done after the writer task died.
+    #[tokio::test]
+    async fn every_write_goes_through_the_writer_task() {
+        let q = queue().await;
+        for id in ["open", "held", "over"] {
+            q.insert_task(id, "x", 0).await.unwrap();
+        }
+        for (id, at) in [("held", now()), ("over", 0)] {
+            assert!(q.claim_task_leased(id, "ann", 0, at, 900).await.unwrap());
+        }
+        let before = q.store().snapshot().await.unwrap();
+        q.crash().await;
+
+        let note = r#""id":"n","ts":1,"author":"ann","kind":"k","body":"b""#;
+        let held = r#""id":"held","owner":"ann","version":1"#;
+        for write in [
+            format!(r#"{{"op":"insert_note",{note}}}"#),
+            format!(
+                r#"{{"op":"insert_note_fenced",{note},"task":"held","owner":"ann","version":1}}"#
+            ),
+            format!(r#"{{"op":"insert_note_on_task",{note},"task":"open"}}"#),
+            r#"{"op":"insert_task","id":"new","title":"x"}"#.into(),
+            r#"{"op":"create_task","id":"new","title":"x","created_by":"ann"}"#.into(),
+            r#"{"op":"claim_task","id":"open","owner":"bob","expected_version":0}"#.into(),
+            format!(r#"{{"op":"renew_lease",{held},"ttl":1000}}"#),
+            r#"{"op":"reclaim_expired","id":"over","owner":"bob","version":1,"ttl":9}"#.into(),
+            format!(r#"{{"op":"finish_task",{held},"outcome":"done"}}"#),
+            format!(r#"{{"op":"release_task",{held}}}"#),
+            r#"{"op":"assign_task","id":"open","assignee":"pc","expected_version":0}"#.into(),
+            r#"{"op":"set_repo_limit","repo":"web","limit":1}"#.into(),
+        ] {
+            let (Reply::Line(reply), _) = answer(&q, &write).await else {
+                panic!("{write}: a backup");
+            };
+            let stopped = json!({"error": "storage error: the writer queue has stopped"});
+            assert_eq!(reply, stopped, "{write}");
+        }
+        assert_eq!(q.store().snapshot().await.unwrap(), before);
+    }
+
     #[tokio::test]
     async fn serve_keeps_running_while_the_writer_lives() {
         let q = queue().await;
