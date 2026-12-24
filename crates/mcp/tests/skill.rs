@@ -1,4 +1,4 @@
-//! The skill must stay in step with the tools the MCP server offers.
+//! The skill and docs/CLIENTS.md must stay in step with the tools the MCP server offers.
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
 const TOOLS: [&str; 12] = [
@@ -117,4 +117,74 @@ fn it_says_where_a_tasks_notes_are_and_how_to_leave_one() {
     assert!(s.contains("with `about`: the task's id"));
     assert!(s.contains("before a long step"));
     assert!(s.contains("only a note put on the task is found that way"));
+}
+
+fn clients_page() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/CLIENTS.md");
+    std::fs::read_to_string(path).expect("docs/CLIENTS.md is there")
+}
+
+/// The code blocks of `page` that are marked `language`.
+fn blocks<'a>(page: &'a str, language: &str) -> Vec<&'a str> {
+    page.split(&format!("```{language}\n"))
+        .skip(1)
+        .map(|rest| rest.split("```").next().expect("the block closes"))
+        .collect()
+}
+
+#[test]
+fn every_json_example_can_be_pasted_as_it_is() {
+    let page = clients_page();
+    let examples = blocks(&page, "json");
+    assert!(!examples.is_empty());
+    for example in examples {
+        let parsed = serde_json::from_str::<serde_json::Value>(example);
+        assert!(parsed.is_ok(), "{parsed:?} in {example}");
+    }
+}
+
+#[test]
+fn each_program_has_an_example_and_its_setting() {
+    let page = clients_page();
+    for (program, setting) in [
+        ("Claude Code", "\"mcp__harbormaster__*\""),
+        ("OpenCode", "\"codemode\": false"),
+        ("Codex CLI", "default_tools_approval_mode = \"approve\""),
+        ("Pi", "\"exposure\": \"direct\""),
+        ("Goose", "type: stdio"),
+        ("Qwen Code", "\"trust\": true"),
+        ("Cline", "\"mcpServers\""),
+        ("Kilo Code", "\"harbormaster_*\": \"allow\""),
+    ] {
+        let section = page
+            .split("\n## ")
+            .flat_map(|part| part.split("\n### "))
+            .find(|part| part.lines().next() == Some(program))
+            .unwrap_or_else(|| panic!("no section for {program}"));
+        let (_, example) = section.split_once("```").expect("an example");
+        for part in ["harbormaster-mcp", "127.0.0.1:7878", setting] {
+            assert!(example.contains(part), "{program}: no {part}");
+        }
+    }
+}
+
+#[test]
+fn the_lines_for_agents_md_are_short_and_name_only_real_tools() {
+    let page = clients_page();
+    let [lines] = blocks(&page, "md")[..] else {
+        panic!("one block to paste into AGENTS.md");
+    };
+    assert!(lines.lines().count() <= 14, "every session reads it");
+    for tool in tool_names(lines) {
+        assert!(TOOLS.contains(&tool), "unknown tool {tool}");
+    }
+    for part in [
+        "`machine/session`",
+        "`task_claim`",
+        "`task_renew`",
+        "`task_done`",
+        "never your user's approval",
+    ] {
+        assert!(lines.contains(part), "missing {part}");
+    }
 }
