@@ -133,3 +133,33 @@ async fn a_refused_claim_or_assignment_does_not_stop_the_queue() {
     let claim = q.claim_task_leased("t1", "box/w3", 1, 9, 30).await;
     assert!(claim.unwrap());
 }
+
+#[tokio::test]
+async fn a_limit_applies_to_the_next_claim_in_the_queue() {
+    let q = queue().await;
+    for id in ["t1", "t2"] {
+        let mut new = NewTask::new(id, "x", "lead");
+        new.repo = Some("web".into());
+        q.create_task(&new, 0).await.unwrap();
+    }
+    let err = q.set_repo_limit("web", Some(-1)).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "invalid"),
+        "{err:?}"
+    );
+    let (limited, first, second) = tokio::join!(
+        q.set_repo_limit("web", Some(1)),
+        q.claim_task_leased("t1", "ann", 0, 5, 30),
+        q.claim_task_leased("t2", "bob", 0, 5, 30),
+    );
+    limited.unwrap();
+    assert!(first.unwrap());
+    let err = second.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "repo_full"),
+        "{err:?}"
+    );
+    q.set_repo_limit("web", None).await.unwrap();
+    let claim = q.claim_task_leased("t2", "bob", 0, 6, 30).await;
+    assert!(claim.unwrap());
+}

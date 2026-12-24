@@ -60,7 +60,7 @@ mod tests {
 
     use super::{Step, missing};
     use crate::turso_store::STEPS;
-    use crate::{Error, Note, PgStore, Store, TursoStore, pg_store};
+    use crate::{Error, NewTask, Note, PgStore, Store, TursoStore, pg_store};
 
     const TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY, version BIGINT NOT NULL)";
@@ -653,6 +653,62 @@ mod tests {
         .unwrap();
         assert_eq!(tables, 0);
         pg.drop_schema().await;
+    }
+
+    /// A claim in a repo with a limit uses both tables, `tasks` first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_postgres_upgrade_and_claims_under_a_limit_do_not_deadlock() {
+        const LIMITS_FIRST: [Step; 4] = [
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            &[
+                "ALTER TABLE repo_limits ADD COLUMN extra TEXT",
+                "ALTER TABLE tasks ADD COLUMN extra TEXT",
+            ],
+        ];
+        for _ in 0..12 {
+            let Some(pg) = Pg::new("claimers").await else {
+                return;
+            };
+            let s = Arc::new(pg.store().await);
+            s.migrate().await.unwrap();
+            s.set_repo_limit("web", Some(1)).await.unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut claimers = Vec::new();
+            for id in ["a", "b", "c"] {
+                let mut new = NewTask::new(id, "x", "lead");
+                new.repo = Some("web".into());
+                s.create_task(&new, 0).await.unwrap();
+                let (s, stop) = (Arc::clone(&s), Arc::clone(&stop));
+                claimers.push(tokio::spawn(async move {
+                    let mut version = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        match s.claim_task_leased(id, "ann", version, 0, 30).await {
+                            Ok(true) => {
+                                let back = s.release_task(id, "ann", version + 1, 1).await;
+                                assert!(back.unwrap());
+                                version += 2;
+                            }
+                            Ok(false) => {}
+                            Err(Error::Refused { code, .. }) => assert_eq!(code, "repo_full"),
+                            Err(e) => panic!("{e}"),
+                        }
+                    }
+                    version
+                }));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pg.store().await.upgrade(&LIMITS_FIRST).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            stop.store(true, Ordering::Relaxed);
+            let mut last = 0;
+            for claimer in claimers {
+                last = claimer.await.unwrap().max(last);
+            }
+            assert!(last > 0);
+            pg.drop_schema().await;
+        }
     }
 
     /// The step takes the tables in the opposite order to a fenced note.

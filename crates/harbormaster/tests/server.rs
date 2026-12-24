@@ -1314,3 +1314,35 @@ async fn a_task_that_is_not_there_is_not_handed_out() {
         assert_eq!(c.ask(request.clone()).await, json!({ key: false }));
     }
 }
+
+#[tokio::test]
+async fn a_claim_in_a_full_repo_is_refused_and_says_when_the_next_lease_ends() {
+    let db = database().await;
+    db.set_repo_limit("web", Some(1)).await.unwrap();
+    let mut c = Client::connect(serve(db).await).await;
+    for id in ["held", "lapsed", "open"] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"lead",
+            "repo":"web"});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    for (id, ttl) in [("lapsed", 0), ("held", 600)] {
+        let claim = json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,
+            "ttl":ttl});
+        assert_eq!(c.ask(claim).await["claimed"], true, "{id}");
+    }
+    let before = contents(&mut c).await;
+    let ends = c.ask(json!({"op":"get_task","id":"held"})).await["task"]["lease_until"].clone();
+
+    let claim = json!({"op":"claim_task","id":"open","owner":"bob","expected_version":0});
+    let takeover = json!({"op":"reclaim_expired","id":"lapsed","owner":"bob","version":1,
+        "ttl":60});
+    let says = format!("web is full: 1 claimed, the limit is 1; the next lease ends at {ends}");
+    for request in [&claim, &takeover] {
+        let refused = json!({"error": says, "code": "repo_full"});
+        assert_eq!(c.ask(request.clone()).await, refused, "{request}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+    let release = json!({"op":"release_task","id":"held","owner":"ann","version":1});
+    assert_eq!(c.ask(release).await["released"], true);
+    assert_eq!(c.ask(claim).await["claimed"], true);
+}
