@@ -120,3 +120,5 @@ Revisit:
 - Give the claims a counter of their own, if restored boards need the "passed around" badge. It is a new column and a new schema number; files from before it can still be read.
 
 Edit (2026-12-24): a new `?mvcc` file is now made under `board.db.unfinished.*` in `<path>.restoring` first ([ADR 0084](0084-new-mvcc-database-under-another-name.md)), and the next restore clears those files too. That step needs a hard link and has no rename in its place, so on a file system without hard links `restore` into a new `?mvcc` file fails. A plain Turso file still gets the rename.
+
+Edit (2026-12-24): a board also has the limits of its repos, with schema number 3 ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). They are `repo_limit` lines after the notes, in byte order of the repo, and `end` counts them as `repo_limits`. Files with schema 2 have neither and are still read. `0.2.0-alpha.2` refuses a file with schema 3. A database that has only limits is not empty, so nothing is restored into it.

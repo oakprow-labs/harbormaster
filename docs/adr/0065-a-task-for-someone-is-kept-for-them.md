@@ -63,3 +63,5 @@ There is no request for `assign_task` yet. The server, the client and the MCP to
 Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres, with a table of names; claims, takeovers, renewals and assignments at the same moment in `crewlog/tests/claim_races.rs`; `kill -9` in `crewlog/tests/assign_crash.rs`; `crewlog/tests/restore.rs`; `harbormaster/tests/server.rs` for the refusal on the wire.
 
 Revisit: let others take over an ended claim if such tasks are often left waiting. That breaks nobody; making the rule stricter later would.
+
+Edit (2026-12-24): with [ADR 0066](0066-a-repo-can-limit-its-claims.md) the schema number is 3, in the same release. So `0.2.0-alpha.2` no longer opens the database, and a claim can also be refused because its repo is full.
