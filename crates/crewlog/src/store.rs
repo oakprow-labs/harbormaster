@@ -313,7 +313,8 @@ pub trait Store {
         &self,
         pattern: &str,
     ) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
-    /// Adds an open, unowned task at version 0, made at `now`.
+    /// Adds an open, unowned task at version 0, made at `now`. An id that is still in a link
+    /// is refused as in `create_task`.
     fn insert_task(
         &self,
         id: &str,

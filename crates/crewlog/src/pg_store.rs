@@ -77,6 +77,10 @@ const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = t
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
        AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?)))";
 
+/// Whether the id in `$1` is in no link.
+const NOT_IN_A_LINK: &str =
+    "NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = $1 OR blocker = $1)";
+
 /// Begins a claim, or the creation of a task with links. At a stricter level a claim would
 /// count what was there before the wait. Postgres ends the connection of a program that stops
 /// in the middle of one: it would keep the lock, and a server that waits for it does no other
@@ -391,21 +395,14 @@ impl PgStore {
         Ok(false)
     }
 
-    /// The answer to a creation that wrote nothing: the id has a task, or it is in a link.
-    async fn not_made(&self, new: &NewTask) -> Result<Created, Error> {
-        let stored = self.get_task(&new.id).await?;
-        if stored.is_none() {
-            let left = "SELECT task, blocker FROM task_blockers WHERE task = $1 OR blocker = $1
-                 ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
-            let left = sqlx::query(left)
-                .bind(&new.id)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(backend)?;
-            let left = left.iter().map(link).collect::<Result<Vec<_>, _>>();
-            links::check_none_left(&new.id, &left.map_err(backend)?)?;
-        }
-        crate::already_there(new, stored)
+    /// Refuses the id of a new task that is still in a link.
+    async fn check_none_left(&self, id: &str) -> Result<(), Error> {
+        let sql = "SELECT task, blocker FROM task_blockers WHERE task = $1 OR blocker = $1
+             ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
+        let left = sqlx::query(sql).bind(id).fetch_all(&self.pool).await;
+        let left = left.map_err(backend)?;
+        let left = left.iter().map(link).collect::<Result<Vec<_>, _>>();
+        links::check_none_left(id, &left.map_err(backend)?)
     }
 }
 
@@ -429,8 +426,7 @@ async fn insert_new(
     let sql = format!(
         "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
          created_by, created_at, updated_at, brief)
-         SELECT $1, $2, 'open', NULL, 0, $3, $4, $5, $6, $6, $7
-         WHERE NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = $1 OR blocker = $1)
+         SELECT $1, $2, 'open', NULL, 0, $3, $4, $5, $6, $6, $7 WHERE {NOT_IN_A_LINK}
          ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
     );
     sqlx::query_scalar(AssertSqlSafe(sql))
@@ -789,13 +785,17 @@ impl Store for PgStore {
 
     async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         crate::check_task(id, title)?;
-        self.run(
+        // If there is such a task, the insert goes ahead and gives the error for that.
+        let sql = format!(
             "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
-             VALUES (?, ?, 'open', NULL, 0, ?, ?)",
-            |q| q.bind(id).bind(title).bind(now).bind(now),
-        )
-        .await
-        .map(drop)
+             SELECT $1, $2, 'open', NULL, 0, $3, $3
+             WHERE {NOT_IN_A_LINK} OR EXISTS (SELECT 1 FROM tasks WHERE id = $1)"
+        );
+        if self.run(&sql, |q| q.bind(id).bind(title).bind(now)).await? == 1 {
+            return Ok(());
+        }
+        self.check_none_left(id).await?;
+        Err(crate::deleted_meanwhile())
     }
 
     async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
@@ -812,7 +812,13 @@ impl Store for PgStore {
                 created: true,
                 new_repo,
             }),
-            None => self.not_made(new).await,
+            None => {
+                let stored = self.get_task(&new.id).await?;
+                if stored.is_none() {
+                    self.check_none_left(&new.id).await?;
+                }
+                crate::already_there(new, stored)
+            }
         }
     }
 

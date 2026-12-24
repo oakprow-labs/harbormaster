@@ -214,9 +214,7 @@ pub(crate) const NEW_REPO: &str = "tasks.repo IS NOT NULL
 /// compared never change, so it does not matter when `stored` was read.
 pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Created, Error> {
     let Some(stored) = stored else {
-        return Err(Error::Backend(
-            "the task or its links were deleted meanwhile".into(),
-        ));
+        return Err(deleted_meanwhile());
     };
     let fields = [
         ("title", new.title == stored.title),
@@ -237,6 +235,11 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
             message: format!("a task with this `id` exists and has a different `{field}`"),
         }),
     }
+}
+
+/// The answer to a new task that was not written, although nothing is in its way any more.
+pub(crate) fn deleted_meanwhile() -> Error {
+    Error::Backend("the task or its links were deleted meanwhile".into())
 }
 
 /// Refuses to restore into a database that has rows.

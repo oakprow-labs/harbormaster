@@ -76,6 +76,10 @@ const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = t
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
        AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?5)))";
 
+/// Whether the id in `?1` is in no link.
+const NOT_IN_A_LINK: &str =
+    "NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = ?1 OR blocker = ?1)";
+
 /// Handle to a background checkpoint loop; dropping it stops the loop.
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
 
@@ -445,16 +449,11 @@ impl TursoStore {
         Ok(false)
     }
 
-    /// The answer to a creation that wrote nothing: the id has a task, or it is in a link.
-    async fn not_made(&self, new: &NewTask) -> Result<Created, Error> {
-        let stored = self.get_task(&new.id).await?;
-        if stored.is_none() {
-            let left = "SELECT task, blocker FROM task_blockers
-                 WHERE task = ?1 OR blocker = ?1 ORDER BY task, blocker";
-            let left = self.rows(left, vec![s(&new.id)], link).await?;
-            links::check_none_left(&new.id, &left)?;
-        }
-        crate::already_there(new, stored)
+    /// Refuses the id of a new task that is still in a link.
+    async fn check_none_left(&self, id: &str) -> Result<(), Error> {
+        let sql = "SELECT task, blocker FROM task_blockers
+             WHERE task = ?1 OR blocker = ?1 ORDER BY task, blocker";
+        links::check_none_left(id, &self.rows(sql, vec![s(id)], link).await?)
     }
 
     pub(crate) async fn schema_number(&self) -> Result<i64, Error> {
@@ -559,8 +558,7 @@ async fn insert_new(
     let sql = format!(
         "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
          created_by, created_at, updated_at, brief)
-         SELECT ?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7
-         WHERE NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = ?1 OR blocker = ?1)
+         SELECT ?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7 WHERE {NOT_IN_A_LINK}
          ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
     );
     let row = vec![
@@ -765,13 +763,18 @@ impl Store for TursoStore {
 
     async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         crate::check_task(id, title)?;
-        self.run(
+        // If there is such a task, the insert goes ahead and gives the error for that.
+        let sql = format!(
             "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
-             VALUES (?1, ?2, 'open', NULL, 0, ?3, ?3)",
-            vec![s(id), s(title), Value::Integer(now)],
-        )
-        .await
-        .map(drop)
+             SELECT ?1, ?2, 'open', NULL, 0, ?3, ?3
+             WHERE {NOT_IN_A_LINK} OR EXISTS (SELECT 1 FROM tasks WHERE id = ?1)"
+        );
+        let row = vec![s(id), s(title), Value::Integer(now)];
+        if self.run(&sql, row).await? == 1 {
+            return Ok(());
+        }
+        self.check_none_left(id).await?;
+        Err(crate::deleted_meanwhile())
     }
 
     async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
@@ -794,7 +797,13 @@ impl Store for TursoStore {
                 created: true,
                 new_repo,
             }),
-            None => self.not_made(new).await,
+            None => {
+                let stored = self.get_task(&new.id).await?;
+                if stored.is_none() {
+                    self.check_none_left(&new.id).await?;
+                }
+                crate::already_there(new, stored)
+            }
         }
     }
 
