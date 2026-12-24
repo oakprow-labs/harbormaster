@@ -1,6 +1,6 @@
 # Running a per-org harbormaster on a private mesh
 
-For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run Claude Code sessions that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
+For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run agent sessions, in Claude Code or another MCP client, that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
 
 ## What has been run
 On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. The request that frees a stuck claim (section 4) was run against a server on loopback with a Turso file. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
@@ -91,7 +91,7 @@ Also block the port with the host firewall for anything but the mesh interface a
 To see the tasks in a browser, run the dashboard beside the server: [DASHBOARD.md](DASHBOARD.md).
 
 ## 3. Each machine
-Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
+Add `harbormaster-mcp` to the MCP client, pointing at the hub's mesh address. The address must be an IP and port, not a host name. For Claude Code, that is the project's `.mcp.json` (or the user's config); for other programs, see [CLIENTS.md](CLIENTS.md), which also says which were tried:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["100.64.0.10:7878"]}}}
@@ -99,9 +99,9 @@ Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code c
 
 `harbormaster-mcp` starts and lists its tools even when the server is not up; calls fail until the server answers.
 
-Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
+Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/` for Claude Code, or to `.agents/skills/harbormaster/` for other programs, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
-Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `CLAUDE.md`, the same for every session on that machine.
+Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `AGENTS.md` (`CLAUDE.md` for Claude Code), the same for every session on that machine.
 
 ### Before the mesh is up: an SSH tunnel
 The server stays on loopback and each machine forwards one port to it over SSH, with a key that can do nothing else. [TUNNEL.md](TUNNEL.md) has the steps for a Windows PC, a trial to run first on a throwaway board, and what to do when something fails.
@@ -216,7 +216,7 @@ The same steps move a board from Turso to Postgres or back.
    sudo install -o harbormaster -g harbormaster -m 600 move.backup /var/backups/harbormaster/
    ```
 5. On the new machine, make the database (section 1), restore into it, and start the server (section 2).
-6. Point every `.mcp.json` at the new address, and start the sessions.
+6. Point every MCP client (for Claude Code, every `.mcp.json`) at the new address, and start the sessions.
 7. Keep the old database until the new board has been used for a while, but never start a server on it again. Then delete it and `move.backup`.
 
 ### Postgres dumps
