@@ -115,7 +115,7 @@ web limit 2 claimed 1
 - The limit counts from the next claim on. It is on the board, so a restart, a backup and a restore keep it.
 - A limit is a number from 0 on, or `none`. The repo needs no task yet, but its name has to be one that a task can have (see [Creating a task](#creating-a-task)).
 - **Look at the name.** Upper and lower case differ, so a limit for `Web` does nothing for `web`. If the repo had no limit and has no unfinished task, but other repos do, `set-repo-limit` does what you asked and then lists the others: `is Web spelled right? ...`. To undo a limit under a wrong name, set it to `none`. A new task in such a repo gets [the same hint](#creating-a-task).
-- A script can split the lines of `list-repos` at the spaces. If there is nothing to list, stdout is empty and the exit status is still 0. Hints and errors go to stderr. A name is in quotes if it has a space, a quote, a backslash, a combining accent or a character that cannot be seen; each of these is escaped.
+- A script can split the lines of `list-repos` at the spaces. If there is nothing to list, stdout is empty and the exit status is still 0. Hints and errors go to stderr. A name is in quotes if it has a space, a double quote, a backslash, a combining accent or a character that cannot be seen; each of these is escaped.
 - Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line, which a limit such as `-1` or `two` is too. If the connection breaks after the limit was sent, the message says that it may be set. Setting it again is safe.
 - Anyone who can reach the server can change a limit, and nothing records who did. Agents have no tool for it, and the skill tells them not to.
 
