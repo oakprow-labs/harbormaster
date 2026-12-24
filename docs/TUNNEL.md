@@ -233,6 +233,7 @@ A tunnel that drops fails the call at once; one that hangs fails it after 30 sec
 | `task_claim` | `task_get` | do not work on it, even under your name: nobody got the `version`. Claim again after `lease_until` |
 | `task_renew` | `task_get` | a later `lease_until` means it worked |
 | `task_done`, `task_fail`, `task_release` | `task_get` | the state shows it |
+| `task_assign` | `task_get` | the `assignee` shows it. Repeating it with the same `expected_version` is safe: it cannot take effect twice |
 
 After the link is back, wait a little and look again before repeating a `task_create` or a `note_add`: a write the old connection still carried can land after your first look, and repeating it stores it twice. A `task_create` that you gave an `id` of your own is different: repeat it with the same arguments, and no second task is made ([USAGE.md](USAGE.md)).
 
