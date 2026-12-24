@@ -36,7 +36,7 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for t
 |---|---|---|
 | `id` | TEXT primary key | |
 | `title` | TEXT, not null | |
-| `state` | TEXT, not null | `open`, `claimed`, then `done` or `failed` ([ADR 0043](adr/0043-task-lifecycle.md)) |
+| `state` | TEXT, not null | `open`, `claimed`, then `done` or `failed` ([ADR 0043](adr/0043-task-lifecycle.md)); a reader sees an open task that waits for another one as `waiting`, which is not stored ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)) |
 | `owner` | TEXT | NULL until claimed |
 | `version` | integer, not null | starts at 0, +1 on each claim, reclaim, release and assignment; a restore raises it further ([ADR 0063](adr/0063-backup-file.md)) |
 | `lease_until` | integer | unix seconds at which the claim ends; NULL when nobody holds the task, and for a claim stored without a lease by `0.1.0-alpha.1` or older ([ADR 0019](adr/0019-claim-leases.md)) |
@@ -51,13 +51,19 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for t
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | integer primary key | always 1 |
-| `version` | integer, not null | which changes to the tables this database has; now 3 |
+| `version` | integer, not null | which changes to the tables this database has; now 4 |
 
 `repo_limits`, since schema number 3 ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)). A repo with no row has no limit:
 | Column | Type | Meaning |
 |---|---|---|
 | `repo` | TEXT primary key | the `repo` of the tasks it is about |
 | `max_claims` | integer, not null | how many of them may be claimed at once; 0 pauses the repo |
+
+`task_blockers`, since schema number 4 (ADR 0067). One row for each link; the two columns are the primary key:
+| Column | Type | Meaning |
+|---|---|---|
+| `task` | TEXT, not null | the `id` of the task that waits |
+| `blocker` | TEXT, not null | the `id` of the task that has to be `done` first |
 
 No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
 
@@ -71,9 +77,9 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `insert_task(id, title, now)`: starts as `open`, owner NULL, version 0; a repeated id is an error.
 - `create_task(&NewTask, now) -> Created { created, new_repo }`: the same, with `created_by` and an optional `brief`, `repo` and `assignee`. If the id has a task with the same title, brief, repo and `created_by`, `created` is false and nothing changes; if one of them differs, it is refused as `already_exists` ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)). `new_repo` is true if the task was made in a repo that `list_repos` did not give before, while it gave others: the name may be misspelled (ADR 0066).
 - Every operation that changes a task, except `renew_lease`, sets `updated_at` to its `now`. The store never reads a clock.
-- `get_task(id) -> Option<Task>`; `list_tasks(state) -> Vec<Task>`: in id order, all of them or those in one state. The list has no briefs.
-- `snapshot() -> Snapshot`: every task, note and limit with every column, briefs included, read in one transaction. A database with another schema number is `Error::Unsupported` ([ADR 0063](adr/0063-backup-file.md)).
-- `restore(&Snapshot, now)`: puts a board in an empty database, all or nothing; a database with rows is `Refused` with the code `not_empty` and does not change. A limit below 0 is `invalid`, as in `set_repo_limit`. The version of a task that is not finished becomes `now` in milliseconds, or one more than it was if that is higher; every other field is stored as it is.
+- `get_task(id) -> Option<Task>`; `list_tasks(state) -> Vec<Task>`: in id order, all of them or those in one state. The list has no briefs. Both report an open task with a blocker that is not `done` as `waiting`, so a list of `open` leaves it out, and both give the id and the state of each blocker in `blocked_by` (ADR 0067). A claim does not look at the links yet.
+- `snapshot() -> Snapshot`: every task, note, limit and link with every column, briefs included, read in one transaction. A database with another schema number is `Error::Unsupported` ([ADR 0063](adr/0063-backup-file.md)).
+- `restore(&Snapshot, now)`: puts a board in an empty database, all or nothing; a database with rows is `Refused` with the code `not_empty` and does not change. A limit below 0 is `invalid`, as in `set_repo_limit`, and so is a task that is `waiting` or has a `blocked_by`: links go in `links`. The version of a task that is not finished becomes `now` in milliseconds, or one more than it was if that is higher; every other field is stored as it is.
 - `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1, lease_until=? WHERE id=? AND version=? AND state='open'`, where `lease_until` is `now + ttl`; one row updated means the claim won, so of two claimers with the same version only one gets `true`. Only an open task can be claimed (ADR 0052). There is no other way to claim, so every claim ends (ADR 0056). The statement also asks that the task is for `owner`; if only that is missing, it is refused as `not_for_you`, here and in `reclaim_expired` ([ADR 0065](adr/0065-a-task-for-someone-is-kept-for-them.md)). Last, it asks that the task's repo has a place left; if only that is missing, it is refused as `repo_full`, in both (ADR 0066).
 - `renew_lease(id, owner, version, now, ttl) -> bool`: moves the end of the owner's live lease (`now < lease_until`) to `now + ttl`. `version` must be the claim's version, which stays the same.
 - `reclaim_expired(id, owner, version, now, ttl) -> bool`: gives a task whose lease has ended (`now >= lease_until`) to `owner` with a new lease. `version` must be the ended claim's version, which rises by one.
@@ -108,6 +114,7 @@ Every backend passes the same tests.
 16. A note can be put on a task in any state, and the task does not change. On a task that does not exist it is `no_such_task` and nothing is written. A repeated id changes nothing. `list_notes` gives the notes of one task and no others, by `ts`, then `id`, so whoever takes a task over finds what the last holder wrote. When notes and their task arrive at the same moment, a note is there exactly if its writer was told so.
 17. A task that has an assignee goes only to that name and the names below it, in a claim and in a takeover; anyone else is `not_for_you` and nothing changes. `assign_task` works on an open task and from the second a lease ends, raises the version by one and fences the old holder; a wrong version, a live claim, a claim with no lease, a finished task and a task that is not there give false. Of assignments, claims, takeovers and a renewal at one moment, exactly one wins. After a `kill -9` an assignment is there as a whole or not at all, and an acknowledged one is there.
 18. A repo with a limit never has more live claims than that, whatever claims, takeovers, renewals and releases arrive at one moment, also for tasks that are made at that moment, and also from two stores on one Postgres database. The two exceptions, a renewal that comes too late and a repo that gets its limit while others claim, are in ADR 0066. A place is free from the second a lease ends. Without a place, a claim or takeover that would have won is `repo_full` and nothing changes; a wrong version or state is still false, and `not_for_you` comes first. A limit of 0 pauses the repo. A lower limit ends no claim, and a renewal is never refused because of one. An upgrade to the table that is cut off by `kill -9` keeps every row, and the next one completes it.
+19. An open task is reported as `waiting` as long as one of its blockers is open, waiting, claimed, failed or not there, and as `open` once all are done, by `get_task` and by every filter of `list_tasks`. A task in any other state keeps its word. The task itself does not change when its last blocker is done. A restored board waits for the same tasks, also from one database to the other.
 
 ## Turso backend
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002.
