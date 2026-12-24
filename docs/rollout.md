@@ -9,7 +9,7 @@ Built and dogfooded on one machine, across several repositories of one org. Rele
 - Every claim ends: after 900 seconds if no length is given, 8 hours at most (ADR 0056).
 - Local backups, with no paid storage. From 0.2.0-alpha.2 with `harbormaster backup` and `harbormaster restore` (ADR 0063); before it, with `pg_dump` or a copy of a stopped Turso database ([RUNBOOK.md](RUNBOOK.md), section 5).
 - Documentation fixes the dogfood runs found.
-- For 0.2.0-alpha.2: a limit on workers per repository, tasks with a brief and an addressee, links between tasks, and a Windows check in CI.
+- For 0.2.0-alpha.2, built: tasks with a brief, and a Windows check in CI. To come: a limit on workers per repository, an addressee for tasks, and links between tasks.
 
 ## Between phases 1 and 2
 The same build runs locally on a second machine, on Windows, with its own data, before anything connects.
