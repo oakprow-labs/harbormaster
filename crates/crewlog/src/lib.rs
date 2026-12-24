@@ -206,20 +206,20 @@ pub(crate) fn not_as_written() -> Error {
     )
 }
 
-/// The most characters of an id in the answer that there is no such task.
-const SHOWN_ID_CHARS: usize = 100;
+/// The most characters of an id or a name in a refusal.
+const SHOWN_CHARS: usize = 100;
 
-/// An id that was only looked for, so it can be anything and as long as a request. It is
-/// cut if it is long, and written as a Rust string if a reader could mistake it: if it is
-/// empty or has a space or a character to escape. `harbormaster-mcp` has the same rule.
-fn shown_id(id: &str) -> String {
-    let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
+/// An id or a name that a caller sent, so it can be anything and as long as a request. It
+/// is cut if it is long, and written as a Rust string if a reader could mistake it: if it
+/// is empty or has a space or a character to escape. `harbormaster-mcp` has the same rule.
+fn shown(text: &str) -> String {
+    let start: String = text.chars().take(SHOWN_CHARS).collect();
     let quoted = format!("{start:?}");
     let plain = !start.is_empty() && !start.contains(' ') && quoted.len() == start.len() + 2;
-    let cut = start.len() < id.len();
+    let cut = start.len() < text.len();
     let mut shown = if plain { start } else { quoted };
     if cut {
-        shown.push_str(&format!("... ({} bytes)", id.len()));
+        shown.push_str(&format!("... ({} bytes)", text.len()));
     }
     shown
 }
@@ -228,7 +228,55 @@ fn shown_id(id: &str) -> String {
 pub(crate) fn no_such_task(id: &str) -> Error {
     Error::Refused {
         code: "no_such_task".into(),
-        message: format!("there is no task {}", shown_id(id)),
+        message: format!("there is no task {}", shown(id)),
+    }
+}
+
+/// Whether a task for `assignee` is for `owner`: one for `pc` is for `pc` and `pc/alice`,
+/// not for `pc2`. The claim statements of both backends have the same rule.
+fn is_for(assignee: &str, owner: &str) -> bool {
+    owner
+        .strip_prefix(assignee)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The answer to a claim that changed nothing, from the task as it was read afterwards.
+pub(crate) fn lost_claim(
+    stored: Option<Task>,
+    owner: &str,
+    expected_version: i64,
+) -> Result<bool, Error> {
+    let open = |t: &Task| t.state == "open" && t.version == expected_version;
+    lost(stored.filter(open), owner)
+}
+
+/// The answer to a takeover that changed nothing, as in [`lost_claim`].
+pub(crate) fn lost_takeover(
+    stored: Option<Task>,
+    owner: &str,
+    version: i64,
+    now: i64,
+) -> Result<bool, Error> {
+    let ended = |t: &Task| {
+        t.state == "claimed" && t.version == version && t.lease_until.is_some_and(|end| end <= now)
+    };
+    lost(stored.filter(ended), owner)
+}
+
+/// `free` is the task if it can be had at the version the caller named.
+fn lost(free: Option<Task>, owner: &str) -> Result<bool, Error> {
+    let Some(task) = free else { return Ok(false) };
+    match task.assignee.filter(|assignee| !is_for(assignee, owner)) {
+        None => Ok(false),
+        Some(assignee) => Err(Error::Refused {
+            code: "not_for_you".into(),
+            message: format!(
+                "{} is for {}, not {}",
+                shown(&task.id),
+                shown(&assignee),
+                shown(owner)
+            ),
+        }),
     }
 }
 

@@ -56,7 +56,7 @@ pub struct Task {
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
     pub lease_until: Option<i64>,
     pub repo: Option<String>,
-    /// Who the task is meant for.
+    /// Who the task is for: `pc` is for `pc` and every `pc/...`. `None` is anyone.
     pub assignee: Option<String>,
     pub created_by: Option<String>,
     /// Unix seconds at which the task was made. `None` if that was before the column
@@ -101,7 +101,8 @@ pub struct NewTask {
     /// What to do, in full.
     pub brief: Option<String>,
     pub repo: Option<String>,
-    /// Who the task is meant for. It is a label: anyone can claim the task.
+    /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`.
+    /// Only they can claim it or take it over. `None` is anyone.
     pub assignee: Option<String>,
 }
 
@@ -259,6 +260,10 @@ pub trait Store {
     /// not keep the task (ADR 0056); [`DEFAULT_LEASE_SECS`](crate::DEFAULT_LEASE_SECS) is
     /// the usual length. A `ttl` over [`MAX_LEASE_SECS`](crate::MAX_LEASE_SECS) is
     /// `Error::Config`, here and in `renew_lease` and `reclaim_expired`.
+    ///
+    /// A task that has an assignee goes only to that name and to names that begin with it
+    /// and a `/`. For any other `owner` it is `Error::Refused` with the code `not_for_you`
+    /// if the claim could have won otherwise, here and in `reclaim_expired` (ADR 0065).
     fn claim_task_leased(
         &self,
         id: &str,

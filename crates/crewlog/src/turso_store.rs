@@ -55,6 +55,10 @@ const NOTE: &str = "id, ts, author, kind, body, task, received_at";
 const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
      created_by, created_at, updated_at";
 
+/// Whether the task is for the owner in `?1`, as in `crate::is_for`.
+const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?1
+     OR substr(?1, 1, length(assignee) + 1) = assignee || '/')";
+
 /// Handle to a background checkpoint loop; dropping it stops the loop.
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
 
@@ -648,9 +652,11 @@ impl Store for TursoStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
-                 lease_until = ?4, updated_at = ?5 WHERE id = ?2 AND version = ?3
-                 AND state = 'open'",
+                &format!(
+                    "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
+                     lease_until = ?4, updated_at = ?5 WHERE id = ?2 AND version = ?3
+                     AND state = 'open' AND {FOR_OWNER}"
+                ),
                 vec![
                     s(owner),
                     s(id),
@@ -660,7 +666,10 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        crate::lost_claim(self.get_task(id).await?, owner, expected_version)
     }
 
     async fn renew_lease(
@@ -701,10 +710,12 @@ impl Store for TursoStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
-                 updated_at = ?5
-                 WHERE id = ?3 AND version = ?4 AND state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?5",
+                &format!(
+                    "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
+                     updated_at = ?5
+                     WHERE id = ?3 AND version = ?4 AND state = 'claimed'
+                     AND lease_until IS NOT NULL AND lease_until <= ?5 AND {FOR_OWNER}"
+                ),
                 vec![
                     s(owner),
                     Value::Integer(until),
@@ -714,7 +725,10 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        crate::lost_takeover(self.get_task(id).await?, owner, version, now)
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
