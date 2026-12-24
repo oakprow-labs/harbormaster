@@ -106,7 +106,7 @@ fn tool_defs() -> Value {
         {"name": "note_search", "description": "Find notes whose body contains a keyword.",
          "inputSchema": s(json!({"keyword": {"type": "string"}}), &["keyword"])},
         {"name": "task_create", "description": "Create an open task; returns its id. Say in `brief` what to do: it cannot be changed later.",
-         "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
+         "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web; if the reply has a `hint`, check the spelling"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its brief (what to do) and how many notes task_notes will show.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
@@ -568,7 +568,13 @@ impl McpServer {
                 task.repo = optional_arg(args, "repo")?;
                 task.assignee = optional_arg(args, "assignee")?;
                 match client.create_task(&task).await {
-                    Ok(made) => Ok(json!({"id": task.id, "created": made.created})),
+                    Ok(made) => {
+                        let mut reply = json!({"id": task.id, "created": made.created});
+                        if let Some(hint) = made.hint {
+                            reply["hint"] = hint.into();
+                        }
+                        Ok(reply)
+                    }
                     Err(e) if is_too_old(&e, "create_task") => {
                         Err("no task was created: the harbormaster server is too old for task_create; upgrade the server".into())
                     }
