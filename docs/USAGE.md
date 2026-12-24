@@ -13,6 +13,7 @@ cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127
 - A new `?mvcc` database is made in files called `crew.db.unfinished.*` and gets its name when it is complete, so it can be cut off at any time. This needs a file system with hard links. If the path is a symbolic link, the database and its `.db-log` file are made where the link leads, and the `-wal` file beside the link. If the database is missing but its `-wal` or `.db-log` file still holds data, the server refuses to make a new one ([ADR 0084](adr/0084-new-mvcc-database-under-another-name.md)).
 - **An older version could leave a new `?mvcc` database damaged** when its first start was cut off. The server then exits with `a program was cut off while it made this database` and names the files to delete. They hold no notes or tasks. Do not delete a database on any other error.
 - Stop it with Ctrl-C or `kill` (SIGINT or SIGTERM; on Windows Ctrl+C or Ctrl+Break): it stops accepting, finishes the writes in progress, checkpoints once and exits 0. Connections still busy after 10 seconds are abandoned.
+- The server also stops by itself, with exit status 1, when it can no longer write (ADR 0032). It first sends the replies in progress, for at most 5 seconds.
 
 ## Talk to it
 One JSON object per line over TCP, one JSON reply per line. A request line may be at most 1 MiB.
@@ -33,6 +34,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 ```
+One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)).
+
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 ### Refusals
@@ -82,7 +85,16 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server still builds the whole reply.
 
 ## Back up
-On Postgres, use `pg_dump`. On Turso, stop the server first and never copy the files of a running one. If it exited 0, copy the database file. If it did not, or was killed, copy the database, its `-wal` file and its `.db-log` file together, those that exist. [RUNBOOK.md](RUNBOOK.md) has the commands.
+```
+harbormaster backup 127.0.0.1:7878 board-2026-12-23.backup
+harbormaster restore board-2026-12-23.backup turso:///var/lib/harbormaster/new.db
+```
+- `backup` asks the running server, so nothing has to stop. The file is one moment of the whole board, the same for Turso and Postgres, and only its owner can read it. An existing file is not overwritten.
+- `restore` needs an empty database that no server is using. It checks the whole file first and puts back everything or nothing. The same file can go into Turso or Postgres.
+- A restore ends the use of every claim from before it. The limit: a second restore of the same file may not end the claims made after the first, so stop every session before it ([ADR 0063](adr/0063-backup-file.md)). A task that is not finished gets a new, much higher `version`, so a session that still works on an old claim is refused; it has to read the task again. All other fields come back as they were.
+- Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line.
+
+Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says how to check a backup, restore and move a board, and how to copy the files of a stopped server.
 
 ## MCP server
 

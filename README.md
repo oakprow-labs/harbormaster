@@ -7,7 +7,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
-[Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.1.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Decisions (ADRs)](docs/adr/)
+[Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.1.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Releasing](docs/RELEASING.md) · [Decisions (ADRs)](docs/adr/)
 
 </div>
 
@@ -89,7 +89,7 @@ flowchart LR
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.2.0 (alphas)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 release ✅<br/>alpha.2: backup command, worker limit, task briefs, task links, Windows check 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
+        h1["0.2.0 (alphas)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 release ✅<br/>alpha.2: backup command ✅<br/>alpha.2: worker limit, task briefs, task links, Windows check 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
         h3 --> h4["0.4.0<br/>rest of authentication 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>public-network listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
@@ -104,7 +104,7 @@ What `0.2.0-alpha.1` adds to `0.1.0-alpha.1` is in its [release notes](docs/rele
 
 ## Working on it
 
-Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.md](docs/SPEC.md); the rules for the data model, the Store contract and the backends are there. Tests are written first, and every PR passes `cargo fmt`, `cargo clippy -- -D warnings` and the tests, with the Postgres tests run against a real server in CI.
+Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.md](docs/SPEC.md); the rules for the data model, the Store contract and the backends are there. Tests are written first, and every PR passes `cargo fmt`, `cargo clippy -- -D warnings` and the tests, with the Postgres tests run against a real server in CI. Once a week the OpenSSF Scorecard checks how the repository is set up ([ADR 0074](docs/adr/0074-openssf-scorecard.md)); no merge waits for it.
 
 ## Licence
 

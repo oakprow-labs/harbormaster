@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{CheckpointTask, Error, Note, PgStore, Store, Task, TursoStore};
+use crate::{CheckpointTask, Error, Note, PgStore, Snapshot, Store, Task, TursoStore};
 
 /// A store opened from a URL; see [`connect`].
 pub enum Db {
@@ -190,6 +190,18 @@ impl Store for Db {
         match self {
             Db::Turso(s) => s.list_tasks(state).await,
             Db::Postgres(s) => s.list_tasks(state).await,
+        }
+    }
+    async fn snapshot(&self) -> Result<Snapshot, Error> {
+        match self {
+            Db::Turso(s) => s.snapshot().await,
+            Db::Postgres(s) => s.snapshot().await,
+        }
+    }
+    async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.restore(board, now).await,
+            Db::Postgres(s) => s.restore(board, now).await,
         }
     }
     async fn finish_task(

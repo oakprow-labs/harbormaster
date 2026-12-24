@@ -18,6 +18,7 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | A server killed while it makes a new `?mvcc` database can start again | CI has a test for it, which was written and tried on Linux |
 | Closing the window, signing out, restarting Windows, a power cut, sleep | no |
 | `harbormaster-mcp` | CI, but not with Claude Code |
+| The `backup` and `restore` lines under "Back up" | no |
 | Copying the files as a backup | not on Windows |
 | The messages under "When something fails" | CI, except the ones about `aegis`, the port and hard links, which nobody has seen there. The one about a program that was cut off has a CI test, which was written and tried on Linux |
 
@@ -94,4 +95,12 @@ Closing the window, signing out, shutting down or restarting is not a clean stop
 A claim's lease counts the time the PC is asleep. A claim whose lease (900 seconds by default) ran out meanwhile can be taken by another session, and its holder has to claim again.
 
 ## Back up
-Stop the server with Ctrl+C, then copy `crew.db`, and `crew.db-wal` and `crew.db-log` if they exist. Do not copy them while it runs.
+The server keeps running. In another window:
+
+```powershell
+harbormaster backup 127.0.0.1:7878 "$env:LOCALAPPDATA\harbormaster\board-$(Get-Date -Format yyyy-MM-dd-HHmm).backup"
+```
+
+Copy the file to another disk. On Windows, who can read it depends on its folder, and it holds every note and brief. To restore it, stop the server with Ctrl+C, move `crew.db`, `crew.db-wal` and `crew.db-log` to a new folder, and run `harbormaster restore` with the file and the `turso://` address. [RUNBOOK.md](RUNBOOK.md), section 5, says how to check a backup and what a restore changes.
+
+Without the command, stop the server with Ctrl+C, then copy `crew.db`, and `crew.db-wal` and `crew.db-log` if they exist. Do not copy them while it runs.

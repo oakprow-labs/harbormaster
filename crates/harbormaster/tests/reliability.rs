@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -31,6 +31,13 @@ impl Server {
         Self::spawn(command)
     }
 
+    /// Starts the server and closes the pipe it logs to, as when a log collector dies.
+    fn start_without_log(url: &str) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
+        command.args([url, "127.0.0.1:0"]);
+        Self::spawn_with_log(command).0
+    }
+
     /// Starts the server with a file size limit, which only a shell can set.
     /// `exec` leaves no shell between the test and the server.
     #[cfg(unix)]
@@ -45,7 +52,18 @@ impl Server {
         Self::spawn(command)
     }
 
-    fn spawn(mut command: Command) -> Self {
+    fn spawn(command: Command) -> Self {
+        let (server, mut stderr) = Self::spawn_with_log(command);
+        std::thread::spawn(move || {
+            let mut sink = String::new();
+            while stderr.read_line(&mut sink).unwrap_or(0) > 0 {
+                sink.clear();
+            }
+        });
+        server
+    }
+
+    fn spawn_with_log(mut command: Command) -> (Self, BufReader<ChildStderr>) {
         let mut child = command
             .env("HARBORMASTER_CHECKPOINT_SECS", "1")
             .stderr(Stdio::piped())
@@ -56,13 +74,7 @@ impl Server {
         stderr.read_line(&mut line).unwrap();
         assert!(line.contains("listening"), "server said: {line:?}");
         let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
-        std::thread::spawn(move || {
-            let mut sink = String::new();
-            while stderr.read_line(&mut sink).unwrap_or(0) > 0 {
-                sink.clear();
-            }
-        });
-        Self { child, addr }
+        (Self { child, addr }, stderr)
     }
 
     fn kill9(&mut self) {
@@ -95,6 +107,10 @@ impl Conn {
 
     fn ask(&mut self, req: &Value) -> std::io::Result<Value> {
         self.writer.write_all(format!("{req}\n").as_bytes())?;
+        self.reply()
+    }
+
+    fn reply(&mut self) -> std::io::Result<Value> {
         let mut line = String::new();
         if self.reader.read_line(&mut line)? == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
@@ -822,6 +838,192 @@ fn a_server_that_takes_the_lock_back_stops_if_the_database_is_newer() {
     assert_eq!(psql(&base, &stored), "1");
 }
 
+/// A `psql` that keeps a table locked, so that writes to it wait.
+struct TableLock {
+    psql: Child,
+}
+
+impl TableLock {
+    fn take(base: &str, table: &str) -> Self {
+        let program = std::env::var("HARBORMASTER_TEST_PSQL").unwrap_or_else(|_| "psql".into());
+        let mut psql = Command::new(program)
+            .args([base, "-qAt", "-v", "ON_ERROR_STOP=1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("run psql");
+        writeln!(
+            psql.stdin.as_mut().unwrap(),
+            "BEGIN; LOCK TABLE {table}; SELECT 'locked';"
+        )
+        .unwrap();
+        let mut said = String::new();
+        BufReader::new(psql.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert_eq!(said.trim(), "locked");
+        Self { psql }
+    }
+
+    fn release(mut self) {
+        writeln!(self.psql.stdin.take().unwrap(), "COMMIT;").unwrap();
+        assert!(self.psql.wait().unwrap().success());
+    }
+}
+
+/// Sends `request` and returns once the server has read it: it arrives together with
+/// another request, whose reply is awaited here.
+fn send_and_wait_until_read(addr: &str, request: &Value) -> Conn {
+    let mut c = Conn::open(addr).unwrap();
+    let first = json!({"op":"get_task","id":"none"});
+    c.writer
+        .write_all(format!("{first}\n{request}\n").as_bytes())
+        .unwrap();
+    assert!(c.reply().unwrap()["task"].is_null());
+    c
+}
+
+/// `count` clients that each wait for the reply to one note.
+fn waiting_writers(addr: &str, count: u64) -> Vec<Conn> {
+    (0..count)
+        .map(|i| send_and_wait_until_read(addr, &note(&format!("w{i}"), i)))
+        .collect()
+}
+
+#[test]
+fn every_waiting_client_is_told_when_the_writer_stops() {
+    waiting_clients_are_told("last-replies", Server::start);
+}
+
+#[test]
+fn every_waiting_client_is_told_when_nobody_reads_the_log() {
+    waiting_clients_are_told("closed-log", Server::start_without_log);
+}
+
+fn waiting_clients_are_told(name: &str, start: fn(&str) -> Server) {
+    let Some(base) = postgres() else { return };
+    let mut server = start(&db_url(name));
+    let schema = schema_name(name);
+    let table = TableLock::take(&base, &format!("{schema}.notes"));
+    let clients = waiting_writers(&server.addr, 50);
+
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+    cut_lock_connection(&base, name);
+
+    let replies: Vec<_> = clients.into_iter().map(|mut c| c.reply()).collect();
+    let told = |r: &std::io::Result<Value>| r.as_ref().is_ok_and(|r| r["error"].is_string());
+    assert!(replies.iter().all(told), "{replies:?}");
+    assert_eq!(exit_code(&mut server), Some(1));
+    table.release();
+    let stored = format!("SELECT count(*) FROM {schema}.notes");
+    assert_eq!(psql(&base, &stored), "0");
+}
+
+#[cfg(unix)]
+fn sigterm(server: &Server) {
+    let pid = server.child.id().to_string();
+    let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    assert!(sent.success());
+}
+
+/// Returns once the server has begun to stop and takes no more clients.
+#[cfg(unix)]
+fn wait_until_closed(addr: &str) {
+    for _ in 0..3000 {
+        if TcpStream::connect(addr).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the server still accepts clients");
+}
+
+#[cfg(unix)]
+#[test]
+fn every_waiting_client_is_answered_when_a_signal_stops_the_server() {
+    let Some(base) = postgres() else { return };
+    let name = "signal-replies";
+    let mut server = Server::start(&db_url(name));
+    let schema = schema_name(name);
+    let table = TableLock::take(&base, &format!("{schema}.notes"));
+    let clients = waiting_writers(&server.addr, 50);
+
+    sigterm(&server);
+    wait_until_closed(&server.addr);
+    table.release();
+
+    let replies: Vec<_> = clients.into_iter().map(|mut c| c.reply()).collect();
+    let stored = |r: &std::io::Result<Value>| r.as_ref().is_ok_and(|r| r["ok"] == true);
+    assert!(replies.iter().all(stored), "{replies:?}");
+    assert_eq!(exit_code(&mut server), Some(0));
+    let count = format!("SELECT count(*) FROM {schema}.notes");
+    assert_eq!(psql(&base, &count), "50");
+}
+
+/// Returns a client that works, and one that asked for a reply and does not read it. That
+/// reply is larger than the socket buffers, so it is still being written when the server
+/// gives up on it.
+#[cfg(unix)]
+fn stuck_client(addr: &str) -> (Conn, Conn) {
+    let mut c = Conn::open(addr).unwrap();
+    for i in 0..20 {
+        let mut big = note(&format!("n{i}"), i);
+        big["body"] = "w".repeat(1_000_000).into();
+        assert_eq!(c.ask(&big).unwrap()["ok"], true);
+    }
+    let all = json!({"op":"search_notes","keyword":"w"});
+    let stuck = send_and_wait_until_read(addr, &all);
+    (c, stuck)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_client_that_does_not_read_cannot_hold_a_stopped_writer_nor_a_signal_hide_it() {
+    let Some(base) = postgres() else { return };
+    let name = "stuck-client";
+    let mut server = Server::start(&db_url(name));
+    let schema = schema_name(name);
+    let (mut c, stuck) = stuck_client(&server.addr);
+
+    psql(
+        &base,
+        &format!("UPDATE {schema}.schema_version SET version = 99"),
+    );
+    cut_lock_connection(&base, name);
+    let limit = Duration::from_secs(5);
+    let asked = std::time::Instant::now();
+    let refused = c.ask(&note("late", 1)).unwrap();
+    assert!(refused["error"].is_string(), "{refused}");
+    wait_until_closed(&server.addr);
+    let closed = asked.elapsed();
+    assert!(closed < limit, "still took clients after {closed:?}");
+    sigterm(&server);
+
+    assert_eq!(exit_code(&mut server), Some(1));
+    let exited = asked.elapsed();
+    assert!((limit..limit * 2).contains(&exited), "{exited:?}");
+    drop(stuck);
+}
+
+/// After 10 seconds the server says that it gives up on the client, and nobody reads that.
+#[cfg(unix)]
+#[test]
+fn a_signal_stops_the_server_cleanly_with_a_stuck_client_when_nobody_reads_the_log() {
+    let mut server = Server::start_without_log(&db_url("signal-closed-log"));
+    let (_c, stuck) = stuck_client(&server.addr);
+
+    let asked = Instant::now();
+    sigterm(&server);
+
+    assert_eq!(exit_code(&mut server), Some(0));
+    let exited = asked.elapsed();
+    assert!(exited >= Duration::from_secs(10), "{exited:?}");
+    drop(stuck);
+}
+
 #[test]
 fn two_servers_in_two_schemas_of_one_postgres_database_both_run() {
     if postgres().is_none() {
@@ -856,9 +1058,13 @@ fn a_server_that_lost_the_database_to_another_exits_and_writes_nothing() {
     let second = Server::start(&url);
 
     let mut old = Conn::open(&first.addr).unwrap();
-    if let Ok(reply) = old.ask(&note("late", 1)) {
-        assert!(reply["error"].is_string(), "{reply}");
-    }
+    let reply = old.ask(&note("late", 1)).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("another harbormaster server")),
+        "{reply}"
+    );
     assert_eq!(exit_code(&mut first), Some(1));
 
     let mut c = Conn::open(&second.addr).unwrap();
