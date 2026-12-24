@@ -94,6 +94,7 @@ enum Request {
         owner: String,
         version: i64,
     },
+    AssignTask(AssignTask),
     Backup,
 }
 
@@ -137,6 +138,18 @@ impl From<CreateTask> for NewTask {
         new.assignee = t.assignee;
         new
     }
+}
+
+/// Refuses a field it does not know, as `CreateTask` does. `assignee` must be there, and
+/// null is anyone: a sender that forgot it must not open the task to everyone.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignTask {
+    id: String,
+    /// Serde takes a missing `Option` for `None`, unless the field names its function.
+    #[serde(deserialize_with = "Option::deserialize")]
+    assignee: Option<String>,
+    expected_version: i64,
 }
 
 fn now() -> i64 {
@@ -323,6 +336,10 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::ReleaseTask { id, owner, version } => {
             json!({"released": q.release_task(&id, &owner, version, now()).await?})
+        }
+        Request::AssignTask(t) => {
+            let to = t.assignee.as_deref();
+            json!({"assigned": q.assign_task(&t.id, to, t.expected_version, now()).await?})
         }
         Request::Backup => {
             let taken_at = now();
