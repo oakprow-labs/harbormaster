@@ -34,6 +34,8 @@ enum Request {
         owner: String,
         version: i64,
     },
+    InsertNoteOnTask(NoteOnTask),
+    ListNotes(NotesOfTask),
     GetNote {
         id: String,
     },
@@ -95,8 +97,27 @@ enum Request {
     Backup,
 }
 
-/// Refuses a field it does not know, unlike the requests above: a caller must not be
-/// told that its task was made when part of it was dropped (ADR 0076).
+/// Refuses a field it does not know, as `CreateTask` does (ADR 0076). So a sender that
+/// adds `owner` and `version` gets an error, not a note without the check.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteOnTask {
+    id: String,
+    ts: i64,
+    author: String,
+    kind: String,
+    body: String,
+    task: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotesOfTask {
+    task: String,
+}
+
+/// Refuses a field it does not know, unlike the older requests above: a caller must not
+/// be told that its task was made when part of it was dropped (ADR 0076).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateTask {
@@ -218,6 +239,15 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         } => {
             let note = Note::new(id, ts, author, kind, body);
             json!({"written": q.insert_note_fenced(&note, &task, &owner, version, now()).await?})
+        }
+        Request::InsertNoteOnTask(n) => {
+            let note = Note::new(n.id, n.ts, n.author, n.kind, n.body);
+            q.insert_note_on_task(&note, &n.task, now()).await?;
+            json!({"ok": true})
+        }
+        Request::ListNotes(NotesOfTask { task }) => {
+            let notes = q.store().list_notes(&task).await?;
+            json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})

@@ -32,6 +32,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"renew_lease","id":"t1","owner":"oakprow","version":1,"ttl":300}  -> {"extended":true,"lease_until":1766275500}   (owner only, while the lease is live, at the claim's version, which stays the same)
 {"op":"reclaim_expired","id":"t1","owner":"other","version":1,"ttl":300}  -> {"reclaimed":true,"lease_until":1766275800}   (only once the lease has expired, at the expired claim's version, which rises by one)
 {"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}  -> {"written":true}   (false and nothing stored once the claim expired, was taken over or released)
+{"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}  -> {"ok":true}   (needs no claim; an error if there is no such task)
+{"op":"list_notes","task":"t1"}  -> {"notes":[...]}   (the notes on this task, by `ts`)
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
@@ -41,9 +43,9 @@ One request answers with many lines: `{"op":"backup"}` sends the whole board as 
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 ### Refusals
-Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The words so far are `invalid`, `already_exists` from `create_task`, and `brief_not_shown` from a claim or takeover; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
+Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The words so far are `invalid`, `already_exists` from `create_task`, `brief_not_shown` from a claim or takeover, and `no_such_task` from `insert_note_on_task`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
 
-Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, any text of a new task, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
+Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
 
@@ -53,8 +55,8 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 - `created_by` is required. `brief` (what to do, in full), `repo` and `assignee` are optional. The assignee is a label: anyone can claim the task.
 - Sending the same request again is safe, so do that if the connection broke before the reply. `{"created":false}` means that a task with this `id` and the same `title`, `brief`, `repo` and `created_by` was there already, and nothing changed. The assignee is not compared. If one of the four differs, the answer is an error with the code `already_exists`.
 - A brief is 1 to 32,768 bytes of UTF-8. The three names are 1 to 200 bytes, with no spaces or control characters, and with text on both sides of every `/`. Anything else is refused as `invalid`, never cut to fit ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)).
-- A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The other requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
-- No request changes these fields later. Write a correction as a note.
+- A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The older requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
+- No request changes these fields later. Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
 - `get_task` shows the brief. `list_tasks` and the reply to a claim do not.
 - `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief with `insert_task` instead: the server answers `ok` and drops it.
 
@@ -68,8 +70,21 @@ A client that cannot show the brief would start its worker from the title alone,
 - `harbormaster-mcp` up to `0.2.0-alpha.1` gets this refusal and passes the text on. Newer ones put the brief in the reply of `task_claim`.
 - `renew_lease`, `finish_task` and `release_task` need nothing new.
 
+### Notes on a task
+A note belongs to a task if it was written under a claim with `insert_note_fenced`, or put on the task with `insert_note_on_task` ([ADR 0081](adr/0081-notes-by-task.md)).
+
+- After you take a task, send `list_notes`. It gives what earlier holders wrote under their claims, also one that crashed, and what others put on the task, such as a correction to the brief.
+- `insert_note_on_task` works for anyone and in every state of the task, also when it is held or finished. It does not change the task. While you hold a claim, use `insert_note_fenced`, which writes nothing once the claim is gone.
+- If there is no such task, the answer is `{"error":"there is no task t9","code":"no_such_task"}` and nothing is written. `list_notes` then gives an empty list.
+- Sending the same note again is safe. If the `id` is that of another note, the answer is still `ok` and that note stays as it was, so use a new `id` for each note.
+- The list goes by `ts`, the writers' clocks. Each note also has `received_at`, by the server's clock.
+- A plain note is not listed, even if its text names the task: `insert_note` ignores a `task`. Notes stored by `0.2.0-alpha.1` or older are not listed either.
+- Both requests refuse a field they do not know. `0.2.0-alpha.1` and older do not have them: they answer `unknown variant` and write nothing.
+
+In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. The MCP tools do not have them yet.
+
 ### Times
-A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task whose claim the note was written under, or null.
+A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
 
 A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released or finished, and not by a renewal: on a claimed task it says since when it has been held, on a finished one when it ended.
 

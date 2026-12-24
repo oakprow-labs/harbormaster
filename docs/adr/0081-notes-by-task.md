@@ -38,3 +38,19 @@ Whoever has their own `Store` in Rust must add the two methods. No request, repl
 Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres; notes that arrive together with their task in `crewlog/tests/claim_races.rs`.
 
 Revisit: an index on `notes.task`, if `list_notes` becomes slow on a large board. That needs no new column.
+
+Edit (2026-12-23): on the wire, in the server and the client. This is the next change named under Breaks, and no existing request, reply or table changes.
+- `insert_note_on_task {id, ts, author, kind, body, task}` answers `{"ok": true}`, or `{"error":"there is no task t9","code":"no_such_task"}`.
+- `list_notes {task}` answers `{"notes": [...]}`, with the same fields for each note as `get_note`.
+- Both refuse a field they do not know ([ADR 0076](0076-create-task-refuses-unknown-fields.md)). Whoever adds `owner` and `version` to `insert_note_on_task`, and so expects the check of `insert_note_fenced`, gets an error and not an unchecked note.
+- A server without them answers `unknown variant` and writes nothing. The client returns that as an error and does not try `insert_note`, which would lose the task.
+
+Edit (2026-12-23): rejected for the requests on the wire:
+- An optional `task` in the request `insert_note`: an older server ignores it and answers `ok`, and the note has no task.
+
+Edit (2026-12-23): consequences of the requests on the wire:
+- The reply to `list_notes` has no limit either.
+- Anyone who can reach the server can put a note on any task. There is no authentication yet, and an author is only what the caller says.
+- The MCP tools do not use the two requests yet.
+
+Edit (2026-12-23): tests for the requests on the wire: `harbormaster/tests/server.rs`, `harbormaster/tests/queue.rs`, `client/tests/client.rs` and `client/tests/wire.rs`.

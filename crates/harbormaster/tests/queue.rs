@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewlog::{Error, NewTask, Store, connect};
+use crewlog::{Error, NewTask, Note, Store, connect};
 use harbormaster::WriterQueue;
 
 async fn queue() -> WriterQueue {
@@ -88,4 +88,20 @@ async fn a_refused_create_does_not_stop_the_queue() {
         "{err:?}"
     );
     assert!(!q.create_task(&lead, 0).await.unwrap().created);
+}
+
+#[tokio::test]
+async fn a_refused_note_on_a_task_does_not_stop_the_queue() {
+    let q = queue().await;
+    let note = Note::new("n1", 1, "lead", "k", "x");
+    let err = q.insert_note_on_task(&note, "t1", 5).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "no_such_task"),
+        "{err:?}"
+    );
+    q.insert_task("t1", "x", 6).await.unwrap();
+    q.insert_note_on_task(&note, "t1", 7).await.unwrap();
+    let listed = q.store().list_notes("t1").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].received_at, Some(7));
 }
