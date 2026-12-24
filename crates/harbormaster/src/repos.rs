@@ -39,11 +39,12 @@ pub async fn set_limit(addr: &str, repo: &str, limit: Option<i64>) -> Result<(),
     let mut server = Server::reach(addr).await?;
     let there = server.repos().await?;
     let request = json!({"op": "set_repo_limit", "repo": repo, "limit": limit});
-    let reply = server
-        .ask(&request)
-        .await
-        .map_err(|e| format!("{e}; the limit may be set all the same; list-repos shows it"))?;
-    server.accepted(reply)?;
+    let unsure = |e| format!("{e}; the limit may be set all the same; list-repos shows it");
+    let reply = server.ask(&request).await.map_err(unsure)?;
+    let reply = accepted(reply)?;
+    if reply.get("ok") != Some(&Value::Bool(true)) {
+        return Err(unsure("the server did not say ok".into()).into());
+    }
     let name = word(repo);
     say(&match limit {
         None => format!("{name} has no limit"),
@@ -121,8 +122,11 @@ impl<'a> Server<'a> {
 
     async fn repos(&mut self) -> Result<Vec<Repo>, Failure> {
         let reply = self.ask(&json!({"op": "list_repos"})).await?;
-        let mut reply = self.accepted(reply)?;
-        serde_json::from_value(reply["repos"].take()).map_err(|_| self.is_another())
+        let mut reply = accepted(reply)?;
+        let repos = reply.get_mut("repos").map(Value::take);
+        repos
+            .and_then(|repos| serde_json::from_value(repos).ok())
+            .ok_or_else(|| self.is_another())
     }
 
     /// Sends a request and gives the reply, which can be an error from the server.
@@ -143,18 +147,18 @@ impl<'a> Server<'a> {
         serde_json::from_slice(&reply).map_err(|_| self.is_another())
     }
 
-    fn accepted(&self, reply: Value) -> Result<Value, Failure> {
-        match reply.get("error").and_then(Value::as_str) {
-            Some(e) if e.starts_with("bad request: unknown variant") => {
-                Err("the server is too old for this; upgrade it".into())
-            }
-            Some(e) => Err(format!("the server refused: {e}").into()),
-            None if reply.is_object() => Ok(reply),
-            None => Err(self.is_another()),
-        }
-    }
-
     fn is_another(&self) -> Failure {
         format!("{} is not a harbormaster server", self.addr).into()
+    }
+}
+
+/// The reply, unless it is an error from the server.
+fn accepted(reply: Value) -> Result<Value, Failure> {
+    match reply.get("error").and_then(Value::as_str) {
+        Some(e) if e.starts_with("bad request: unknown variant") => {
+            Err("the server is too old for this; upgrade it".into())
+        }
+        Some(e) => Err(format!("the server refused: {e}").into()),
+        None => Ok(reply),
     }
 }
