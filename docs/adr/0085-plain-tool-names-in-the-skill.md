@@ -13,7 +13,7 @@ harbormaster is meant for any MCP client. The skill spelled every tool as Claude
 | `harbormaster_task_claim` | OpenCode 2.6.7 | [MCP servers](https://github.com/anomalyco/opencode/blob/v2.6.7/services/site/src/docs/content/mcp-servers.mdx) |
 | | Kilo Code 7.11.3 | [MCP](https://github.com/Kilo-Org/kilocode/blob/v7.11.3/packages/kilo-docs/pages/automate/mcp/using-in-kilo-code.md) |
 | `harbormaster__task_claim` | Goose 1.64.0 | [Code Mode](https://github.com/aaif-goose/goose/blob/v1.64.0/documentation/docs/guides/managing-tools/code-mode.md) |
-| | Cline 4.1.30 | [source](https://github.com/cline/cline/blob/v4.1.30/sdk/packages/core/src/extensions/mcp/name-transform.ts) |
+| | Cline 4.1.30 (its command line: 3.0.77) | [source](https://github.com/cline/cline/blob/v4.1.30/sdk/packages/core/src/extensions/mcp/name-transform.ts) |
 | `task_claim`, in a group named after the server | Codex CLI 0.180.0 | [source](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-mcp/src/tools.rs) |
 
 All of them but Claude Code read skills from `.agents/skills/` and project instructions from `AGENTS.md`. We read that in:
@@ -47,6 +47,6 @@ Claude Code reads [`.claude/skills/`](https://code.claude.com/docs/en/skills) an
 - The skill has 40 lines and is a little shorter (it had 38 lines and 4,484 bytes).
 - The programs change often, so a name or a setting may be out of date soon. The links point at the versions we read, except those to the pages of Claude Code and Codex, which name none.
 
-Tests: `crates/mcp/tests/skill.rs`. Those that asked for Claude Code's names now ask for the plain ones. New ones check that the prefix is explained once, and that the examples and the lines in CLIENTS.md fit our tools.
+Tests: `crates/mcp/tests/skill.rs`. Those that asked for Claude Code's names now ask for the plain ones. A plain name has no prefix to find it by, so the check for invented names now looks at every word with an underscore and every word alone in backticks, in the skill and in the lines for `AGENTS.md`. It compares them with the server's own list of tools and arguments. New tests check that the prefix is explained once, and that the examples and the lines in CLIENTS.md fit our tools. Nothing parses the TOML and YAML examples, so their lines are compared as text.
 
 Revisit: after a run with a second program, or if agents in Claude Code fail to find a tool by its plain name. Going back changes only text.

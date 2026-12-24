@@ -3,7 +3,7 @@
 `harbormaster-mcp` is an MCP server on stdio, so any MCP client that can start a local program should be able to use it. This page has a set-up for Claude Code and for seven open programs.
 
 ## What has been tried
-**Only Claude Code has been used with harbormaster**, on one Linux machine, on 2026-12-21 ([ADR 0040](adr/0040-dogfood-test-gaps.md)). **Nobody has connected the other seven yet.** Their set-ups are written from their own documentation and source, read on 2026-12-24 in the versions named below (the pages of Codex and Claude Code name no version). If a program does not do what this page says, trust its own documentation.
+**Only Claude Code has been used with harbormaster**, by its authors. **Nobody has connected the other seven yet.** Their set-ups are written from their own documentation and source, read on 2026-12-24 in the versions named below (the pages of Codex and Claude Code name no version). If a program does not do what this page says, trust its own documentation.
 
 ## Before you start
 - Start the server ([USAGE.md](USAGE.md)). The examples use `127.0.0.1:7878`.
@@ -26,7 +26,7 @@ To let it use the tools without asking, in `~/.claude/settings.json`:
 {"permissions": {"allow": ["mcp__harbormaster__*"]}}
 ```
 
-Its pages on [MCP](https://code.claude.com/docs/en/mcp) and [permissions](https://code.claude.com/docs/en/permissions).
+The first session that you open in the project asks once whether to use the server. A `claude -p` run loads it without asking. Its pages on [MCP](https://code.claude.com/docs/en/mcp) and [permissions](https://code.claude.com/docs/en/permissions).
 
 ## Other programs
 
@@ -37,8 +37,10 @@ Its pages on [MCP](https://code.claude.com/docs/en/mcp) and [permissions](https:
 | Pi 1.11.0 | `~/.pi/agent/mcp.json` | `exposure` direct, for the same reason as OpenCode | `mcp__harbormaster__task_claim` |
 | Goose 1.64.0 | `~/.config/goose/config.yaml` | none, unless you changed `GOOSE_MODE` from `auto`: then it asks | `harbormaster__task_claim` |
 | Qwen Code 0.31.1 | `~/.qwen/settings.json` | `trust` on, or it asks, and `qwen -p` refuses them | `mcp__harbormaster__task_claim` |
-| Cline 4.1.30 | `~/.cline/data/settings/cline_mcp_settings.json` | none for the command line; in an editor, "Use MCP servers" under Auto Approve, or it asks | `harbormaster__task_claim` |
+| Cline 4.1.30 (its command line: 3.0.77) | `~/.cline/data/settings/cline_mcp_settings.json` | on the command line, trust the folder, or a run that nobody watches is refused; in an editor, "Use MCP servers" under Auto Approve, or it asks | `harbormaster__task_claim` |
 | Kilo Code 7.11.3 | `kilo.jsonc` in the project | allow the tools, or it may ask | `harbormaster_task_claim` |
+
+Claude Code, Codex and Qwen Code can also keep our tools out of the model's sight until it searches for them ([Claude Code](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search), [Codex](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_exposure.rs), [Qwen Code](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/tools/tool-search.ts)). That needs no setting.
 
 ### OpenCode
 
@@ -108,7 +110,7 @@ That `qwen -p` refuses the tools without `trust` is [read from its source](https
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-The path in the table is the command line's. In an editor, open the file from Cline's MCP Servers panel, under Configure. Its pages on [MCP](https://github.com/cline/cline/blob/v4.1.30/docs/mcp/mcp-overview.mdx), [the command line](https://github.com/cline/cline/blob/v4.1.30/docs/cli/cli-reference.mdx) and [Auto Approve](https://github.com/cline/cline/blob/v4.1.30/docs/features/auto-approve.mdx).
+The path in the table is the command line's. To trust a folder there, run `cline` in it once in a terminal and say yes, or set `CLINE_TRUST_WORKSPACE=1` for the run. In an editor, open the file from Cline's MCP Servers panel, under Configure. Its pages on [MCP](https://github.com/cline/cline/blob/v4.1.30/docs/mcp/mcp-overview.mdx), [the command line](https://github.com/cline/cline/blob/v4.1.30/docs/cli/cli-reference.mdx) and [Auto Approve](https://github.com/cline/cline/blob/v4.1.30/docs/features/auto-approve.mdx).
 
 ### Kilo Code
 
@@ -127,6 +129,8 @@ Its Ask and Plan agents ask all the same ([read from its source](https://github.
 - `.claude/skills/harbormaster/` for Claude Code;
 - `.agents/skills/harbormaster/` for the other seven. Cline's documentation does not name this folder, but [its source](https://github.com/cline/cline/blob/v4.1.30/sdk/packages/shared/src/storage/paths.ts) reads it.
 
+For Pi, use your home folder, `~/.agents/skills/harbormaster/`. It loads a project's skills only if you trust the project, and `pi -p` cannot ask: without a saved answer or `--approve` it leaves them out ([its page](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/security.md#understand-project-trust)).
+
 Some of the seven read `.claude/skills/` as well. If you use both folders, keep the two copies the same.
 
 ## `AGENTS.md`
@@ -137,7 +141,7 @@ An agent opens a skill only when it thinks that it needs it. The project's instr
 Other agents work here too. We share one board of tasks and notes, through the tools of the `harbormaster` MCP server. Your program may show a prefix in front of their names.
 
 - If you have a skill called `harbormaster`, load it. It has the full rules.
-- Your name on the board is `machine/session`, for example `pc/alice`: this machine's host name, then a word that no other running session uses.
+- Your name on the board is `machine/session`, for example `pc/alice`: the name this machine already has on the board (if it has none, its host name), then a word that no other running session uses.
 - Before you start, look for earlier decisions with `note_search` and for work with `task_list`.
 - Claim a task with `task_claim` before you touch anything, and read its `brief`. If another agent holds it, take other work.
 - For longer work, call `task_renew` before the claim ends. End with `task_done`, `task_fail` or `task_release`. All of them need the `version` that `task_claim` gave you.
