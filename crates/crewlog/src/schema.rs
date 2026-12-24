@@ -76,6 +76,7 @@ mod tests {
         "ALTER TABLE notes ADD COLUMN task TEXT",
         "ALTER TABLE notes ADD COLUMN received_at BIGINT",
         "CREATE TABLE IF NOT EXISTS repo_limits (repo TEXT PRIMARY KEY, max_claims BIGINT)",
+        "CREATE TABLE IF NOT EXISTS task_blockers (task TEXT, blocker TEXT)",
     ];
     const OLDER: [Step; 1] = [BASE];
     const NEWER: [Step; 2] = [
@@ -197,7 +198,7 @@ mod tests {
                     }
                     done += 1;
                 }
-                assert_eq!(done, if old_rows { 16 } else { 15 });
+                assert_eq!(done, if old_rows { 17 } else { 16 });
             }
         }
     }
@@ -226,7 +227,7 @@ mod tests {
         .concat()
     }
 
-    /// The real steps 2 and 3, not the copy in `BASE`.
+    /// The real steps from number 2 on, not the copy in `BASE`.
     #[tokio::test]
     async fn a_turso_upgrade_of_an_alpha_that_is_cut_off_keeps_every_row_and_number() {
         for mvcc in [false, true] {
@@ -252,7 +253,7 @@ mod tests {
                     assert_eq!(old_columns(&s).await, before, "after {done}");
 
                     s.migrate().await.unwrap();
-                    assert_eq!(s.schema_number().await.unwrap(), 3, "after {done}");
+                    assert_eq!(s.schema_number().await.unwrap(), 4, "after {done}");
                     assert_eq!(old_columns(&s).await, before, "after {done}");
                     let t = s.get_task("old").await.unwrap().unwrap();
                     assert_eq!((t.created_at, t.updated_at), (None, None));
@@ -260,31 +261,40 @@ mod tests {
                     assert_eq!((n.task, n.received_at), (None, None));
                     done += 1;
                 }
-                assert!(done > STEPS[1].len() + STEPS[2].len(), "{done}");
+                assert!(done > STEPS[1..].concat().len(), "{done}");
             }
         }
     }
 
-    /// `0.2.0-alpha.2` knows the first two steps.
+    /// `0.2.0-alpha.2` knows the first two steps, and a build with the limits the first three.
     #[tokio::test]
-    async fn a_database_with_limits_is_refused_by_the_build_before_them() {
-        let says = "this database has schema 3; this harbormaster knows up to 2; use a newer one";
-        let refused = |result: Result<(), Error>| match result {
-            Err(Error::Unsupported(said)) => assert_eq!(said, says),
+    async fn a_database_with_links_is_refused_by_the_builds_before_them() {
+        let refused = |known: usize, result: Result<(), Error>| match result {
+            Err(Error::Unsupported(said)) => assert_eq!(
+                said,
+                format!(
+                    "this database has schema 4; this harbormaster knows up to {known}; \
+                     use a newer one"
+                )
+            ),
             other => panic!("{other:?}"),
         };
         for mvcc in [false, true] {
-            let file = TursoFile::new("limits", mvcc);
+            let file = TursoFile::new("links", mvcc);
             let s = file.store().await;
             s.migrate().await.unwrap();
-            refused(s.upgrade(&STEPS[..2]).await);
+            for known in [2, 3] {
+                refused(known, s.upgrade(&STEPS[..known]).await);
+            }
         }
-        let Some(pg) = Pg::new("limits").await else {
+        let Some(pg) = Pg::new("links").await else {
             return;
         };
         let s = pg.store().await;
         s.migrate().await.unwrap();
-        refused(s.upgrade(&pg_store::STEPS[..2]).await);
+        for known in [2, 3] {
+            refused(known, s.upgrade(&pg_store::STEPS[..known]).await);
+        }
         pg.drop_schema().await;
     }
 
@@ -329,14 +339,14 @@ mod tests {
         program.wait().unwrap();
     }
 
-    /// From the number and the rows that `0.2.0-alpha.2` leaves to number 3.
+    /// From the number and the rows that `0.2.0-alpha.2` leaves, and from number 3.
     #[tokio::test]
-    async fn a_turso_upgrade_to_the_limits_survives_kill_9_after_each_statement() {
-        for mvcc in [false, true] {
+    async fn a_turso_upgrade_to_the_links_survives_kill_9_after_each_statement() {
+        for (mvcc, from) in [(false, 2), (true, 2), (false, 3), (true, 3)] {
             for done in 0.. {
                 let file = TursoFile::new("killed", mvcc);
                 let s = file.store().await;
-                s.upgrade(&STEPS[..2]).await.unwrap();
+                s.upgrade(&STEPS[..from]).await.unwrap();
                 s.run(CLAIMED, vec![]).await.unwrap();
                 s.insert_note(&Note::new("n", 1, "ann", "k", "x"), 6)
                     .await
@@ -345,7 +355,7 @@ mod tests {
                 let statements = s.upgrade_plan(&STEPS).await.unwrap().len();
                 drop(s);
                 if done > statements {
-                    assert_eq!(statements, 4);
+                    assert_eq!(statements, 7 - from);
                     break;
                 }
 
@@ -357,15 +367,18 @@ mod tests {
                 kill(program);
 
                 let s = file.store().await;
-                let number = if done == statements { 3 } else { 2 };
-                assert_eq!(s.schema_number().await.unwrap(), number, "after {done}");
+                let number = if done == statements { 4 } else { from };
+                let found = s.schema_number().await.unwrap();
+                assert_eq!(found, i64::try_from(number).unwrap(), "after {done}");
                 assert_eq!(old_columns(&s).await, before, "after {done}");
                 s.migrate().await.unwrap();
-                assert_eq!(s.schema_number().await.unwrap(), 3, "after {done}");
+                assert_eq!(s.schema_number().await.unwrap(), 4, "after {done}");
                 assert_eq!(old_columns(&s).await, before, "after {done}");
-                let limits = "SELECT repo, max_claims FROM repo_limits";
-                let limits = s.rows(limits, vec![], |_| Ok(())).await.unwrap();
-                assert!(limits.is_empty(), "after {done}");
+                for table in ["repo_limits", "task_blockers"] {
+                    let sql = format!("SELECT 1 FROM {table}");
+                    let rows = s.rows(&sql, vec![], |_| Ok(())).await.unwrap();
+                    assert!(rows.is_empty(), "{table} after {done}");
+                }
             }
         }
     }
@@ -565,17 +578,27 @@ mod tests {
     /// Tells a program that is to be killed which schema to upgrade and where to stop.
     const KILLED_SCHEMA: &str = "CREWLOG_KILLED_SCHEMA";
     const PG_LIMITS: &str = pg_store::STEPS[2][0];
-    /// The upgrade to number 3, which waits before or after its one statement.
-    const WAITING: [[Step; 3]; 2] = [
+    const PG_LINKS: &str = pg_store::STEPS[3][0];
+    const WAIT: &str = "SELECT pg_sleep(1)";
+    /// The upgrade from number 2, which waits before, between and after its two statements.
+    const WAITING: [[Step; 4]; 3] = [
         [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
-            &["SELECT pg_sleep(1)", PG_LIMITS],
+            &[WAIT, PG_LIMITS],
+            pg_store::STEPS[3],
         ],
         [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
-            &[PG_LIMITS, "SELECT pg_sleep(1)"],
+            pg_store::STEPS[2],
+            &[WAIT, PG_LINKS],
+        ],
+        [
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            &[PG_LINKS, WAIT],
         ],
     ];
 
@@ -593,16 +616,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_postgres_upgrade_to_the_limits_survives_kill_9_around_its_statement() {
+    async fn a_postgres_upgrade_to_the_links_survives_kill_9_around_each_statement() {
         for at in 0..WAITING.len() {
-            assert_eq!(pg_store::STEPS[2].len(), 1);
+            assert_eq!(pg_store::STEPS[2..].concat().len(), 2);
             let Some(pg) = Pg::new("killed").await else {
                 return;
             };
             let s = pg.store().await;
             s.upgrade(&pg_store::STEPS[..2]).await.unwrap();
             s.insert_task("t", "x", 5).await.unwrap();
-            let before = s.get_task("t").await.unwrap();
 
             let told = format!("{at} {}", pg.schema);
             let program = start("the_postgres_upgrade_that_is_killed", KILLED_SCHEMA, &told);
@@ -615,13 +637,14 @@ mod tests {
             pg.wait_for(holder, 0).await;
 
             assert_eq!(pg.number().await, 2, "at {at}");
-            let table = "SELECT count(*) FROM pg_tables
-                WHERE schemaname = $1 AND tablename = 'repo_limits'";
-            pg.wait_for(table, 0).await;
+            let tables = "SELECT count(*) FROM pg_tables
+                WHERE schemaname = $1 AND tablename IN ('repo_limits', 'task_blockers')";
+            pg.wait_for(tables, 0).await;
             s.migrate().await.unwrap();
-            assert_eq!(pg.number().await, 3, "at {at}");
-            pg.wait_for(table, 1).await;
-            assert_eq!(s.get_task("t").await.unwrap(), before, "at {at}");
+            assert_eq!(pg.number().await, 4, "at {at}");
+            pg.wait_for(tables, 2).await;
+            let t = s.get_task("t").await.unwrap().unwrap();
+            assert_eq!((t.title.as_str(), t.created_at), ("x", Some(5)), "at {at}");
             pg.drop_schema().await;
         }
     }
@@ -658,10 +681,11 @@ mod tests {
     /// A claim in a repo with a limit uses both tables, `tasks` first.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_postgres_upgrade_and_claims_under_a_limit_do_not_deadlock() {
-        const LIMITS_FIRST: [Step; 4] = [
+        const LIMITS_FIRST: [Step; 5] = [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
+            pg_store::STEPS[3],
             &[
                 "ALTER TABLE repo_limits ADD COLUMN extra TEXT",
                 "ALTER TABLE tasks ADD COLUMN extra TEXT",

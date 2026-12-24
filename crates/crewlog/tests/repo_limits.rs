@@ -37,12 +37,11 @@ async fn columns(place: &Place) -> Vec<(String, String, bool)> {
 }
 
 #[tokio::test]
-async fn an_upgrade_from_alpha_2_adds_an_empty_table_and_keeps_every_row() {
+async fn an_upgrade_from_alpha_2_adds_two_empty_tables_and_keeps_every_row() {
     for place in Place::all("alpha_2") {
         let s = place.unmigrated().await;
         place.sql(&ALPHA_2.map(str::to_owned)).await;
         let before = columns(&place).await;
-        let t1 = s.get_task("t1").await.unwrap().unwrap();
         let n1 = s.get_note("n1").await.unwrap().unwrap();
 
         for _ in 0..2 {
@@ -50,16 +49,26 @@ async fn an_upgrade_from_alpha_2_adds_an_empty_table_and_keeps_every_row() {
         }
 
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 3);
+        assert_eq!(SCHEMA_NUMBER, 4);
         let mut after = columns(&place).await;
-        assert_eq!(after.len(), before.len() + 2, "{name}");
+        assert_eq!(after.len(), before.len() + 4, "{name}");
         after.retain(|c| !before.contains(c));
-        let limits = [("repo", true), ("max_claims", false)]
-            .map(|(column, is_text)| ("repo_limits".to_owned(), column.to_owned(), is_text));
-        assert_eq!(after, limits, "{name}");
+        let new = [
+            ("repo_limits", "repo", true),
+            ("repo_limits", "max_claims", false),
+            ("task_blockers", "task", true),
+            ("task_blockers", "blocker", true),
+        ];
+        let new = new.map(|(table, column, is_text)| (table.into(), column.into(), is_text));
+        assert_eq!(after, new, "{name}");
 
         let board = s.snapshot().await.unwrap();
-        assert_eq!((t1.version, t1.brief.as_deref()), (3, Some("do this")));
+        let mut t1 = Task::new("t1", "x");
+        (t1.state, t1.owner) = ("claimed".into(), Some("pc/ann".into()));
+        (t1.version, t1.lease_until) = (3, Some(130));
+        (t1.repo, t1.assignee) = (Some("web".into()), Some("pc".into()));
+        (t1.created_by, t1.brief) = (Some("lead".into()), Some("do this".into()));
+        (t1.created_at, t1.updated_at) = (Some(10), Some(100));
         assert_eq!(board.tasks[0], t1, "{name}");
         assert_eq!(board.tasks[1].id, "t2", "{name}");
         let mut kept = Note::new("n1", 7, "pc/ann", "handoff", "keep me");
