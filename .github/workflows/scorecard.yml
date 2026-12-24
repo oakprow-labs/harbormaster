@@ -1,0 +1,52 @@
+# OpenSSF Scorecard on the default branch (ADR 0074). Nothing is sent to the
+# Scorecard service, and the gate in ci.yml does not wait for this.
+name: Scorecard
+
+# The action refuses any branch but the default one, so a manual run must be
+# started from main.
+on:
+  schedule:
+    - cron: "41 3 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+# The Scorecard action runs an image named by tag, not by digest: keep it away
+# from the caches that CI restores.
+cache-mode: none
+
+jobs:
+  scorecard:
+    name: scorecard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only for the upload to code scanning. All that the checks read is public.
+    permissions:
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # One run writes one format. JSON has every check and the total score;
+      # SARIF has only the checks that fall short.
+      - name: Scorecard as JSON
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.json
+          results_format: json
+          publish_results: false
+      - name: Keep the JSON
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard
+          path: scorecard.json
+      - name: Scorecard as SARIF
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: false
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: scorecard.sarif
