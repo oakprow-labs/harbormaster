@@ -100,6 +100,23 @@ A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066]
 - A limit of 0 pauses the repo: `web is paused: its limit is 0`.
 - A holder can always renew, finish and release. A lower limit ends no claim; it only keeps new ones out until enough have ended.
 
+You set and see limits from the command line, while the server runs:
+```
+harbormaster set-repo-limit 127.0.0.1:7878 web 2       # 0 pauses the repo, none takes the limit away
+harbormaster list-repos 127.0.0.1:7878
+```
+`list-repos` writes a line for each repo that has a limit or a task that is not finished, in byte order:
+```
+org/api limit none claimed 0
+web limit 2 claimed 1
+```
+- The limit counts from the next claim on. It is on the board, so a restart, a backup and a restore keep it.
+- A limit is a number from 0 on, or `none`. The repo needs no task yet, but its name has to be one that a task can have (see [Creating a task](#creating-a-task)).
+- **Look at the name.** Upper and lower case differ, so a limit for `Web` does nothing for `web`. If the repo had no limit and has no unfinished task, but other repos do, `set-repo-limit` does what you asked and then lists the others: `is Web spelled right? ...`. To undo a limit under a wrong name, set it to `none`.
+- A script can split the lines of `list-repos` at the spaces. If there is nothing to list, stdout is empty and the exit status is still 0. Hints and errors go to stderr. A name with a space or a character that cannot be seen is in quotes, with that character escaped.
+- Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line, which a limit such as `-1` or `two` is too. If the connection breaks after the limit was sent, the message says that it may be set. Setting it again is safe.
+- Anyone who can reach the server can change a limit, and nothing records who did. Agents have no tool for it.
+
 Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is missing, or a request has a field that the server does not know, it is a bad request and nothing changes. `0.2.0-alpha.2` and older do not have the two requests: they answer `unknown variant`. In Rust, `crewlog` has both; the client library has neither.
 
 ### Claiming a task that has a brief

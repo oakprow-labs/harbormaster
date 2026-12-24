@@ -1,4 +1,5 @@
 mod commands;
+mod repos;
 
 use std::io::Write;
 use std::path::Path;
@@ -11,7 +12,9 @@ use harbormaster::{Access, Server, WriterQueue};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster backup <127.0.0.1:port> <new-file>
-       harbormaster restore <file> <database-url>";
+       harbormaster restore <file> <database-url>
+       harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
+       harbormaster list-repos <127.0.0.1:port>";
 
 #[tokio::main]
 async fn main() {
@@ -20,9 +23,16 @@ async fn main() {
     let done = match args[..] {
         ["backup", addr, file] => commands::backup(addr, Path::new(file)).await,
         ["restore", file, url] => commands::restore(Path::new(file), url).await,
-        ["backup" | "restore", ..] | [] | [_] => {
-            eprintln!("{USAGE}");
-            std::process::exit(2);
+        ["set-repo-limit", addr, repo, limit] => match repos::limit(limit) {
+            Ok(limit) => repos::set_limit(addr, repo, limit).await,
+            Err(e) => {
+                commands::warn(&e);
+                exit_with_usage()
+            }
+        },
+        ["list-repos", addr] => repos::list(addr).await,
+        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] => {
+            exit_with_usage()
         }
         [url, addr, ..] => run(url, addr).await.map_err(Into::into),
     };
@@ -30,6 +40,11 @@ async fn main() {
         let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
         std::process::exit(1);
     }
+}
+
+fn exit_with_usage() -> ! {
+    eprintln!("{USAGE}");
+    std::process::exit(2);
 }
 
 fn checkpoint_interval() -> Duration {
