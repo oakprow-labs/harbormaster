@@ -8,7 +8,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Claims, Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
+    Claims, Created, Error, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
     numbered_placeholders,
 };
 
@@ -314,6 +314,23 @@ impl PgStore {
             query.execute(&self.pool).await
         };
         done.map(|r| r.rows_affected()).map_err(backend)
+    }
+
+    /// `run` for a statement that gives a row if it wrote one.
+    async fn run_for_row(
+        &self,
+        sql: &str,
+        bind: impl FnOnce(Query<'_>) -> Query<'_>,
+    ) -> Result<Option<PgRow>, Error> {
+        let sql = numbered_placeholders(sql);
+        let query = bind(sqlx::query(AssertSqlSafe(sql)));
+        let row = if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            query.fetch_optional(self.locked(&mut holder).await?).await
+        } else {
+            query.fetch_optional(&self.pool).await
+        };
+        row.map_err(backend)
     }
 
     /// `run` for the statement of a claim or takeover of the task `id`.
@@ -672,28 +689,31 @@ impl Store for PgStore {
 
     async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
         crate::check_new_task(new)?;
-        let changed = self
-            .run(
-                "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
-                 created_by, created_at, updated_at, brief)
-                 VALUES (?, ?, 'open', NULL, 0, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (id) DO NOTHING",
-                |q| {
-                    q.bind(&new.id)
-                        .bind(&new.title)
-                        .bind(&new.repo)
-                        .bind(&new.assignee)
-                        .bind(&new.created_by)
-                        .bind(now)
-                        .bind(now)
-                        .bind(&new.brief)
-                },
-            )
+        let sql = format!(
+            "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+             created_by, created_at, updated_at, brief)
+             VALUES (?, ?, 'open', NULL, 0, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
+        );
+        let made = self
+            .run_for_row(&sql, |q| {
+                q.bind(&new.id)
+                    .bind(&new.title)
+                    .bind(&new.repo)
+                    .bind(&new.assignee)
+                    .bind(&new.created_by)
+                    .bind(now)
+                    .bind(now)
+                    .bind(&new.brief)
+            })
             .await?;
-        if changed == 1 {
-            return Ok(Created { created: true });
+        match made {
+            Some(row) => Ok(Created {
+                created: true,
+                new_repo: row.try_get(0).map_err(backend)?,
+            }),
+            None => crate::already_there(new, self.get_task(&new.id).await?),
         }
-        crate::already_there(new, self.get_task(&new.id).await?)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {

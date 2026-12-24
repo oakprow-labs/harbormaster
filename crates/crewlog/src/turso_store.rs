@@ -9,7 +9,9 @@ use turso::{Connection, Database, Row, Value};
 
 use crate::new_mvcc;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
-use crate::{Claims, Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task};
+use crate::{
+    Claims, Created, Error, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
+};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
@@ -668,27 +670,35 @@ impl Store for TursoStore {
 
     async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
         crate::check_new_task(new)?;
-        let changed = self
-            .run(
-                "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
-                 created_by, created_at, updated_at, brief)
-                 VALUES (?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7)
-                 ON CONFLICT (id) DO NOTHING",
-                vec![
-                    s(&new.id),
-                    s(&new.title),
-                    text_or_null(&new.repo),
-                    text_or_null(&new.assignee),
-                    s(&new.created_by),
-                    Value::Integer(now),
-                    text_or_null(&new.brief),
-                ],
-            )
+        let sql = format!(
+            "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+             created_by, created_at, updated_at, brief)
+             VALUES (?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7)
+             ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
+        );
+        let row = vec![
+            s(&new.id),
+            s(&new.title),
+            text_or_null(&new.repo),
+            text_or_null(&new.assignee),
+            s(&new.created_by),
+            Value::Integer(now),
+            text_or_null(&new.brief),
+        ];
+        let made = self
+            .retrying(|| {
+                fetch(&self.conn, &sql, row.clone(), |r| {
+                    Ok(int(r.get_value(0)?)? != 0)
+                })
+            })
             .await?;
-        if changed == 1 {
-            return Ok(Created { created: true });
+        match made.first() {
+            Some(&new_repo) => Ok(Created {
+                created: true,
+                new_repo,
+            }),
+            None => crate::already_there(new, self.get_task(&new.id).await?),
         }
-        crate::already_there(new, self.get_task(&new.id).await?)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
