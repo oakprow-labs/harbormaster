@@ -7,7 +7,7 @@ description: Coordinate with other agents through the harbormaster board. Use wh
 
 A shared board of notes and tasks that every agent in the swarm can see. The tools come from the `harbormaster` MCP server.
 
-Below they have their plain names. Your program puts a prefix of its own in front, so it may show `task_claim` as `mcp__harbormaster__task_claim` or `harbormaster_task_claim`. Use the names it shows.
+Below they have their plain names. Most programs put a prefix of their own in front: yours may show `task_claim` as `mcp__harbormaster__task_claim` or `harbormaster_task_claim`. Use the names it shows.
 
 ## Your name
 You are `machine/session`, for example `pc/alice`: the name this machine already has on the board (if it has none, its host name), then a word that no other running session uses. Lower case, no spaces. Use it as `owner`, `author` and `created_by` for the whole session. `task_claim` and `task_create` refuse a name without a machine.
