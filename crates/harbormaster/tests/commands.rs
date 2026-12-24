@@ -352,6 +352,40 @@ fn a_board_moves_between_any_two_databases() {
     assert_eq!(files.names().len(), Database::all().count());
 }
 
+/// Every field that a request can set, through the real programs. Whoever got no answer to
+/// the first request may send it again to the restored board.
+#[test]
+fn a_created_task_comes_back_whole_and_asking_for_it_again_is_still_safe() {
+    let files = Dir::new("files");
+    let create = json!({"op":"create_task","id":"t1","title":"fix it","created_by":"pc/lead",
+        "brief":"Run it.\r\nThen fix \"é\".","repo":"org/app","assignee":"pc/alice"});
+    let get = json!({"op":"get_task","id":"t1"});
+    for from in Database::all() {
+        let server = Server::start(&from.url);
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(c.ask(&create), json!({"created":true}));
+        let mut task = c.ask(&get);
+        for field in ["title", "created_by", "brief", "repo", "assignee"] {
+            assert_eq!(task["task"][field], create[field], "{field}");
+        }
+        let file = files.file(from.kind);
+        succeeds(&["backup", &server.addr, &file]);
+        drop(server);
+
+        for to in Database::all() {
+            succeeds(&["restore", &file, &to.url]);
+            let server = Server::start(&to.url);
+            let mut c = Conn::open(&server.addr);
+            let restored = c.ask(&get);
+            // The one field that a restore changes.
+            task["task"]["version"] = restored["task"]["version"].clone();
+            assert_eq!(restored, task, "{} to {}", from.kind, to.kind);
+            assert_eq!(c.ask(&create), json!({"created":false}), "{}", to.kind);
+            assert_eq!(c.ask(&get), restored, "{}", to.kind);
+        }
+    }
+}
+
 /// Finishes task after task and writes the note of each once it is finished.
 fn finish_then_note(addr: &str, stop: &AtomicBool) {
     let mut c = Conn::open(addr);
@@ -1066,4 +1100,40 @@ fn the_backup_request_answers_with_the_file_itself() {
     c.0.get_mut().shutdown(std::net::Shutdown::Write).unwrap();
     c.0.read_to_end(&mut rest).unwrap();
     assert!(rest.is_empty());
+}
+
+/// Through the real server on every database; `server.rs` sends these requests on Turso only.
+#[test]
+fn a_note_put_on_a_task_is_still_on_it_after_a_restore() {
+    let files = Dir::new("files");
+    let put = |id: &str, task: &str| {
+        json!({"op":"insert_note_on_task","id":id,"ts":7,"author":"pc/lead","kind":"decision",
+            "body":"Leave the old table alone.","task":task})
+    };
+    let list = json!({"op":"list_notes","task":"t1"});
+    for from in Database::all() {
+        let server = Server::start(&from.url);
+        let mut c = Conn::open(&server.addr);
+        for (note, task) in [("n1", "t1"), ("n2", "t2")] {
+            c.ask(&json!({"op":"insert_task","id":task,"title":"work"}));
+            assert_eq!(c.ask(&put(note, task)), json!({"ok":true}));
+        }
+        let notes = c.ask(&list);
+        assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes}");
+        assert_eq!(notes["notes"][0]["id"], "n1");
+        assert_eq!(notes["notes"][0]["task"], "t1");
+        let file = files.file(from.kind);
+        succeeds(&["backup", &server.addr, &file]);
+        drop(server);
+
+        for to in Database::all() {
+            succeeds(&["restore", &file, &to.url]);
+            let server = Server::start(&to.url);
+            let mut c = Conn::open(&server.addr);
+            assert_eq!(c.ask(&list), notes, "{} to {}", from.kind, to.kind);
+            assert_eq!(c.ask(&put("n1", "t1")), json!({"ok":true}));
+            assert_eq!(c.ask(&put("n3", "t9"))["code"], "no_such_task");
+            assert_eq!(c.ask(&list), notes, "{}", to.kind);
+        }
+    }
 }
