@@ -963,21 +963,31 @@ async fn a_note_about_a_task_is_found_with_it_whoever_holds_it() {
     assert!(is_error(&r), "{r}");
 }
 
+/// Ids that are on no task, and how an error shows them: an odd one as a Rust string, a
+/// long one cut.
+fn ids_and_how_they_are_shown() -> [(String, String); 8] {
+    let long = "x".repeat(100);
+    [
+        ("nope".into(), "nope".into()),
+        (String::new(), r#""""#.into()),
+        ("no pe".into(), r#""no pe""#.into()),
+        ("nope\n\u{202e}".into(), r#""nope\n\u{202e}""#.into()),
+        (long.clone(), long.clone()),
+        ("x".repeat(101), format!("{long}... (101 bytes)")),
+        (
+            "\u{eb}".repeat(101),
+            format!("{}... (202 bytes)", "\u{eb}".repeat(100)),
+        ),
+        ("x".repeat(500_000), format!("{long}... (500000 bytes)")),
+    ]
+}
+
 /// The server words it for `note_add`, and the MCP server for the other three. Both must
 /// show an odd or long id in the same way.
 #[tokio::test]
 async fn every_tool_says_in_the_same_words_that_there_is_no_such_task() {
     let mut m = mcp().await;
-    let long = "x".repeat(100);
-    for (id, shown) in [
-        ("nope", "nope"),
-        ("", r#""""#),
-        ("no pe", r#""no pe""#),
-        ("nope\n\u{202e}", r#""nope\n\u{202e}""#),
-        (long.as_str(), long.as_str()),
-        (&"x".repeat(101), &format!("{long}... (101 bytes)")),
-        (&"x".repeat(500_000), &format!("{long}... (500000 bytes)")),
-    ] {
+    for (id, shown) in ids_and_how_they_are_shown() {
         let expected = json!(format!("there is no task {shown}"));
         for (tool_name, arguments) in [
             ("task_get", json!({"id": id})),
