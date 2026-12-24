@@ -1070,6 +1070,8 @@ dependencies = [
 name = "harbormaster-dashboard"
 version = "0.2.0-alpha.1"
 dependencies = [
+ "crewlog",
+ "harbormaster",
  "harbormaster-client",
  "tokio",
 ]

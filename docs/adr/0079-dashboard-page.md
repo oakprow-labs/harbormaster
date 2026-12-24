@@ -48,3 +48,5 @@ Revisit:
 - When the server gives change times, notes and questions: fill them in `page::known`, and show the unknown badges of the tasks that have none.
 - If the page is too long to load every 30 seconds, make Failed shorter first.
 - No browser has opened these pages yet, and no test sees a broken phone layout. The browser test must open `/#stuck` and wait for the refresh, and look at the cards at 360 pixels.
+
+Edit (2026-12-23): a task that was unfinished in a restore has a time as its version ([ADR 0063](0063-backup-file.md)). Its "Times claimed or released" is "not known", and it has no "passed around" badge.

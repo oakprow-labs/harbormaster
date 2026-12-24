@@ -2,6 +2,9 @@
 
 use crate::Error;
 
+/// The number `migrate` gives a database: which changes to the tables it has (ADR 0059).
+pub const SCHEMA_NUMBER: i64 = 2;
+
 /// Statements that take a database from one number to the next. On Turso an upgrade
 /// that was cut off runs them again, so each must be safe to repeat. There, a column
 /// that is already in the table is not added again, so `ALTER TABLE .. ADD COLUMN ..`
@@ -18,6 +21,17 @@ pub(crate) fn missing(steps: &[Step], found: i64) -> Result<&[Step], Error> {
             steps.len()
         ))
     })
+}
+
+/// Refuses a database that has other tables than `steps` make, newer or older.
+pub(crate) fn check_current(steps: &[Step], found: i64) -> Result<(), Error> {
+    if missing(steps, found)?.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Unsupported(format!(
+        "this database has schema {found} and has not been upgraded to {}",
+        steps.len()
+    )))
 }
 
 /// Writes the number after `steps`, and never lowers the one that is there.

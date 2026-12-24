@@ -1,6 +1,6 @@
 use harbormaster_dashboard::rules::{
     Badge, Ended, LastNote, NEWEST_ENDED, NEWEST_WITH_QUESTION, OLD_SECONDS, Placement,
-    QUIET_SECONDS, Section, Task, all_ended, newest_done, newest_failed, place,
+    QUIET_SECONDS, Section, Task, all_ended, known_count, newest_done, newest_failed, place,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -303,6 +303,37 @@ fn passed_around_is_shown_beside_what_makes_a_task_stuck() {
             Badge::PassedAround { times: 10 },
         ],
     );
+}
+
+/// A restore makes the version a time in milliseconds, which counts nothing (ADR 0063).
+#[test]
+fn a_version_from_10_to_the_12_on_is_no_count() {
+    let version = |version, task| Task { version, ..task };
+    let ended = || Task {
+        lease_until: Some(NOW),
+        ..claimed()
+    };
+    let highest = 999_999_999_999;
+    let passed_around = Badge::PassedAround { times: highest };
+    assert_eq!(known_count(highest), Some(highest));
+    check(version(highest, open()), Section::Stuck, &[passed_around]);
+    check(
+        version(highest, claimed()),
+        Section::Working,
+        &[passed_around],
+    );
+    let claim_ended = Badge::ClaimEnded { seconds: 0 };
+    check(
+        version(highest, ended()),
+        Section::Stuck,
+        &[claim_ended, passed_around],
+    );
+    for restored in [1_000_000_000_000, 1_000_000_000_001, i64::MAX] {
+        assert_eq!(known_count(restored), None);
+        check(version(restored, open()), Section::Open, &[]);
+        check(version(restored, claimed()), Section::Working, &[]);
+        check(version(restored, ended()), Section::Stuck, &[claim_ended]);
+    }
 }
 
 #[test]

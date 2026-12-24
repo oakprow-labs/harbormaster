@@ -3,10 +3,12 @@
 mod tasks;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crewlog::{Db, Store, connect};
+use harbormaster::{Server, WriterQueue, backup};
 use harbormaster_client::{Client, Task};
-use harbormaster_dashboard::board::{Snapshot, Trouble, View};
+use harbormaster_dashboard::board::{Board, Snapshot, Trouble, View};
 use harbormaster_dashboard::page;
 use tasks::{Row, list, open};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -81,6 +83,14 @@ fn section<'a>(page: &'a str, id: &str) -> &'a str {
 /// The ids of the tasks in a part of the page, in order.
 fn ids(part: &str) -> Vec<&str> {
     part.split("<code><bdi>")
+        .skip(1)
+        .map(|rest| rest.split("</bdi>").next().unwrap())
+        .collect()
+}
+
+/// What a part of the page says of how often each task was claimed or released, in order.
+fn times_shown(part: &str) -> Vec<&str> {
+    part.split("<td data-label=\"Times claimed or released\"><bdi>")
         .skip(1)
         .map(|rest| rest.split("</bdi>").next().unwrap())
         .collect()
@@ -286,6 +296,29 @@ mod contents {
                 .map(|rest| rest.split("</span>").next().unwrap())
                 .collect();
             assert_eq!(shown, badges);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_version_that_is_a_time_is_shown_as_not_known() {
+        for (version, times, badges) in [
+            (999_999_999_999, "999999999999", 1),
+            (1_000_000_000_000, "not known", 0),
+            (1_000_000_000_001, "not known", 0),
+        ] {
+            let page = board(&[Row {
+                version,
+                ..open("t")
+            }])
+            .await;
+            assert_eq!(times_shown(&page), [times]);
+            assert_eq!(page.matches("class=\"badge\"").count(), badges, "{version}");
+            let page = finished(&[Row {
+                version,
+                ..in_state("done", "t")
+            }])
+            .await;
+            assert_eq!(times_shown(&page), [times]);
         }
     }
 
@@ -718,4 +751,61 @@ async fn many_boards_leave_no_task_out() {
         assert_nested(&page);
         assert_eq!(ids(&page).len(), done + failed);
     }
+}
+
+/// The first page about the board in `db`, from a real server.
+async fn page_about(db: Db) -> String {
+    let server = Server::bind("127.0.0.1:0", WriterQueue::new(Arc::new(db)))
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    let view = Board::new(addr).look().await;
+    assert!(matches!(*view, View::Current(_)), "{view:?}");
+    page::board(&view).into_string()
+}
+
+/// A restore gives each unfinished task a version that is a time (ADR 0063).
+#[tokio::test]
+async fn a_restored_board_calls_no_task_passed_around() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let old = connect("turso://:memory:").await.unwrap();
+    old.migrate().await.unwrap();
+    for id in ["done", "held", "new", "tossed"] {
+        old.insert_task(id, "work", now).await.unwrap();
+    }
+    for id in ["done", "held"] {
+        let claimed = old.claim_task_leased(id, "ann", 0, now, 900).await;
+        assert!(claimed.unwrap());
+    }
+    let done = old.finish_task("done", "ann", 1, now, "done").await;
+    assert!(done.unwrap());
+    for version in [0, 2, 4, 6, 8] {
+        let claimed = old.claim_task_leased("tossed", "ann", version, now, 900);
+        assert!(claimed.await.unwrap());
+        let released = old.release_task("tossed", "ann", version + 1, now).await;
+        assert!(released.unwrap());
+    }
+    let board = old.snapshot().await.unwrap();
+    let page = page_about(old).await;
+    assert_eq!(ids(section(&page, "stuck")), ["tossed"]);
+    assert_eq!(times_shown(section(&page, "stuck")), ["10"]);
+    assert_eq!(page.matches("passed around").count(), 1);
+
+    let file: String = backup::lines(&board, now).map(Result::unwrap).collect();
+    let board = backup::read(file.as_bytes()).unwrap().snapshot;
+    let new = connect("turso://:memory:").await.unwrap();
+    new.restore(&board, now).await.unwrap();
+    let page = page_about(new).await;
+    for (id, tasks, times) in [
+        ("stuck", &[][..], &[][..]),
+        ("working", &["held"], &["not known"]),
+        ("open", &["new", "tossed"], &["not known", "not known"]),
+        ("done", &["done"], &["1"]),
+    ] {
+        assert_eq!(ids(section(&page, id)), tasks, "{id}");
+        assert_eq!(times_shown(section(&page, id)), times, "{id}");
+    }
+    assert!(!page.contains("class=\"badge\""), "{page}");
 }

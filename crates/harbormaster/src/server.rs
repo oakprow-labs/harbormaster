@@ -3,16 +3,16 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{DEFAULT_LEASE_SECS, Error, Note, Store, Task};
+use crewlog::{DEFAULT_LEASE_SECS, Error, Note, Snapshot, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue};
+use crate::{Access, WriterQueue, backup};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -87,6 +87,7 @@ enum Request {
         owner: String,
         version: i64,
     },
+    Backup,
 }
 
 fn now() -> i64 {
@@ -137,8 +138,15 @@ fn error_json(e: &Error) -> Value {
     reply
 }
 
-async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
-    Ok(match req {
+enum Reply {
+    Line(Value),
+    /// The backup file itself, the only reply with more than one line. The board was
+    /// read at the given time.
+    Board(Snapshot, i64),
+}
+
+async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
+    Ok(Reply::Line(match req {
         Request::InsertNote {
             id,
             ts,
@@ -229,20 +237,38 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
         Request::ReleaseTask { id, owner, version } => {
             json!({"released": q.release_task(&id, &owner, version, now()).await?})
         }
-    })
+        Request::Backup => {
+            let taken_at = now();
+            return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
+        }
+    }))
+}
+
+async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
+    match reply {
+        Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
+        Reply::Board(board, taken_at) => {
+            let mut write = BufWriter::new(write);
+            for line in backup::lines(&board, taken_at) {
+                write.write_all(line?.as_bytes()).await?;
+            }
+            write.flush().await
+        }
+    }
 }
 
 /// The reply to `line`, and whether to close the connection after it: a line
 /// that is neither empty nor JSON means the peer speaks another protocol.
-async fn answer(q: &WriterQueue, line: &str) -> (Value, bool) {
+async fn answer(q: &WriterQueue, line: &str) -> (Reply, bool) {
     match serde_json::from_str::<Request>(line) {
         Ok(req) => {
             let reply = handle(q, req).await;
-            (reply.unwrap_or_else(|e| error_json(&e)), false)
+            (reply.unwrap_or_else(|e| Reply::Line(error_json(&e))), false)
         }
         Err(e) => {
             let close = !line.is_empty() && serde_json::from_str::<IgnoredAny>(line).is_err();
-            (json!({"error": format!("bad request: {e}")}), close)
+            let error = json!({"error": format!("bad request: {e}")});
+            (Reply::Line(error), close)
         }
     }
 }
@@ -333,13 +359,11 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
             Line::Closed => return,
             Line::TooLong => {
                 let error = format!("line too long (limit {MAX_LINE_BYTES} bytes)");
-                (json!({"error": error}), false)
+                (Reply::Line(json!({"error": error})), false)
             }
             Line::Text(text) => answer(&q, &text).await,
         };
-        let mut reply = reply.to_string();
-        reply.push('\n');
-        if write.write_all(reply.as_bytes()).await.is_err() {
+        if send(reply, &mut write).await.is_err() {
             return;
         }
         if last {

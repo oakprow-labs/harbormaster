@@ -2,10 +2,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use turso::transaction::TransactionBehavior;
 use turso::{Connection, Database, Row, Value};
 
-use crate::schema::{self, Step};
-use crate::{Error, Note, Store, Task};
+use crate::schema::{self, SCHEMA_NUMBER, Step};
+use crate::{Error, Note, Snapshot, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
@@ -28,7 +29,7 @@ const SCHEMA: [&str; 2] = [
     )",
 ];
 
-pub(crate) const STEPS: [Step; 2] = [
+pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
     &["CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY,
         version INTEGER NOT NULL
@@ -307,35 +308,14 @@ impl TursoStore {
     ) -> Result<Vec<T>, Error> {
         self.retrying(|| async {
             let conn = self.db.connect()?;
-            let mut rows = conn.query(sql, params.clone()).await?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next().await? {
-                out.push(read(&row)?);
-            }
-            Ok(out)
+            fetch(&conn, sql, params.clone(), read).await
         })
         .await
     }
 
     pub(crate) async fn schema_number(&self) -> Result<i64, Error> {
-        let tables = self
-            .rows(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version'",
-                vec![],
-                |r| int(r.get_value(0)?),
-            )
-            .await?;
-        if tables == [0] {
-            return Ok(0);
-        }
-        let numbers = self
-            .rows(
-                "SELECT version FROM schema_version WHERE id = 1",
-                vec![],
-                |r| int(r.get_value(0)?),
-            )
-            .await?;
-        Ok(numbers.first().copied().unwrap_or(0))
+        self.retrying(|| async { schema_number(&self.db.connect()?).await })
+            .await
     }
 
     pub(crate) async fn upgrade(&self, steps: &[Step]) -> Result<(), Error> {
@@ -394,6 +374,120 @@ impl TursoStore {
         self.retrying(|| self.conn.execute(sql, params.clone()))
             .await
     }
+}
+
+async fn fetch<T>(
+    conn: &Connection,
+    sql: &str,
+    params: Vec<Value>,
+    read: fn(&Row) -> Result<T, turso::Error>,
+) -> Result<Vec<T>, turso::Error> {
+    let mut rows = conn.query(sql, params).await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        out.push(read(&row)?);
+    }
+    Ok(out)
+}
+
+async fn table_exists(conn: &Connection, table: &str) -> Result<bool, turso::Error> {
+    let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1";
+    let found = fetch(conn, sql, vec![s(table)], |_| Ok(())).await?;
+    Ok(!found.is_empty())
+}
+
+async fn schema_number(conn: &Connection) -> Result<i64, turso::Error> {
+    if !table_exists(conn, "schema_version").await? {
+        return Ok(0);
+    }
+    let sql = "SELECT version FROM schema_version WHERE id = 1";
+    let numbers = fetch(conn, sql, vec![], |r| int(r.get_value(0)?)).await?;
+    Ok(numbers.first().copied().unwrap_or(0))
+}
+
+/// The number of rows in `table`, 0 if it does not exist.
+async fn count(conn: &Connection, table: &str) -> Result<i64, turso::Error> {
+    if !table_exists(conn, table).await? {
+        return Ok(0);
+    }
+    let sql = format!("SELECT COUNT(*) FROM {table}");
+    let counts = fetch(conn, &sql, vec![], |r| int(r.get_value(0)?)).await?;
+    Ok(counts.first().copied().unwrap_or(0))
+}
+
+async fn check_empty(conn: &Connection) -> Result<Result<(), Error>, turso::Error> {
+    let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
+    Ok(crate::check_empty(tasks, notes))
+}
+
+async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
+    let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
+    let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id");
+    Ok(Snapshot {
+        tasks: fetch(conn, &tasks, vec![], task).await?,
+        notes: fetch(conn, &notes, vec![], note).await?,
+    })
+}
+
+async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::Error> {
+    let sql = format!(
+        "INSERT INTO tasks ({TASK}, brief)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+    );
+    let mut insert = conn.prepare(sql).await?;
+    for t in &board.tasks {
+        let row = vec![
+            s(&t.id),
+            s(&t.title),
+            s(&t.state),
+            text_or_null(&t.owner),
+            Value::Integer(t.version),
+            int_or_null(t.lease_until),
+            text_or_null(&t.repo),
+            text_or_null(&t.assignee),
+            text_or_null(&t.created_by),
+            int_or_null(t.created_at),
+            int_or_null(t.updated_at),
+            text_or_null(&t.brief),
+        ];
+        insert.execute(row).await?;
+    }
+    let sql = format!("INSERT INTO notes ({NOTE}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+    let mut insert = conn.prepare(sql).await?;
+    for n in &board.notes {
+        let row = vec![
+            s(&n.id),
+            Value::Integer(n.ts),
+            s(&n.author),
+            s(&n.kind),
+            s(&n.body),
+            text_or_null(&n.task),
+            int_or_null(n.received_at),
+        ];
+        insert.execute(row).await?;
+    }
+    Ok(())
+}
+
+/// Fills an empty database with `board` and reads it back. The caller commits if both
+/// results are good and rolls back if not.
+async fn fill(conn: &Connection, board: &Snapshot) -> Result<Result<(), Error>, turso::Error> {
+    if let Err(e) = check_empty(conn).await? {
+        return Ok(Err(e));
+    }
+    write_board(conn, board).await?;
+    if read_board(conn).await? != *board {
+        return Ok(Err(crate::not_as_written()));
+    }
+    Ok(Ok(()))
+}
+
+fn text_or_null(v: &Option<String>) -> Value {
+    v.as_deref().map_or(Value::Null, s)
+}
+
+fn int_or_null(v: Option<i64>) -> Value {
+    v.map_or(Value::Null, Value::Integer)
 }
 
 fn s(v: &str) -> Value {
@@ -573,6 +667,42 @@ impl Store for TursoStore {
                 .await
             }
         }
+    }
+
+    async fn snapshot(&self) -> Result<Snapshot, Error> {
+        self.retrying(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn.transaction().await?;
+            let board = match schema::check_current(&STEPS, schema_number(&tx).await?) {
+                Ok(()) => Ok(read_board(&tx).await?),
+                Err(e) => Err(e),
+            };
+            tx.commit().await?;
+            Ok(board)
+        })
+        .await?
+    }
+
+    async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
+        // Before `migrate`, so that a database with rows is not upgraded either.
+        self.retrying(|| async { check_empty(&self.db.connect()?).await })
+            .await??;
+        self.migrate().await?;
+        let board = board.restored(now);
+        self.retrying(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let filled = fill(&tx, &board).await;
+            if let Ok(Ok(())) = filled {
+                tx.commit().await?;
+            } else {
+                tx.rollback().await?;
+            }
+            filled
+        })
+        .await?
     }
 
     async fn finish_task(

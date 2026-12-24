@@ -1,4 +1,7 @@
+mod commands;
+
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,15 +9,24 @@ use crewlog::{Db, Store, connect};
 use harbormaster::{Access, Server, WriterQueue};
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
+       harbormaster backup <127.0.0.1:port> <new-file>
+       harbormaster restore <file> <database-url>";
 
 #[tokio::main]
 async fn main() {
-    let mut args = std::env::args().skip(1);
-    let (Some(url), Some(addr)) = (args.next(), args.next()) else {
-        eprintln!("usage: harbormaster <database-url> <127.0.0.1:port>");
-        std::process::exit(2);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args[..] {
+        ["backup", addr, file] => commands::backup(addr, Path::new(file)).await,
+        ["restore", file, url] => commands::restore(Path::new(file), url).await,
+        ["backup" | "restore", ..] | [] | [_] => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+        [url, addr, ..] => run(url, addr).await.map_err(Into::into),
     };
-    if let Err(e) = run(&url, &addr).await {
+    if let Err(e) = done {
         let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
         std::process::exit(1);
     }

@@ -2,6 +2,7 @@
 //! served as newline-delimited JSON on a local TCP port.
 
 mod access;
+pub mod backup;
 mod queue;
 mod server;
 

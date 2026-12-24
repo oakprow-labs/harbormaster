@@ -49,7 +49,7 @@ const WAITING: &str = r#"<section id="waiting">
 type Column = (&'static str, fn(&Task, i64) -> Cow<'_, str>);
 
 const TIMES: Column = ("Times claimed or released", |task, _| {
-    task.version.to_string().into()
+    rules::known_count(task.version).map_or("not known".into(), |times| times.to_string().into())
 });
 const COLUMNS: &[Column] = &[
     ("State", |task, _| task.state.as_str().into()),
