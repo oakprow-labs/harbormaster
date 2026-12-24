@@ -29,7 +29,7 @@ AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
 **The answer** to a claim that would have won with a place left is a refusal with the new code word `repo_full`: `web is full: 2 claimed, the limit is 2; the next lease ends at 1766275500`. The last part is left out if no claim there has an end. For a limit of 0 it is `web is paused: its limit is 0`.
 
 - The reasons come in this order: a wrong version or state gives `false`; then `not_for_you` ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)); then `repo_full`.
-- Until now a code meant that asking again will not help ([ADR 0060](0060-refusal-codes-and-portable-text.md)). This one passes by itself. The sentence is now "asking again at once will not help; the text says what has to change".
+- Until now a code meant that asking again will not help ([ADR 0060](0060-refusal-codes-and-portable-text.md)). This one passes by itself when enough claims have ended, or, for a paused repo, when the limit is raised or taken away. The sentence is now "asking again at once will not help; the text says what has to change".
 
 **Renewing, finishing and releasing never look at the limit.** A lower limit ends no claim. It keeps new ones out until enough have ended.
 

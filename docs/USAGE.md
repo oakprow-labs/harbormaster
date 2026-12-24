@@ -54,7 +54,7 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
-| `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none. |
+| `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none: the repo opens again when its limit is raised or taken away. |
 | `no_such_task` | `insert_note_on_task` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
@@ -97,7 +97,7 @@ A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066]
 - A claim counts until its lease ends, or until it is released or finished. A task without a `repo` never counts.
 - One claim or takeover too many gets `{"error":"web is full: 2 claimed, the limit is 2; the next lease ends at 1766275500","code":"repo_full"}`, and nothing changes. The time is in Unix seconds. The place can be free earlier, if a holder finishes, or later, if it renews.
 - This is the last thing that is checked. A claim that could not win anyway is still `{"claimed":false}`, and a task for someone else is still `not_for_you`.
-- A limit of 0 pauses the repo: `web is paused: its limit is 0`.
+- A limit of 0 pauses the repo: `web is paused: its limit is 0`. It opens again when the limit is raised or taken away.
 - A holder can always renew, finish and release. A lower limit ends no claim; it only keeps new ones out until enough have ended.
 
 You set and see limits from the command line, while the server runs:
