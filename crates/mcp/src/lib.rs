@@ -203,8 +203,9 @@ fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
     )
 }
 
-/// An id that is on no task, as the server shows it in its refusal `no_such_task`: quoted
-/// if it is empty or has a character that a reader may not see, and cut if it is long.
+/// An id that is on no task, as the server shows it in its refusal `no_such_task`: cut if
+/// it is long, and written as a Rust string if it is empty or has a space or a character
+/// to escape.
 fn shown_id(id: &str) -> String {
     let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
     let quoted = format!("{start:?}");

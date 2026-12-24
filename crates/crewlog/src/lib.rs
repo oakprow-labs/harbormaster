@@ -210,8 +210,8 @@ pub(crate) fn not_as_written() -> Error {
 const SHOWN_ID_CHARS: usize = 100;
 
 /// An id that was only looked for, so it can be anything and as long as a request. It is
-/// quoted and escaped if it is empty or has a character that a reader may not see, and
-/// cut if it is long. `harbormaster-mcp` has the same rule.
+/// cut if it is long, and written as a Rust string if a reader could mistake it: if it is
+/// empty or has a space or a character to escape. `harbormaster-mcp` has the same rule.
 fn shown_id(id: &str) -> String {
     let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
     let quoted = format!("{start:?}");
