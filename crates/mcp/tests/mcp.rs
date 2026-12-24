@@ -1008,6 +1008,29 @@ async fn every_tool_says_in_the_same_words_that_there_is_no_such_task() {
     }
 }
 
+/// The caller sent the id, so it can be as odd or long as in `there is no task`.
+#[tokio::test]
+async fn a_claim_that_is_not_held_is_answered_with_the_id_shown_by_the_same_rule() {
+    let mut m = mcp().await;
+    for (id, shown) in ids_and_how_they_are_shown() {
+        let expected = json!(format!(
+            "pc/a holds no live claim on {shown} at version 1; it expired, was taken over, or is already final"
+        ));
+        let claim = json!({"id": id, "owner":"pc/a", "version":1});
+        let note = json!({"author":"pc/a","kind":"k","body":"b","task":id,"version":1});
+        for (tool_name, arguments) in [
+            ("task_done", claim.clone()),
+            ("task_fail", claim.clone()),
+            ("task_release", claim),
+            ("note_add", note),
+        ] {
+            let r = call(&mut m, tool(tool_name, arguments)).await;
+            assert!(is_error(&r), "{r}");
+            assert_eq!(text(&r), expected, "{tool_name}");
+        }
+    }
+}
+
 /// The first holder's claim is dated in the past at the store: it wrote a note, then crashed.
 #[tokio::test]
 async fn whoever_takes_a_task_over_is_told_so_and_finds_its_notes() {
