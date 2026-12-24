@@ -8,8 +8,8 @@ use crate::{Blocker, Error, Link, NewTask, Task, check_text, invalid, shown};
 /// The most tasks that one task can wait for.
 const MAX_BLOCKERS: usize = 100;
 
-/// The most links that a refusal names.
-const SHOWN_LINKS: usize = 5;
+/// The most links or blockers that a refusal names.
+const SHOWN: usize = 5;
 
 /// Refuses blockers that no task can have, whatever tasks there are.
 pub(crate) fn check(new: &NewTask) -> Result<(), Error> {
@@ -38,29 +38,59 @@ pub(crate) fn check_none_left(id: &str, left: &[Link]) -> Result<(), Error> {
     if left.is_empty() {
         return Ok(());
     }
-    let named = left.iter().take(SHOWN_LINKS);
+    let named = left.iter();
     let named = named.map(|l| format!("{} waits for {}", shown(&l.task), shown(&l.blocker)));
-    let mut named = named.collect::<Vec<_>>().join(", ");
-    if left.len() > SHOWN_LINKS {
-        named += &format!(" and {} more", left.len() - SHOWN_LINKS);
-    }
     Err(Error::Refused {
         code: "has_links".into(),
         message: format!(
-            "{} is in links that a deleted task left: {named}; remove them first",
-            shown(id)
+            "{} is in links that a deleted task left: {}; remove them first",
+            shown(id),
+            first(named.collect())
         ),
     })
 }
 
-/// The state in which a caller sees the task in `table`: `waiting` if it is open and one of
-/// its blockers is not done or not there. No row has that word.
+/// Refuses a claim or takeover of a task that waits for others. The claim statements have the
+/// same rule, in `waits`.
+pub(crate) fn check_ready(task: &Task) -> Result<(), Error> {
+    let unfinished = task.blocked_by.iter().filter(|b| b.state != "done");
+    let named = unfinished.map(|b| format!("{} ({})", shown(&b.id), b.state));
+    let named: Vec<_> = named.collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Refused {
+        code: "waiting".into(),
+        message: format!("{} is waiting for {}", shown(&task.id), first(named)),
+    })
+}
+
+/// The first of `named` in one line, and how many more there are.
+fn first(mut named: Vec<String>) -> String {
+    let more = named.len().saturating_sub(SHOWN);
+    named.truncate(SHOWN);
+    let named = named.join(", ");
+    if more == 0 {
+        named
+    } else {
+        format!("{named} and {more} more")
+    }
+}
+
+/// Whether the task in `table` has a blocker that is not done or not there.
+pub(crate) fn waits(table: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM task_blockers l LEFT JOIN tasks d ON d.id = l.blocker
+           WHERE l.task = {table}.id AND COALESCE(d.state, 'missing') <> 'done')"
+    )
+}
+
+/// The state in which a caller sees the task in `table`: `waiting` if it is open and `waits`.
+/// No row has that word.
 pub(crate) fn reported(table: &str) -> String {
     format!(
-        "CASE WHEN {table}.state = 'open' AND EXISTS (
-           SELECT 1 FROM task_blockers l LEFT JOIN tasks d ON d.id = l.blocker
-           WHERE l.task = {table}.id AND COALESCE(d.state, 'missing') <> 'done')
-         THEN 'waiting' ELSE {table}.state END"
+        "CASE WHEN {table}.state = 'open' AND {} THEN 'waiting' ELSE {table}.state END",
+        waits(table)
     )
 }
 

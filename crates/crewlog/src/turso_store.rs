@@ -434,6 +434,7 @@ impl TursoStore {
     async fn lost(&self, free: Option<Task>, owner: &str, now: i64) -> Result<bool, Error> {
         let Some(task) = free else { return Ok(false) };
         crate::check_is_for(&task, owner)?;
+        links::check_ready(&task)?;
         let Some(repo) = &task.repo else {
             return Ok(false);
         };
@@ -834,7 +835,8 @@ impl Store for TursoStore {
                 &format!(
                     "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
                      lease_until = ?4, updated_at = ?5 WHERE id = ?2 AND version = ?3
-                     AND state = 'open' AND {FOR_OWNER} AND {HAS_ROOM}"
+                     AND state = 'open' AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
+                    links::waits("tasks")
                 ),
                 vec![
                     s(owner),
@@ -895,7 +897,8 @@ impl Store for TursoStore {
                      updated_at = ?5
                      WHERE id = ?3 AND version = ?4 AND state = 'claimed'
                      AND lease_until IS NOT NULL AND lease_until <= ?5
-                     AND {FOR_OWNER} AND {HAS_ROOM}"
+                     AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
+                    links::waits("tasks")
                 ),
                 vec![
                     s(owner),

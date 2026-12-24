@@ -378,6 +378,7 @@ impl PgStore {
     async fn lost(&self, free: Option<Task>, owner: &str, now: i64) -> Result<bool, Error> {
         let Some(task) = free else { return Ok(false) };
         crate::check_is_for(&task, owner)?;
+        links::check_ready(&task)?;
         let Some(repo) = &task.repo else {
             return Ok(false);
         };
@@ -854,7 +855,8 @@ impl Store for PgStore {
                 &format!(
                     "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
                      lease_until = ?, updated_at = ? WHERE id = ? AND version = ?
-                     AND state = 'open' AND {FOR_OWNER} AND {HAS_ROOM}"
+                     AND state = 'open' AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
+                    links::waits("tasks")
                 ),
                 |q| {
                     q.bind(owner)
@@ -913,7 +915,8 @@ impl Store for PgStore {
                      updated_at = ?
                      WHERE id = ? AND version = ? AND state = 'claimed'
                      AND lease_until IS NOT NULL AND lease_until <= ?
-                     AND {FOR_OWNER} AND {HAS_ROOM}"
+                     AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
+                    links::waits("tasks")
                 ),
                 |q| {
                     q.bind(owner)
