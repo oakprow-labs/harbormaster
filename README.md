@@ -45,7 +45,7 @@ The second line is the MCP client's configuration, not a shell command. [docs/US
 
 ## Status
 
-Early alpha (`0.2.0-alpha.1`, [release notes](docs/release-0.2.0-alpha.1.md)). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). Next is `0.2.0-alpha.2`, with no date yet ([ADR 0054](docs/adr/0054-release-order.md)); how to run the current release is in [docs/USAGE.md](docs/USAGE.md).
+Early alpha (`0.2.0-alpha.1`, [release notes](docs/release-0.2.0-alpha.1.md)). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). Next is `0.2.0-alpha.2`, with no date yet ([ADR 0054](docs/adr/0054-release-order.md)); how to run harbormaster is in [docs/USAGE.md](docs/USAGE.md), which says at the top which version it describes.
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
