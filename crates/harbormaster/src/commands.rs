@@ -343,6 +343,10 @@ pub fn silent() -> Failure {
     format!("the server sent nothing for {} seconds", SILENCE.as_secs()).into()
 }
 
+pub fn broke(e: &io::Error) -> Failure {
+    format!("the connection to the server broke: {e}").into()
+}
+
 /// Copies the server's reply to `out` until the server closes the connection, which it
 /// does because nothing more is asked.
 async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
@@ -355,7 +359,7 @@ async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure
         let chunk = timeout(SILENCE, reply.fill_buf())
             .await
             .map_err(|_| silent())?
-            .map_err(|e| format!("the connection to the server broke: {e}"))?;
+            .map_err(|e| broke(&e))?;
         if chunk.is_empty() {
             break;
         }

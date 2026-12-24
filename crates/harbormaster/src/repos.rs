@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::commands::{Failure, SILENCE, reach, say, silent, warn};
+use crate::commands::{Failure, SILENCE, broke, reach, say, silent, warn};
 
 /// How many repos the hint about a new name shows.
 const SHOWN_REPOS: usize = 20;
@@ -128,15 +128,19 @@ impl<'a> Server<'a> {
     /// Sends a request and gives the reply, which can be an error from the server.
     async fn ask(&mut self, request: &Value) -> Result<Value, Failure> {
         let request = format!("{request}\n");
-        self.socket.write_all(request.as_bytes()).await?;
-        let mut reply = String::new();
-        timeout(SILENCE, self.socket.read_line(&mut reply))
+        self.socket
+            .write_all(request.as_bytes())
             .await
-            .map_err(|_| silent())??;
-        if !reply.ends_with('\n') {
+            .map_err(|e| broke(&e))?;
+        let mut reply = Vec::new();
+        timeout(SILENCE, self.socket.read_until(b'\n', &mut reply))
+            .await
+            .map_err(|_| silent())?
+            .map_err(|e| broke(&e))?;
+        if !reply.ends_with(b"\n") {
             return Err("the server closed the connection without an answer".into());
         }
-        serde_json::from_str(&reply).map_err(|_| self.is_another())
+        serde_json::from_slice(&reply).map_err(|_| self.is_another())
     }
 
     fn accepted(&self, reply: Value) -> Result<Value, Failure> {
