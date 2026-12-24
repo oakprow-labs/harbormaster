@@ -165,10 +165,21 @@ pub(crate) fn check_assignee(assignee: Option<&str>) -> Result<(), Error> {
 
 pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Error> {
     check_name("repo", repo)?;
-    match limit {
-        Some(limit) if limit < 0 => Err(invalid(format!("`limit` must be 0 or more, not {limit}"))),
-        _ => Ok(()),
+    limit.map_or(Ok(()), check_limit)
+}
+
+/// What a restore refuses in a board. Names are not checked: some may be from before
+/// ADR 0060, and Turso must take them back.
+pub(crate) fn check_board(board: &Snapshot) -> Result<(), Error> {
+    let mut limits = board.repo_limits.iter();
+    limits.try_for_each(|l| check_limit(l.max_claims))
+}
+
+fn check_limit(limit: i64) -> Result<(), Error> {
+    if limit < 0 {
+        return Err(invalid(format!("`limit` must be 0 or more, not {limit}")));
     }
+    Ok(())
 }
 
 /// The answer to a create that wrote nothing because `stored` has the id. The fields
