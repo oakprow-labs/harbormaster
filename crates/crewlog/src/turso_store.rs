@@ -838,6 +838,31 @@ impl Store for TursoStore {
         Ok(changed == 1)
     }
 
+    async fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        crate::check_assignee(assignee)?;
+        let changed = self
+            .run(
+                "UPDATE tasks SET assignee = ?1, state = 'open', owner = NULL,
+                 version = version + 1, lease_until = NULL, updated_at = ?4
+                 WHERE id = ?2 AND version = ?3 AND (state = 'open' OR (state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?4))",
+                vec![
+                    assignee.map_or(Value::Null, s),
+                    s(id),
+                    Value::Integer(expected_version),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
     async fn insert_note_fenced(
         &self,
         n: &Note,

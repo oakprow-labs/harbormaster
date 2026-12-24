@@ -159,6 +159,10 @@ pub(crate) fn check_new_task(new: &NewTask) -> Result<(), Error> {
     Ok(())
 }
 
+pub(crate) fn check_assignee(assignee: Option<&str>) -> Result<(), Error> {
+    assignee.map_or(Ok(()), |name| check_name("assignee", name))
+}
+
 /// The answer to a create that wrote nothing because `stored` has the id. The fields
 /// compared never change, so it does not matter when `stored` was read.
 pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Created, Error> {

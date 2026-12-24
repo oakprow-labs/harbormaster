@@ -731,6 +731,32 @@ impl Store for PgStore {
         Ok(changed == 1)
     }
 
+    async fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        crate::check_assignee(assignee)?;
+        let changed = self
+            .run(
+                "UPDATE tasks SET assignee = ?, state = 'open', owner = NULL,
+                 version = version + 1, lease_until = NULL, updated_at = ?
+                 WHERE id = ? AND version = ? AND (state = 'open' OR (state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?))",
+                |q| {
+                    q.bind(assignee)
+                        .bind(now)
+                        .bind(id)
+                        .bind(expected_version)
+                        .bind(now)
+                },
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
     async fn insert_note_fenced(
         &self,
         n: &Note,
