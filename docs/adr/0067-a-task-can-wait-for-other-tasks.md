@@ -182,3 +182,5 @@ So on this machine a claim costs about the same as before up to 10 blockers, and
 Edit (2026-12-24): tests for step 3: `crewlog/tests/links.rs` (a blocker in each state for claims and takeovers, every other reason beside this one, what a holder can still do, 25 random boards on each database against the rule written a second time), `claim_races.rs` (a blocker that is done, fails or loses its link while five others claim, workers that ask for every task of a chain and a diamond, two Postgres stores at three isolation levels), `claim_crash.rs` (`kill -9` while a program works through a chain), `crewlog/src/schema.rs` (no deadlock with an upgrade) and `harbormaster/tests/server.rs` (the refusal on the wire).
 
 Revisit: a request that gives a worker the next task that is ready, if many workers ask in vain. It breaks nobody.
+
+Edit (2026-12-24): the list of `waiting` tasks is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (measured as in the table above).
