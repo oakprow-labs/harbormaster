@@ -963,6 +963,41 @@ async fn a_note_about_a_task_is_found_with_it_whoever_holds_it() {
     assert!(is_error(&r), "{r}");
 }
 
+/// The server words it for `note_add`, and the MCP server for the other three. Both must
+/// show an odd or long id in the same way.
+#[tokio::test]
+async fn every_tool_says_in_the_same_words_that_there_is_no_such_task() {
+    let mut m = mcp().await;
+    let long = "x".repeat(100);
+    for (id, shown) in [
+        ("nope", "nope"),
+        ("", r#""""#),
+        ("no pe", r#""no pe""#),
+        ("nope\n\u{202e}", r#""nope\n\u{202e}""#),
+        (long.as_str(), long.as_str()),
+        (&"x".repeat(101), &format!("{long}... (101 bytes)")),
+        (&"x".repeat(500_000), &format!("{long}... (500000 bytes)")),
+    ] {
+        let expected = json!(format!("there is no task {shown}"));
+        for (tool_name, arguments) in [
+            ("task_get", json!({"id": id})),
+            ("task_notes", json!({"id": id})),
+            ("task_claim", json!({"id": id, "owner":"pc/a"})),
+        ] {
+            let r = call(&mut m, tool(tool_name, arguments)).await;
+            assert!(is_error(&r), "{r}");
+            assert_eq!(text(&r), expected, "{tool_name}");
+        }
+        if !id.is_empty() {
+            let note = json!({"author":"a","kind":"k","body":"b","about":id});
+            let r = call(&mut m, tool("note_add", note)).await;
+            assert!(is_error(&r), "{r}");
+            let said = text(&r).as_str().unwrap().replacen("server: ", "", 1);
+            assert_eq!(json!(said), expected);
+        }
+    }
+}
+
 /// The first holder's claim is dated in the past at the store: it wrote a note, then crashed.
 #[tokio::test]
 async fn whoever_takes_a_task_over_is_told_so_and_finds_its_notes() {

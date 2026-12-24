@@ -754,6 +754,36 @@ async fn a_note_on_a_task_that_does_not_exist_is_refused_with_the_code_no_such_t
     assert_eq!(r, json!({"notes": []}));
 }
 
+/// The id is only looked for, so it can be as long as a request.
+#[tokio::test]
+async fn the_refusal_no_such_task_names_the_id_and_stays_short() {
+    let mut c = start().await;
+    let long = |text: &str, n: usize| text.repeat(n);
+    for (task, shown) in [
+        ("t9".to_owned(), "t9".to_owned()),
+        ("pc/\u{eb}-1".into(), "pc/\u{eb}-1".into()),
+        (String::new(), r#""""#.into()),
+        ("t9 ".into(), r#""t9 ""#.into()),
+        ("t9\n".into(), r#""t9\n""#.into()),
+        ("t\"9".into(), r#""t\"9""#.into()),
+        ("t9\u{202e}".into(), r#""t9\u{202e}""#.into()),
+        (long("x", 100), long("x", 100)),
+        (long("x", 101), long("x", 100) + "... (101 bytes)"),
+        (long("\u{eb}", 101), long("\u{eb}", 100) + "... (202 bytes)"),
+        (long("x", 1_000_000), long("x", 100) + "... (1000000 bytes)"),
+        (
+            long(" ", 1_000_000),
+            format!("\"{}\"... (1000000 bytes)", long(" ", 100)),
+        ),
+    ] {
+        let r = c
+            .ask(json!({"op":"insert_note_on_task","id":"n1","ts":1,"author":"a","kind":"k","body":"b","task":task}))
+            .await;
+        let error = format!("there is no task {shown}");
+        assert_eq!(r, json!({"error": error, "code": "no_such_task"}));
+    }
+}
+
 /// `owner` and `version` too: a sender that wants the check on its claim must not be
 /// told `ok` by the request that makes none (ADR 0076).
 #[tokio::test]
