@@ -435,6 +435,17 @@ async fn a_new_task_says_if_its_repo_is_new_beside_others() {
     }
 }
 
+/// A claimed task is unfinished too, and it is all that the board has.
+#[tokio::test]
+async fn a_repo_whose_only_task_is_claimed_is_another_repo() {
+    for (place, s) in boards("claimed_only").await {
+        create(&s, Some("web"), &["t1"]).await;
+        assert!(claim(&s, "t1", 5).await.unwrap());
+        let hinted = makes_new_repo(&s, Some("Web"), "t2").await;
+        assert!(hinted, "{}", place.name());
+    }
+}
+
 /// The answer to each create is worked out from the list before it.
 #[tokio::test]
 async fn a_repo_is_new_exactly_if_the_list_has_others_and_not_this_one() {
