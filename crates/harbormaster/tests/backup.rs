@@ -460,6 +460,25 @@ fn a_limit_in_a_file_with_schema_2_is_refused() {
     assert!(reason.starts_with(says), "{reason}");
 }
 
+/// As `set_repo_limit` refuses it. A limit of 0 pauses the repo.
+#[test]
+fn a_limit_below_0_is_refused() {
+    let file = |max: i64| {
+        let limit = format!(r#"{{"repo_limit":{{"repo":"web","max_claims":{max}}}}}"#);
+        let counts = r#""tasks":0,"notes":0,"repo_limits":1"#;
+        sealed_with(&[rows_of(WITH_LIMITS)[0], &limit], counts)
+    };
+    for max in [0, 1] {
+        let limits = read(file(max)).unwrap().snapshot.repo_limits;
+        assert_eq!(limits, [RepoLimit::new("web", max)]);
+    }
+    for max in [-1, i64::MIN] {
+        let (line, reason) = bad_line(&file(max));
+        assert_eq!(line, 2);
+        assert_eq!(reason, format!("`max_claims` must be 0 or more, not {max}"));
+    }
+}
+
 /// A restore makes a version of the time, so a time that gives too high a one is refused
 /// as well.
 #[test]
