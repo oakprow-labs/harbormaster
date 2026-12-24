@@ -340,7 +340,8 @@ pub trait Store {
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
     /// they are missing. A database that has a task, a note or a limit is left as it is and
-    /// gives `Error::Refused` with the code `not_empty` (ADR 0063).
+    /// gives `Error::Refused` with the code `not_empty` (ADR 0063). A limit below 0 in
+    /// `board` is refused with the code `invalid`, before anything is made.
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if
