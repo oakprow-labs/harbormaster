@@ -129,7 +129,7 @@ Its Ask and Plan agents ask all the same ([read from its source](https://github.
 - `.claude/skills/harbormaster/` for Claude Code;
 - `.agents/skills/harbormaster/` for the other seven. Cline's documentation does not name this folder, but [its source](https://github.com/cline/cline/blob/v4.1.30/sdk/packages/shared/src/storage/paths.ts) reads it.
 
-For Pi, use your home folder, `~/.agents/skills/harbormaster/`. It loads a project's skills only if you trust the project, and `pi -p` cannot ask: without a saved answer or `--approve` it leaves them out ([its page](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/security.md#understand-project-trust)).
+For Pi, use your home folder, `~/.agents/skills/harbormaster/`. Pi loads a project's skills only if you trust the project, and `pi -p` cannot ask: without a saved answer or `--approve` it leaves them out ([its page](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/security.md#understand-project-trust)).
 
 Some of the seven read `.claude/skills/` as well. If you use both folders, keep the two copies the same.
 
