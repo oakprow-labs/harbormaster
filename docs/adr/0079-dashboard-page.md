@@ -52,3 +52,5 @@ Revisit:
 Edit (2026-12-23): a task that was unfinished in a restore has a time as its version ([ADR 0063](0063-backup-file.md)). Its "Times claimed or released" is "not known", and it has no "passed around" badge.
 
 Edit (2026-12-24): the server now says when a task last changed, in `updated_at` ([ADR 0062](0062-times-and-task-columns.md)), and `list_tasks` has it. The page does not read it yet. So its two sentences now say that about the page: under Stuck, and beside Failed and Done, where it said that the order in which they ended is not known.
+
+Edit (2026-12-24): the version also rises when a task is assigned ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)). So the page says "Times changed" and "passed around: changed 12 times", where it said "claimed or released". Rejected: "claimed, released or assigned", which would have to change again with the next request that raises the version. A task that was only assigned, 10 times, is now "passed around" too.

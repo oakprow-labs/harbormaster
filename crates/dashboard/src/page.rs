@@ -49,7 +49,7 @@ const WAITING: &str = r#"<section id="waiting">
 /// The name of a column, and what it says about a task at a time.
 type Column = (&'static str, fn(&Task, i64) -> Cow<'_, str>);
 
-const TIMES: Column = ("Times claimed or released", |task, _| {
+const TIMES: Column = ("Times changed", |task, _| {
     rules::known_count(task.version).map_or("not known".into(), |times| times.to_string().into())
 });
 const COLUMNS: &[Column] = &[
@@ -197,7 +197,7 @@ fn paragraph(text: &'static str) -> Html {
 fn about_stuck() -> Html {
     let mut html = Html::new();
     html.fixed("<p>The claim has ended or has no end, or nobody holds the task and it was ")
-        .fixed("claimed or released ")
+        .fixed("changed ")
         .text(&PASSED_AROUND_VERSION.to_string(), SHORT)
         .fixed(" times or more. Not found yet: a holder who has gone quiet, and a task that ")
         .fixed("has been open for days. This page does not read yet when a task last ")
@@ -308,7 +308,7 @@ fn reason(badge: &Badge) -> Option<Html> {
             .fixed(" ago"),
         Badge::ClaimWithoutEnd => html.fixed("claim without an end"),
         Badge::PassedAround { times } => html
-            .fixed("passed around: claimed or released ")
+            .fixed("passed around: changed ")
             .text(&times.to_string(), SHORT)
             .fixed(" times"),
         // These need what the page does not read yet.
