@@ -3,7 +3,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Snapshot, Store, Task};
+use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Repo, Snapshot, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -95,6 +95,8 @@ enum Request {
         version: i64,
     },
     AssignTask(AssignTask),
+    SetRepoLimit(SetRepoLimit),
+    ListRepos(ListRepos),
     Backup,
 }
 
@@ -151,6 +153,20 @@ struct AssignTask {
     assignee: Option<String>,
     expected_version: i64,
 }
+
+/// Refuses a field it does not know, as `CreateTask` does. `limit` must be there, and null
+/// is no limit: a sender that forgot it must not lift the limit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetRepoLimit {
+    repo: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRepos {}
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -210,6 +226,10 @@ fn task_json(t: &Task) -> Value {
     let mut task = listed_json(t);
     task["brief"] = json!(t.brief);
     task
+}
+
+fn repo_json(r: &Repo) -> Value {
+    json!({"repo": r.repo, "limit": r.limit, "claimed": r.claimed})
 }
 
 fn error_json(e: &Error) -> Value {
@@ -340,6 +360,14 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::AssignTask(t) => {
             let to = t.assignee.as_deref();
             json!({"assigned": q.assign_task(&t.id, to, t.expected_version, now()).await?})
+        }
+        Request::SetRepoLimit(l) => {
+            q.set_repo_limit(&l.repo, l.limit).await?;
+            json!({"ok": true})
+        }
+        Request::ListRepos(ListRepos {}) => {
+            let repos = q.store().list_repos(now()).await?;
+            json!({"repos": repos.iter().map(repo_json).collect::<Vec<_>>()})
         }
         Request::Backup => {
             let taken_at = now();
