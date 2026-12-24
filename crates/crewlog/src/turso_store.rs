@@ -10,7 +10,8 @@ use turso::{Connection, Database, Row, Value};
 use crate::new_mvcc;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Claims, Created, Error, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
+    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
+    Store, Task, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -53,11 +54,16 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         repo TEXT PRIMARY KEY,
         max_claims INTEGER NOT NULL
     )"],
+    &["CREATE TABLE IF NOT EXISTS task_blockers (
+        task TEXT NOT NULL,
+        blocker TEXT NOT NULL,
+        PRIMARY KEY (task, blocker)
+    )"],
 ];
 
 /// The columns `note` reads.
 const NOTE: &str = "id, ts, author, kind, body, task, received_at";
-/// The columns `task` reads, but for the last one, which is the brief.
+/// The columns `stored_task` reads, but for the last one, which is the brief.
 const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
      created_by, created_at, updated_at";
 
@@ -179,7 +185,8 @@ fn note(row: &Row) -> Result<Note, turso::Error> {
     })
 }
 
-fn task(row: &Row) -> Result<Task, turso::Error> {
+/// A task as its row is, without its blockers.
+fn stored_task(row: &Row) -> Result<Task, turso::Error> {
     Ok(Task {
         id: text(row.get_value(0)?)?,
         title: text(row.get_value(1)?)?,
@@ -193,13 +200,35 @@ fn task(row: &Row) -> Result<Task, turso::Error> {
         created_at: nullable(row.get_value(9)?, int)?,
         updated_at: nullable(row.get_value(10)?, int)?,
         brief: nullable(row.get_value(11)?, text)?,
+        blocked_by: Vec::new(),
     })
+}
+
+/// A row of `links::select`: the task as a caller sees it, and one of its blockers.
+fn task(row: &Row) -> Result<(Task, Option<Blocker>), turso::Error> {
+    let mut task = stored_task(row)?;
+    task.state = text(row.get_value(12)?)?;
+    let blocker = match nullable(row.get_value(13)?, text)? {
+        Some(id) => Some(Blocker {
+            id,
+            state: text(row.get_value(14)?)?,
+        }),
+        None => None,
+    };
+    Ok((task, blocker))
 }
 
 fn repo_limit(row: &Row) -> Result<RepoLimit, turso::Error> {
     Ok(RepoLimit {
         repo: text(row.get_value(0)?)?,
         max_claims: int(row.get_value(1)?)?,
+    })
+}
+
+fn link(row: &Row) -> Result<Link, turso::Error> {
+    Ok(Link {
+        task: text(row.get_value(0)?)?,
+        blocker: text(row.get_value(1)?)?,
     })
 }
 
@@ -521,17 +550,20 @@ async fn count(conn: &Connection, table: &str) -> Result<i64, turso::Error> {
 async fn check_empty(conn: &Connection) -> Result<Result<(), Error>, turso::Error> {
     let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
     let limits = count(conn, "repo_limits").await?;
-    Ok(crate::check_empty(tasks, notes, limits))
+    let links = count(conn, "task_blockers").await?;
+    Ok(crate::check_empty(tasks, notes, limits, links))
 }
 
 async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
     let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
     let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id");
     let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo";
+    let links = "SELECT task, blocker FROM task_blockers ORDER BY task, blocker";
     Ok(Snapshot {
-        tasks: fetch(conn, &tasks, vec![], task).await?,
+        tasks: fetch(conn, &tasks, vec![], stored_task).await?,
         notes: fetch(conn, &notes, vec![], note).await?,
         repo_limits: fetch(conn, limits, vec![], repo_limit).await?,
+        links: fetch(conn, links, vec![], link).await?,
     })
 }
 
@@ -577,6 +609,11 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
     for l in &board.repo_limits {
         let row = vec![s(&l.repo), Value::Integer(l.max_claims)];
         insert.execute(row).await?;
+    }
+    let sql = "INSERT INTO task_blockers (task, blocker) VALUES (?1, ?2)";
+    let mut insert = conn.prepare(sql).await?;
+    for l in &board.links {
+        insert.execute(vec![s(&l.task), s(&l.blocker)]).await?;
     }
     Ok(())
 }
@@ -702,14 +739,9 @@ impl Store for TursoStore {
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
-        let rows = self
-            .rows(
-                &format!("SELECT {TASK}, brief FROM tasks WHERE id = ?1"),
-                vec![s(id)],
-                task,
-            )
-            .await?;
-        Ok(rows.into_iter().next())
+        let sql = links::select(&format!("{TASK}, brief"), "WHERE id = ?1");
+        let rows = self.rows(&sql, vec![s(id)], task).await?;
+        Ok(links::gather(rows).into_iter().next())
     }
 
     async fn claim_task_leased(
@@ -807,24 +839,15 @@ impl Store for TursoStore {
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
-        match state {
-            None => {
-                self.rows(
-                    &format!("SELECT {TASK}, NULL FROM tasks ORDER BY id"),
-                    vec![],
-                    task,
-                )
-                .await
-            }
-            Some(st) => {
-                self.rows(
-                    &format!("SELECT {TASK}, NULL FROM tasks WHERE state = ?1 ORDER BY id"),
-                    vec![s(st)],
-                    task,
-                )
-                .await
-            }
-        }
+        let (filter, params) = match state {
+            None => (String::new(), vec![]),
+            Some(st) => (
+                format!("WHERE {} = ?1", links::reported("tasks")),
+                vec![s(st)],
+            ),
+        };
+        let sql = links::select(&format!("{TASK}, NULL"), &filter);
+        self.rows(&sql, params, task).await.map(links::gather)
     }
 
     async fn snapshot(&self) -> Result<Snapshot, Error> {

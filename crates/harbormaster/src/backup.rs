@@ -1,11 +1,11 @@
 //! The backup file: a whole board as text, one JSON object on each line, the same for
 //! every database (ADR 0063).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Read};
 use std::iter;
 
-use crewlog::{Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Task};
+use crewlog::{Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Task};
 use serde::{Deserialize, Serialize};
 
 /// The number in the first line. A file with another number is refused.
@@ -14,6 +14,8 @@ const FORMAT: i64 = 1;
 const FIRST_SCHEMA: i64 = 2;
 /// The schema number from which a board has limits (ADR 0066).
 const LIMITS_SCHEMA: i64 = 3;
+/// The schema number from which a task can have blockers (ADR 0067).
+const LINKS_SCHEMA: i64 = 4;
 /// The highest version of a task in a file: 2^53, as far as every reader of JSON counts
 /// exactly. Above the highest number the databases know there is no next claim. A restore
 /// makes a version of `taken_at` in milliseconds, so that has a limit too.
@@ -58,6 +60,9 @@ struct TaskRow {
     created_at: Option<i64>,
     updated_at: Option<i64>,
     brief: Option<String>,
+    /// The ids of its blockers. The snapshot has them in `links`.
+    #[serde(default)]
+    blocked_by: Vec<String>,
 }
 
 /// As for `TaskRow`, a column that is added later must have a default.
@@ -91,8 +96,8 @@ struct End {
     checksum: String,
 }
 
-impl From<&Task> for TaskRow {
-    fn from(t: &Task) -> Self {
+impl TaskRow {
+    fn new(t: &Task, blocked_by: Vec<String>) -> Self {
         Self {
             id: t.id.clone(),
             title: t.title.clone(),
@@ -106,6 +111,7 @@ impl From<&Task> for TaskRow {
             created_at: t.created_at,
             updated_at: t.updated_at,
             brief: t.brief.clone(),
+            blocked_by,
         }
     }
 }
@@ -185,7 +191,8 @@ impl Checksum {
 }
 
 /// The lines of the file, each with its newline. `taken_at` is the time of the snapshot
-/// in Unix seconds.
+/// in Unix seconds. A link is in the line of the task that waits, so one that is left of a
+/// task without a row is not in the file.
 pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Result<String>> {
     let header = Line::Backup(Header {
         format: FORMAT,
@@ -193,7 +200,15 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
         made_by: VERSION.into(),
         taken_at,
     });
-    let tasks = snapshot.tasks.iter().map(|t| Line::Task(t.into()));
+    let mut blockers: HashMap<_, Vec<_>> = HashMap::new();
+    for link in &snapshot.links {
+        let of_task = blockers.entry(link.task.as_str()).or_default();
+        of_task.push(link.blocker.clone());
+    }
+    let tasks = snapshot.tasks.iter().map(move |t| {
+        let blocked_by = blockers.remove(t.id.as_str()).unwrap_or_default();
+        Line::Task(TaskRow::new(t, blocked_by))
+    });
     let notes = snapshot.notes.iter().map(|n| Line::Note(n.into()));
     let limits = snapshot.repo_limits.iter();
     let limits = limits.map(|l| Line::RepoLimit(l.into()));
@@ -378,6 +393,18 @@ fn too_high(line: usize, field: &str) -> Error {
     }
 }
 
+/// The error is what is wrong with them.
+fn check_blockers(blocked_by: &[String], schema: i64) -> Result<(), String> {
+    if schema < LINKS_SCHEMA && !blocked_by.is_empty() {
+        return Err(format!("a board with schema {schema} has no `blocked_by`"));
+    }
+    let mut seen = HashSet::new();
+    match blocked_by.iter().find(|id| !seen.insert(*id)) {
+        Some(id) => Err(format!("`blocked_by` has {id:?} twice")),
+        None => Ok(()),
+    }
+}
+
 /// Reads a whole backup file and checks it. Nothing of a file that fails a check is
 /// returned.
 pub fn read(input: impl BufRead) -> Result<Backup, Error> {
@@ -428,16 +455,23 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     reason: "a second `backup` line".into(),
                 });
             }
-            Line::Task(row) => {
+            Line::Task(mut row) => {
                 if row.version > MAX_VERSION {
                     return Err(too_high(number, "version"));
                 }
+                let blocked_by = std::mem::take(&mut row.blocked_by);
+                check_blockers(&blocked_by, header.schema).map_err(|reason| Error::BadLine {
+                    line: number,
+                    reason,
+                })?;
                 if !task_ids.insert(row.id.clone()) {
                     return Err(Error::RepeatedId {
                         line: number,
                         id: row.id,
                     });
                 }
+                let links = blocked_by.into_iter().map(|b| Link::new(&row.id, b));
+                snapshot.links.extend(links);
                 snapshot.tasks.push(row.into());
             }
             Line::Note(row) => {
