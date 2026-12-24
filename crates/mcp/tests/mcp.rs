@@ -982,13 +982,13 @@ fn ids_and_how_they_are_shown() -> [(String, String); 8] {
     ]
 }
 
-/// The server words it for `note_add`, and the MCP server for the other three. Both must
-/// show an odd or long id in the same way.
+/// The server words it for `note_add`, with the prefix that all its errors have, and the
+/// MCP server for the other three. Both must show an odd or long id in the same way.
 #[tokio::test]
 async fn every_tool_says_in_the_same_words_that_there_is_no_such_task() {
     let mut m = mcp().await;
     for (id, shown) in ids_and_how_they_are_shown() {
-        let expected = json!(format!("there is no task {shown}"));
+        let expected = format!("there is no task {shown}");
         for (tool_name, arguments) in [
             ("task_get", json!({"id": id})),
             ("task_notes", json!({"id": id})),
@@ -996,14 +996,13 @@ async fn every_tool_says_in_the_same_words_that_there_is_no_such_task() {
         ] {
             let r = call(&mut m, tool(tool_name, arguments)).await;
             assert!(is_error(&r), "{r}");
-            assert_eq!(text(&r), expected, "{tool_name}");
+            assert_eq!(text(&r), json!(expected), "{tool_name}");
         }
         if !id.is_empty() {
             let note = json!({"author":"a","kind":"k","body":"b","about":id});
             let r = call(&mut m, tool("note_add", note)).await;
             assert!(is_error(&r), "{r}");
-            let said = text(&r).as_str().unwrap().replacen("server: ", "", 1);
-            assert_eq!(json!(said), expected);
+            assert_eq!(text(&r), json!(format!("server: {expected}")));
         }
     }
 }
