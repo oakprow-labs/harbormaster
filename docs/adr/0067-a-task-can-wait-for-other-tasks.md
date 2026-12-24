@@ -183,4 +183,4 @@ Edit (2026-12-24): tests for step 3: `crewlog/tests/links.rs` (a blocker in each
 
 Revisit: a request that gives a worker the next task that is ready, if many workers ask in vain. It breaks nobody.
 
-Edit (2026-12-24): the list of `waiting` tasks is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (measured as in the table above).
+Edit (2026-12-24): the list of `waiting` tasks is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (unoptimised build, median of five, the same machine).
