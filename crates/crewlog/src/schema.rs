@@ -274,7 +274,8 @@ mod tests {
             other => panic!("{other:?}"),
         };
         for mvcc in [false, true] {
-            let s = TursoFile::new("limits", mvcc).store().await;
+            let file = TursoFile::new("limits", mvcc);
+            let s = file.store().await;
             s.migrate().await.unwrap();
             refused(s.upgrade(&STEPS[..2]).await);
         }
@@ -300,7 +301,8 @@ mod tests {
         let [done, mvcc, dir] = told.splitn(3, ' ').collect::<Vec<_>>()[..] else {
             panic!("{told}");
         };
-        let s = TursoFile(dir.into(), mvcc == "true").store().await;
+        let file = TursoFile(dir.into(), mvcc == "true");
+        let s = file.store().await;
         let plan = s.upgrade_plan(&STEPS).await.unwrap();
         for sql in &plan[..done.parse().unwrap()] {
             s.run(sql, vec![]).await.unwrap();
