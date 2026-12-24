@@ -11,7 +11,8 @@ pub struct Note {
     /// decision, handoff, observation, ...
     pub kind: String,
     pub body: String,
-    /// The task whose claim the note was written under. The store sets it and
+    /// The task the note belongs to: the one whose claim it was written under, or the one
+    /// it was put on with [`Store::insert_note_on_task`]. The store sets it and
     /// `received_at`; what a caller puts in either is not written.
     pub task: Option<String>,
     /// Unix seconds at which the note first arrived, by the clock of whoever runs the
@@ -339,4 +340,20 @@ pub trait Store {
         version: i64,
         now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Appends a note that belongs to `task_id`, whatever the task's state and whoever
+    /// holds it. The note keeps `task_id`, and `now` as the time it arrived.
+    ///
+    /// If there is no such task it is `Error::Refused` with the code `no_such_task`, and
+    /// nothing is written. An id that is there already is accepted and changes nothing,
+    /// as in `insert_note`: the first note stays as it was, also if it belongs to another
+    /// task or to none.
+    fn insert_note_on_task(
+        &self,
+        note: &Note,
+        task_id: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// The notes that belong to `task_id`, oldest first by their `ts`, then by id. A task
+    /// without notes and one that does not exist give none.
+    fn list_notes(&self, task_id: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
 }

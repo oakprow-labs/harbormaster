@@ -113,6 +113,11 @@ contract!(
     a_create_that_differs_already_exists_and_changes_nothing,
     a_brief_and_names_are_stored_up_to_their_limit,
     a_new_task_with_bad_text_is_refused_and_changes_nothing,
+    a_note_on_a_task_needs_no_claim_and_keeps_its_task_and_time,
+    a_note_on_a_task_that_does_not_exist_is_refused_and_not_written,
+    a_repeated_note_on_a_task_changes_nothing,
+    a_tasks_notes_are_listed_oldest_first_and_no_others,
+    after_a_takeover_the_new_holder_lists_what_the_crashed_one_wrote,
 );
 
 #[tokio::test]

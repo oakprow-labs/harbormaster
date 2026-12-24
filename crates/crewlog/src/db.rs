@@ -257,6 +257,18 @@ impl Store for Db {
             }
         }
     }
+    async fn insert_note_on_task(&self, note: &Note, task_id: &str, now: i64) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.insert_note_on_task(note, task_id, now).await,
+            Db::Postgres(s) => s.insert_note_on_task(note, task_id, now).await,
+        }
+    }
+    async fn list_notes(&self, task_id: &str) -> Result<Vec<Note>, Error> {
+        match self {
+            Db::Turso(s) => s.list_notes(task_id).await,
+            Db::Postgres(s) => s.list_notes(task_id).await,
+        }
+    }
 }
 
 #[cfg(test)]
