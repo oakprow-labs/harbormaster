@@ -77,10 +77,11 @@ const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = t
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
        AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?)))";
 
-/// Begins a claim. At a stricter level the statement would count what was there before the
-/// wait. Postgres ends the connection of a program that stops in the middle of a claim: it
-/// would keep the lock, and a server that waits for it does no other write.
-const BEGIN_CLAIM: &str = "BEGIN ISOLATION LEVEL READ COMMITTED;
+/// Begins a claim, or the creation of a task with links. At a stricter level a claim would
+/// count what was there before the wait. Postgres ends the connection of a program that stops
+/// in the middle of one: it would keep the lock, and a server that waits for it does no other
+/// write.
+const BEGIN_WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED;
      SET LOCAL lock_timeout = '5s';
      SET LOCAL idle_in_transaction_session_timeout = '3s'";
 
@@ -349,23 +350,6 @@ impl PgStore {
         done.map(|r| r.rows_affected()).map_err(backend)
     }
 
-    /// `run` for a statement that gives a row if it wrote one.
-    async fn run_for_row(
-        &self,
-        sql: &str,
-        bind: impl FnOnce(Query<'_>) -> Query<'_>,
-    ) -> Result<Option<PgRow>, Error> {
-        let sql = numbered_placeholders(sql);
-        let query = bind(sqlx::query(AssertSqlSafe(sql)));
-        let row = if self.holding.load(Ordering::SeqCst) {
-            let mut holder = self.holder.lock().await;
-            query.fetch_optional(self.locked(&mut holder).await?).await
-        } else {
-            query.fetch_optional(&self.pool).await
-        };
-        row.map_err(backend)
-    }
-
     /// `run` for the statement of a claim or takeover of the task `id`.
     async fn run_claim(
         &self,
@@ -406,12 +390,90 @@ impl PgStore {
         crate::check_room(repo, &claims(&row).map_err(backend)?)?;
         Ok(false)
     }
+
+    /// The answer to a creation that wrote nothing: the id has a task, or it is in a link.
+    async fn not_made(&self, new: &NewTask) -> Result<Created, Error> {
+        let stored = self.get_task(&new.id).await?;
+        if stored.is_none() {
+            let left = "SELECT task, blocker FROM task_blockers WHERE task = $1 OR blocker = $1
+                 ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
+            let left = sqlx::query(left)
+                .bind(&new.id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(backend)?;
+            let left = left.iter().map(link).collect::<Result<Vec<_>, _>>();
+            links::check_none_left(&new.id, &left.map_err(backend)?)?;
+        }
+        crate::already_there(new, stored)
+    }
+}
+
+/// Adds the task with its links and gives its `new_repo`. `None` if the id has a task or is
+/// in a link.
+async fn create(conn: &mut PgConnection, new: &NewTask, now: i64) -> Result<Option<bool>, Error> {
+    if new.blocked_by.is_empty() {
+        return insert_new(conn, new, now).await;
+    }
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
+    let made = insert_linked(&mut tx, new, now).await;
+    end(tx, made).await
+}
+
+/// `create` without the links.
+async fn insert_new(
+    conn: &mut PgConnection,
+    new: &NewTask,
+    now: i64,
+) -> Result<Option<bool>, Error> {
+    let sql = format!(
+        "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+         created_by, created_at, updated_at, brief)
+         SELECT $1, $2, 'open', NULL, 0, $3, $4, $5, $6, $6, $7
+         WHERE NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = $1 OR blocker = $1)
+         ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
+    );
+    sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(&new.id)
+        .bind(&new.title)
+        .bind(&new.repo)
+        .bind(&new.assignee)
+        .bind(&new.created_by)
+        .bind(now)
+        .bind(&new.brief)
+        .fetch_optional(conn)
+        .await
+        .map_err(busy_or_backend)
+}
+
+/// `insert_new` with the links. The caller rolls back if a blocker does not exist.
+async fn insert_linked(
+    tx: &mut PgConnection,
+    new: &NewTask,
+    now: i64,
+) -> Result<Option<bool>, Error> {
+    let made = insert_new(tx, new, now).await?;
+    if made.is_some() {
+        let there: Vec<String> = sqlx::query_scalar(
+            "INSERT INTO task_blockers (task, blocker)
+             SELECT $1, id FROM tasks WHERE id = ANY($2) RETURNING blocker",
+        )
+        .bind(&new.id)
+        .bind(&new.blocked_by)
+        .fetch_all(tx)
+        .await
+        .map_err(busy_or_backend)?;
+        if let Some(gone) = new.blocked_by.iter().find(|b| !there.contains(b)) {
+            return Err(crate::no_such_task(gone));
+        }
+    }
+    Ok(made)
 }
 
 /// Runs the statement of a claim. In a repo with a limit it first waits for every other
 /// claim there: two at once would not see each other, and each could take the last place.
 async fn claim(conn: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
-    let mut tx = conn.begin_with(BEGIN_CLAIM).await.map_err(backend)?;
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
     let changed = claim_in(&mut tx, id, query).await;
     end(tx, changed).await
 }
@@ -738,31 +800,26 @@ impl Store for PgStore {
 
     async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
         crate::check_new_task(new)?;
-        let sql = format!(
-            "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
-             created_by, created_at, updated_at, brief)
-             VALUES (?, ?, 'open', NULL, 0, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
-        );
-        let made = self
-            .run_for_row(&sql, |q| {
-                q.bind(&new.id)
-                    .bind(&new.title)
-                    .bind(&new.repo)
-                    .bind(&new.assignee)
-                    .bind(&new.created_by)
-                    .bind(now)
-                    .bind(now)
-                    .bind(&new.brief)
-            })
-            .await?;
+        let made = if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            create(self.locked(&mut holder).await?, new, now).await?
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            create(&mut conn, new, now).await?
+        };
         match made {
-            Some(row) => Ok(Created {
+            Some(new_repo) => Ok(Created {
                 created: true,
-                new_repo: row.try_get(0).map_err(backend)?,
+                new_repo,
             }),
-            None => crate::already_there(new, self.get_task(&new.id).await?),
+            None => self.not_made(new).await,
         }
+    }
+
+    async fn remove_blocker(&self, id: &str, blocker: &str) -> Result<bool, Error> {
+        let sql = "DELETE FROM task_blockers WHERE task = ? AND blocker = ?";
+        let changed = self.run(sql, |q| q.bind(id).bind(blocker)).await?;
+        Ok(changed == 1)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {

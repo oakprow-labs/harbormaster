@@ -120,10 +120,13 @@ pub struct NewTask {
     /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`.
     /// Only they can claim it or take it over. `None` is anyone.
     pub assignee: Option<String>,
+    /// The ids of the tasks that must be `done` before this one goes on, at most 100 (ADR
+    /// 0067).
+    pub blocked_by: Vec<String>,
 }
 
 impl NewTask {
-    /// A task with no brief, repo or assignee.
+    /// A task with no brief, repo, assignee or blockers.
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -136,6 +139,7 @@ impl NewTask {
             brief: None,
             repo: None,
             assignee: None,
+            blocked_by: Vec::new(),
         }
     }
 }
@@ -320,17 +324,33 @@ pub trait Store {
     ///
     /// Asking again is safe. If the id has a task with the same title, brief, repo and
     /// maker, the answer is `created: false` and nothing changes, whatever happened to
-    /// the task since. The assignee is not compared. If one of the four differs, it is
-    /// `Error::Refused` with the code `already_exists`.
+    /// the task since. The assignee and the blockers are not compared. If one of the four
+    /// differs, it is `Error::Refused` with the code `already_exists`.
     ///
     /// `Error::Refused` with the code `invalid`: a brief that is empty or over 32,768
     /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
-    /// has a space, a control character or an empty part around a `/` (ADR 0071).
+    /// has a space, a control character or an empty part around a `/` (ADR 0071). Also a
+    /// `blocked_by` with more than 100 ids, with one of them twice or with the task's own.
+    ///
+    /// The task and its links are stored together or not at all. If a blocker does not
+    /// exist it is `Error::Refused` with the code `no_such_task`. If the id has no task but
+    /// is still in a link, because someone deleted its row by hand, the code is `has_links`.
+    /// The message names the links, and [`remove_blocker`](Self::remove_blocker) removes
+    /// them (ADR 0067). On Postgres a task with blockers can give `Error::Busy`, as a claim
+    /// can.
     fn create_task(
         &self,
         task: &NewTask,
         now: i64,
     ) -> impl Future<Output = Result<Created, Error>> + Send;
+    /// Makes `id` no longer wait for `blocker`, whatever the state of either; false if it did
+    /// not. If that was the last blocker that is not done, the task is `open`. The task itself
+    /// does not change: neither its version nor `updated_at` (ADR 0067).
+    fn remove_blocker(
+        &self,
+        id: &str,
+        blocker: &str,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
     /// Claims an open task if its version is still `expected_version`; true means this
     /// call won (ADR 0052). The claim ends at `now + ttl`, so a claimer that crashes does
@@ -345,6 +365,9 @@ pub trait Store {
     /// If only the limit of the task's repo is in the way, it is `Error::Refused` with the
     /// code `repo_full`, here and in `reclaim_expired`. The message says when the next lease
     /// in that repo ends, if a claim there has one and the limit is not 0 (ADR 0066).
+    ///
+    /// A task that is `waiting` can still be claimed: no claim looks at the links yet (ADR
+    /// 0067).
     fn claim_task_leased(
         &self,
         id: &str,

@@ -1,6 +1,57 @@
-//! Reading the tasks that a task waits for. Both databases use the same SQL (ADR 0067).
+//! The tasks that a task waits for: how they are read, and what is refused. Both databases
+//! use the same SQL (ADR 0067).
 
-use crate::{Blocker, Task};
+use std::collections::HashSet;
+
+use crate::{Blocker, Error, Link, NewTask, Task, check_text, invalid, shown};
+
+/// The most tasks that one task can wait for.
+const MAX_BLOCKERS: usize = 100;
+
+/// The most links that a refusal names.
+const SHOWN_LINKS: usize = 5;
+
+/// Refuses blockers that no task can have, whatever tasks there are.
+pub(crate) fn check(new: &NewTask) -> Result<(), Error> {
+    if new.blocked_by.len() > MAX_BLOCKERS {
+        return Err(invalid(format!(
+            "`blocked_by` must have at most {MAX_BLOCKERS} ids, not {}",
+            new.blocked_by.len()
+        )));
+    }
+    let mut seen = HashSet::new();
+    for id in &new.blocked_by {
+        check_text("blocked_by", id)?;
+        if *id == new.id {
+            return Err(invalid("a task cannot wait for itself".into()));
+        }
+        if !seen.insert(id) {
+            return Err(invalid(format!("`blocked_by` has {} twice", shown(id))));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the id of a new task that is still in `left`: links of a task whose row someone
+/// deleted by hand.
+pub(crate) fn check_none_left(id: &str, left: &[Link]) -> Result<(), Error> {
+    if left.is_empty() {
+        return Ok(());
+    }
+    let named = left.iter().take(SHOWN_LINKS);
+    let named = named.map(|l| format!("{} waits for {}", shown(&l.task), shown(&l.blocker)));
+    let mut named = named.collect::<Vec<_>>().join(", ");
+    if left.len() > SHOWN_LINKS {
+        named += &format!(" and {} more", left.len() - SHOWN_LINKS);
+    }
+    Err(Error::Refused {
+        code: "has_links".into(),
+        message: format!(
+            "{} is in links that a deleted task left: {named}; remove them first",
+            shown(id)
+        ),
+    })
+}
 
 /// The state in which a caller sees the task in `table`: `waiting` if it is open and one of
 /// its blockers is not done or not there. No row has that word.
