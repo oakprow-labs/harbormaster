@@ -186,3 +186,34 @@ Edit (2026-12-24): tests for step 3: `crewlog/tests/links.rs` (a blocker in each
 Revisit: a request that gives a worker the next task that is ready, if many workers ask in vain. It breaks nobody.
 
 Edit (2026-12-24): the list of `waiting` tasks is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (unoptimised build, median of five, the same machine).
+
+Edit (2026-12-24): step 4 without the MCP tools: links in the server and the client library.
+- **`create_task` takes `blocked_by`**, a list of ids. Left out, `null` and `[]` mean none. Everything else is as in step 2: what is refused, in which order, and that the task and its links are written together.
+- **`remove_blocker {id, blocker}`** answers `{"removed": bool}`. Both ids must be there, and a field that the server does not know is a bad request ([ADR 0076](0076-create-task-refuses-unknown-fields.md)).
+- **`get_task` and `list_tasks` show `blocked_by` on every task**, as `[{"id":"t1","state":"done"}]`, or `[]`.
+- The refusal of step 3 goes out like every other, with its text and the code `waiting`.
+- In the client library, `NewTask` and `Task` have `blocked_by`, and there are a type `Blocker` and a method `remove_blocker`. The client sends `blocked_by` only if it names a task, so it can still make a task without blockers on an older server.
+
+Edit (2026-12-24): older versions, tried with programs built from `0.2.0-alpha.2` and from this change:
+
+| Client | Server | What happens |
+|---|---|---|
+| library, `0.2.0-alpha.2` | this one | Its list of `open` tasks has none that waits. A claim by id is refused as `waiting`, with the text that names the blockers. It ignores `blocked_by`. |
+| `harbormaster-mcp`, `0.2.0-alpha.2` | this one | `task_list` with `open` has none that waits. `task_claim` says `t3 is already waiting` and sends no claim. |
+| library, this one | `0.2.0-alpha.2` | `create_task` with blockers gives the error ``unknown field `blocked_by` ``, and no task is made. `remove_blocker` gives `unknown variant`. |
+
+`insert_task` ignores a `blocked_by`, as it ignores every field that it does not know. Its task is `open` at once.
+
+Edit (2026-12-24): rejected for the requests:
+- Sending the task without its blockers when the server is too old: it would look ready, and nobody would learn that it is not.
+- Only the ids in the replies: whoever reads a task would have to read each blocker to see what is missing.
+- Leaving `blocked_by` out of `list_tasks`, as the brief is: whoever plans needs the links of the whole board, and would have to read every task.
+- Naming all blockers in the refusal, or in a field beside its text: `get_task` has them all. Such a field can be added later and breaks nobody.
+- `expected_version` in `remove_blocker`: a link does not depend on the version of its task, and taking the same one away twice does no harm.
+
+Edit (2026-12-24): sizes and a limit of the requests:
+- For 10,000 tasks with short ids, `list_tasks` sent 2.07 MB in `0.2.0-alpha.2`. Now it sends 2.23 MB without links and 2.56 MB with one link for each task.
+- 100 blockers with ids of 1,024 bytes and a brief of 32,768 fit in one request line of 1 MiB, even if JSON writes each of their bytes with six: that is about 810 KB.
+- An id with U+0000 in `remove_blocker` gives `false` on Turso and a storage error on Postgres, as in every request that only looks for an id (ADR 0060). Nothing changes.
+
+Edit (2026-12-24): tests for the requests: `harbormaster/tests/server.rs` (99, 100 and 101 blockers, every refusal, wrong types, what `0.2.0-alpha.2` sends), `queue.rs`, `commands.rs` (links made, moved and taken away on Turso, MVCC and Postgres), the unit test in `harbormaster/src/server.rs` that every write goes through the one writer, `client/tests/client.rs` and `client/tests/wire.rs`.
