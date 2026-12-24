@@ -12,7 +12,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup};
+use crate::{Access, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -201,6 +201,18 @@ async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> R
     Ok(task.is_some())
 }
 
+/// Asks whether a repo that is new beside others is spelled right. Its task is made by then,
+/// so a list that cannot be read is no error.
+async fn spelling_hint(q: &WriterQueue, repo: &str) -> Option<String> {
+    let listed = q.store().list_repos(now()).await.ok()?;
+    let others: Vec<_> = listed
+        .iter()
+        .map(|r| r.repo.as_str())
+        .filter(|name| *name != repo)
+        .collect();
+    hint::about(repo, "has no limit and no other unfinished task", &others)
+}
+
 fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
     let mut reply = json!({ key: granted });
     if granted {
@@ -299,7 +311,16 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             json!({"ok": true})
         }
         Request::CreateTask(task) => {
-            json!({"created": q.create_task(&task.into(), now()).await?.created})
+            let task = NewTask::from(task);
+            let made = q.create_task(&task, now()).await?;
+            let mut reply = json!({"created": made.created});
+            if made.new_repo
+                && let Some(repo) = &task.repo
+                && let Some(hint) = spelling_hint(q, repo).await
+            {
+                reply["hint"] = hint.into();
+            }
+            reply
         }
         Request::GetTask { id } => {
             json!({"task": q.store().get_task(&id).await?.as_ref().map(task_json)})

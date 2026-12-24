@@ -24,7 +24,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, ignores case; outside ASCII only on Postgres)
 {"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
 {"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
-{"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}  -> {"created":true}   (`brief`, `repo` and `assignee` are optional; false if the same task was there already)
+{"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}  -> {"created":true}   (`brief`, `repo` and `assignee` are optional; false if the same task was there already; a [`hint`](#creating-a-task) can come with it)
 {"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
 {"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}  -> {"claimed":true,"lease_until":1766276100}   (an open task only; ends 900 seconds from now, or after `ttl` seconds if you send one)
 {"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true,"lease_until":1766275500}   (the same request under another name; `0.1.0-alpha.1` accepts `ttl` only here)
@@ -70,10 +70,12 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 - A brief is 1 to 32,768 bytes of UTF-8. The three names are 1 to 200 bytes, with no spaces or control characters, and with text on both sides of every `/`. Anything else is refused as `invalid`, never cut to fit ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)).
 - A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The older requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 - No request changes these fields later, except the assignee (see [A task for someone](#a-task-for-someone)). Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
+- **Look for a `hint` in the answer.** `web` and `Web` are two repos, and a limit for one does not count for the other. If the task's repo has no limit and no other unfinished task, but other repos have, the task is made and the answer asks about the name: `{"created":true,"hint":"is Web spelled right? It has no limit and no other unfinished task. The repos that have either: org/api, web"}`. It names at most 20 repos. Show the text to whoever made the task ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)).
+- The first task of a new repo gets the hint too; then it is right as it is. If the name is wrong, claim the task, make it again with the right `repo` and another `id`, and finish the wrong one as `failed`. An answer with `created` false has no hint, and neither has any from `0.2.0-alpha.2` or older.
 - `get_task` shows the brief. `list_tasks` and the reply to a claim do not.
 - `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief with `insert_task` instead: the server answers `ok` and drops it.
 
-In Rust it is `create_task` with a `NewTask`, in the client and in `crewlog`. For an MCP session it is the tool `task_create`.
+In Rust it is `create_task` with a `NewTask`, in the client and in `crewlog`. The client's `Created` has the `hint`; the one in `crewlog` says only `new_repo`, true or false. For an MCP session it is the tool `task_create`.
 
 ### A task for someone
 A task with an `assignee` can be claimed and taken over only by whom it is for ([ADR 0065](adr/0065-a-task-for-someone-is-kept-for-them.md)).
@@ -112,7 +114,7 @@ web limit 2 claimed 1
 ```
 - The limit counts from the next claim on. It is on the board, so a restart, a backup and a restore keep it.
 - A limit is a number from 0 on, or `none`. The repo needs no task yet, but its name has to be one that a task can have (see [Creating a task](#creating-a-task)).
-- **Look at the name.** Upper and lower case differ, so a limit for `Web` does nothing for `web`. If the repo had no limit and has no unfinished task, but other repos do, `set-repo-limit` does what you asked and then lists the others: `is Web spelled right? ...`. To undo a limit under a wrong name, set it to `none`.
+- **Look at the name.** Upper and lower case differ, so a limit for `Web` does nothing for `web`. If the repo had no limit and has no unfinished task, but other repos do, `set-repo-limit` does what you asked and then lists the others: `is Web spelled right? ...`. To undo a limit under a wrong name, set it to `none`. A new task in such a repo gets [the same hint](#creating-a-task).
 - A script can split the lines of `list-repos` at the spaces. If there is nothing to list, stdout is empty and the exit status is still 0. Hints and errors go to stderr. A name is in quotes if it has a space, a quote, a backslash, a combining accent or a character that cannot be seen; each of these is escaped.
 - Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line, which a limit such as `-1` or `two` is too. If the connection breaks after the limit was sent, the message says that it may be set. Setting it again is safe.
 - Anyone who can reach the server can change a limit, and nothing records who did. Agents have no tool for it, and the skill tells them not to.
@@ -201,7 +203,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **Names.** `owner` in `task_claim` and `created_by` in `task_create` must be `machine/session`, for example `pc/alice`: at most 200 bytes, no spaces, and at least one `/` with text on both sides. Another name, or none, gets an error that shows the form, and nothing is sent. The other tools take any name, so a claim made under an older name can still be renewed and ended. Only these two tools check this, not the server ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)).
 
-**`task_create`** needs a `title` and `created_by`, and takes a `brief`, `repo`, `assignee` and `id` (see [Creating a task](#creating-a-task)). It answers `{"id":"t1","created":true}`. If a call got no answer and you gave an `id`, repeat it with the same arguments: `created` is false if the task was there already. With a server that is too old for `create_task` it makes no task and says to upgrade the server.
+**`task_create`** needs a `title` and `created_by`, and takes a `brief`, `repo`, `assignee` and `id` (see [Creating a task](#creating-a-task)). It answers `{"id":"t1","created":true}`, with the `hint` of the server if there is one: the `repo` may be misspelled. If a call got no answer and you gave an `id`, repeat it with the same arguments: `created` is false if the task was there already. With a server that is too old for `create_task` it makes no task and says to upgrade the server.
 
 **`task_list`** can filter by `state`, by `repo` (the exact name) and by `for`, a name. `for: "pc/alice"` finds the tasks for `pc` and for `pc/alice`, but not those for `pc2`, for `pc/bob` or for nobody.
 
