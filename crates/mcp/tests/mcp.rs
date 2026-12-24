@@ -351,7 +351,8 @@ async fn a_task_whose_machine_is_gone_can_be_assigned_to_another_one() {
     let assign = json!({"id":"t1","assignee":"box","expected_version":task["version"]});
     let assign = tool("task_assign", assign);
     let r = call(&mut m, assign.clone()).await;
-    assert_eq!(text(&r), json!({"assigned":true,"version":2}));
+    let assigned = json!({"assigned":true,"version":2,"assignee":"box"});
+    assert_eq!(text(&r), assigned);
     let got = text(&call(&mut m, claim).await);
     assert_eq!(got["version"], 3, "{got}");
     let late = call(&mut m, assign).await;

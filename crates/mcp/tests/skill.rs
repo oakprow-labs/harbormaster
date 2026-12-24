@@ -107,5 +107,6 @@ fn it_says_how_to_assign_a_task_and_not_to_get_someone_elses_that_way() {
     let s = SKILL.to_lowercase();
     assert!(s.contains("null for anyone"));
     assert!(s.contains("as `expected_version` the `version` that `mcp__harbormaster__task_get`"));
+    assert!(s.contains("the reply's `assignee` is whom it is for now"));
     assert!(s.contains("never assign a task to yourself to get round a refusal"));
 }

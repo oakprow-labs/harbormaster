@@ -661,13 +661,26 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
     let line = r#"{"op":"assign_task","id":"t1","assignee":"box","expected_version":4}"#;
     let args = r#"{"id":"t1","assignee":"box","expected_version":4}"#;
     let assigned = r#"{"assigned":true}"#;
-    let says = Says::Json(r#"{"assigned":true,"version":5}"#);
-    check_call("task_assign", args, &[(line, assigned)], &says);
-    let (to_anyone, null) = (
-        line.replace(r#""box""#, "null"),
-        args.replace(r#""box""#, "null"),
+    // A model may write the word where it means null. The reply shows the difference.
+    for to in [r#""box""#, r#""pc/alice""#, "null", r#""null""#] {
+        let sent = line.replace(r#""box""#, to);
+        let says = format!(r#"{{"assigned":true,"version":5,"assignee":{to}}}"#);
+        check_call(
+            "task_assign",
+            &args.replace(r#""box""#, to),
+            &[(&sent, assigned)],
+            &Says::Json(&says),
+        );
+    }
+    // An empty name is not null: that would open the task to everyone.
+    let empty = |text: &str| text.replace(r#""box""#, r#""""#);
+    let refused = r#"{"error":"`assignee` must be 1 to 200 bytes, not 0","code":"invalid"}"#;
+    check_call(
+        "task_assign",
+        &empty(args),
+        &[(&empty(line), refused)],
+        &Says::Error("`assignee` must be 1 to 200 bytes, not 0"),
     );
-    check_call("task_assign", &null, &[(&to_anyone, assigned)], &says);
 
     let task = |state: &str, owner: &str, version: i64, lease: &str| {
         format!(
