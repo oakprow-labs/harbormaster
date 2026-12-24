@@ -22,8 +22,8 @@ pub fn about(repo: &str, lacks: &str, there: &[&str]) -> Option<String> {
     ))
 }
 
-/// `name` as one word on one line. It is quoted if it is empty or has a space, a quote, a
-/// backslash, a combining accent or a character that nobody would see. A backup that was
+/// `name` as one word on one line. It is quoted if it is empty or has a space, a double quote,
+/// a backslash, a combining accent or a character that nobody would see. A backup that was
 /// changed by hand can bring any name.
 pub fn word(name: &str) -> String {
     let quoted = format!("{name:?}").replace(' ', "\\u{20}");
