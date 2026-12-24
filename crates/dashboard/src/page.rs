@@ -1,8 +1,9 @@
 //! The two pages, written from what the last read of the board gave.
 //!
-//! The server does not say yet when a task last changed, what was last noted on it or
-//! whether it waits for a person. That holds for every task, so the page says it once in
-//! the sections it matters to, and not again on each task.
+//! The pages do not show yet when a task last changed, what was last noted on it or
+//! whether it waits for a person. The list from the server has the first of these, but it
+//! is not read yet. That holds for every task, so the page says it once in the sections it
+//! matters to, and not again on each task.
 
 use std::borrow::Cow;
 
@@ -141,7 +142,7 @@ pub fn finished(view: &View) -> Html {
     })
 }
 
-/// What today's reply says about a task. The rest stays unknown.
+/// What the page reads about a task. The rest stays unknown.
 fn known(task: &Task) -> rules::Task<'_> {
     rules::Task {
         id: &task.id,
@@ -199,7 +200,7 @@ fn about_stuck() -> Html {
         .fixed("claimed or released ")
         .text(&PASSED_AROUND_VERSION.to_string(), SHORT)
         .fixed(" times or more. Not found yet: a holder who has gone quiet, and a task that ")
-        .fixed("has been open for days. The board does not say yet when a task last ")
+        .fixed("has been open for days. This page does not read yet when a task last ")
         .fixed("changed.</p>\n");
     html
 }
@@ -214,8 +215,8 @@ fn ended_part(id: &'static str, name: &'static str, ended: Ended) -> Part {
             .text(&shown.len().to_string(), SHORT)
             .fixed(" of ")
             .text(&ended.total.to_string(), SHORT)
-            .fixed(", sorted by id, last first, because the order in which they ended is ")
-            .fixed("not known.");
+            .fixed(", sorted by id, last first, because this page does not read yet ")
+            .fixed("when a task ended.");
         if shown.len() < ended.total {
             about.fixed(" <a href=\"/finished\">Show all</a>");
         }
@@ -310,7 +311,7 @@ fn reason(badge: &Badge) -> Option<Html> {
             .fixed("passed around: claimed or released ")
             .text(&times.to_string(), SHORT)
             .fixed(" times"),
-        // These need what the server does not say yet.
+        // These need what the page does not read yet.
         Badge::Quiet { .. }
         | Badge::QuietUnknown
         | Badge::Old { .. }
