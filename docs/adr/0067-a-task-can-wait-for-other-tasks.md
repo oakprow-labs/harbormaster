@@ -89,3 +89,45 @@ Sources: [GRAPH.md](../GRAPH.md) (a task is unblocked when what blocks it is `do
 Revisit:
 - Reading the links in a second statement of one transaction, if lists get slow. No caller would notice.
 - Adding links later, if workers often need it.
+
+Edit (2026-12-24): step 2, how links are made and taken away.
+
+`NewTask` has `blocked_by`, the ids of the blockers. The task and its links are written in one transaction, or not at all. A creation without blockers is still one statement. What is checked, in this order:
+
+1. **The request alone**, as `invalid`: more than 100 blockers, one of them twice, the task's own id, or U+0000.
+2. **The id has a task.** The answer is `created: false` or `already_exists`, as in [ADR 0071](0071-create-a-task-with-its-brief.md), and nothing changes. The blockers are not compared, because a link may have been taken away since.
+3. **The id is still in a link**, because someone deleted a task by hand. The new code word is `has_links`: `t1 is in links that a deleted task left: b waits for t1, t1 waits for a; remove them first`. At most five links are named. Without this, the new task would wait for others or hold them up because of links that nobody gave it. `insert_task` refuses such an id too.
+4. **A blocker does not exist.** The code is `no_such_task`, and the text names the first one that is missing.
+
+`Store::remove_blocker(id, blocker) -> bool` takes one link away, whatever state the two tasks are in. `false` means that there was no such link. The task does not change: its version and `updated_at` stay, as they do when a blocker is done.
+
+On Postgres the transaction has the two time limits of a claim ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). A creation that waits 5 seconds for a lock gives `Busy` and has written nothing, and a program that stops in the middle of one loses its connection after 3 seconds.
+
+Whoever has their own `Store` in Rust must add `remove_blocker`.
+
+Edit (2026-12-24): rejected for step 2:
+- Writing the links after the task: a program that is killed in between leaves a task that looks ready.
+- Taking a blocker that does not exist yet: a misspelled id would hold the task up for good, and tasks could wait for each other.
+- Comparing the blockers when a request is repeated: a retry would be refused once a link was taken away.
+- Any number of blockers: one creation could keep a server's only writer busy for as long as the caller likes. Raising the limit later breaks nobody.
+- Dropping a blocker that is named twice without a word: it can be a slip for another id. Allowing it later breaks nobody.
+- A higher version after `remove_blocker`: a claim by someone who read the task just before would fail for no reason.
+
+Edit (2026-12-24): what step 2 costs. A creation with a brief of 32,000 bytes on a board of 10,000 tasks (unoptimised build, median of 30, a small shared machine):
+
+| Blockers | Turso | MVCC | Postgres |
+|---|---|---|---|
+| none | 12 ms | 24 ms | 0.5 ms |
+| 1 | 14 ms | 25 ms | 0.6 ms |
+| 10 | 16 ms | 26 ms | 0.7 ms |
+| 100 | 30 ms | 74 ms | 1.7 ms |
+
+Every creation looks for its id in all links, as there is no index on `blocker`. With 10,000 links that adds 5 ms on Turso, 13 with MVCC and 0.5 on Postgres.
+
+Known limits of step 2:
+- On a Postgres database whose default isolation level is `SERIALIZABLE`, creations without blockers by two stores without `hold()` can fail with "could not serialize access", as ADR 0066 says for tasks in a repo. Nothing is written, and asking again is safe.
+- A Rust caller that called `hold()` and drops the future of a creation halfway can lose its lock until its next write, as with a claim. The server drops none.
+
+Edit (2026-12-24): tests for step 2: `crewlog/tests/links.rs` (every refusal, 99, 100 and 101 blockers, 360 random calls on each database, a call that is given up after each of its steps), `links_crash.rs` (`kill -9` during creations), `claim_races.rs` (creators of one task with different blockers, a chain and a circle whose tasks are all made at one moment, two Postgres stores at three isolation levels), `hold_pg.rs` (a creation that fails keeps the lock) and `crewlog/src/schema.rs` (no deadlock with an upgrade).
+
+Revisit: an index on `blocker`, if boards keep tens of thousands of links. It is a new schema number and breaks nobody.
