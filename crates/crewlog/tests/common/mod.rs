@@ -757,20 +757,22 @@ pub async fn a_created_task_keeps_every_field_and_lists_without_its_brief<S: Sto
     let all = [listed, s.get_task("t2").await.unwrap().unwrap()];
     assert_eq!(s.list_tasks(None).await.unwrap(), all);
     assert_eq!(s.list_tasks(Some("open")).await.unwrap(), all);
-    assert!(s.claim_task_leased("t1", "bob", 0, 300, 30).await.unwrap());
+    let claim = s.claim_task_leased("t1", "pc/bob", 0, 300, 30).await;
+    assert!(claim.unwrap());
 }
 
 /// Also once the task was claimed, released and finished, and for another assignee.
 pub async fn repeating_a_create_changes_nothing<S: Store>(s: &S) {
     let mut new = new_task("t1");
     create(s, &new, 100).await;
+    let ann = "pc/ann";
     for step in ["created", "claimed", "released", "finished"] {
         let done = match step {
-            "claimed" => s.claim_task_leased("t1", "ann", 0, 110, 30).await,
-            "released" => s.release_task("t1", "ann", 1, 120).await,
+            "claimed" => s.claim_task_leased("t1", ann, 0, 110, 30).await,
+            "released" => s.release_task("t1", ann, 1, 120).await,
             "finished" => {
-                assert!(s.claim_task_leased("t1", "ann", 2, 130, 30).await.unwrap());
-                s.finish_task("t1", "ann", 3, 140, "done").await
+                assert!(s.claim_task_leased("t1", ann, 2, 130, 30).await.unwrap());
+                s.finish_task("t1", ann, 3, 140, "done").await
             }
             _ => Ok(true),
         };
