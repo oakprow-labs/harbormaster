@@ -821,12 +821,12 @@ async fn a_blocker_that_is_named_twice_or_cannot_be_stored_is_refused() {
 }
 
 /// The longest ids there are, both in one row of the index. They look random, because
-/// Postgres would make others smaller.
+/// Postgres would make others smaller, and have no character that a refusal would escape.
 #[tokio::test]
 async fn a_link_between_two_ids_of_1024_bytes_is_stored() {
     let mut random = Random(7);
     let mut long = || -> String {
-        let mut letter = || char::from(b'!' + u8::try_from(random.below(94)).unwrap());
+        let mut letter = || char::from(b'#' + u8::try_from(random.below(57)).unwrap());
         (0..1024).map(|_| letter()).collect()
     };
     let (task, blocker) = (long(), long());
@@ -839,8 +839,7 @@ async fn a_link_between_two_ids_of_1024_bytes_is_stored() {
         let longer = format!("{blocker}!");
         let refused = s.create_task(&new_task("t", &[&longer]), 10).await;
         let says = format!("there is no task {}... (1025 bytes)", &longer[..100]);
-        let code = matches!(&refused, Err(Error::Refused { code, .. }) if code == "no_such_task");
-        assert!(code, "{refused:?} and not {says}");
+        assert_refused(refused, "no_such_task", &says);
     }
 }
 
