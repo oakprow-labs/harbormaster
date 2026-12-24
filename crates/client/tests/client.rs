@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
-use harbormaster_client::{Client, Error, Note};
+use harbormaster_client::{Client, Created, Error, NewTask, Note};
 
 async fn start() -> Client {
     let db = connect("turso://:memory:").await.unwrap();
@@ -241,4 +241,54 @@ async fn text_that_cannot_be_stored_everywhere_is_refused() {
     );
     assert!(c.is_usable());
     assert!(c.get_task("t1").await.unwrap().is_none());
+}
+
+fn with_brief() -> NewTask {
+    let mut task = NewTask::new("t1", "fix the login test", "server/lead");
+    task.brief = Some("Run it 50 times.\nThen say \"why\".".into());
+    task.repo = Some("web".into());
+    task.assignee = Some("pc".into());
+    task
+}
+
+#[tokio::test]
+async fn a_created_task_comes_back_whole_and_a_list_leaves_its_brief_out() {
+    let mut c = start().await;
+    let task = with_brief();
+    let made: Created = c.create_task(&task).await.unwrap();
+    assert!(made.created);
+
+    let mut stored = c.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(
+        (stored.title.as_str(), stored.state.as_str(), stored.version),
+        ("fix the login test", "open", 0)
+    );
+    assert_eq!(stored.created_by.as_deref(), Some("server/lead"));
+    assert_eq!(stored.brief, task.brief);
+    assert_eq!(stored.repo, task.repo);
+    assert_eq!(stored.assignee, task.assignee);
+
+    stored.brief = None;
+    assert_eq!(c.list_tasks(None).await.unwrap(), [stored]);
+}
+
+/// This is what a caller does whose connection broke before the reply.
+#[tokio::test]
+async fn creating_a_task_again_is_safe_and_another_task_is_a_refusal() {
+    let mut c = start().await;
+    let task = with_brief();
+    assert!(c.create_task(&task).await.unwrap().created);
+    assert!(c.claim_task_leased("t1", "pc/ann", 0, 60).await.unwrap());
+    let held = c.get_task("t1").await.unwrap();
+    assert!(!c.create_task(&task).await.unwrap().created);
+
+    let mut other = with_brief();
+    other.brief = Some("Delete it.".into());
+    let err = c.create_task(&other).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "already_exists"),
+        "{err:?}"
+    );
+    assert!(c.is_usable());
+    assert_eq!(c.get_task("t1").await.unwrap(), held);
 }

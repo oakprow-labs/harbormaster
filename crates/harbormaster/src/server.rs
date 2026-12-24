@@ -3,7 +3,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{DEFAULT_LEASE_SECS, Error, Note, Snapshot, Store, Task};
+use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Snapshot, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -48,6 +48,7 @@ enum Request {
         id: String,
         title: String,
     },
+    CreateTask(CreateTask),
     GetTask {
         id: String,
     },
@@ -88,6 +89,29 @@ enum Request {
         version: i64,
     },
     Backup,
+}
+
+/// Refuses a field it does not know, unlike the requests above: a caller must not be
+/// told that its task was made when part of it was dropped (ADR 0076).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateTask {
+    id: String,
+    title: String,
+    created_by: String,
+    brief: Option<String>,
+    repo: Option<String>,
+    assignee: Option<String>,
+}
+
+impl From<CreateTask> for NewTask {
+    fn from(t: CreateTask) -> Self {
+        let mut new = NewTask::new(t.id, t.title, t.created_by);
+        new.brief = t.brief;
+        new.repo = t.repo;
+        new.assignee = t.assignee;
+        new
+    }
 }
 
 fn now() -> i64 {
@@ -186,6 +210,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::InsertTask { id, title } => {
             q.insert_task(&id, &title, now()).await?;
             json!({"ok": true})
+        }
+        Request::CreateTask(task) => {
+            json!({"created": q.create_task(&task.into(), now()).await?.created})
         }
         Request::GetTask { id } => {
             json!({"task": q.store().get_task(&id).await?.as_ref().map(task_json)})

@@ -10,7 +10,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use harbormaster_client::{Client, Error, Note, Task};
+use harbormaster_client::{Client, Error, NewTask, Note, Task};
 use serde_json::Value;
 
 const USAGE: &str = include_str!("../../../docs/USAGE.md");
@@ -202,6 +202,67 @@ async fn tasks_are_sent_and_read_as_documented() {
         3,
         Some(1_766_275_500),
     );
+    finish(c, server);
+}
+
+/// An optional field is sent only when it is set. A server refuses a field it does not
+/// know, so one that is always sent would shut a newer client out of an older server.
+#[tokio::test]
+async fn a_task_is_created_as_documented_and_sends_only_the_fields_that_are_set() {
+    let bare = r#"{"op":"create_task","id":"t1","title":"fix CI","created_by":"lead"}"#;
+    let (mut c, server) = scripted(vec![
+        documented(
+            r#"{"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}"#,
+            r#"{"created":true}"#,
+        ),
+        (bare, r#"{"created":false}"#),
+        (bare, r#"{"created":true,"a_field_from_later":true}"#),
+        (bare, r#"{"ok":true}"#),
+        (bare, r#"{"created":"yes"}"#),
+        (
+            bare,
+            r#"{"error":"a different `brief`","code":"already_exists"}"#,
+        ),
+    ])
+    .await;
+    let mut full = NewTask::new("t2", "fix the login test", "server/lead");
+    full.brief = Some("Run it 50 times and find why it fails.".into());
+    full.repo = Some("web".into());
+    full.assignee = Some("pc".into());
+    assert!(c.create_task(&full).await.unwrap().created);
+
+    let task = NewTask::new("t1", "fix CI", "lead");
+    for want in [false, true] {
+        assert_eq!(c.create_task(&task).await.unwrap().created, want);
+    }
+    for _ in 0..2 {
+        let got = c.create_task(&task).await;
+        assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    }
+    let err = c.create_task(&task).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "already_exists"),
+        "{err:?}"
+    );
+    finish(c, server);
+}
+
+/// The client must not fall back to `insert_task`: that would drop the brief.
+#[tokio::test]
+async fn a_server_without_create_task_is_an_error_and_nothing_else_is_sent() {
+    let (mut c, server) = scripted(vec![(
+        r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead","brief":"b"}"#,
+        r#"{"error":"bad request: unknown variant `create_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+    )])
+    .await;
+    let mut task = NewTask::new("t1", "x", "lead");
+    task.brief = Some("b".into());
+    let err = c.create_task(&task).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Server(m) if m.contains("unknown variant `create_task`")),
+        "{err:?}"
+    );
+    assert!(c.is_usable());
     finish(c, server);
 }
 

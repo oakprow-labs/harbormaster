@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewlog::{Store, connect};
+use crewlog::{Error, NewTask, Store, connect};
 use harbormaster::WriterQueue;
 
 async fn queue() -> WriterQueue {
@@ -52,4 +52,40 @@ async fn a_failed_write_does_not_stop_the_queue() {
     assert!(q.insert_task("t1", "dup", 0).await.is_err());
     q.insert_task("t2", "b", 0).await.unwrap();
     assert!(q.store().get_task("t2").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn of_many_callers_that_create_one_task_one_makes_it() {
+    let q = queue().await;
+    let mut handles = Vec::new();
+    for at in 0..20 {
+        let q = q.clone();
+        handles.push(tokio::spawn(async move {
+            let task = NewTask::new("t1", "race", "lead");
+            (at, q.create_task(&task, at).await.unwrap().created)
+        }));
+    }
+    let mut makers = Vec::new();
+    for h in handles {
+        let (at, created) = h.await.unwrap();
+        if created {
+            makers.push(Some(at));
+        }
+    }
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!(makers, [t.created_at]);
+}
+
+#[tokio::test]
+async fn a_refused_create_does_not_stop_the_queue() {
+    let q = queue().await;
+    let lead = NewTask::new("t1", "x", "lead");
+    assert!(q.create_task(&lead, 0).await.unwrap().created);
+    let other = NewTask::new("t1", "x", "someone");
+    let err = q.create_task(&other, 0).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "already_exists"),
+        "{err:?}"
+    );
+    assert!(!q.create_task(&lead, 0).await.unwrap().created);
 }
