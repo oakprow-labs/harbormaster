@@ -229,7 +229,14 @@ impl Building {
 
     fn clear(&self) -> io::Result<()> {
         let file = self.file();
-        for part in logs(&file).into_iter().chain([file]) {
+        // `open_mvcc` makes a database under these names first (ADR 0084).
+        let unfinished = with_ending(&file, ".unfinished.db");
+        let parts = logs(&file).into_iter().chain(logs(&unfinished)).chain([
+            with_ending(&file, ".unfinished.lock"),
+            unfinished,
+            file,
+        ]);
+        for part in parts {
             match fs::remove_file(part) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                 _ => {}
