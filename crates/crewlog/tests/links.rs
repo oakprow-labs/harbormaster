@@ -466,6 +466,26 @@ async fn asking_again_for_a_task_with_links_gives_false_and_changes_nothing() {
     }
 }
 
+/// `insert_task` has one error for an id that is taken, whether or not its task has links.
+#[tokio::test]
+async fn inserting_a_task_that_is_there_is_no_refusal_about_its_links() {
+    for (place, s) in boards("insert").await {
+        assert!(make(&s, "a", &[]).await);
+        assert!(make(&s, "t", &["a"]).await);
+        assert!(make(&s, "alone", &[]).await);
+        let before = s.snapshot().await.unwrap();
+        for id in ["alone", "t", "a"] {
+            let taken = s.insert_task(id, "y", 20).await;
+            let name = place.name();
+            assert!(
+                matches!(taken, Err(Error::Backend(_))),
+                "{name}, {id}: {taken:?}"
+            );
+        }
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+    }
+}
+
 #[tokio::test]
 async fn a_task_cannot_wait_for_itself() {
     for (place, s) in boards("itself").await {
