@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crewlog::{Note, RepoLimit, Snapshot, Store, Task, connect};
+use crewlog::{NewTask, Note, RepoLimit, Snapshot, Store, Task, connect};
 use harbormaster::backup::{self, Backup};
 use serde_json::{Value, json};
 
@@ -382,6 +382,59 @@ fn a_created_task_comes_back_whole_and_asking_for_it_again_is_still_safe() {
             assert_eq!(restored, task, "{} to {}", from.kind, to.kind);
             assert_eq!(c.ask(&create), json!({"created":false}), "{}", to.kind);
             assert_eq!(c.ask(&get), restored, "{}", to.kind);
+        }
+    }
+}
+
+/// No request can make links yet, so they are made in the database.
+#[test]
+fn tasks_that_wait_for_others_move_between_any_two_databases() {
+    let files = Dir::new("files");
+    for from in Database::all() {
+        run(async {
+            let db = connect(&from.url).await.unwrap();
+            db.migrate().await.unwrap();
+            let blockers = [
+                ("a", vec![]),
+                ("b", vec![]),
+                ("c", vec!["a", "b"]),
+                ("d", vec!["c"]),
+            ];
+            for (id, blockers) in blockers {
+                let mut new = NewTask::new(id, "work", "lead");
+                new.blocked_by = blockers.into_iter().map(str::to_owned).collect();
+                assert!(db.create_task(&new, 5).await.unwrap().created);
+            }
+        });
+        let board = from.board();
+        assert_eq!(board.links.len(), 3, "{}", from.kind);
+
+        let file = files.file(from.kind);
+        let server = Server::start(&from.url);
+        succeeds(&["backup", &server.addr, &file]);
+        drop(server);
+        assert_eq!(read(&file), board, "{}", from.kind);
+
+        for to in Database::all() {
+            succeeds(&["restore", &file, &to.url]);
+            assert_eq!(
+                without_versions(to.board()),
+                without_versions(board.clone()),
+                "{} to {}",
+                from.kind,
+                to.kind
+            );
+            let server = Server::start(&to.url);
+            let mut c = Conn::open(&server.addr);
+            let waiting = c.ask(&json!({"op":"list_tasks","state":"waiting"}));
+            let ids: Vec<_> = (0..3).map(|i| &waiting["tasks"][i]["id"]).collect();
+            assert_eq!(
+                json!(ids),
+                json!(["c", "d", null]),
+                "{} to {}",
+                from.kind,
+                to.kind
+            );
         }
     }
 }
