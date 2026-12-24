@@ -1439,6 +1439,34 @@ fn a_connection_that_is_reset_and_a_reply_that_is_no_text_are_said_as_such() {
     assert!(error.contains("; the limit may be set"), "{error}");
 }
 
+/// Whatever else comes back, the command does not say that the limit is set.
+#[test]
+fn a_limit_is_set_only_if_the_server_says_ok() {
+    const LIST: &str = "{\"repos\":[]}\n";
+    let set = |addr: &str| harbormaster(&["set-repo-limit", addr, "web", "1"]);
+    for replies in [
+        &[LIST, "{\"ok\":false}\n"],
+        &[LIST, "{\"ok\":\"true\"}\n"],
+        &[LIST, "{\"repos\":[]}\n"],
+        &[LIST, "{}\n"],
+        &[LIST, "[true]\n"],
+        &[LIST, "true\n"],
+    ] {
+        let out = set(&scripted_server(replies));
+        assert_eq!(out.status.code(), Some(1), "{replies:?}: {}", said(&out));
+        assert!(out.stdout.is_empty(), "{replies:?}");
+        let says = "harbormaster: the server did not say ok; the limit may be set all the same; \
+                    list-repos shows it\n";
+        assert_eq!(said(&out), says, "{replies:?}");
+    }
+    let refused = scripted_server(&[LIST, "{\"error\":\"no disk\"}\n"]);
+    let error = said(&set(&refused));
+    assert_eq!(error, "harbormaster: the server refused: no disk\n");
+    let newer = scripted_server(&[LIST, "{\"later\":1,\"ok\":true}\n"]);
+    let out = set(&newer);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
 /// A script must not take a list that was cut off for a whole one.
 #[cfg(target_os = "linux")]
 #[test]
