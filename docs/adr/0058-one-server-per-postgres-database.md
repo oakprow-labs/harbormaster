@@ -34,3 +34,5 @@ Tests: `crewlog/tests/hold_pg.rs`, the `Store` contract on a store that holds it
 Source: a session lock is kept until it is released or the session ends ([PostgreSQL, advisory locks](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS)).
 
 Revisit: when one server is no longer enough for a database. Leases would then need the database's clock.
+
+Edit (2026-12-23): when a write finds Postgres unreachable (third consequence above), the exit can take up to 5 seconds longer, while the last replies are sent (ADR 0032).

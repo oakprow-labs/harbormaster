@@ -1,0 +1,491 @@
+//! The commands `harbormaster backup` and `harbormaster restore` (ADR 0063).
+
+use std::error::Error;
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{self, BufReader, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crewlog::{Db, Snapshot, Store, connect};
+use harbormaster::backup::{self, Backup};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+
+type Failure = Box<dyn Error>;
+
+const CONNECT: Duration = Duration::from_secs(5);
+/// How long the server may send nothing. It reads the whole board before the first line.
+const SILENCE: Duration = Duration::from_secs(60);
+
+/// Asks the server at `addr` for its board and writes it to `file`, which must not exist.
+///
+/// The file has another name until it is whole, on disk and checked, so a file called
+/// `file` is a good backup wherever this stops.
+pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
+    if file.symlink_metadata().is_ok() {
+        return Err(exists(file));
+    }
+    let partial = with_ending(file, ".partial");
+    let mut out = create(&partial).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => format!(
+            "{} is in the way: another backup is writing it, or one was stopped; if none is \
+             running, remove it",
+            partial.display()
+        ),
+        _ => cannot_write(&partial, &e),
+    })?;
+    let result: Result<_, Failure> = async {
+        fetch(addr, &mut out, &partial).await?;
+        out.sync_all().map_err(|e| cannot_write(&partial, &e))?;
+        let board = check(&partial)?;
+        publish(&partial, file)?;
+        Ok(board)
+    }
+    .await;
+    drop(out);
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    let board = result?.snapshot;
+    say(&format!("backed up {} to {}", size(&board), file.display()));
+    Ok(())
+}
+
+/// Puts the board in `file` in the empty database at `url`, after checking all of the file.
+pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
+    let backup = read(file)?;
+    if let Some(ahead) = seconds_ahead(&backup, now()) {
+        warn(&format!(
+            "one of two clocks is wrong: the backup has a time {ahead} seconds after the time \
+             on this machine. Until then, each restore of this file gives the tasks the same \
+             versions, and a claim from after one restore still counts after the next"
+        ));
+    }
+    match TursoFile::named_by(url) {
+        Some(target) => restore_to_turso_file(&backup, url, &target).await?,
+        None => {
+            fill(&backup, url).await?;
+        }
+    }
+    say(&format!("restored {}", size(&backup.snapshot)));
+    Ok(())
+}
+
+/// How many seconds this clock is behind the latest time in the backup, if it is. After a
+/// restore the version of a task is a time too, and `Store::restore` adds one to it if the
+/// task is not finished.
+fn seconds_ahead(backup: &Backup, now: i64) -> Option<i64> {
+    let tasks = backup.snapshot.tasks.iter();
+    let latest = tasks
+        .filter(|t| !matches!(t.state.as_str(), "done" | "failed"))
+        .map(|t| (t.version + 1) / 1000)
+        .fold(backup.taken_at, i64::max);
+    (latest > now).then(|| latest - now)
+}
+
+async fn fill(backup: &Backup, url: &str) -> Result<Db, Failure> {
+    let db = connect(url).await?;
+    // The server that made the file may have a clock that is ahead of this one.
+    let now = now().max(backup.taken_at);
+    db.restore(&backup.snapshot, now).await?;
+    Ok(db)
+}
+
+/// A new file is built under another name, because Turso cannot open one that it was
+/// stopped from making.
+async fn restore_to_turso_file(
+    backup: &Backup,
+    url: &str,
+    target: &TursoFile<'_>,
+) -> Result<(), Failure> {
+    let path = Path::new(target.path);
+    let Ok(there) = fs::metadata(path) else {
+        check_no_old_log(path)?;
+        let building = Building::start(path)?;
+        let built = building.file();
+        let db = fill(backup, &target.url_of(&built)).await?;
+        let Db::Turso(store) = &db else {
+            return Err(format!("{url:?} is not a Turso database").into());
+        };
+        store.checkpoint().await?;
+        drop(db);
+        finish(&built)?;
+        return publish(&built, path);
+    };
+    if there.is_file() && there.len() == 0 {
+        return Err(format!(
+            "{} is an empty file and not a database; remove it first",
+            path.display()
+        )
+        .into());
+    }
+    if building_dir(path).exists() {
+        drop(Building::start(path)?);
+    }
+    if let Db::Turso(store) = fill(backup, url).await?
+        && let Err(e) = store.checkpoint().await
+    {
+        warn(&format!(
+            "the board is restored, but a checkpoint failed: {e}"
+        ));
+    }
+    Ok(())
+}
+
+/// Makes sure that the database at `built`, which nobody has open, is whole without its
+/// logs and is on disk.
+fn finish(built: &Path) -> Result<(), Failure> {
+    for log in logs(built) {
+        if fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
+            return Err(format!("{} still has rows after a checkpoint", log.display()).into());
+        }
+    }
+    OpenOptions::new()
+        .write(true)
+        .open(built)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| cannot_write(built, &e).into())
+}
+
+/// The file that a Turso URL names.
+struct TursoFile<'a> {
+    scheme: &'a str,
+    path: &'a str,
+    /// Empty, or from the `?` on.
+    option: &'a str,
+}
+
+impl<'a> TursoFile<'a> {
+    /// `None` for Postgres and for a database in memory.
+    fn named_by(url: &'a str) -> Option<Self> {
+        let (scheme @ ("turso" | "sqlite"), rest) = url.split_once("://")? else {
+            return None;
+        };
+        let (path, option) = rest.split_at(rest.rfind('?').unwrap_or(rest.len()));
+        (path != ":memory:").then_some(Self {
+            scheme,
+            path,
+            option,
+        })
+    }
+
+    /// The URL of another file, with the same option.
+    fn url_of(&self, file: &Path) -> String {
+        format!("{}://{}{}", self.scheme, file.display(), self.option)
+    }
+}
+
+fn building_dir(path: &Path) -> PathBuf {
+    with_ending(path, ".restoring")
+}
+
+/// The directory in which the database `<path>` is built, `<path>.restoring`. It goes away
+/// with this value; after a kill it stays, and the next restore clears it.
+struct Building {
+    dir: PathBuf,
+    /// Held by the restore that uses the directory.
+    _lock: File,
+}
+
+impl Building {
+    fn start(path: &Path) -> Result<Self, Failure> {
+        let dir = building_dir(path);
+        let cannot = |e: io::Error| cannot_write(&dir, &e);
+        match make_private_dir(&dir) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(cannot(e).into()),
+            _ => {}
+        }
+        let lock = File::create(dir.join("lock")).map_err(cannot)?;
+        Self::with_lock(path, lock)
+    }
+
+    /// `lock` is the open lock file, which this locks.
+    fn with_lock(path: &Path, lock: File) -> Result<Self, Failure> {
+        let dir = building_dir(path);
+        let cannot = |e: io::Error| cannot_write(&dir, &e);
+        let running = || format!("another restore into {} is running", path.display());
+        lock.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => running(),
+            TryLockError::Error(e) => cannot(e),
+        })?;
+        // The last restore may have removed the file after it was opened here, and another
+        // may have made a new one since.
+        if !is_named(&lock, &dir.join("lock")).map_err(cannot)? {
+            return Err(running().into());
+        }
+        let building = Self {
+            dir: dir.clone(),
+            _lock: lock,
+        };
+        building.clear().map_err(cannot)?;
+        Ok(building)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("board.db")
+    }
+
+    fn clear(&self) -> io::Result<()> {
+        let file = self.file();
+        for part in logs(&file).into_iter().chain([file]) {
+            match fs::remove_file(part) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        let _ = self.clear();
+        let _ = fs::remove_file(self.dir.join("lock"));
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+/// Whether `file` is what `path` names now.
+#[cfg(unix)]
+fn is_named(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(named) => Ok((named.dev(), named.ino()) == (file.dev(), file.ino())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The standard library cannot compare two files here, so this only finds a removed one.
+#[cfg(not(unix))]
+fn is_named(_file: &File, path: &Path) -> io::Result<bool> {
+    path.try_exists()
+}
+
+fn make_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn say(text: &str) {
+    let _ = writeln!(io::stdout(), "{text}");
+}
+
+fn warn(text: &str) {
+    let _ = writeln!(io::stderr(), "harbormaster: {text}");
+}
+
+fn size(board: &Snapshot) -> String {
+    format!(
+        "{} tasks and {} notes",
+        board.tasks.len(),
+        board.notes.len()
+    )
+}
+
+fn exists(file: &Path) -> Failure {
+    format!("{} already exists and is not overwritten", file.display()).into()
+}
+
+fn cannot_write(file: &Path, e: &io::Error) -> String {
+    format!("cannot write {}: {e}", file.display())
+}
+
+fn with_ending(file: &Path, ending: &str) -> PathBuf {
+    let mut name = OsString::from(file);
+    name.push(ending);
+    name.into()
+}
+
+/// A new file that only its owner can read: it holds every note and brief.
+fn create(file: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)
+}
+
+fn read(file: &Path) -> Result<Backup, Failure> {
+    let input = File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    Ok(backup::read(BufReader::new(input))?)
+}
+
+/// Copies the server's reply to `out` until the server closes the connection, which it
+/// does because nothing more is asked.
+async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
+    let mut socket = timeout(CONNECT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| "no answer".to_owned())
+        .and_then(|c| c.map_err(|e| e.to_string()))
+        .map_err(|e| format!("cannot reach {addr}: {e}"))?;
+    socket.write_all(b"{\"op\":\"backup\"}\n").await?;
+    socket.shutdown().await?;
+    let mut reply = tokio::io::BufReader::with_capacity(1 << 16, socket);
+    let mut any = false;
+    loop {
+        let chunk = timeout(SILENCE, reply.fill_buf())
+            .await
+            .map_err(|_| format!("the server sent nothing for {} seconds", SILENCE.as_secs()))?
+            .map_err(|e| format!("the connection to the server broke: {e}"))?;
+        if chunk.is_empty() {
+            break;
+        }
+        any = true;
+        out.write_all(chunk)
+            .map_err(|e| cannot_write(partial, &e))?;
+        let read = chunk.len();
+        reply.consume(read);
+    }
+    if any {
+        Ok(())
+    } else {
+        Err("the server closed the connection without an answer".into())
+    }
+}
+
+/// Reads back what was written. If that is an error from the server, gives its text.
+fn check(partial: &Path) -> Result<Backup, Failure> {
+    read(partial).map_err(|e| {
+        let refusal = File::open(partial)
+            .ok()
+            .and_then(|f| serde_json::from_reader::<_, serde_json::Value>(f).ok())
+            .and_then(|reply| Some(reply.get("error")?.as_str()?.to_owned()));
+        match refusal {
+            Some(text) => format!("the server refused: {text}").into(),
+            None => e,
+        }
+    })
+}
+
+/// Gives the finished file its name. A rename replaces a file that is there, so it is
+/// only used where the file system has no hard links, straight after another look.
+fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
+    match fs::hard_link(partial, file) {
+        Ok(()) => {
+            let _ = fs::remove_file(partial);
+        }
+        Err(_) if file.symlink_metadata().is_ok() => return Err(exists(file)),
+        Err(_) => fs::rename(partial, file).map_err(|e| cannot_write(file, &e))?,
+    }
+    #[cfg(unix)]
+    {
+        let dir = match file.parent() {
+            Some(dir) if dir != Path::new("") => dir,
+            _ => Path::new("."),
+        };
+        File::open(dir).and_then(|d| d.sync_all()).map_err(|e| {
+            format!(
+                "{} is whole, but its directory could not be synced: {e}; a power loss could \
+                 still remove the file",
+                file.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The files in which Turso keeps changes that are not in the database `path` yet.
+fn logs(path: &Path) -> [PathBuf; 2] {
+    [with_ending(path, "-wal"), path.with_extension("db-log")]
+}
+
+/// A new Turso file must not lie beside the log of an old one: Turso could take in the
+/// old one's changes.
+fn check_no_old_log(path: &Path) -> Result<(), Failure> {
+    for old in logs(path) {
+        if old.exists() {
+            return Err(format!(
+                "{} is left from another database; move it away first",
+                old.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crewlog::Task;
+
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000;
+
+    /// What `seconds_ahead` says at `NOW` about a backup with one task.
+    fn ahead(taken_at: i64, state: &str, version: i64) -> Option<i64> {
+        let mut task = Task::new("t", "work");
+        task.state = state.into();
+        task.version = version;
+        let mut board = Snapshot::default();
+        board.tasks.push(task);
+        let file: String = backup::lines(&board, taken_at)
+            .map(Result::unwrap)
+            .collect();
+        seconds_ahead(&backup::read(file.as_bytes()).unwrap(), NOW)
+    }
+
+    #[test]
+    fn a_backup_from_the_next_second_is_ahead() {
+        for (taken_at, seconds) in [(NOW - 1, None), (NOW, None), (NOW + 1, Some(1))] {
+            assert_eq!(ahead(taken_at, "open", 0), seconds, "{taken_at}");
+        }
+    }
+
+    /// A restore adds one to such a version, so from 999 on it reaches the next second.
+    #[test]
+    fn a_version_is_ahead_if_the_next_second_gives_the_same_again() {
+        for (after, seconds) in [
+            (998, None),
+            (999, Some(1)),
+            (1000, Some(1)),
+            (1998, Some(1)),
+            (1999, Some(2)),
+        ] {
+            let version = NOW * 1000 + after;
+            for state in ["open", "claimed"] {
+                assert_eq!(ahead(5, state, version), seconds, "{state} {after}");
+            }
+            for state in ["done", "failed"] {
+                assert_eq!(ahead(5, state, version), None, "{state} {after}");
+            }
+        }
+    }
+
+    /// A restore can open the lock file just before the one that has it ends and removes it.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_that_was_removed_is_no_lock() {
+        let dir = std::env::temp_dir().join(format!("hm_old_lock_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("crew.db");
+        let first = Building::start(&path).unwrap();
+        let open = || File::open(building_dir(&path).join("lock")).unwrap();
+        let old = [open(), open()];
+        drop(first);
+        let [before, after] = old;
+        assert!(Building::with_lock(&path, before).is_err());
+
+        let next = Building::start(&path).unwrap();
+        fs::write(next.file(), "mine").unwrap();
+        let error = Building::with_lock(&path, after).err().unwrap();
+        assert!(error.to_string().contains("another restore"), "{error}");
+        assert_eq!(fs::read(next.file()).unwrap(), b"mine");
+        drop(next);
+        fs::remove_dir(&dir).unwrap();
+    }
+}
