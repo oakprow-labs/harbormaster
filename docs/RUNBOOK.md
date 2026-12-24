@@ -130,7 +130,7 @@ A claim with `"lease_until":null` has no lease. Make sure its holder has really 
 printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' | timeout 2 nc 100.64.0.10 7878
 ```
 
-`{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released; claim the task again (`task_claim` takes it over).
+`{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released. Claim the task again (`task_claim` takes it over), under a name that the task is for. If nobody with such a name is left, assign it to another name or to anyone first (`assign_task`, see [A task for someone](USAGE.md#a-task-for-someone)).
 
 ## 5. Backups
 harbormaster keeps no state outside its database. Keep backups on a second disk or another machine: a backup on the same disk as the database is lost with it. Whoever can read a backup can read every note and brief.
@@ -196,7 +196,7 @@ What it refuses, and what to do:
 
 A restore that failed or was killed leaves the database empty or, if it was at its very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. For a new Turso file, a restore that was killed also leaves a directory `crew.db.restoring`. It may hold a copy of the board; the next restore into `crew.db` clears it.
 
-**Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. It can be taken over when its lease has ended, or freed at once as "Free a stuck claim" (section 4) says.
+**Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. When its lease has ended, a name that the task is for can take it over, and `assign_task` opens it for another name. It can also be freed at once, as "Free a stuck claim" (section 4) says.
 
 ### Move a board to another machine
 The same steps move a board from Turso to Postgres or back.
