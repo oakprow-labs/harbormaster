@@ -132,7 +132,25 @@ pub struct Created {
     pub created: bool,
 }
 
-/// Every task and note of a board, all as they were at one moment.
+/// How many tasks of one repo may be claimed at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepoLimit {
+    pub repo: String,
+    /// 0 pauses the repo.
+    pub max_claims: i64,
+}
+
+impl RepoLimit {
+    pub fn new(repo: impl Into<String>, max_claims: i64) -> Self {
+        Self {
+            repo: repo.into(),
+            max_claims,
+        }
+    }
+}
+
+/// Every task, note and limit of a board, all as they were at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
@@ -140,6 +158,8 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// Oldest first by `ts`, then in the order of their ids' bytes.
     pub notes: Vec<Note>,
+    /// In the order of the repos' bytes.
+    pub repo_limits: Vec<RepoLimit>,
 }
 
 impl Snapshot {
@@ -156,6 +176,7 @@ impl Snapshot {
         board
             .notes
             .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        board.repo_limits.sort_by(|a, b| a.repo.cmp(&b.repo));
         board
     }
 }
@@ -301,8 +322,8 @@ pub trait Store {
     /// All of it is held in memory, and the transaction is over when this returns.
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
-    /// they are missing. A database that has a task or a note is left as it is and gives
-    /// `Error::Refused` with the code `not_empty` (ADR 0063).
+    /// they are missing. A database that has a task, a note or a limit is left as it is and
+    /// gives `Error::Refused` with the code `not_empty` (ADR 0063).
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if

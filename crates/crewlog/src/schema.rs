@@ -3,7 +3,7 @@
 use crate::Error;
 
 /// The number `migrate` gives a database: which changes to the tables it has (ADR 0059).
-pub const SCHEMA_NUMBER: i64 = 2;
+pub const SCHEMA_NUMBER: i64 = 3;
 
 /// Statements that take a database from one number to the next. On Turso an upgrade
 /// that was cut off runs them again, so each must be safe to repeat. There, a column
