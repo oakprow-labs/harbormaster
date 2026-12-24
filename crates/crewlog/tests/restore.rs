@@ -321,6 +321,30 @@ async fn a_database_that_has_only_a_limit_is_refused_and_not_changed() {
     }
 }
 
+/// As `set_repo_limit` refuses it, and before the tables are made. 0 pauses the repo.
+#[tokio::test]
+async fn a_limit_below_0_is_refused_and_nothing_is_made() {
+    let board = |limit: i64| {
+        let mut board = odd_board();
+        board.repo_limits.push(RepoLimit::new("web", limit));
+        board
+    };
+    for place in Place::all("below") {
+        let s = place.unmigrated().await;
+        match s.restore(&board(-1), NOW).await {
+            Err(Error::Refused { code, message }) => {
+                assert_eq!(code, "invalid", "{}", place.name());
+                assert_eq!(message, "`limit` must be 0 or more, not -1");
+            }
+            other => panic!("{}: {other:?}", place.name()),
+        }
+        assert!(place.columns().await.is_empty(), "{}", place.name());
+        s.restore(&board(0), NOW).await.unwrap();
+        let left = s.snapshot().await.unwrap();
+        assert_eq!(left, restored(board(0)), "{}", place.name());
+    }
+}
+
 /// An older database would be upgraded for nothing, and older servers must not open an
 /// upgraded one.
 #[tokio::test]
