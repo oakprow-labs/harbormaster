@@ -223,85 +223,131 @@ fn every_json_example_can_be_pasted_as_it_is() {
     }
 }
 
+/// The part of `page` about `program`.
+fn section<'a>(page: &'a str, program: &str) -> &'a str {
+    page.split("\n## ")
+        .flat_map(|part| part.split("\n### "))
+        .find(|part| part.lines().next() == Some(program))
+        .unwrap_or_else(|| panic!("no section for {program}"))
+}
+
 #[test]
 fn each_program_has_an_example_and_its_setting() {
     let page = clients_page();
-    let examples: [(&str, &[&str]); 8] = [
+    let server = json!({"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]});
+    let in_one_array = json!(["harbormaster-mcp", "127.0.0.1:7878"]);
+    let examples = [
         (
             "Claude Code",
-            &[
-                r#"{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp""#,
-                r#"{"permissions": {"allow": ["mcp__harbormaster__*"]}}"#,
+            vec![
+                json!({"mcpServers": {"harbormaster": server}}),
+                json!({"permissions": {"allow": ["mcp__harbormaster__*"]}}),
             ],
         ),
         (
             "OpenCode",
-            &[
-                r#"{"mcp": {"servers": {"harbormaster": {"#,
-                r#""type": "local""#,
-                r#""command": ["harbormaster-mcp", "127.0.0.1:7878"]"#,
-                r#""codemode": false"#,
-            ],
-        ),
-        (
-            "Codex CLI",
-            &[
-                "\n[mcp_servers.harbormaster]\n",
-                "\ncommand = \"harbormaster-mcp\"\n",
-                "\nargs = [\"127.0.0.1:7878\"]\n",
-                "\ndefault_tools_approval_mode = \"approve\"\n",
-            ],
+            vec![json!({"mcp": {"servers": {"harbormaster": {
+                "type": "local", "command": in_one_array, "codemode": false
+            }}}})],
         ),
         (
             "Pi",
-            &[
-                r#"{"mcpServers": {"harbormaster": {"#,
-                r#""command": "harbormaster-mcp""#,
-                r#""exposure": "direct""#,
-            ],
-        ),
-        (
-            "Goose",
-            &[
-                "\nextensions:\n  harbormaster:\n    type: stdio\n",
-                "\n    enabled: true\n",
-                "\n    cmd: harbormaster-mcp\n",
-                "\n    args: [\"127.0.0.1:7878\"]\n",
-            ],
+            vec![json!({"mcpServers": {"harbormaster": {
+                "command": "harbormaster-mcp", "args": ["127.0.0.1:7878"], "exposure": "direct"
+            }}})],
         ),
         (
             "Qwen Code",
-            &[
-                r#"{"mcpServers": {"harbormaster": {"#,
-                r#""command": "harbormaster-mcp""#,
-                r#""trust": true"#,
-            ],
+            vec![json!({
+                "mcpServers": {"harbormaster": server},
+                "permissions": {"allow": ["mcp__harbormaster"]}
+            })],
         ),
         (
             "Cline",
-            &[
-                r#"{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp""#,
-                "`CLINE_TRUST_WORKSPACE=1`",
-            ],
+            vec![json!({"mcpServers": {"harbormaster": server}})],
         ),
         (
             "Kilo Code",
-            &[
-                r#""mcp": {"harbormaster": {"type": "local", "command": ["harbormaster-mcp""#,
-                r#""permission": {"harbormaster_*": "allow"}"#,
-            ],
+            vec![json!({
+                "mcp": {"harbormaster": {"type": "local", "command": in_one_array}},
+                "permission": {"harbormaster_*": "allow"}
+            })],
         ),
     ];
-    for (program, parts) in examples {
-        let section = page
-            .split("\n## ")
-            .flat_map(|part| part.split("\n### "))
-            .find(|part| part.lines().next() == Some(program))
-            .unwrap_or_else(|| panic!("no section for {program}"));
-        let (_, example) = section.split_once("```").expect("an example");
-        assert!(example.contains("127.0.0.1:7878"), "{program}");
-        for part in parts {
-            assert!(example.contains(part), "{program}: no {part}");
+    for (program, expected) in examples {
+        let found: Vec<Value> = blocks(section(&page, program), "json")
+            .into_iter()
+            .map(|example| serde_json::from_str(example).expect("JSON"))
+            .collect();
+        assert_eq!(found, expected, "{program}");
+    }
+    let codex = r#"[mcp_servers.harbormaster]
+command = "harbormaster-mcp"
+args = ["127.0.0.1:7878"]
+default_tools_approval_mode = "approve"
+"#;
+    assert_eq!(blocks(section(&page, "Codex CLI"), "toml"), [codex]);
+    let goose = r#"extensions:
+  harbormaster:
+    type: stdio
+    name: harbormaster
+    enabled: true
+    cmd: harbormaster-mcp
+    args: ["127.0.0.1:7878"]
+    timeout: 300
+"#;
+    assert_eq!(blocks(section(&page, "Goose"), "yaml"), [goose]);
+}
+
+#[test]
+fn a_setting_outside_the_example_is_named() {
+    let page = clients_page();
+    for (program, setting) in [
+        ("Cline", "`CLINE_TRUST_WORKSPACE=1`"),
+        ("Qwen Code", "Do not add `\"trust\": true`"),
+    ] {
+        assert!(section(&page, program).contains(setting), "{program}");
+    }
+}
+
+#[test]
+fn the_table_gives_each_programs_file_and_name_for_a_tool() {
+    let page = clients_page();
+    let (_, table) = page
+        .split_once("| Shows `task_claim` as |\n")
+        .expect("the table");
+    for (program, file, name) in [
+        ("OpenCode", "opencode.jsonc", "harbormaster_task_claim"),
+        ("Codex CLI", "~/.codex/config.toml", "task_claim"),
+        (
+            "Pi",
+            "~/.pi/agent/mcp.json",
+            "mcp__harbormaster__task_claim",
+        ),
+        (
+            "Goose",
+            "~/.config/goose/config.yaml",
+            "harbormaster__task_claim",
+        ),
+        (
+            "Qwen Code",
+            "~/.qwen/settings.json",
+            "mcp__harbormaster__task_claim",
+        ),
+        (
+            "Cline",
+            "~/.cline/data/settings/cline_mcp_settings.json",
+            "harbormaster__task_claim",
+        ),
+        ("Kilo Code", "kilo.jsonc", "harbormaster_task_claim"),
+    ] {
+        let row = table
+            .lines()
+            .find(|line| line.starts_with(&format!("| {program} ")))
+            .unwrap_or_else(|| panic!("no row for {program}"));
+        for cell in [file, name] {
+            assert!(row.contains(&format!("| `{cell}`")), "{cell} not in {row}");
         }
     }
 }
