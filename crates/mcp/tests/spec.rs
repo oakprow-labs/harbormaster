@@ -191,6 +191,77 @@ fn legacy_clients_get_the_handshake_of_their_revision() {
     }
 }
 
+/// What a client of any revision needs from the reply to `tools/list`.
+fn check_tools(list: &Value) {
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "task_list"), "{list}");
+    for tool in tools {
+        assert!(tool["name"].is_string(), "{tool}");
+        assert!(tool["description"].is_string(), "{tool}");
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        assert!(tool["inputSchema"]["properties"].is_object(), "{tool}");
+    }
+}
+
+/// One client from start to end, with the messages of the pages Lifecycle, Tools and
+/// Progress of the oldest revision this server answers
+/// (<https://modelcontextprotocol.io/specification/2024-11-05>, read 2026-12-24).
+#[test]
+fn a_client_on_the_oldest_revision_opens_lists_the_tools_and_calls_one() {
+    let mut mcp = Mcp::start(&[r#"{"tasks":[]}"#]);
+    let opened = mcp.ask(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{"roots":{"listChanged":true},"sampling":{}},"clientInfo":{"name":"ExampleClient","version":"1.0.0"}}}"#,
+    );
+    assert_eq!(opened["id"], 1);
+    assert_eq!(opened["result"]["protocolVersion"], "2024-11-05");
+    assert!(opened["result"]["capabilities"]["tools"].is_object());
+    mcp.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    assert_eq!(list["id"], 2, "the notification got no reply");
+    check_tools(&list);
+
+    assert_eq!(
+        mcp.ask(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"progressToken":"abc123"},"name":"task_list","arguments":{"state":"open"}}}"#
+        ),
+        json!({"jsonrpc":"2.0","id":3,"result":{
+            "content":[{"type":"text","text":r#"{"tasks":[]}"#}],"isError":false}})
+    );
+    assert_eq!(mcp.finish(), [json!({"op":"list_tasks","state":"open"})]);
+}
+
+/// The same on the newest revision, whose client sends no `initialize` and describes itself
+/// in every request. A client that also speaks older ones asks `server/discover` first
+/// (<https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio#backward-compatibility>,
+/// read 2026-12-24).
+#[test]
+fn a_client_on_the_newest_revision_opens_lists_the_tools_and_calls_one() {
+    let mut mcp = Mcp::start(&[r#"{"tasks":[]}"#]);
+    let found = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":"discover-1","method":"server/discover","params":{{{META}}}}}"#
+    ));
+    assert_eq!(found["id"], "discover-1");
+    assert_eq!(found["result"]["supportedVersions"], json!(["2026-07-28"]));
+    assert!(found["result"]["capabilities"]["tools"].is_object());
+
+    let list = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{META}}}}}"#
+    ));
+    assert_eq!(list["id"], 1);
+    check_tools(&list);
+
+    let meta = META.replacen('{', r#"{"progressToken":"abc123","#, 1);
+    assert_eq!(
+        mcp.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{{meta},"name":"task_list","arguments":{{"state":"open"}}}}}}"#
+        )),
+        json!({"jsonrpc":"2.0","id":2,"result":{"resultType":"complete",
+            "content":[{"type":"text","text":r#"{"tasks":[]}"#}],"isError":false}})
+    );
+    assert_eq!(mcp.finish(), [json!({"op":"list_tasks","state":"open"})]);
+}
+
 /// "Implementations MUST support receiving JSON-RPC batches" (2025-03-26, Base Protocol).
 #[test]
 fn a_batch_gets_one_array_of_replies() {
