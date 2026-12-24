@@ -805,10 +805,20 @@ fn a_backup_says_when_it_was_taken() {
     assert!((before..=now()).contains(&taken_at), "{taken_at}");
 }
 
-/// What a restore into a new Turso file leaves when it is killed.
+/// What a restore into a new Turso file leaves when it is killed. With `?mvcc` that can
+/// include the files in which the database is made (ADR 0084).
 fn leave_unfinished(dir: &Dir) {
     std::fs::create_dir(dir.file("crew.db.restoring")).unwrap();
-    for name in ["lock", "board.db", "board.db-wal", "board.db-log"] {
+    for name in [
+        "lock",
+        "board.db",
+        "board.db-wal",
+        "board.db-log",
+        "board.db.unfinished.lock",
+        "board.db.unfinished.db",
+        "board.db.unfinished.db-wal",
+        "board.db.unfinished.db-log",
+    ] {
         std::fs::write(dir.file(&format!("crew.db.restoring/{name}")), "half").unwrap();
     }
 }

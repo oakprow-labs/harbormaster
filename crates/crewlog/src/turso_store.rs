@@ -1,10 +1,13 @@
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Database, Row, Value};
 
+use crate::new_mvcc;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{Error, Note, Snapshot, Store, Task};
 
@@ -89,6 +92,28 @@ fn backend(e: turso::Error) -> Error {
     Error::Backend(e.to_string())
 }
 
+fn cannot_open(path: &str, e: &turso::Error) -> Error {
+    Error::Backend(format!("cannot open {path}: {e}"))
+}
+
+/// Turso panics on some damaged files. Here that is an error about the file.
+async fn panic_as_corrupt<T>(
+    opening: impl Future<Output = Result<T, turso::Error>>,
+) -> Result<T, turso::Error> {
+    let mut opening = std::pin::pin!(opening);
+    std::future::poll_fn(|cx| {
+        let poll = AssertUnwindSafe(|| opening.as_mut().poll(cx));
+        catch_unwind(poll).unwrap_or_else(|panic| {
+            let said = match panic.downcast_ref::<&str>() {
+                Some(said) => (*said).to_owned(),
+                None => panic.downcast_ref().cloned().unwrap_or_default(),
+            };
+            Poll::Ready(Err(turso::Error::Corrupt(said)))
+        })
+    })
+    .await
+}
+
 fn text(v: Value) -> Result<String, turso::Error> {
     match v {
         Value::Text(s) => Ok(s),
@@ -159,11 +184,12 @@ fn task(row: &Row) -> Result<Task, turso::Error> {
 impl TursoStore {
     /// Opens (creating if needed) the database at `path`; `:memory:` works too.
     pub async fn open(path: &str) -> Result<Self, Error> {
-        let db = turso::Builder::new_local(path)
-            .build()
-            .await
-            .map_err(|e| Error::Backend(format!("cannot open {path}: {e}")))?;
-        let conn = db.connect().map_err(backend)?;
+        Self::build(path).await.map_err(|e| cannot_open(path, &e))
+    }
+
+    async fn build(path: &str) -> Result<Self, turso::Error> {
+        let db = turso::Builder::new_local(path).build().await?;
+        let conn = db.connect()?;
         Ok(Self { db, conn })
     }
 
@@ -174,12 +200,30 @@ impl TursoStore {
     /// Turso keeps the MVCC logical log in `<path without its extension>.db-log`
     /// (`crew.db` and `crew.sqlite` both give `crew.db-log`), so two MVCC
     /// databases in one directory must not share a file stem.
+    ///
+    /// A new database is made in files called `<path>.unfinished.*` and gets its own
+    /// name when it is complete, so a program that is cut off meanwhile can start again
+    /// (ADR 0084). If `path` is a symbolic link, it is made where that leads. An empty file
+    /// that is already there is filled in place. If there is no database at `path` but one of
+    /// its logs holds data, it gives `Error::Config`.
     pub async fn open_mvcc(path: &str) -> Result<Self, Error> {
         if path == ":memory:" {
             return Err(Error::Unsupported("MVCC mode on :memory:".into()));
         }
+        new_mvcc::make_if_missing(path).await?;
         let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
-        let store = Self::open(path).await?;
+        let store = match panic_as_corrupt(Self::build(path)).await {
+            Ok(store) => store,
+            Err(turso::Error::Corrupt(said)) if new_mvcc::holds_nothing(path) => {
+                let [db, log, _, wal] = new_mvcc::files(path).map(|f| f.display().to_string());
+                return Err(Error::Backend(format!(
+                    "cannot open {path}: a program was cut off while it made this database, \
+                     so it cannot be used, but it holds no notes or tasks. Delete {db}, \
+                     {wal} and {log}, then start again ({said})"
+                )));
+            }
+            Err(e) => return Err(cannot_open(path, &e)),
+        };
         let mode = store.journal_mode().await?;
         if mode == "mvcc" {
             return Ok(store);
@@ -197,7 +241,7 @@ impl TursoStore {
         self.pragma("PRAGMA journal_mode").await
     }
 
-    async fn journal_mode_set(&self, mode: &str) -> Result<(), Error> {
+    pub(crate) async fn journal_mode_set(&self, mode: &str) -> Result<(), Error> {
         let got = self
             .pragma(&format!("PRAGMA journal_mode = '{mode}'"))
             .await?;

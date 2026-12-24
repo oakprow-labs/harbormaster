@@ -118,3 +118,5 @@ Sources: [PostgreSQL, transaction isolation](https://www.postgresql.org/docs/18/
 Revisit:
 - Read the rows in parts, if boards outgrow memory. The file does not change.
 - Give the claims a counter of their own, if restored boards need the "passed around" badge. It is a new column and a new schema number; files from before it can still be read.
+
+Edit (2026-12-24): a new `?mvcc` file is now made under `board.db.unfinished.*` in `<path>.restoring` first ([ADR 0084](0084-new-mvcc-database-under-another-name.md)), and the next restore clears those files too. That step needs a hard link and has no rename in its place, so on a file system without hard links `restore` into a new `?mvcc` file fails. A plain Turso file still gets the rename.
