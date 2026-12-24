@@ -153,7 +153,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 13);
 }
 
 #[tokio::test]
