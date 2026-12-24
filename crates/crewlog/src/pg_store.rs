@@ -362,22 +362,35 @@ impl PgStore {
 /// claim there: two at once would not see each other, and each could take the last place.
 async fn claim(conn: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
     let mut tx = conn.begin_with(BEGIN_CLAIM).await.map_err(backend)?;
+    let changed = claim_in(&mut tx, id, query).await;
+    end(tx, changed).await
+}
+
+async fn claim_in(tx: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
     let there = sqlx::query(LOCK_LIMIT)
         .bind(id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(busy_or_backend)?;
     // The statement could see a task that is made only now, and would claim it with no lock.
-    let changed = match there {
-        Some(_) => query
-            .execute(&mut *tx)
-            .await
-            .map_err(busy_or_backend)?
-            .rows_affected(),
-        None => 0,
-    };
-    tx.commit().await.map_err(backend)?;
-    Ok(changed)
+    if there.is_none() {
+        return Ok(0);
+    }
+    let done = query.execute(tx).await.map_err(busy_or_backend)?;
+    Ok(done.rows_affected())
+}
+
+/// Commits the transaction, or rolls it back if its work failed. One that is only dropped
+/// stays open until the next use of its connection. Postgres can end that connection by
+/// then, and with it the lock of [`PgStore::hold`].
+async fn end<T>(tx: Transaction<'_, Postgres>, work: Result<T, Error>) -> Result<T, Error> {
+    if work.is_ok() {
+        tx.commit().await.map_err(backend)?;
+    } else {
+        // The caller needs the first error, not this one.
+        let _ = tx.rollback().await;
+    }
+    work
 }
 
 fn lock_timed_out(e: &sqlx::Error) -> bool {
@@ -421,20 +434,24 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
         return Ok(());
     }
     let mut tx = begin_locked(conn).await?;
-    let missing = schema::missing(steps, schema_number(&mut tx).await?)?;
+    let done = upgrade_in(&mut tx, steps).await;
+    end(tx, done).await
+}
+
+async fn upgrade_in(tx: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
+    let missing = schema::missing(steps, schema_number(tx).await?)?;
     if missing.is_empty() {
         return Ok(());
     }
     for sql in SCHEMA {
-        execute(&mut tx, sql.into()).await?;
+        execute(tx, sql.into()).await?;
     }
     for step in missing {
         for &sql in *step {
-            execute(&mut tx, sql.into()).await?;
+            execute(tx, sql.into()).await?;
         }
     }
-    execute(&mut tx, schema::write_number(steps)).await?;
-    tx.commit().await.map_err(backend)
+    execute(tx, schema::write_number(steps)).await
 }
 
 /// Begins a transaction that has the lock of [`PgStore::hold`] until it ends.
@@ -487,12 +504,17 @@ async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error>
     check_empty(conn).await?;
     upgrade(conn, &STEPS).await?;
     let mut tx = begin_locked(conn).await?;
-    check_empty(&mut tx).await?;
-    write_board(&mut tx, board).await?;
-    if read_board(&mut tx).await? != *board {
+    let done = restore_in(&mut tx, board).await;
+    end(tx, done).await
+}
+
+async fn restore_in(tx: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
+    check_empty(tx).await?;
+    write_board(tx, board).await?;
+    if read_board(tx).await? != *board {
         return Err(crate::not_as_written());
     }
-    tx.commit().await.map_err(backend)
+    Ok(())
 }
 
 async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
