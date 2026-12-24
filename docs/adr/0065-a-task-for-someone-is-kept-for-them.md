@@ -9,7 +9,7 @@ Status: proposed, 2026-12-24. Updates ADR 0052, 0062 and 0071.
 ## Decision
 **Whom a task is for.** A task for `pc` is for `pc` and for every name that begins with `pc/`, such as `pc/alice`. It is not for `pc2`, `PC`, `box/pc` or an empty name. A task for `pc/alice` is not for `pc`. A task with no assignee is for anyone. This is the rule that the filter `for` of `task_list` has already ([ADR 0080](0080-briefs-names-and-filters-in-the-mcp-tools.md)).
 
-**A claim and a takeover need the task to be for their `owner`.** The rule is a part of the one statement that claims, on both databases, so nothing can slip in between:
+**A claim and a takeover need the task to be for their `owner`.** The rule is a part of the one statement that claims, on both databases, so it takes no read of its own:
 
 ```sql
 AND (assignee IS NULL OR assignee = :owner
@@ -43,7 +43,7 @@ There is no request for `assign_task` yet. The server, the client and the MCP to
 - Keeping the label only: a handoff that anyone can take is not a handoff.
 - Letting anyone take over a claim that has ended. When a machine sleeps past its lease, another one would get its task, and could mark it failed.
 - `false` with no reason for a task that is for someone else: the caller would take it for a lost race and come back.
-- Checking the name before the claim, in a statement of its own: the task could be assigned to someone else in between.
+- Checking the name before the claim, in a statement of its own: one more read for every claim, also for one that is granted. It would also be right only as long as every assignment raises the version, so that a claim at the version that was checked fails.
 - An assignment that leaves the version of an open task alone: a claim at the version from before would then still win, by a session that read the task under its old name.
 - An error in place of `false` when a task cannot be assigned: a claim, a release and a finish answer `false` too.
 - A "claim anyway" switch: it hides a reassignment in an ordinary claim.
