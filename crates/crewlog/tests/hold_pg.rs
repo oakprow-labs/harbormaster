@@ -426,7 +426,8 @@ async fn a_creation_with_links_that_fails_keeps_the_lock() {
     let lock = format!("LOCK TABLE {}.task_blockers IN SHARE MODE", schema.name);
     let lock = sqlx::query(AssertSqlSafe(lock));
     lock.execute(&mut *hung).await.unwrap();
-    let busy = s.create_task(&new, 0).await;
+    let busy = tokio::time::timeout(Duration::from_secs(60), s.create_task(&new, 0)).await;
+    let busy = busy.expect("a creation waits without end");
     assert!(matches!(busy, Err(Error::Busy { attempts: 1 })), "{busy:?}");
     assert_eq!(schema.holder_state().await, idle);
     assert!(s.get_task("t").await.unwrap().is_none());
