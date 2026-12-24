@@ -118,6 +118,12 @@ contract!(
     a_repeated_note_on_a_task_changes_nothing,
     a_tasks_notes_are_listed_oldest_first_and_no_others,
     after_a_takeover_the_new_holder_lists_what_the_crashed_one_wrote,
+    a_task_goes_only_to_whom_it_is_for,
+    a_task_for_nobody_goes_to_anyone,
+    a_task_whose_claim_ends_still_waits_for_whom_it_is_for,
+    a_task_given_back_is_still_for_the_same_name,
+    a_claim_that_nobody_could_win_is_false_and_not_a_refusal,
+    a_refusal_shows_an_odd_or_long_name_in_quotes_or_cut,
 );
 
 #[tokio::test]

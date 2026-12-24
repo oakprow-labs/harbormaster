@@ -1048,3 +1048,181 @@ pub async fn after_a_takeover_the_new_holder_lists_what_the_crashed_one_wrote<S:
     let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
     assert_eq!(ids, ["begun", "correction"]);
 }
+
+/// The name a task is for, the name that asks for it, and whether it may have it.
+const ADDRESSEES: [(&str, &str, bool); 30] = [
+    ("pc", "pc", true),
+    ("pc", "pc/alice", true),
+    ("pc", "pc/alice/tests", true),
+    ("pc", "pc/", true),
+    ("pc", "", false),
+    ("pc", "/", false),
+    ("pc", "p", false),
+    ("pc", "pc2", false),
+    ("pc", "pc2/alice", false),
+    ("pc", "pc-2", false),
+    ("pc", "pc alice", false),
+    ("pc", " pc", false),
+    ("pc", "/pc", false),
+    ("pc", "PC", false),
+    ("pc", "PC/alice", false),
+    ("pc", "box/w3", false),
+    ("pc", "box/pc", false),
+    ("pc", "box/pc/alice", false),
+    ("pc/alice", "pc/alice", true),
+    ("pc/alice", "pc/alice/tests", true),
+    ("pc/alice", "pc", false),
+    ("pc/alice", "pc/", false),
+    ("pc/alice", "pc/bob", false),
+    ("pc/alice", "pc/alice2", false),
+    ("p%", "pc/alice", false),
+    ("p_", "pc", false),
+    ("zoë", "zoë/日本", true),
+    ("zoë", "zoe/w", false),
+    ("🦀", "🦀/w", true),
+    ("🦀", "🦀🦀/w", false),
+];
+
+/// An open task for `assignee`, made at 0.
+async fn addressed<S: Store>(s: &S, id: &str, assignee: Option<&str>) {
+    let mut new = NewTask::new(id, "x", "lead");
+    new.assignee = assignee.map(Into::into);
+    create(s, &new, 0).await;
+}
+
+/// An open task, and one whose claim has just ended.
+pub async fn a_task_goes_only_to_whom_it_is_for<S: Store>(s: &S) {
+    for (i, (assignee, owner, theirs)) in ADDRESSEES.into_iter().enumerate() {
+        let (open, lapsed) = (format!("open-{i}"), format!("lapsed-{i}"));
+        addressed(s, &open, Some(assignee)).await;
+        addressed(s, &lapsed, Some(assignee)).await;
+        let claim = s.claim_task_leased(&lapsed, assignee, 0, 100, 30).await;
+        assert!(claim.unwrap(), "{assignee}");
+
+        for (id, version) in [(&open, 0), (&lapsed, 1)] {
+            let before = s.get_task(id).await.unwrap().unwrap();
+            let got = match version {
+                0 => s.claim_task_leased(id, owner, 0, 130, 30).await,
+                _ => s.reclaim_expired(id, owner, 1, 130, 30).await,
+            };
+            let mut after = before.clone();
+            if theirs {
+                assert!(got.unwrap(), "{id}: {assignee}, {owner}");
+                after.state = "claimed".into();
+                after.owner = Some(owner.into());
+                after.version = version + 1;
+                after.lease_until = Some(160);
+                after.updated_at = Some(130);
+            } else {
+                assert_refused(got, "not_for_you", &format!("{id} is for {assignee}, not "));
+            }
+            let stored = s.get_task(id).await.unwrap();
+            assert_eq!(stored, Some(after), "{id}: {assignee}, {owner}");
+        }
+    }
+}
+
+pub async fn a_task_for_nobody_goes_to_anyone<S: Store>(s: &S) {
+    for (i, owner) in ["", "/", "pc", "box/w3"].into_iter().enumerate() {
+        let id = format!("t{i}");
+        addressed(s, &id, None).await;
+        assert!(s.claim_task_leased(&id, owner, 0, 100, 30).await.unwrap());
+        assert!(s.reclaim_expired(&id, owner, 1, 130, 30).await.unwrap());
+    }
+}
+
+/// Until its lease ends, a task is out of reach for everybody alike.
+pub async fn a_task_whose_claim_ends_still_waits_for_whom_it_is_for<S: Store>(s: &S) {
+    for (now, ended) in [(129, false), (130, true), (131, true)] {
+        let id = format!("t{now}");
+        addressed(s, &id, Some("pc")).await;
+        let claim = s.claim_task_leased(&id, "pc/alice", 0, 100, 30).await;
+        assert!(claim.unwrap());
+        let held = s.get_task(&id).await.unwrap();
+
+        let other = s.reclaim_expired(&id, "box/w3", 1, now, 30).await;
+        if ended {
+            assert_refused(other, "not_for_you", "is for pc, not box/w3");
+        } else {
+            assert!(!other.unwrap(), "at {now}");
+        }
+        assert_eq!(s.get_task(&id).await.unwrap(), held, "at {now}");
+        let theirs = s.reclaim_expired(&id, "pc/bob", 1, now, 30).await;
+        assert_eq!(theirs.unwrap(), ended, "at {now}");
+    }
+}
+
+pub async fn a_task_given_back_is_still_for_the_same_name<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    let claim = s.claim_task_leased("t1", "pc/alice", 0, 100, 30).await;
+    assert!(claim.unwrap());
+    assert!(s.release_task("t1", "pc/alice", 1, 110).await.unwrap());
+    let other = s.claim_task_leased("t1", "box/w3", 2, 120, 30).await;
+    assert_refused(other, "not_for_you", "t1 is for pc, not box/w3");
+    let theirs = s.claim_task_leased("t1", "pc/bob", 2, 120, 30).await;
+    assert!(theirs.unwrap());
+}
+
+/// `false` says that the task is not there to be had at this version, whoever asks.
+pub async fn a_claim_that_nobody_could_win_is_false_and_not_a_refusal<S: Store>(s: &S) {
+    for id in ["open", "held", "lapsed", "done"] {
+        addressed(s, id, Some("pc")).await;
+    }
+    for (id, ttl) in [("held", 900), ("lapsed", 30), ("done", 900)] {
+        assert!(s.claim_task_leased(id, "pc", 0, 100, ttl).await.unwrap());
+    }
+    assert!(s.finish_task("done", "pc", 1, 110, "done").await.unwrap());
+    let before = s.list_tasks(None).await.unwrap();
+
+    for who in ["pc", "box/w3"] {
+        for (id, version) in [
+            ("open", -1),
+            ("open", 1),
+            ("held", 1),
+            ("lapsed", 1),
+            ("done", 1),
+            ("missing", 0),
+        ] {
+            let got = s.claim_task_leased(id, who, version, 130, 30).await;
+            assert!(!got.unwrap(), "{who} claims {id} at {version}");
+        }
+        for (id, version) in [
+            ("open", 0),
+            ("held", 1),
+            ("lapsed", 0),
+            ("lapsed", 2),
+            ("done", 1),
+            ("missing", 0),
+        ] {
+            let got = s.reclaim_expired(id, who, version, 130, 30).await;
+            assert!(!got.unwrap(), "{who} takes over {id} at {version}");
+        }
+    }
+    assert_eq!(s.list_tasks(None).await.unwrap(), before);
+}
+
+/// A name can be as long as a request, so it is shown as an id is (ADR 0081).
+pub async fn a_refusal_shows_an_odd_or_long_name_in_quotes_or_cut<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc/alice")).await;
+    addressed(s, "the task", Some("pc")).await;
+    let long = "w".repeat(5_000);
+    for (id, owner, says) in [
+        ("t1", "box/w3", "t1 is for pc/alice, not box/w3".to_owned()),
+        ("t1", "", "t1 is for pc/alice, not \"\"".to_owned()),
+        (
+            "the task",
+            "a b\n",
+            r#""the task" is for pc, not "a b\n""#.to_owned(),
+        ),
+        (
+            "t1",
+            &long,
+            format!("t1 is for pc/alice, not {}... (5000 bytes)", &long[..100]),
+        ),
+    ] {
+        match s.claim_task_leased(id, owner, 0, 100, 30).await {
+            Err(Error::Refused { message, .. }) => assert_eq!(message, says),
+            other => panic!("{owner:?}: {other:?}"),
+        }
+    }
+}

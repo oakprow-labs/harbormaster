@@ -19,7 +19,8 @@ enum Op {
     Release(&'static str, i64, i64),
 }
 
-/// Asks again while the database is busy: a busy error writes nothing.
+/// Asks again while the database is busy: a busy error writes nothing. A task that is for
+/// someone else counts as lost.
 async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
     loop {
         let done = match op {
@@ -28,8 +29,10 @@ async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
             Op::Reclaim(who, v, now, ttl) => s.reclaim_expired(id, who, v, now, ttl).await,
             Op::Release(who, v, now) => s.release_task(id, who, v, now).await,
         };
-        if !matches!(done, Err(Error::Busy { .. })) {
-            return done.unwrap();
+        match done {
+            Err(Error::Busy { .. }) => {}
+            Err(Error::Refused { code, .. }) if code == "not_for_you" => return false,
+            done => return done.unwrap(),
         }
     }
 }
@@ -89,6 +92,37 @@ async fn many_claimers<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
             "{id} was held"
         );
         assert_eq!(the_task(stores, &id).await, t);
+    }
+}
+
+async fn insert_for<S: Store>(s: &S, id: &str, assignee: &str) {
+    let mut new = NewTask::new(id, "contested", "ann");
+    new.assignee = Some(assignee.into());
+    assert_eq!(create(s, &new).await, Some(true));
+}
+
+/// Six ask for the open task, and then for its claim that has ended. The task is for one of
+/// them, who gets it however late it is.
+async fn one_addressee_among_others<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    const OTHERS: [&str; OWNERS.len()] = ["box/w3", "pc2", "PC/ann", "p", "pc2/ann", "box/pc"];
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        insert_for(&*stores[0], &id, "pc").await;
+        for (version, who) in [(0, "pc/ann"), (1, "pc/bob")] {
+            let mut ops = OTHERS.map(|other| match version {
+                0 => Op::ClaimLeased(other, 0, 100, 30),
+                _ => Op::Reclaim(other, 1, 130, 30),
+            });
+            let theirs = round % ops.len();
+            ops[theirs] = match version {
+                0 => Op::ClaimLeased(who, 0, 100, 30),
+                _ => Op::Reclaim(who, 1, 130, 30),
+            };
+            let won = race(stores, &id, ops).await;
+            assert!(won[theirs] && wins(&won) == 1, "{id}: {won:?}");
+            let t = the_task(stores, &id).await;
+            assert_eq!((t.owner.as_deref(), t.version), (Some(who), version + 1));
+        }
     }
 }
 
@@ -324,6 +358,7 @@ macro_rules! on_every_backend {
 
 on_every_backend!(
     many_claimers,
+    one_addressee_among_others,
     a_renewal_against_takeovers,
     a_release_against_renewals,
     many_creators,
