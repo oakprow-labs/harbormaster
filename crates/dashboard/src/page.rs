@@ -216,7 +216,7 @@ fn ended_part(id: &'static str, name: &'static str, ended: Ended) -> Part {
             .fixed(" of ")
             .text(&ended.total.to_string(), SHORT)
             .fixed(", sorted by id, last first, because this page does not read yet ")
-            .fixed("when a task ended.");
+            .fixed("when a task ended. \"Times changed\" leaves out the end.");
         if shown.len() < ended.total {
             about.fixed(" <a href=\"/finished\">Show all</a>");
         }
