@@ -643,28 +643,43 @@ async fn postgres(tag: &str) -> Option<Vec<Arc<PgStore>>> {
     Some(vec![s; OWNERS.len()])
 }
 
+/// The isolation levels that a database can have by default.
+const LEVELS: [&str; 3] = ["read committed", "repeatable read", "serializable"];
+
 /// Two stores as two servers would have them, one that holds its database and one that does
 /// not. A database can have a stricter isolation level than Postgres has by itself.
+async fn two_postgres_stores(tag: &str, level: &str) -> Option<[Arc<PgStore>; OWNERS.len()]> {
+    let tag = format!("{tag}_{}", level.replace(' ', "_"));
+    let (url, schema) = url_and_schema(&tag)?;
+    let holder = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    holder.hold().await.unwrap();
+    holder.migrate().await.unwrap();
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let level = level.replace(' ', "%5C%20");
+    let options = format!("-csearch_path%3D{schema}%20-cdefault_transaction_isolation%3D{level}");
+    let other = PgStore::open(&format!("{url}{sep}options={options}")).await;
+    let (holder, other) = (Arc::new(holder), Arc::new(other.unwrap()));
+    Some(std::array::from_fn(|i| {
+        Arc::clone(if i < 2 { &holder } else { &other })
+    }))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_postgres_stores_keep_one_limit() {
-    for level in ["read committed", "repeatable read", "serializable"] {
-        let tag = format!("two_{}", level.replace(' ', "_"));
-        let Some((url, schema)) = url_and_schema(&tag) else {
-            return;
-        };
-        let holder = PgStore::open_in_schema(&url, &schema).await.unwrap();
-        holder.hold().await.unwrap();
-        holder.migrate().await.unwrap();
-        let sep = if url.contains('?') { '&' } else { '?' };
-        let level = level.replace(' ', "%5C%20");
-        let options =
-            format!("-csearch_path%3D{schema}%20-cdefault_transaction_isolation%3D{level}");
-        let other = PgStore::open(&format!("{url}{sep}options={options}")).await;
-        let (holder, other) = (Arc::new(holder), Arc::new(other.unwrap()));
-        let stores = std::array::from_fn::<_, { OWNERS.len() }, _>(|i| {
-            Arc::clone(if i < 2 { &holder } else { &other })
-        });
-        claims_and_takeovers_under_one_limit(&stores).await;
+    for level in LEVELS {
+        if let Some(stores) = two_postgres_stores("limit", level).await {
+            claims_and_takeovers_under_one_limit(&stores).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_postgres_stores_make_tasks_with_all_their_links() {
+    for level in LEVELS {
+        if let Some(stores) = two_postgres_stores("links", level).await {
+            two_tasks_that_name_each_other(&stores).await;
+            a_chain_that_is_made_at_one_moment(&stores).await;
+        }
     }
 }
 

@@ -616,13 +616,14 @@ async fn an_id_that_is_left_in_a_link_is_refused_until_the_link_is_removed() {
                 let refused = s.create_task(&new_task("t", blockers), 10).await;
                 assert_refused(refused, "has_links", &says);
             }
+            assert_refused(s.insert_task("t", "x", 10).await, "has_links", &says);
             assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
 
             for (i, (task, blocker)) in links.iter().enumerate() {
                 assert!(s.create_task(&new_task("t", &[]), 10).await.is_err(), "{i}");
                 assert!(s.remove_blocker(task, blocker).await.unwrap());
             }
-            assert!(make(&s, "t", &[]).await);
+            s.insert_task("t", "x", 10).await.unwrap();
             assert_eq!(
                 get(&s, "t").await,
                 row("t", "open", &[]),
