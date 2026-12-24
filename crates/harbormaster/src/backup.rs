@@ -455,6 +455,12 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     reason: format!("a board with schema {} has no `repo_limit`", header.schema),
                 });
             }
+            Line::RepoLimit(row) if row.max_claims < 0 => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("`max_claims` must be 0 or more, not {}", row.max_claims),
+                });
+            }
             Line::RepoLimit(row) => {
                 if !limited.insert(row.repo.clone()) {
                     return Err(Error::BadLine {
