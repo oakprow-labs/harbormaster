@@ -963,8 +963,22 @@ fn every_waiting_client_is_answered_when_a_signal_stops_the_server() {
     assert_eq!(psql(&base, &count), "50");
 }
 
-/// The reply is larger than the socket buffers and nobody reads it, so it is still
-/// being written when the server gives up on it.
+/// Returns a client that works, and one that asked for a reply and does not read it. That
+/// reply is larger than the socket buffers, so it is still being written when the server
+/// gives up on it.
+#[cfg(unix)]
+fn stuck_client(addr: &str) -> (Conn, Conn) {
+    let mut c = Conn::open(addr).unwrap();
+    for i in 0..20 {
+        let mut big = note(&format!("n{i}"), i);
+        big["body"] = "w".repeat(1_000_000).into();
+        assert_eq!(c.ask(&big).unwrap()["ok"], true);
+    }
+    let all = json!({"op":"search_notes","keyword":"w"});
+    let stuck = send_and_wait_until_read(addr, &all);
+    (c, stuck)
+}
+
 #[cfg(unix)]
 #[test]
 fn a_client_that_does_not_read_cannot_hold_a_stopped_writer_nor_a_signal_hide_it() {
@@ -972,14 +986,7 @@ fn a_client_that_does_not_read_cannot_hold_a_stopped_writer_nor_a_signal_hide_it
     let name = "stuck-client";
     let mut server = Server::start(&db_url(name));
     let schema = schema_name(name);
-    let mut c = Conn::open(&server.addr).unwrap();
-    for i in 0..20 {
-        let mut big = note(&format!("n{i}"), i);
-        big["body"] = "w".repeat(1_000_000).into();
-        assert_eq!(c.ask(&big).unwrap()["ok"], true);
-    }
-    let all = json!({"op":"search_notes","keyword":"w"});
-    let stuck = send_and_wait_until_read(&server.addr, &all);
+    let (mut c, stuck) = stuck_client(&server.addr);
 
     psql(
         &base,
@@ -998,6 +1005,22 @@ fn a_client_that_does_not_read_cannot_hold_a_stopped_writer_nor_a_signal_hide_it
     assert_eq!(exit_code(&mut server), Some(1));
     let exited = asked.elapsed();
     assert!((limit..limit * 2).contains(&exited), "{exited:?}");
+    drop(stuck);
+}
+
+/// After 10 seconds the server says that it gives up on the client, and nobody reads that.
+#[cfg(unix)]
+#[test]
+fn a_signal_stops_the_server_cleanly_with_a_stuck_client_when_nobody_reads_the_log() {
+    let mut server = Server::start_without_log(&db_url("signal-closed-log"));
+    let (_c, stuck) = stuck_client(&server.addr);
+
+    let asked = Instant::now();
+    sigterm(&server);
+
+    assert_eq!(exit_code(&mut server), Some(0));
+    let exited = asked.elapsed();
+    assert!(exited >= Duration::from_secs(10), "{exited:?}");
     drop(stuck);
 }
 
