@@ -243,8 +243,9 @@ impl Snapshot {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// The database stayed busy through every retry. On Postgres a claim or takeover gives
-    /// this if it waited 5 seconds for a lock (ADR 0066); it has written nothing.
+    /// The database stayed busy through every retry. On Postgres a claim, a takeover or a
+    /// creation with blockers gives this if it waited 5 seconds for a lock (ADR 0066, 0067);
+    /// it has written nothing.
     Busy { attempts: u32 },
     /// The connection URL is not understood.
     Config(String),
