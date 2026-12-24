@@ -557,11 +557,9 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
         )
     };
     let open = task("open", "null", "null");
-    let claim =
-        r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
     let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
-    let won =
-        r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500}"#;
+    let won = r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null}"#;
     check_call(
         "task_claim",
         args,
@@ -575,7 +573,9 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
         "task_claim",
         args,
         &[(get, &open), (claim, r#"{"claimed":false}"#)],
-        &Says::Error("someone else"),
+        &Says::Error(
+            "t1 was claimed by someone else first; list the open tasks again and pick another one at random",
+        ),
     );
     check_call(
         "task_claim",
@@ -583,15 +583,15 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
         &[
             (get, &open),
             (
-                r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":900}"#,
+                r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":900,"shows_brief":true}"#,
                 r#"{"claimed":true,"lease_until":1766276100}"#,
             ),
         ],
         &Says::Json(
-            r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5,"lease_until":1766276100}"#,
+            r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5,"lease_until":1766276100,"title":"x","repo":null,"brief":null}"#,
         ),
     );
-    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300,"shows_brief":true}"#;
     for until in ["1766275200", "4102444800"] {
         let held = task("claimed", r#""bob""#, until);
         check_call(
@@ -636,6 +636,36 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
         (r#"{"error":"disk full"}"#.into(), "disk full"),
     ] {
         check_call("task_claim", args, &[(get, &reply)], &Says::Error(says));
+    }
+}
+
+/// The brief comes from the read before the claim: it never changes.
+#[test]
+fn task_claim_hands_over_the_title_repo_and_brief() {
+    let task = |state: &str, owner: &str, lease: &str| {
+        format!(
+            r#"{{"task":{{"id":"t1","title":"fix the login test","state":"{state}","owner":{owner},"version":4,"lease_until":{lease},"repo":"web","assignee":"pc","created_by":"server/lead","created_at":1766275200,"updated_at":1766275300,"brief":"Run it 50 times.\nSay \"why\"."}}}}"#
+        )
+    };
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300,"shows_brief":true}"#;
+    let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
+    let won = r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"fix the login test","repo":"web","brief":"Run it 50 times.\nSay \"why\"."}"#;
+    for (before, request, reply) in [
+        (
+            task("open", "null", "null"),
+            claim,
+            r#"{"claimed":true,"lease_until":1766275500}"#,
+        ),
+        (
+            task("claimed", r#""bob""#, "1766275200"),
+            reclaim,
+            r#"{"reclaimed":true,"lease_until":1766275500}"#,
+        ),
+    ] {
+        let wire = [(get, before.as_str()), (request, reply)];
+        check_call("task_claim", args, &wire, &Says::Json(won));
     }
 }
 

@@ -1016,3 +1016,146 @@ async fn a_refusal_keeps_the_connection_and_other_errors_have_no_code() {
     }
     assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
 }
+
+const BRIEF_NOT_SHOWN: &str = "has a brief that this client cannot show; upgrade harbormaster-mcp";
+
+/// Tasks with a brief: one open, one held for an hour, one whose claim has lapsed and
+/// one that is done.
+async fn board_with_briefs() -> Client {
+    let mut c = start().await;
+    for id in ["open", "held", "lapsed", "done"] {
+        let made = c
+            .ask(json!({"op":"create_task","id":id,"title":"x","created_by":"lead","brief":"do this"}))
+            .await;
+        assert_eq!(made, json!({"created": true}));
+    }
+    for (id, ttl) in [("held", 3600), ("lapsed", 0), ("done", 3600)] {
+        let r = c
+            .ask(
+                json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,"ttl":ttl,
+                "shows_brief":true}),
+            )
+            .await;
+        assert_eq!(r["claimed"], true, "{r}");
+    }
+    let r = c
+        .ask(json!({"op":"finish_task","id":"done","owner":"ann","version":1,"outcome":"done"}))
+        .await;
+    assert_eq!(r["finished"], true);
+    c
+}
+
+/// The first request is the one `0.1.0-alpha.1` sends for a claim without a length, the
+/// second is sent by both alphas and the third by `0.2.0-alpha.1` (ADR 0078).
+#[tokio::test]
+async fn a_task_with_a_brief_is_refused_to_a_client_that_does_not_show_it() {
+    let mut c = board_with_briefs().await;
+    let before = contents(&mut c).await;
+    for id in ["open", "held", "lapsed", "done"] {
+        for request in [
+            json!({"op":"claim_task","id":id,"owner":"bob","expected_version":0}),
+            json!({"op":"claim_task_leased","id":id,"owner":"bob","expected_version":0,"ttl":60}),
+            json!({"op":"reclaim_expired","id":id,"owner":"bob","version":1,"ttl":60}),
+        ] {
+            for shows in [None, Some(Value::Null), Some(false.into())] {
+                let mut request = request.clone();
+                if let Some(shows) = shows {
+                    request["shows_brief"] = shows;
+                }
+                let refused = json!({"error": format!("{id} {BRIEF_NOT_SHOWN}"),
+                    "code": "brief_not_shown"});
+                assert_eq!(c.ask(request.clone()).await, refused, "{request}");
+            }
+        }
+    }
+    assert_eq!(contents(&mut c).await, before);
+}
+
+/// The first request is the one docs/USAGE.md shows.
+#[tokio::test]
+async fn a_client_that_shows_briefs_gets_a_task_with_one() {
+    let shown = r#"{"op":"claim_task_leased","id":"t2","owner":"pc/alice","expected_version":0,"ttl":300,"shows_brief":true}"#;
+    assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    let mut c = start().await;
+    c.ask(json!({"op":"create_task","id":"t2","title":"x","created_by":"lead","brief":"do this"}))
+        .await;
+    let before = unix_now();
+    let r = c.raw(shown).await;
+    let after = unix_now();
+    let until = r["lease_until"].as_i64().unwrap();
+    assert!((before + 300..=after + 300).contains(&until), "{r}");
+    assert_eq!(r, json!({"claimed": true, "lease_until": until}));
+    let r = c.raw(shown).await;
+    assert_eq!(r, json!({"claimed": false}), "it is held now");
+
+    let mut c = board_with_briefs().await;
+    let mut takeover = json!({"op":"reclaim_expired","id":"held","owner":"bob","version":1,"ttl":60,
+        "shows_brief":true});
+    assert_eq!(c.ask(takeover.clone()).await, json!({"reclaimed": false}));
+    takeover["id"] = "lapsed".into();
+    assert_eq!(c.ask(takeover).await["reclaimed"], true);
+    let t = c.ask(json!({"op":"get_task","id":"lapsed"})).await;
+    assert_eq!(
+        (&t["task"]["owner"], &t["task"]["brief"]),
+        (&json!("bob"), &json!("do this"))
+    );
+}
+
+/// Renewing, finishing and releasing hand nothing out.
+#[tokio::test]
+async fn a_holder_that_does_not_show_briefs_can_still_renew_and_end_its_claim() {
+    let mut c = board_with_briefs().await;
+    let holder = |op: &str| json!({"op":op,"id":"held","owner":"ann","version":1});
+    let mut renew = holder("renew_lease");
+    renew["ttl"] = 60.into();
+    assert_eq!(c.ask(renew).await["extended"], true);
+    let r = c.ask(holder("release_task")).await;
+    assert_eq!(r, json!({"released": true}));
+}
+
+#[tokio::test]
+async fn a_task_without_a_brief_is_handed_out_whether_or_not_the_client_shows_briefs() {
+    let mut c = start().await;
+    for (id, shows) in [("t1", None), ("t2", Some(false)), ("t3", Some(true))] {
+        c.ask(json!({"op":"create_task","id":id,"title":"x","created_by":"lead","repo":"web"}))
+            .await;
+        let mut claim =
+            json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,"ttl":0});
+        let mut takeover =
+            json!({"op":"reclaim_expired","id":id,"owner":"bob","version":1,"ttl":60});
+        if let Some(shows) = shows {
+            claim["shows_brief"] = shows.into();
+            takeover["shows_brief"] = shows.into();
+        }
+        assert_eq!(c.ask(claim).await["claimed"], true, "{id}");
+        assert_eq!(c.ask(takeover).await["reclaimed"], true, "{id}");
+    }
+}
+
+/// A task that is made just after the server looked for it could have a brief, so the
+/// claim is not even tried: a `ttl` that every claim refuses shows that.
+#[tokio::test]
+async fn a_task_that_is_not_there_is_not_handed_out() {
+    let mut c = start().await;
+    for (mut request, key) in [
+        (
+            json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}),
+            "claimed",
+        ),
+        (
+            json!({"op":"reclaim_expired","id":"t1","owner":"ann","version":1}),
+            "reclaimed",
+        ),
+    ] {
+        for ttl in [60, 28_801] {
+            request["ttl"] = ttl.into();
+            let r = c.ask(request.clone()).await;
+            assert_eq!(r, json!({ key: false }), "{request}");
+        }
+        request["shows_brief"] = true.into();
+        let r = c.ask(request.clone()).await;
+        assert!(r["error"].as_str().unwrap().contains("ttl"), "{r}");
+        request["ttl"] = 60.into();
+        assert_eq!(c.ask(request.clone()).await, json!({ key: false }));
+    }
+}

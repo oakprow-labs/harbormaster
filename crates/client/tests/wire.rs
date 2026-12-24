@@ -341,6 +341,36 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
     finish(c, server);
 }
 
+/// The test above is a program that does not call `show_briefs`: it sends no new field.
+#[tokio::test]
+async fn a_program_that_shows_briefs_says_so_when_it_asks_for_a_task_and_only_then() {
+    let (mut c, server) = scripted(vec![
+        documented(
+            r#"{"op":"claim_task_leased","id":"t2","owner":"pc/alice","expected_version":0,"ttl":300,"shows_brief":true}"#,
+            r#"{"claimed":true,"lease_until":1766275500}"#,
+        ),
+        (
+            r#"{"op":"reclaim_expired","id":"t2","owner":"pc/bob","version":1,"ttl":300,"shows_brief":true}"#,
+            r#"{"reclaimed":true,"lease_until":1766275800}"#,
+        ),
+        (
+            r#"{"op":"renew_lease","id":"t2","owner":"pc/bob","version":2,"ttl":300}"#,
+            r#"{"extended":true,"lease_until":1766275900}"#,
+        ),
+        (
+            r#"{"op":"release_task","id":"t2","owner":"pc/bob","version":2}"#,
+            r#"{"released":true}"#,
+        ),
+    ])
+    .await;
+    c.show_briefs();
+    assert!(c.claim_task_leased("t2", "pc/alice", 0, 300).await.unwrap());
+    assert!(c.reclaim_expired("t2", "pc/bob", 1, 300).await.unwrap());
+    assert!(c.renew_lease("t2", "pc/bob", 2, 300).await.unwrap());
+    assert!(c.release_task("t2", "pc/bob", 2).await.unwrap());
+    finish(c, server);
+}
+
 #[tokio::test]
 async fn fenced_notes_and_endings_are_sent_and_read_as_documented() {
     let fenced = r#"{"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}"#;

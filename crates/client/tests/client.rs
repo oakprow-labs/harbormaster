@@ -278,6 +278,7 @@ async fn creating_a_task_again_is_safe_and_another_task_is_a_refusal() {
     let mut c = start().await;
     let task = with_brief();
     assert!(c.create_task(&task).await.unwrap().created);
+    c.show_briefs();
     assert!(c.claim_task_leased("t1", "pc/ann", 0, 60).await.unwrap());
     let held = c.get_task("t1").await.unwrap();
     assert!(!c.create_task(&task).await.unwrap().created);
@@ -291,4 +292,30 @@ async fn creating_a_task_again_is_safe_and_another_task_is_a_refusal() {
     );
     assert!(c.is_usable());
     assert_eq!(c.get_task("t1").await.unwrap(), held);
+}
+
+#[tokio::test]
+async fn a_task_with_a_brief_goes_only_to_a_program_that_shows_briefs() {
+    let mut c = start().await;
+    c.create_task(&with_brief()).await.unwrap();
+    let open = c.get_task("t1").await.unwrap();
+    let claim = c.claim_task_leased("t1", "ann", 0, 0).await;
+    let takeover = c.reclaim_expired("t1", "bob", 1, 60).await;
+    for refused in [claim, takeover] {
+        let err = refused.unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { code, .. } if code == "brief_not_shown"),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "server: t1 has a brief that this client cannot show; upgrade harbormaster-mcp"
+        );
+    }
+    assert!(c.is_usable());
+    assert_eq!(c.get_task("t1").await.unwrap(), open);
+
+    c.show_briefs();
+    assert!(c.claim_task_leased("t1", "ann", 0, 0).await.unwrap());
+    assert!(c.reclaim_expired("t1", "bob", 1, 60).await.unwrap());
 }

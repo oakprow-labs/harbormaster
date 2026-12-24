@@ -92,7 +92,7 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"keyword": {"type": "string"}}), &["keyword"])},
         {"name": "task_create", "description": "Create an open task; returns its id.",
          "inputSchema": s(json!({"title": {"type": "string"}}), &["title"])},
-        {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired.",
+        {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its title, repo and brief (what to do).",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
@@ -501,7 +501,11 @@ impl McpServer {
 
     /// Claims an open task, or asks the server to take over a leased one. Whether a
     /// lease has ended is the server's to say: this machine's clock may be wrong.
+    ///
+    /// The reply shows the brief, which is what `show_briefs` tells the server. It was
+    /// read before the claim, and a brief never changes.
     async fn claim(client: &mut Client, id: &str, owner: &str, ttl: i64) -> ToolOutcome {
+        client.show_briefs();
         let task = Self::read_task(client, id).await?;
         let version = task.version;
         let lease = match (task.state.as_str(), task.lease_until) {
@@ -516,9 +520,12 @@ impl McpServer {
         .map_err(|e| fail(&e))?;
         if lease.granted {
             Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl,
-                "version": version + 1, "lease_until": lease.lease_until}))
+                "version": version + 1, "lease_until": lease.lease_until,
+                "title": task.title, "repo": task.repo, "brief": task.brief}))
         } else if task.state == "open" {
-            Err(format!("{id} was claimed by someone else first; try again"))
+            Err(format!(
+                "{id} was claimed by someone else first; list the open tasks again and pick another one at random"
+            ))
         } else {
             // The holder may have changed since the first read.
             Err(why_refused(&Self::read_task(client, id).await?))
