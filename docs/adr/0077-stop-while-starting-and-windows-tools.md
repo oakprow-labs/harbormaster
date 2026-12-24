@@ -35,3 +35,5 @@ Status: proposed, 2026-12-23. Adds to ADR 0046 and ADR 0061.
 - The Windows job does not run for a pull request that changes only documentation, so a mistake in the start commands shows at the next one that changes code.
 
 Revisit: when `?mvcc` databases are created safely, when someone has followed the page on a PC, or when Turso no longer needs `clang-cl`.
+
+Edit (2026-12-23): the first limit is closed by [ADR 0084](0084-new-mvcc-database-under-another-name.md). A new `?mvcc` database is made under another name and gets its own when it is complete, so the next start finishes what a stop or a kill cut off there too. It can still happen on an empty file made beforehand, and a file that an older version left damaged stays damaged; the error then says which files to delete.

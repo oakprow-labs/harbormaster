@@ -28,6 +28,7 @@ pub fn numbered_placeholders(sql: &str) -> String {
 }
 
 mod db;
+mod new_mvcc;
 mod pg_store;
 mod schema;
 mod store;
@@ -35,7 +36,8 @@ mod turso_store;
 
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
-pub use store::{Error, Note, Store, Task};
+pub use schema::SCHEMA_NUMBER;
+pub use store::{Created, Error, NewTask, Note, Snapshot, Store, Task};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
@@ -71,6 +73,12 @@ pub(crate) fn lease_end(now: i64, ttl: i64) -> Result<i64, Error> {
 /// The longest id of a new note or task, in bytes. A Postgres index cannot hold
 /// an id much longer than this.
 const MAX_ID_BYTES: usize = 1024;
+
+/// The longest brief, in bytes.
+const MAX_BRIEF_BYTES: usize = 32_768;
+
+/// The longest name of a repo, a maker or an assignee, in bytes.
+const MAX_NAME_BYTES: usize = 200;
 
 fn invalid(message: String) -> Error {
     Error::Refused {
@@ -108,6 +116,102 @@ pub(crate) fn check_note(note: &Note) -> Result<(), Error> {
 pub(crate) fn check_task(id: &str, title: &str) -> Result<(), Error> {
     check_id(id)?;
     check_text("title", title)
+}
+
+fn check_length(field: &str, value: &str, max: usize) -> Result<(), Error> {
+    if value.is_empty() || value.len() > max {
+        return Err(invalid(format!(
+            "`{field}` must be 1 to {max} bytes, not {}",
+            value.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a name such as `web` or `pc/alice`.
+fn check_name(field: &str, name: &str) -> Result<(), Error> {
+    check_length(field, name, MAX_NAME_BYTES)?;
+    if name.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err(invalid(format!(
+            "`{field}` must not contain spaces or control characters"
+        )));
+    }
+    if name.split('/').any(str::is_empty) {
+        return Err(invalid(format!(
+            "`{field}` must have text on both sides of a `/`"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_new_task(new: &NewTask) -> Result<(), Error> {
+    check_task(&new.id, &new.title)?;
+    check_name("created_by", &new.created_by)?;
+    if let Some(brief) = &new.brief {
+        check_length("brief", brief, MAX_BRIEF_BYTES)?;
+        check_text("brief", brief)?;
+    }
+    for (field, name) in [("repo", &new.repo), ("assignee", &new.assignee)] {
+        if let Some(name) = name {
+            check_name(field, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// The answer to a create that wrote nothing because `stored` has the id. The fields
+/// compared never change, so it does not matter when `stored` was read.
+pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Created, Error> {
+    let Some(stored) = stored else {
+        return Err(Error::Backend("the task was deleted meanwhile".into()));
+    };
+    let fields = [
+        ("title", new.title == stored.title),
+        ("brief", new.brief == stored.brief),
+        ("repo", new.repo == stored.repo),
+        (
+            "created_by",
+            stored.created_by.as_ref() == Some(&new.created_by),
+        ),
+    ];
+    match fields.iter().find(|(_, same)| !same) {
+        None => Ok(Created { created: false }),
+        Some((field, _)) => Err(Error::Refused {
+            code: "already_exists".into(),
+            message: format!("a task with this `id` exists and has a different `{field}`"),
+        }),
+    }
+}
+
+/// Refuses to restore into a database that has rows.
+pub(crate) fn check_empty(tasks: i64, notes: i64) -> Result<(), Error> {
+    if (tasks, notes) == (0, 0) {
+        return Ok(());
+    }
+    let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    Err(Error::Refused {
+        code: "not_empty".into(),
+        message: format!(
+            "the database is not empty: it has {} and {}",
+            count(tasks, "task"),
+            count(notes, "note")
+        ),
+    })
+}
+
+/// What a restore gives if the database returns other rows than it was given.
+pub(crate) fn not_as_written() -> Error {
+    Error::Backend(
+        "the database did not return the rows as they were written, so none were kept".into(),
+    )
+}
+
+/// The answer to a note for a task that does not exist.
+pub(crate) fn no_such_task(id: &str) -> Error {
+    Error::Refused {
+        code: "no_such_task".into(),
+        message: format!("there is no task {id}"),
+    }
 }
 
 pub(crate) fn check_outcome(outcome: &str) -> Result<(), Error> {

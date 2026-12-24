@@ -75,8 +75,9 @@ pub struct Note {
     /// decision, handoff, observation, ...
     pub kind: String,
     pub body: String,
-    /// The task whose claim the note was written under. The server sets it and
-    /// `received_at`; neither is sent.
+    /// The task the note belongs to: the one whose claim it was written under, or the one
+    /// it was put on with [`Client::insert_note_on_task`]. The server sets it and
+    /// `received_at`; neither is sent from here.
     pub task: Option<String>,
     /// Unix seconds at which the server first got the note, by its own clock. `None` for
     /// a note stored before servers kept it, or from a server that does not.
@@ -131,6 +132,47 @@ pub struct Task {
     pub brief: Option<String>,
 }
 
+/// A task to make with [`Client::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NewTask {
+    pub id: String,
+    pub title: String,
+    /// Who makes the task.
+    pub created_by: String,
+    /// What to do, in full.
+    pub brief: Option<String>,
+    pub repo: Option<String>,
+    /// Who the task is meant for. It is a label: anyone can claim the task.
+    pub assignee: Option<String>,
+}
+
+impl NewTask {
+    /// A task with no brief, repo or assignee.
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        created_by: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            created_by: created_by.into(),
+            brief: None,
+            repo: None,
+            assignee: None,
+        }
+    }
+}
+
+/// The answer of [`Client::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Created {
+    /// False if an earlier call had made the same task.
+    pub created: bool,
+}
+
 /// The answer to a request for a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -147,6 +189,7 @@ pub struct Client {
     writer: OwnedWriteHalf,
     awaiting_reply: bool,
     reply_limit: Option<usize>,
+    shows_briefs: bool,
 }
 
 impl Client {
@@ -158,6 +201,7 @@ impl Client {
             writer: w,
             awaiting_reply: false,
             reply_limit: None,
+            shows_briefs: false,
         })
     }
 
@@ -166,6 +210,16 @@ impl Client {
     /// [`Error::ReplyTooLarge`].
     pub fn set_reply_limit(&mut self, limit: Option<usize>) {
         self.reply_limit = limit;
+    }
+
+    /// Says that this program shows a task's [`brief`](Task::brief) to whoever does the
+    /// work. Call it once after each [`connect`](Self::connect).
+    ///
+    /// Until then a claim or takeover of a task that has a brief is [`Error::Refused`]
+    /// with the code `brief_not_shown`, so that no work starts from the title alone. The
+    /// reply to a claim does not have the brief: read it with [`get_task`](Self::get_task).
+    pub fn show_briefs(&mut self) {
+        self.shows_briefs = true;
     }
 
     /// False once a call was dropped or failed before its reply was read;
@@ -250,6 +304,14 @@ impl Client {
         })
     }
 
+    /// Asks for a task, saying whether this program shows briefs.
+    async fn take_task(&mut self, mut request: Value, key: &str) -> Result<Lease, Error> {
+        if self.shows_briefs {
+            request["shows_brief"] = true.into();
+        }
+        self.lease(request, key).await
+    }
+
     async fn ok(&mut self, request: Value) -> Result<(), Error> {
         if self.field::<bool>(request, "ok").await? {
             Ok(())
@@ -282,6 +344,32 @@ impl Client {
         .await
     }
 
+    /// Writes a note that belongs to `task`, whatever the task's state and whoever holds
+    /// it. To write only while you hold the claim, use
+    /// [`insert_note_fenced`](Self::insert_note_fenced).
+    ///
+    /// If there is no such task it is [`Error::Refused`] with the code `no_such_task`, and
+    /// nothing is written. Sending the same note again is safe. If the id is that of
+    /// another note, the answer is `Ok` and that note stays as it was.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn insert_note_on_task(&mut self, note: &Note, task: &str) -> Result<(), Error> {
+        self.ok(
+            json!({"op": "insert_note_on_task", "id": note.id, "ts": note.ts,
+            "author": note.author, "kind": note.kind, "body": note.body, "task": task}),
+        )
+        .await
+    }
+
+    /// The notes that belong to `task`, oldest first by their `ts`, then by id. A task
+    /// without notes and one that does not exist give none. A server that is too old to
+    /// know this request gives [`Error::Server`].
+    pub async fn list_notes(&mut self, task: &str) -> Result<Vec<Note>, Error> {
+        self.field(json!({"op": "list_notes", "task": task}), "notes")
+            .await
+    }
+
     pub async fn get_note(&mut self, id: &str) -> Result<Option<Note>, Error> {
         self.field(json!({"op": "get_note", "id": id}), "note")
             .await
@@ -311,6 +399,36 @@ impl Client {
             .await
     }
 
+    /// Makes an open task, with its brief if it has one.
+    ///
+    /// Asking again is safe, for example after a connection that broke before the reply.
+    /// If the server has a task with this id and the same title, brief, repo and maker,
+    /// the answer is `created: false` and nothing changes. The assignee is not compared.
+    /// If one of the four differs, it is [`Error::Refused`] with the code `already_exists`.
+    ///
+    /// `Error::Refused` with the code `invalid`: a brief that is empty or over 32,768
+    /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
+    /// has a space, a control character or an empty part around a `/`.
+    ///
+    /// A server that is too old to know this request makes no task and gives
+    /// [`Error::Server`].
+    pub async fn create_task(&mut self, task: &NewTask) -> Result<Created, Error> {
+        let mut request = json!({"op": "create_task", "id": task.id, "title": task.title,
+            "created_by": task.created_by});
+        let optional = [
+            ("brief", &task.brief),
+            ("repo", &task.repo),
+            ("assignee", &task.assignee),
+        ];
+        for (key, value) in optional {
+            if let Some(value) = value {
+                request[key] = value.as_str().into();
+            }
+        }
+        let created = self.field(request, "created").await?;
+        Ok(Created { created })
+    }
+
     pub async fn get_task(&mut self, id: &str) -> Result<Option<Task>, Error> {
         self.field(json!({"op": "get_task", "id": id}), "task")
             .await
@@ -320,6 +438,8 @@ impl Client {
     /// server's clock (0 to 28800, which is 8 hours). For longer work call
     /// [`renew_lease`](Self::renew_lease) before the claim ends: from that second on,
     /// anyone may take the task over and [`finish_task`](Self::finish_task) is refused.
+    ///
+    /// A task that has a brief needs [`show_briefs`](Self::show_briefs) first.
     pub async fn claim_task_leased(
         &mut self,
         id: &str,
@@ -340,7 +460,7 @@ impl Client {
         expected_version: i64,
         ttl: i64,
     ) -> Result<Lease, Error> {
-        self.lease(
+        self.take_task(
             json!({"op": "claim_task_leased", "id": id, "owner": owner,
                 "expected_version": expected_version, "ttl": ttl}),
             "claimed",
@@ -378,7 +498,8 @@ impl Client {
     }
 
     /// Takes over a claim whose lease has expired; `version` is that claim's version,
-    /// and the new claim's is one higher.
+    /// and the new claim's is one higher. A task that has a brief needs
+    /// [`show_briefs`](Self::show_briefs) first.
     pub async fn reclaim_expired(
         &mut self,
         id: &str,
@@ -399,7 +520,7 @@ impl Client {
         version: i64,
         ttl: i64,
     ) -> Result<Lease, Error> {
-        self.lease(
+        self.take_task(
             json!({"op": "reclaim_expired", "id": id, "owner": owner, "version": version, "ttl": ttl}),
             "reclaimed",
         )

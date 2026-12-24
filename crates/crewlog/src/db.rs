@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{CheckpointTask, Error, Note, PgStore, Store, Task, TursoStore};
+use crate::{
+    CheckpointTask, Created, Error, NewTask, Note, PgStore, Snapshot, Store, Task, TursoStore,
+};
 
 /// A store opened from a URL; see [`connect`].
 pub enum Db {
@@ -134,6 +136,12 @@ impl Store for Db {
             Db::Postgres(s) => s.insert_task(id, title, now).await,
         }
     }
+    async fn create_task(&self, task: &NewTask, now: i64) -> Result<Created, Error> {
+        match self {
+            Db::Turso(s) => s.create_task(task, now).await,
+            Db::Postgres(s) => s.create_task(task, now).await,
+        }
+    }
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
         match self {
             Db::Turso(s) => s.get_task(id).await,
@@ -192,6 +200,18 @@ impl Store for Db {
             Db::Postgres(s) => s.list_tasks(state).await,
         }
     }
+    async fn snapshot(&self) -> Result<Snapshot, Error> {
+        match self {
+            Db::Turso(s) => s.snapshot().await,
+            Db::Postgres(s) => s.snapshot().await,
+        }
+    }
+    async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.restore(board, now).await,
+            Db::Postgres(s) => s.restore(board, now).await,
+        }
+    }
     async fn finish_task(
         &self,
         id: &str,
@@ -235,6 +255,18 @@ impl Store for Db {
                 s.insert_note_fenced(note, task_id, owner, version, now)
                     .await
             }
+        }
+    }
+    async fn insert_note_on_task(&self, note: &Note, task_id: &str, now: i64) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.insert_note_on_task(note, task_id, now).await,
+            Db::Postgres(s) => s.insert_note_on_task(note, task_id, now).await,
+        }
+    }
+    async fn list_notes(&self, task_id: &str) -> Result<Vec<Note>, Error> {
+        match self {
+            Db::Turso(s) => s.list_notes(task_id).await,
+            Db::Postgres(s) => s.list_notes(task_id).await,
         }
     }
 }

@@ -15,10 +15,12 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | Ctrl+Break while the database is being opened | CI, with a Postgres address that does not answer. A slow Turso file was tried on Linux only, with the signals that stop a server there |
 | A second server on the same file is refused | CI |
 | A server killed during writes keeps every write it confirmed | CI |
+| A server killed while it makes a new `?mvcc` database can start again | CI has a test for it, which was written and tried on Linux |
 | Closing the window, signing out, restarting Windows, a power cut, sleep | no |
 | `harbormaster-mcp` | CI, but not with Claude Code |
+| The `backup` and `restore` lines under "Back up" | no |
 | Copying the files as a backup | not on Windows |
-| The messages under "When something fails" | CI, except the ones about `aegis` and the port, which nobody has seen there |
+| The messages under "When something fails" | CI, except the ones about `aegis`, the port and hard links, which nobody has seen there. The one about a program that was cut off has a CI test, which was written and tried on Linux |
 
 ## Install
 For an x64 PC. You install these yourself, in this order; all commands are for PowerShell.
@@ -74,7 +76,7 @@ It is ready when it says `harbormaster listening on 127.0.0.1:7878`.
 Add `harbormaster-mcp` and the skill to your sessions as [USAGE.md](USAGE.md) describes, with the address `127.0.0.1:7878`. Then ask a session to list the tasks: on a new board it finds none.
 
 ## Stop it
-Press Ctrl+C or Ctrl+Break in its window: it finishes the writes in progress, checkpoints once and exits 0. Pressing it again meanwhile changes nothing. While the server is still opening its database, before it says `listening`, either key ends it at once, also with exit 0. The next start finishes what was cut off.
+Press Ctrl+C or Ctrl+Break in its window: it finishes the writes in progress, checkpoints once and exits 0. Pressing it again meanwhile changes nothing. While the server is still opening its database, before it says `listening`, either key ends it at once, also with exit 0. The next start finishes what was cut off, on a new `?mvcc` database too ([ADR 0084](adr/0084-new-mvcc-database-under-another-name.md)).
 
 Closing the window, signing out, shutting down or restarting is not a clean stop. It counts as a crash: the next start reads the log, and writes the server had confirmed should still be there.
 
@@ -84,6 +86,8 @@ Closing the window, signing out, shutting down or restarting is not a clean stop
 | `failed to find tool "clang-cl.exe"`, while building `aegis` | the Clang part is missing | run the installer again (step 1) and add it |
 | `cannot open ...: I/O error (open): entity not found` | the folder does not exist, or the path is not a Windows path: `/c/Users/...` from Git Bash, or `%LOCALAPPDATA%` typed in PowerShell | the message shows the path the server got. Make the folder, or correct the path |
 | `a Windows path goes straight after the two slashes` | `turso:///C:/...` | use the form the message shows |
+| `the hard link that gives a new MVCC database its name failed` | only with `?mvcc`: most likely the drive has no hard links, as is the case with exFAT | put the database on an NTFS drive |
+| `a program was cut off while it made this database` | only with `?mvcc`: an older version was stopped during its first start | delete the files that the message names; they hold no notes or tasks |
 | `File is locked by another process` | a server is already running on this file | use that one, or stop it |
 | `(os error 10048)` | another program has the port | stop it, or choose another port here and in the sessions' settings |
 
@@ -91,4 +95,12 @@ Closing the window, signing out, shutting down or restarting is not a clean stop
 A claim's lease counts the time the PC is asleep. A claim whose lease (900 seconds by default) ran out meanwhile can be taken by another session, and its holder has to claim again.
 
 ## Back up
-Stop the server with Ctrl+C, then copy `crew.db`, and `crew.db-wal` and `crew.db-log` if they exist. Do not copy them while it runs.
+The server keeps running. In another window:
+
+```powershell
+harbormaster backup 127.0.0.1:7878 "$env:LOCALAPPDATA\harbormaster\board-$(Get-Date -Format yyyy-MM-dd-HHmm).backup"
+```
+
+Copy the file to another disk. On Windows, who can read it depends on its folder, and it holds every note and brief. To restore it, stop the server with Ctrl+C, move `crew.db`, `crew.db-wal` and `crew.db-log` to a new folder, and run `harbormaster restore` with the file and the `turso://` address. [RUNBOOK.md](RUNBOOK.md), section 5, says how to check a backup and what a restore changes.
+
+Without the command, stop the server with Ctrl+C, then copy `crew.db`, and `crew.db-wal` and `crew.db-log` if they exist. Do not copy them while it runs.

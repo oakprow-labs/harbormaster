@@ -205,7 +205,7 @@ class Trial:
         self.step, self.run_id = step, uuid.uuid4().hex[:8]
         self.records, self.failures = [], []
         try:
-            reader = self.session("trial-check")
+            reader = self.session("trial/check")
 
             def ask(tool, args):
                 return reader.call(tool, args, record=False)
@@ -216,7 +216,7 @@ class Trial:
                 self.say(f"checked {len(lines)} recorded calls")
                 return
             require_throwaway(ask)
-            getattr(self, step.replace("-", "_"))(self.session("trial-a"), self.session("trial-b"))
+            getattr(self, step.replace("-", "_"))(self.session("trial/a"), self.session("trial/b"))
             self.failures += check(self.records, ask)
         except StepFailed as e:
             self.failures.append(str(e))
@@ -224,7 +224,8 @@ class Trial:
             self.close()
 
     def create(self, session, what):
-        return session.must("task_create", {"title": f"trial {self.step} {self.run_id} {what}"})["id"]
+        title = f"trial {self.step} {self.run_id} {what}"
+        return session.must("task_create", {"title": title, "created_by": session.name})["id"]
 
     def claim(self, session, task, ttl=LONG_TTL):
         return session.must("task_claim", {"id": task, "owner": session.name, "ttl_seconds": ttl})["version"]

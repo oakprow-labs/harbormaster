@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use crewlog::{Db, Error, Note, Store};
+use crewlog::{Created, Db, Error, NewTask, Note, Store};
 use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -9,14 +9,16 @@ type Reply<T> = oneshot::Sender<Result<T, Error>>;
 enum Job {
     InsertNote(Note, i64, Reply<()>),
     InsertTask(String, String, i64, Reply<()>),
+    CreateTask(NewTask, i64, Reply<Created>),
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
     RenewLease(String, String, i64, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, i64, Reply<bool>),
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
+    NoteOnTask(Note, String, i64, Reply<()>),
     #[cfg(test)]
-    Crash,
+    Crash(oneshot::Receiver<()>),
 }
 
 /// Sends every write through one task, so a plain-mode Turso database sees a
@@ -57,6 +59,9 @@ impl WriterQueue {
                     Job::InsertTask(id, title, now, r) => {
                         answer(r, worker.insert_task(&id, &title, now).await)
                     }
+                    Job::CreateTask(task, now, r) => {
+                        answer(r, worker.create_task(&task, now).await)
+                    }
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
                         answer(r, worker.claim_task_leased(&id, &owner, v, now, ttl).await)
                     }
@@ -76,8 +81,14 @@ impl WriterQueue {
                         r,
                         worker.insert_note_fenced(&n, &task, &owner, v, now).await,
                     ),
+                    Job::NoteOnTask(n, task, now, r) => {
+                        answer(r, worker.insert_note_on_task(&n, &task, now).await)
+                    }
                     #[cfg(test)]
-                    Job::Crash => panic!("writer crash for a test"),
+                    Job::Crash(when) => {
+                        let _ = when.await;
+                        panic!("writer crash for a test")
+                    }
                 };
                 if !kept {
                     return;
@@ -94,7 +105,19 @@ impl WriterQueue {
 
     #[cfg(test)]
     pub(crate) async fn crash(&self) {
-        drop(self.tx.send(Job::Crash).await);
+        self.crash_when(oneshot::channel().1).await;
+    }
+
+    /// The writer task starts no other write, and panics once `when` resolves.
+    #[cfg(test)]
+    pub(crate) async fn crash_when(&self, when: oneshot::Receiver<()>) {
+        drop(self.tx.send(Job::Crash(when)).await);
+    }
+
+    /// The writes that wait for the writer task.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.tx.max_capacity() - self.tx.capacity()
     }
 
     pub fn store(&self) -> &Db {
@@ -114,6 +137,10 @@ impl WriterQueue {
     pub async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         self.submit(|r| Job::InsertTask(id.to_owned(), title.to_owned(), now, r))
             .await
+    }
+
+    pub async fn create_task(&self, task: &NewTask, now: i64) -> Result<Created, Error> {
+        self.submit(|r| Job::CreateTask(task.clone(), now, r)).await
     }
 
     pub async fn claim_task_leased(
@@ -212,5 +239,15 @@ impl WriterQueue {
             )
         })
         .await
+    }
+
+    pub async fn insert_note_on_task(
+        &self,
+        note: &Note,
+        task_id: &str,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.submit(|r| Job::NoteOnTask(note.clone(), task_id.to_owned(), now, r))
+            .await
     }
 }

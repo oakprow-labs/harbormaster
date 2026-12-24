@@ -9,9 +9,11 @@ cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127
 - The first argument is the database URL: `turso://path` or `sqlite://path` (plain WAL), `turso://path?mvcc` (MVCC, chosen when the file is created); its log is `<path with the extension replaced by .db-log>`, so keep one MVCC database per file stem in a directory, or `postgres://user@host/db`.
 - On Windows, write the path straight after the two slashes (`turso://C:\path\crew.db`); see [WINDOWS.md](WINDOWS.md).
 - The second is the address. By default it must be a loopback address. To serve other machines over a private network (a WireGuard mesh such as NetBird or Headscale), bind the machine's private address and name the peers that may connect with `HARBORMASTER_ALLOW`, a comma-separated list of private CIDR ranges (for example `HARBORMASTER_ALLOW=100.64.0.0/10`). Wildcard and public addresses are always refused, and a range that reaches public space is refused. There is no authentication yet: the network is the only gate, so use it only on a mesh whose members you trust (ADR 0042).
-- The server creates the tables on start; a stop signal while it opens, locks or upgrades the database ends it at once with exit 0, and the next start finishes what was cut off, except on a new `?mvcc` database (next point). It checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it); a failed checkpoint is printed to stderr and retried at the next interval.
-- **A new `?mvcc` database can be damaged by a stop or a crash during its first start.** If the server was cut off before it had ever said `listening` on that database, later starts may fail to open it. It holds no notes or tasks yet: delete the new `crew.db`, `crew.db-wal` and `crew.db-log` and start again. Do not delete a database on which a server has been listening ([ADR 0077](adr/0077-stop-while-starting-and-windows-tools.md)).
+- The server creates the tables on start; a stop signal while it opens, locks or upgrades the database ends it at once with exit 0, and the next start finishes what was cut off. It checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it); a failed checkpoint is printed to stderr and retried at the next interval.
+- A new `?mvcc` database is made in files called `crew.db.unfinished.*` and gets its name when it is complete, so it can be cut off at any time. This needs a file system with hard links. If the path is a symbolic link, the database and its `.db-log` file are made where the link leads, and the `-wal` file beside the link. If the database is missing but its `-wal` or `.db-log` file still holds data, the server refuses to make a new one ([ADR 0084](adr/0084-new-mvcc-database-under-another-name.md)).
+- **An older version could leave a new `?mvcc` database damaged** when its first start was cut off. The server then exits with `a program was cut off while it made this database` and names the files to delete. They hold no notes or tasks. Do not delete a database on any other error.
 - Stop it with Ctrl-C or `kill` (SIGINT or SIGTERM; on Windows Ctrl+C or Ctrl+Break): it stops accepting, finishes the writes in progress, checkpoints once and exits 0. Connections still busy after 10 seconds are abandoned.
+- The server also stops by itself, with exit status 1, when it can no longer write (ADR 0032). It first sends the replies in progress, for at most 5 seconds.
 
 ## Talk to it
 One JSON object per line over TCP, one JSON reply per line. A request line may be at most 1 MiB.
@@ -22,36 +24,76 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"search_notes","keyword":"plain WAL"}      -> {"notes":[...]}   (literal, ignores case; outside ASCII only on Postgres)
 {"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
 {"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
+{"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}  -> {"created":true}   (`brief`, `repo` and `assignee` are optional; false if the same task was there already)
 {"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
 {"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}  -> {"claimed":true,"lease_until":1766276100}   (an open task only; ends 900 seconds from now, or after `ttl` seconds if you send one)
 {"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true,"lease_until":1766275500}   (the same request under another name; `0.1.0-alpha.1` accepts `ttl` only here)
+{"op":"claim_task_leased","id":"t2","owner":"pc/alice","expected_version":0,"ttl":300,"shows_brief":true}  -> {"claimed":true,"lease_until":1766275500}   (a task that has a brief needs `shows_brief`, here and in `reclaim_expired`)
 {"op":"renew_lease","id":"t1","owner":"oakprow","version":1,"ttl":300}  -> {"extended":true,"lease_until":1766275500}   (owner only, while the lease is live, at the claim's version, which stays the same)
 {"op":"reclaim_expired","id":"t1","owner":"other","version":1,"ttl":300}  -> {"reclaimed":true,"lease_until":1766275800}   (only once the lease has expired, at the expired claim's version, which rises by one)
 {"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}  -> {"written":true}   (false and nothing stored once the claim expired, was taken over or released)
+{"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}  -> {"ok":true}   (needs no claim; an error if there is no such task)
+{"op":"list_notes","task":"t1"}  -> {"notes":[...]}   (the notes on this task, by `ts`)
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 ```
+One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)).
+
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 ### Refusals
-Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The only word so far is `invalid`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
+Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The words so far are `invalid`, `already_exists` from `create_task`, `brief_not_shown` from a claim or takeover, and `no_such_task` from `insert_note_on_task`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
 
-Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, a task's `id` or `title`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
+Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
 
+### Creating a task
+`create_task` makes an open task that carries its instructions. `insert_task` still works, but stores only an `id` and a `title`.
+
+- `created_by` is required. `brief` (what to do, in full), `repo` and `assignee` are optional. The assignee is a label: anyone can claim the task.
+- Sending the same request again is safe, so do that if the connection broke before the reply. `{"created":false}` means that a task with this `id` and the same `title`, `brief`, `repo` and `created_by` was there already, and nothing changed. The assignee is not compared. If one of the four differs, the answer is an error with the code `already_exists`.
+- A brief is 1 to 32,768 bytes of UTF-8. The three names are 1 to 200 bytes, with no spaces or control characters, and with text on both sides of every `/`. Anything else is refused as `invalid`, never cut to fit ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)).
+- A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The older requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
+- No request changes these fields later. Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
+- `get_task` shows the brief. `list_tasks` and the reply to a claim do not.
+- `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief with `insert_task` instead: the server answers `ok` and drops it.
+
+In Rust it is `create_task` with a `NewTask`, in the client and in `crewlog`. For an MCP session it is the tool `task_create`.
+
+### Claiming a task that has a brief
+A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
+
+- Read the task with `get_task` and give its `brief` to whoever does the work. Then add `"shows_brief":true` to your `claim_task`, `claim_task_leased` or `reclaim_expired`. In the Rust client, call `show_briefs()` once after each `connect`.
+- Without it the answer is `{"error":"t2 has a brief that this client cannot show; upgrade harbormaster-mcp","code":"brief_not_shown"}`, and nothing changes. A task without a brief needs no `shows_brief`.
+- `harbormaster-mcp` up to `0.2.0-alpha.1` gets this refusal and passes the text on. Newer ones put the brief in the reply of `task_claim`.
+- `renew_lease`, `finish_task` and `release_task` need nothing new.
+
+### Notes on a task
+A note belongs to a task if it was written under a claim with `insert_note_fenced`, or put on the task with `insert_note_on_task` ([ADR 0081](adr/0081-notes-by-task.md)).
+
+- After you take a task, send `list_notes`. It gives what earlier holders wrote under their claims, also one that crashed, and what others put on the task, such as a correction to the brief.
+- `insert_note_on_task` works for anyone and in every state of the task, also when it is held or finished. It does not change the task. While you hold a claim, use `insert_note_fenced`, which writes nothing once the claim is gone.
+- If there is no such task, the answer is `{"error":"there is no task t9","code":"no_such_task"}` and nothing is written. `list_notes` then gives an empty list.
+- Sending the same note again is safe. If the `id` is that of another note, the answer is still `ok` and that note stays as it was, so use a new `id` for each note.
+- The list goes by `ts`, the writers' clocks. Each note also has `received_at`, by the server's clock.
+- A plain note is not listed, even if its text names the task: `insert_note` ignores a `task`. Notes stored by `0.2.0-alpha.1` or older are not listed either.
+- Both requests refuse a field they do not know. `0.2.0-alpha.1` and older do not have them: they answer `unknown variant` and write nothing.
+
+In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. For an MCP session they are `note_add` with `about`, and `task_notes`.
+
 ### Times
-A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task whose claim the note was written under, or null.
+A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
 
 A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released or finished, and not by a renewal: on a claimed task it says since when it has been held, on a finished one when it ended.
 
-The server sets `received_at`, `created_at` and `updated_at` from its own clock, in Unix seconds, and ignores them in a request. They are null for what was stored before the server kept them; an older task gets an `updated_at` at its next change. A task also has `repo`, `assignee`, `created_by` and, from `get_task` only, `brief`, which no request sets yet. An older client ignores the fields it does not know (ADR 0062).
+The server sets `received_at`, `created_at` and `updated_at` from its own clock, in Unix seconds. No request can set them. They are null for what was stored before the server kept them; an older task gets an `updated_at` at its next change. An older client ignores the fields it does not know (ADR 0062).
 
 ### How long a claim lasts
 Every claim ends, so a session that crashes does not lock its task for good (ADR 0056). A claim lasts `ttl` seconds by the server's clock: 900 if you leave `ttl` out, at most 28800 (8 hours). A renewal or a reclaim must name its `ttl`. A longer or negative `ttl` is an error for a claim, a renewal and a reclaim, and changes nothing. A `ttl` of 0 is allowed and ends at once.
 
-The server ignores a field it does not know, so a claim with a misspelled `ttl` gets 900 seconds. The `lease_until` in the reply shows when the claim really ends.
+A claim ignores a field it does not know, so one with a misspelled `ttl` gets 900 seconds. The `lease_until` in the reply shows when the claim really ends.
 
 A granted claim, renewal or reclaim replies with `lease_until`, the second at which the claim ends (Unix seconds, server clock); a refused one has no `lease_until`. `get_task` shows it too. It is null when nobody holds the task, and for a claim that `0.1.0-alpha.1` stored without a lease.
 
@@ -81,20 +123,43 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server still builds the whole reply.
 
 ## Back up
-On Postgres, use `pg_dump`. On Turso, stop the server first and never copy the files of a running one. If it exited 0, copy the database file. If it did not, or was killed, copy the database, its `-wal` file and its `.db-log` file together, those that exist. [RUNBOOK.md](RUNBOOK.md) has the commands.
+```
+harbormaster backup 127.0.0.1:7878 board-2026-12-23.backup
+harbormaster restore board-2026-12-23.backup turso:///var/lib/harbormaster/new.db
+```
+- `backup` asks the running server, so nothing has to stop. The file is one moment of the whole board, the same for Turso and Postgres, and only its owner can read it. An existing file is not overwritten.
+- `restore` needs an empty database that no server is using. It checks the whole file first and puts back everything or nothing. The same file can go into Turso or Postgres.
+- A restore ends the use of every claim from before it. The limit: a second restore of the same file may not end the claims made after the first, so stop every session before it ([ADR 0063](adr/0063-backup-file.md)). A task that is not finished gets a new, much higher `version`, so a session that still works on an old claim is refused; it has to read the task again. All other fields come back as they were.
+- Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line.
+
+Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says how to check a backup, restore and move a board, and how to copy the files of a stopped server.
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Eleven tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Twelve tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
+**Names.** `owner` in `task_claim` and `created_by` in `task_create` must be `machine/session`, for example `pc/alice`: at most 200 bytes, no spaces, and at least one `/` with text on both sides. Another name gets an error that shows the form, and nothing is sent. The other tools take any name, so a claim made under an older name can still be renewed and ended. Only these two tools check this, not the server ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)).
+
+**`task_create`** needs a `title` and `created_by`, and takes a `brief`, `repo`, `assignee` and `id` (see [Creating a task](#creating-a-task)). It answers `{"id":"t1","created":true}`. If a call got no answer and you gave an `id`, repeat it with the same arguments: `created` is false if the task was there already. With a server that is too old for `create_task` it makes no task and says to upgrade the server.
+
+**`task_list`** can filter by `state`, by `repo` (the exact name) and by `for`, a name. `for: "pc/alice"` finds the tasks for `pc` and for `pc/alice`, but not those for `pc2`, for `pc/bob` or for nobody.
+
+**A task's notes** ([ADR 0083](adr/0083-a-tasks-notes-in-the-mcp-tools.md)).
+- The reply to `task_claim` has `taken_over`, true if an earlier claim on the task had run out, and `notes`, how many notes are on the task. `notes` is null if they could not be counted, for example because the server is too old. The claim stands all the same.
+- `task_notes` takes the task's `id` and answers `{"notes":[...]}`, by `ts`. An `id` that is not on the board is an error.
+- `note_add` puts the note on a task in one of two ways. `about`, the task's id, needs no claim and works in every state of the task. `task` with `version` writes only while `author` holds that claim. Giving `about` together with either of these is an error. With none of them the note is on no task, even if its text names one.
+- With a server that is too old, `task_notes` and `about` say to upgrade the server, and no note is written.
+
+`task_create`, `task_list`, `task_notes` and `note_add` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. Leave an optional argument out, or send null; an empty string is an error.
+
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 
 - "cannot reach harbormaster at ...": nothing was sent. The next call tries again.
-- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_list` or `task_get`. A tool that only reads can simply be called again.
+- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
 - "the server closed the connection", or an error that starts with "io:": the link broke during the call, so a write may have gone through here too.
 - A `task_claim` that timed out may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended.
 

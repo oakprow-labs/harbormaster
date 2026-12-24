@@ -11,7 +11,8 @@ pub struct Note {
     /// decision, handoff, observation, ...
     pub kind: String,
     pub body: String,
-    /// The task whose claim the note was written under. The store sets it and
+    /// The task the note belongs to: the one whose claim it was written under, or the one
+    /// it was put on with [`Store::insert_note_on_task`]. The store sets it and
     /// `received_at`; what a caller puts in either is not written.
     pub task: Option<String>,
     /// Unix seconds at which the note first arrived, by the clock of whoever runs the
@@ -48,7 +49,8 @@ pub struct Task {
     /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
     pub state: String,
     pub owner: Option<String>,
-    /// Starts at 0, +1 per claim.
+    /// Starts at 0 and only rises: by one on each claim, takeover and release, and by
+    /// more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
@@ -66,6 +68,95 @@ pub struct Task {
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
+}
+
+impl Task {
+    /// An open task that nobody holds, at version 0, with nothing else set.
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            state: "open".into(),
+            owner: None,
+            version: 0,
+            lease_until: None,
+            repo: None,
+            assignee: None,
+            created_by: None,
+            created_at: None,
+            updated_at: None,
+            brief: None,
+        }
+    }
+}
+
+/// A task to make with [`Store::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NewTask {
+    pub id: String,
+    pub title: String,
+    /// Who makes the task.
+    pub created_by: String,
+    /// What to do, in full.
+    pub brief: Option<String>,
+    pub repo: Option<String>,
+    /// Who the task is meant for. It is a label: anyone can claim the task.
+    pub assignee: Option<String>,
+}
+
+impl NewTask {
+    /// A task with no brief, repo or assignee.
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        created_by: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            created_by: created_by.into(),
+            brief: None,
+            repo: None,
+            assignee: None,
+        }
+    }
+}
+
+/// The answer of [`Store::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Created {
+    /// False if an earlier call had made the same task.
+    pub created: bool,
+}
+
+/// Every task and note of a board, all as they were at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Snapshot {
+    /// In the order of their ids' bytes, briefs included.
+    pub tasks: Vec<Task>,
+    /// Oldest first by `ts`, then in the order of their ids' bytes.
+    pub notes: Vec<Note>,
+}
+
+impl Snapshot {
+    /// The board that a restore at `now` stores, in the order in which it is read back.
+    pub(crate) fn restored(&self, now: i64) -> Self {
+        let mut board = self.clone();
+        for t in &mut board.tasks {
+            // A finished task cannot be claimed, so no number was given after its last.
+            if !matches!(t.state.as_str(), "done" | "failed") {
+                t.version = t.version.saturating_add(1).max(now.saturating_mul(1000));
+            }
+        }
+        board.tasks.sort_by(|a, b| a.id.cmp(&b.id));
+        board
+            .notes
+            .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        board
+    }
 }
 
 /// Storage errors.
@@ -147,6 +238,21 @@ pub trait Store {
         title: &str,
         now: i64,
     ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Adds an open, unowned task at version 0, made at `now`.
+    ///
+    /// Asking again is safe. If the id has a task with the same title, brief, repo and
+    /// maker, the answer is `created: false` and nothing changes, whatever happened to
+    /// the task since. The assignee is not compared. If one of the four differs, it is
+    /// `Error::Refused` with the code `already_exists`.
+    ///
+    /// `Error::Refused` with the code `invalid`: a brief that is empty or over 32,768
+    /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
+    /// has a space, a control character or an empty part around a `/` (ADR 0071).
+    fn create_task(
+        &self,
+        task: &NewTask,
+        now: i64,
+    ) -> impl Future<Output = Result<Created, Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
     /// Claims an open task if its version is still `expected_version`; true means this
     /// call won (ADR 0052). The claim ends at `now + ttl`, so a claimer that crashes does
@@ -186,6 +292,22 @@ pub trait Store {
         &self,
         state: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Task>, Error>> + Send;
+    /// Every row of the board with every column, read in one transaction (ADR 0063).
+    /// All of it is held in memory, and the transaction is over when this returns.
+    fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
+    /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
+    /// they are missing. A database that has a task or a note is left as it is and gives
+    /// `Error::Refused` with the code `not_empty` (ADR 0063).
+    ///
+    /// Every field is stored as `board` has it, except the version of a task that is not
+    /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if
+    /// that is higher, so no claim from before the restore still counts. If the same board
+    /// is restored a second time, that needs a `now` that is later than the last one and
+    /// past the versions in `board`.
+    ///
+    /// On Postgres this takes the lock that `migrate` takes, with the same errors.
+    fn restore(&self, board: &Snapshot, now: i64)
+    -> impl Future<Output = Result<(), Error>> + Send;
     /// Ends `owner`'s claim as `outcome` (`done` or `failed`) if `version` is the
     /// claim's version and its lease is live or absent. Any other outcome is
     /// `Error::Config`. The task is final: it can no longer be claimed.
@@ -218,4 +340,20 @@ pub trait Store {
         version: i64,
         now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Appends a note that belongs to `task_id`, whatever the task's state and whoever
+    /// holds it. The note keeps `task_id`, and `now` as the time it arrived.
+    ///
+    /// If there is no such task it is `Error::Refused` with the code `no_such_task`, and
+    /// nothing is written. An id that is there already is accepted and changes nothing,
+    /// as in `insert_note`: the first note stays as it was, also if it belongs to another
+    /// task or to none.
+    fn insert_note_on_task(
+        &self,
+        note: &Note,
+        task_id: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// The notes that belong to `task_id`, oldest first by their `ts`, then by id. A task
+    /// without notes and one that does not exist give none.
+    fn list_notes(&self, task_id: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
 }

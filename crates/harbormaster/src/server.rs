@@ -1,16 +1,18 @@
+use std::fmt::Display;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{DEFAULT_LEASE_SECS, Error, Note, Store, Task};
+use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Snapshot, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue};
+use crate::{Access, WriterQueue, backup};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -32,6 +34,8 @@ enum Request {
         owner: String,
         version: i64,
     },
+    InsertNoteOnTask(NoteOnTask),
+    ListNotes(NotesOfTask),
     GetNote {
         id: String,
     },
@@ -46,6 +50,7 @@ enum Request {
         id: String,
         title: String,
     },
+    CreateTask(CreateTask),
     GetTask {
         id: String,
     },
@@ -57,6 +62,8 @@ enum Request {
         expected_version: i64,
         #[serde(default)]
         ttl: Option<i64>,
+        #[serde(default)]
+        shows_brief: Option<bool>,
     },
     RenewLease {
         id: String,
@@ -69,6 +76,8 @@ enum Request {
         owner: String,
         version: i64,
         ttl: i64,
+        #[serde(default)]
+        shows_brief: Option<bool>,
     },
     ListTasks {
         #[serde(default)]
@@ -85,6 +94,49 @@ enum Request {
         owner: String,
         version: i64,
     },
+    Backup,
+}
+
+/// Refuses a field it does not know, as `CreateTask` does (ADR 0076). So a sender that
+/// adds `owner` and `version` gets an error, not a note without the check.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteOnTask {
+    id: String,
+    ts: i64,
+    author: String,
+    kind: String,
+    body: String,
+    task: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotesOfTask {
+    task: String,
+}
+
+/// Refuses a field it does not know, unlike the older requests above: a caller must not
+/// be told that its task was made when part of it was dropped (ADR 0076).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateTask {
+    id: String,
+    title: String,
+    created_by: String,
+    brief: Option<String>,
+    repo: Option<String>,
+    assignee: Option<String>,
+}
+
+impl From<CreateTask> for NewTask {
+    fn from(t: CreateTask) -> Self {
+        let mut new = NewTask::new(t.id, t.title, t.created_by);
+        new.brief = t.brief;
+        new.repo = t.repo;
+        new.assignee = t.assignee;
+        new
+    }
 }
 
 fn now() -> i64 {
@@ -98,6 +150,26 @@ fn checked_ttl(ttl: i64) -> Result<i64, Error> {
         return Err(Error::Config("ttl must not be negative".into()));
     }
     Ok(ttl)
+}
+
+/// Whether the task may be claimed or taken over: one with a brief is refused to a
+/// client that does not show briefs (ADR 0078). A brief never changes, so this may be
+/// asked before the claim. False if there is no such task: one made since could have a
+/// brief.
+async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> Result<bool, Error> {
+    if shows_brief == Some(true) {
+        return Ok(true);
+    }
+    let task = q.store().get_task(id).await?;
+    if task.as_ref().is_some_and(|t| t.brief.is_some()) {
+        return Err(Error::Refused {
+            code: "brief_not_shown".into(),
+            message: format!(
+                "{id} has a brief that this client cannot show; upgrade harbormaster-mcp"
+            ),
+        });
+    }
+    Ok(task.is_some())
 }
 
 fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
@@ -135,8 +207,15 @@ fn error_json(e: &Error) -> Value {
     reply
 }
 
-async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
-    Ok(match req {
+enum Reply {
+    Line(Value),
+    /// The backup file itself, the only reply with more than one line. The board was
+    /// read at the given time.
+    Board(Snapshot, i64),
+}
+
+async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
+    Ok(Reply::Line(match req {
         Request::InsertNote {
             id,
             ts,
@@ -161,6 +240,15 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             let note = Note::new(id, ts, author, kind, body);
             json!({"written": q.insert_note_fenced(&note, &task, &owner, version, now()).await?})
         }
+        Request::InsertNoteOnTask(n) => {
+            let note = Note::new(n.id, n.ts, n.author, n.kind, n.body);
+            q.insert_note_on_task(&note, &n.task, now()).await?;
+            json!({"ok": true})
+        }
+        Request::ListNotes(NotesOfTask { task }) => {
+            let notes = q.store().list_notes(&task).await?;
+            json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
+        }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})
         }
@@ -177,6 +265,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             q.insert_task(&id, &title, now()).await?;
             json!({"ok": true})
         }
+        Request::CreateTask(task) => {
+            json!({"created": q.create_task(&task.into(), now()).await?.created})
+        }
         Request::GetTask { id } => {
             json!({"task": q.store().get_task(&id).await?.as_ref().map(task_json)})
         }
@@ -185,11 +276,14 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             owner,
             expected_version,
             ttl,
+            shows_brief,
         } => {
-            let (ttl, now) = (checked_ttl(ttl.unwrap_or(DEFAULT_LEASE_SECS))?, now());
-            let claimed = q
-                .claim_task_leased(&id, &owner, expected_version, now, ttl)
-                .await?;
+            let ttl = checked_ttl(ttl.unwrap_or(DEFAULT_LEASE_SECS))?;
+            let allowed = may_hand_out(q, &id, shows_brief).await?;
+            let now = now();
+            let claimed = allowed
+                && q.claim_task_leased(&id, &owner, expected_version, now, ttl)
+                    .await?;
             lease_json("claimed", claimed, now, ttl)
         }
         Request::RenewLease {
@@ -207,9 +301,12 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
             owner,
             version,
             ttl,
+            shows_brief,
         } => {
-            let (ttl, now) = (checked_ttl(ttl)?, now());
-            let reclaimed = q.reclaim_expired(&id, &owner, version, now, ttl).await?;
+            let ttl = checked_ttl(ttl)?;
+            let allowed = may_hand_out(q, &id, shows_brief).await?;
+            let now = now();
+            let reclaimed = allowed && q.reclaim_expired(&id, &owner, version, now, ttl).await?;
             lease_json("reclaimed", reclaimed, now, ttl)
         }
         Request::ListTasks { state } => {
@@ -227,20 +324,38 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Value, Error> {
         Request::ReleaseTask { id, owner, version } => {
             json!({"released": q.release_task(&id, &owner, version, now()).await?})
         }
-    })
+        Request::Backup => {
+            let taken_at = now();
+            return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
+        }
+    }))
+}
+
+async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
+    match reply {
+        Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
+        Reply::Board(board, taken_at) => {
+            let mut write = BufWriter::new(write);
+            for line in backup::lines(&board, taken_at) {
+                write.write_all(line?.as_bytes()).await?;
+            }
+            write.flush().await
+        }
+    }
 }
 
 /// The reply to `line`, and whether to close the connection after it: a line
 /// that is neither empty nor JSON means the peer speaks another protocol.
-async fn answer(q: &WriterQueue, line: &str) -> (Value, bool) {
+async fn answer(q: &WriterQueue, line: &str) -> (Reply, bool) {
     match serde_json::from_str::<Request>(line) {
         Ok(req) => {
             let reply = handle(q, req).await;
-            (reply.unwrap_or_else(|e| error_json(&e)), false)
+            (reply.unwrap_or_else(|e| Reply::Line(error_json(&e))), false)
         }
         Err(e) => {
             let close = !line.is_empty() && serde_json::from_str::<IgnoredAny>(line).is_err();
-            (json!({"error": format!("bad request: {e}")}), close)
+            let error = json!({"error": format!("bad request: {e}")});
+            (Reply::Line(error), close)
         }
     }
 }
@@ -331,13 +446,11 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
             Line::Closed => return,
             Line::TooLong => {
                 let error = format!("line too long (limit {MAX_LINE_BYTES} bytes)");
-                (json!({"error": error}), false)
+                (Reply::Line(json!({"error": error})), false)
             }
             Line::Text(text) => answer(&q, &text).await,
         };
-        let mut reply = reply.to_string();
-        reply.push('\n');
-        if write.write_all(reply.as_bytes()).await.is_err() {
+        if send(reply, &mut write).await.is_err() {
             return;
         }
         if last {
@@ -345,6 +458,14 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
         }
     }
 }
+
+/// Prints to stderr. A failed write must not end the server (ADR 0032).
+fn log(message: impl Display) {
+    let _ = writeln!(std::io::stderr(), "harbormaster: {message}");
+}
+
+/// How long `serve` waits for the last replies once the writer task has stopped.
+const LAST_REPLIES: Duration = Duration::from_secs(5);
 
 /// Newline-delimited JSON over TCP, bound to loopback only.
 pub struct Server {
@@ -411,30 +532,45 @@ impl Server {
 
     /// Accepts connections until the writer task stops, then returns so the
     /// caller can exit and be restarted: a server that cannot write is down.
+    /// Before it returns, the listener closes and each connection answers the
+    /// request it is handling, for at most 5 seconds in all.
     ///
     /// Dropping the returned future stops the server: the listener closes, and
     /// each connection answers the request it is handling, then closes.
     pub async fn serve(self) {
-        let (_stop, stopping) = watch::channel(());
+        let Self {
+            listener,
+            queue,
+            access,
+            ..
+        } = self;
+        let (stop, stopping) = watch::channel(());
         loop {
             tokio::select! {
-                () = self.queue.stopped() => {
-                    eprintln!("harbormaster: the writer task stopped, shutting down");
-                    return;
-                }
-                accepted = self.listener.accept() => match accepted {
+                () = queue.stopped() => break,
+                accepted = listener.accept() => match accepted {
                     Ok((stream, peer)) => {
-                        if self.access.permits(peer.ip()) {
-                            let queue = self.queue.clone();
-                            tokio::spawn(connection(queue, stream, stopping.clone()));
+                        if access.permits(peer.ip()) {
+                            tokio::spawn(connection(queue.clone(), stream, stopping.clone()));
                         }
                     }
                     Err(e) => {
-                        eprintln!("harbormaster: accept failed: {e}");
+                        log(format_args!("accept failed: {e}"));
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 },
             }
+        }
+        log("the writer task stopped, shutting down");
+        drop((listener, stopping));
+        stop.send_replace(());
+        if tokio::time::timeout(LAST_REPLIES, stop.closed())
+            .await
+            .is_err()
+        {
+            log(format_args!(
+                "connections still open after {LAST_REPLIES:?}, stopping anyway"
+            ));
         }
     }
 }
@@ -465,6 +601,60 @@ mod tests {
             .expect("serve must stop once nothing can be written")
             .unwrap();
         assert!(q.insert_task("t", "after", 0).await.is_err());
+    }
+
+    /// The server has a runtime with one thread, so nothing more is written once
+    /// `serve` has returned, as in a program that then exits. There are more clients
+    /// than the 61 tasks that tokio runs before it looks at `serve` again.
+    #[test]
+    fn every_waiting_client_has_its_reply_when_serve_returns() {
+        use std::io::{BufRead, BufReader, Write};
+
+        const CLIENTS: usize = 100;
+        let (started, start) = std::sync::mpsc::channel();
+        let serving = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let q = queue().await;
+                let server = Server::bind("127.0.0.1:0", q.clone()).await.unwrap();
+                let (crash, when) = tokio::sync::oneshot::channel();
+                q.crash_when(when).await;
+                started.send((server.local_addr(), q, crash)).unwrap();
+                server.serve().await;
+            });
+        });
+        let (addr, q, crash) = start.recv().unwrap();
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|i| {
+                let mut client = std::net::TcpStream::connect(addr).unwrap();
+                let request = json!({"op":"insert_task","id":format!("t{i}"),"title":"x"});
+                client.write_all(format!("{request}\n").as_bytes()).unwrap();
+                client
+            })
+            .collect();
+        let since = std::time::Instant::now();
+        while q.waiting() < CLIENTS {
+            assert!(since.elapsed() < Duration::from_secs(60), "{}", q.waiting());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let crashed = std::time::Instant::now();
+        crash.send(()).unwrap();
+
+        serving.join().unwrap();
+        assert!(crashed.elapsed() < LAST_REPLIES, "idle clients held it");
+        let unanswered = clients
+            .into_iter()
+            .filter(|client| {
+                let mut reply = String::new();
+                let read = BufReader::new(client).read_line(&mut reply);
+                read.is_err() || !reply.contains("the writer queue has stopped")
+            })
+            .count();
+        assert_eq!(unanswered, 0, "of {CLIENTS} clients");
     }
 
     #[tokio::test]

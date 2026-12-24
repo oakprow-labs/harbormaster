@@ -1,16 +1,16 @@
 //! The client against a hand-written server that shares no code with harbormaster.
 //! It checks every request line and answers with fixed lines. Exchanges given to
 //! `documented` must appear in docs/USAGE.md. The rest are written by hand and
-//! not compared with that file, among them every `get_note`, `search_notes`,
-//! `search_notes_pattern`, `get_task` and `list_tasks`, whose replies USAGE.md
-//! abbreviates with `...`.
+//! not compared with that file, among them every `get_note`, `list_notes`,
+//! `search_notes`, `search_notes_pattern`, `get_task` and `list_tasks`, whose
+//! replies USAGE.md abbreviates with `...`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use harbormaster_client::{Client, Error, Note, Task};
+use harbormaster_client::{Client, Error, NewTask, Note, Task};
 use serde_json::Value;
 
 const USAGE: &str = include_str!("../../../docs/USAGE.md");
@@ -129,6 +129,80 @@ async fn notes_are_sent_and_read_as_documented() {
     finish(c, server);
 }
 
+/// `task` and `received_at` of the note are the server's to say, so they are not sent.
+#[tokio::test]
+async fn a_note_is_put_on_a_task_as_documented_and_a_tasks_notes_are_read() {
+    let put = r#"{"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}"#;
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    let (mut c, server) = scripted(vec![
+        documented(put, r#"{"ok":true}"#),
+        (put, r#"{"ok":false}"#),
+        (put, r#"{"error":"no t1","code":"no_such_task"}"#),
+        (
+            list,
+            r#"{"notes":[{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1","received_at":1766275201},{"id":"n4","ts":1766275300,"author":"a","kind":"k","body":"b","task":"t1","received_at":7}]}"#,
+        ),
+        (list, r#"{"notes":[]}"#),
+        (list, r#"{"note":null}"#),
+    ])
+    .await;
+    let mut note = Note::new(
+        "n3",
+        1_766_275_200,
+        "server/lead",
+        "decision",
+        "Leave the old table alone.",
+    );
+    note.task = Some("other".into());
+    note.received_at = Some(1);
+    c.insert_note_on_task(&note, "t1").await.unwrap();
+    let got = c.insert_note_on_task(&note, "t1").await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    let got = c.insert_note_on_task(&note, "t1").await;
+    assert!(
+        matches!(&got, Err(Error::Refused { code, .. }) if code == "no_such_task"),
+        "{got:?}"
+    );
+
+    note.task = Some("t1".into());
+    note.received_at = Some(1_766_275_201);
+    let mut other = Note::new("n4", 1_766_275_300, "a", "k", "b");
+    other.task = Some("t1".into());
+    other.received_at = Some(7);
+    assert_eq!(c.list_notes("t1").await.unwrap(), [note, other]);
+    assert_eq!(c.list_notes("t1").await.unwrap(), []);
+    let got = c.list_notes("t1").await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    finish(c, server);
+}
+
+/// The client must not fall back to `insert_note`: the note would have no task.
+#[tokio::test]
+async fn a_server_without_the_requests_for_a_tasks_notes_is_an_error_and_nothing_else_is_sent() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"insert_note_on_task","id":"n1","ts":5,"author":"a","kind":"k","body":"b","task":"t1"}"#,
+            r#"{"error":"bad request: unknown variant `insert_note_on_task`, expected one of `insert_note`, `insert_task` at line 1 column 27"}"#,
+        ),
+        (
+            r#"{"op":"list_notes","task":"t1"}"#,
+            r#"{"error":"bad request: unknown variant `list_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
+        ),
+    ])
+    .await;
+    let note = Note::new("n1", 5, "a", "k", "b");
+    let put = c.insert_note_on_task(&note, "t1").await.unwrap_err();
+    let list = c.list_notes("t1").await.unwrap_err();
+    for err in [put, list] {
+        assert!(
+            matches!(&err, Error::Server(m) if m.contains("unknown variant")),
+            "{err:?}"
+        );
+    }
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 #[tokio::test]
 async fn text_that_needs_escaping_stays_on_one_line() {
     let (mut c, server) = scripted(vec![
@@ -205,6 +279,67 @@ async fn tasks_are_sent_and_read_as_documented() {
     finish(c, server);
 }
 
+/// An optional field is sent only when it is set. A server refuses a field it does not
+/// know, so one that is always sent would shut a newer client out of an older server.
+#[tokio::test]
+async fn a_task_is_created_as_documented_and_sends_only_the_fields_that_are_set() {
+    let bare = r#"{"op":"create_task","id":"t1","title":"fix CI","created_by":"lead"}"#;
+    let (mut c, server) = scripted(vec![
+        documented(
+            r#"{"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}"#,
+            r#"{"created":true}"#,
+        ),
+        (bare, r#"{"created":false}"#),
+        (bare, r#"{"created":true,"a_field_from_later":true}"#),
+        (bare, r#"{"ok":true}"#),
+        (bare, r#"{"created":"yes"}"#),
+        (
+            bare,
+            r#"{"error":"a different `brief`","code":"already_exists"}"#,
+        ),
+    ])
+    .await;
+    let mut full = NewTask::new("t2", "fix the login test", "server/lead");
+    full.brief = Some("Run it 50 times and find why it fails.".into());
+    full.repo = Some("web".into());
+    full.assignee = Some("pc".into());
+    assert!(c.create_task(&full).await.unwrap().created);
+
+    let task = NewTask::new("t1", "fix CI", "lead");
+    for want in [false, true] {
+        assert_eq!(c.create_task(&task).await.unwrap().created, want);
+    }
+    for _ in 0..2 {
+        let got = c.create_task(&task).await;
+        assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    }
+    let err = c.create_task(&task).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "already_exists"),
+        "{err:?}"
+    );
+    finish(c, server);
+}
+
+/// The client must not fall back to `insert_task`: that would drop the brief.
+#[tokio::test]
+async fn a_server_without_create_task_is_an_error_and_nothing_else_is_sent() {
+    let (mut c, server) = scripted(vec![(
+        r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead","brief":"b"}"#,
+        r#"{"error":"bad request: unknown variant `create_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+    )])
+    .await;
+    let mut task = NewTask::new("t1", "x", "lead");
+    task.brief = Some("b".into());
+    let err = c.create_task(&task).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Server(m) if m.contains("unknown variant `create_task`")),
+        "{err:?}"
+    );
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 /// The other tests here answer as a server from before these fields.
 #[tokio::test]
 async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() {
@@ -277,6 +412,36 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
             want
         );
     }
+    finish(c, server);
+}
+
+/// The test above is a program that does not call `show_briefs`: it sends no new field.
+#[tokio::test]
+async fn a_program_that_shows_briefs_says_so_when_it_asks_for_a_task_and_only_then() {
+    let (mut c, server) = scripted(vec![
+        documented(
+            r#"{"op":"claim_task_leased","id":"t2","owner":"pc/alice","expected_version":0,"ttl":300,"shows_brief":true}"#,
+            r#"{"claimed":true,"lease_until":1766275500}"#,
+        ),
+        (
+            r#"{"op":"reclaim_expired","id":"t2","owner":"pc/bob","version":1,"ttl":300,"shows_brief":true}"#,
+            r#"{"reclaimed":true,"lease_until":1766275800}"#,
+        ),
+        (
+            r#"{"op":"renew_lease","id":"t2","owner":"pc/bob","version":2,"ttl":300}"#,
+            r#"{"extended":true,"lease_until":1766275900}"#,
+        ),
+        (
+            r#"{"op":"release_task","id":"t2","owner":"pc/bob","version":2}"#,
+            r#"{"released":true}"#,
+        ),
+    ])
+    .await;
+    c.show_briefs();
+    assert!(c.claim_task_leased("t2", "pc/alice", 0, 300).await.unwrap());
+    assert!(c.reclaim_expired("t2", "pc/bob", 1, 300).await.unwrap());
+    assert!(c.renew_lease("t2", "pc/bob", 2, 300).await.unwrap());
+    assert!(c.release_task("t2", "pc/bob", 2).await.unwrap());
     finish(c, server);
 }
 

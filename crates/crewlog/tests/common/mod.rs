@@ -1,4 +1,4 @@
-use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, Note, Store};
+use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, NewTask, Note, Store};
 
 pub fn note(id: &str, ts: i64, body: &str) -> Note {
     Note::new(id, ts, "tester", "observation", body)
@@ -653,9 +653,13 @@ pub async fn a_note_under_a_claim_keeps_its_task_and_time<S: Store>(s: &S) {
 }
 
 fn assert_invalid<T: std::fmt::Debug>(got: Result<T, Error>, what: &str) {
+    assert_refused(got, "invalid", what);
+}
+
+fn assert_refused<T: std::fmt::Debug>(got: Result<T, Error>, word: &str, what: &str) {
     match got {
         Err(Error::Refused { code, message }) => {
-            assert_eq!(code, "invalid", "{what}");
+            assert_eq!(code, word, "{what}");
             assert!(message.contains(what), "{message:?} should name {what}");
         }
         other => panic!("{what}: expected a refusal, got {other:?}"),
@@ -677,7 +681,10 @@ pub async fn text_with_a_zero_byte_is_refused_and_changes_nothing<S: Store>(s: &
     ] {
         assert_invalid(s.insert_note(&n, 0).await, field);
         assert_invalid(s.insert_note_fenced(&n, "held", "ann", 1, 1).await, field);
+        assert_invalid(s.insert_note_on_task(&n, "held", 1).await, field);
     }
+    let good = note("n1", 1, "b");
+    assert_invalid(s.insert_note_on_task(&good, BAD, 1).await, "task");
     assert_invalid(s.insert_task(BAD, "x", 0).await, "id");
     assert_invalid(s.insert_task("t2", BAD, 0).await, "title");
     assert_invalid(s.claim_task_leased("open", BAD, 0, 0, 30).await, "owner");
@@ -712,6 +719,330 @@ pub async fn an_id_of_1024_bytes_is_stored_and_1025_is_refused<S: Store>(s: &S) 
         s.insert_note_fenced(&long_note, "held", "ann", 1, 1).await,
         "id",
     );
+    assert_invalid(s.insert_note_on_task(&long_note, "held", 1).await, "id");
     assert_eq!(s.count_notes().await.unwrap(), 2);
     assert_eq!(s.list_tasks(None).await.unwrap().len(), 2);
+}
+
+fn new_task(id: &str) -> NewTask {
+    let mut new = NewTask::new(id, "Fix the login test", "server/lead");
+    new.brief = Some("Run it 50 times.\nFind why it fails; it's not \"é\".".into());
+    new.repo = Some("web".into());
+    new.assignee = Some("pc".into());
+    new
+}
+
+/// Creates the task and reads it back.
+async fn create<S: Store>(s: &S, new: &NewTask, now: i64) {
+    assert!(s.create_task(new, now).await.unwrap().created, "{new:?}");
+    let t = s.get_task(&new.id).await.unwrap().unwrap();
+    assert_eq!(
+        (t.title.as_str(), t.state.as_str(), t.owner, t.version),
+        (new.title.as_str(), "open", None, 0)
+    );
+    assert_eq!(t.lease_until, None);
+    assert_eq!((t.created_at, t.updated_at), (Some(now), Some(now)));
+    assert_eq!(t.created_by.as_ref(), Some(&new.created_by));
+    assert_eq!(
+        (&t.brief, &t.repo, &t.assignee),
+        (&new.brief, &new.repo, &new.assignee)
+    );
+}
+
+pub async fn a_created_task_keeps_every_field_and_lists_without_its_brief<S: Store>(s: &S) {
+    create(s, &new_task("t1"), 100).await;
+    create(s, &NewTask::new("t2", "x", "ann"), 200).await;
+    let mut listed = s.get_task("t1").await.unwrap().unwrap();
+    listed.brief = None;
+    let all = [listed, s.get_task("t2").await.unwrap().unwrap()];
+    assert_eq!(s.list_tasks(None).await.unwrap(), all);
+    assert_eq!(s.list_tasks(Some("open")).await.unwrap(), all);
+    assert!(s.claim_task_leased("t1", "bob", 0, 300, 30).await.unwrap());
+}
+
+/// Also once the task was claimed, released and finished, and for another assignee.
+pub async fn repeating_a_create_changes_nothing<S: Store>(s: &S) {
+    let mut new = new_task("t1");
+    create(s, &new, 100).await;
+    for step in ["created", "claimed", "released", "finished"] {
+        let done = match step {
+            "claimed" => s.claim_task_leased("t1", "ann", 0, 110, 30).await,
+            "released" => s.release_task("t1", "ann", 1, 120).await,
+            "finished" => {
+                assert!(s.claim_task_leased("t1", "ann", 2, 130, 30).await.unwrap());
+                s.finish_task("t1", "ann", 3, 140, "done").await
+            }
+            _ => Ok(true),
+        };
+        assert!(done.unwrap(), "{step}");
+        let before = s.get_task("t1").await.unwrap();
+        for assignee in [Some("pc"), Some("other"), None] {
+            new.assignee = assignee.map(Into::into);
+            let again = s.create_task(&new, 999).await.unwrap();
+            assert!(!again.created, "{step}, {assignee:?}");
+        }
+        assert_eq!(s.get_task("t1").await.unwrap(), before, "{step}");
+    }
+    assert_eq!(s.list_tasks(None).await.unwrap().len(), 1);
+}
+
+type Change = fn(&mut NewTask);
+
+pub async fn a_create_that_differs_already_exists_and_changes_nothing<S: Store>(s: &S) {
+    const CHANGES: [(&str, Change); 7] = [
+        ("title", |t| t.title.push('.')),
+        ("title", |t| t.title.make_ascii_lowercase()),
+        ("brief", |t| t.brief = Some("Run it 51 times.".into())),
+        ("brief", |t| t.brief = None),
+        ("repo", |t| t.repo = Some("Web".into())),
+        ("repo", |t| t.repo = None),
+        ("created_by", |t| t.created_by = "server/Lead".into()),
+    ];
+    let full = new_task("full");
+    let bare = NewTask::new("bare", "x", "ann");
+    create(s, &full, 100).await;
+    create(s, &bare, 100).await;
+    s.insert_task("inserted", "x", 100).await.unwrap();
+    let before = (
+        s.get_task("full").await.unwrap(),
+        s.list_tasks(None).await.unwrap(),
+    );
+
+    for (field, change) in CHANGES {
+        let mut other = full.clone();
+        change(&mut other);
+        let got = s.create_task(&other, 999).await;
+        assert_refused(got, "already_exists", field);
+    }
+    let mut other = bare.clone();
+    other.brief = full.brief;
+    assert_refused(s.create_task(&other, 999).await, "already_exists", "brief");
+    let mut other = bare;
+    other.repo = full.repo;
+    assert_refused(s.create_task(&other, 999).await, "already_exists", "repo");
+    let other = NewTask::new("inserted", "x", "ann");
+    let got = s.create_task(&other, 999).await;
+    assert_refused(got, "already_exists", "created_by");
+    assert!(s.insert_task("full", "again", 999).await.is_err());
+
+    let after = (
+        s.get_task("full").await.unwrap(),
+        s.list_tasks(None).await.unwrap(),
+    );
+    assert_eq!(after, before);
+}
+
+type SetField = fn(&mut NewTask, String);
+const SET_BRIEF: SetField = |t, v| t.brief = Some(v);
+const NAMES: [(&str, SetField); 3] = [
+    ("created_by", |t, v| t.created_by = v),
+    ("repo", |t, v| t.repo = Some(v)),
+    ("assignee", |t, v| t.assignee = Some(v)),
+];
+
+/// The limits count bytes: `é` has two.
+pub async fn a_brief_and_names_are_stored_up_to_their_limit<S: Store>(s: &S) {
+    let brief = ("brief", 32_768, SET_BRIEF);
+    let names = NAMES.map(|(field, set)| (field, 200, set));
+    for (field, max, set) in [brief].into_iter().chain(names) {
+        let longest = "é".repeat(max / 2);
+        for (i, value) in ["a".to_owned(), longest.clone()].into_iter().enumerate() {
+            let mut new = NewTask::new(format!("{field}-{i}"), "x", "ann");
+            set(&mut new, value);
+            create(s, &new, 0).await;
+        }
+        for value in [String::new(), format!("{longest}a")] {
+            let mut new = NewTask::new("refused", "x", "ann");
+            set(&mut new, value);
+            assert_invalid(s.create_task(&new, 0).await, field);
+        }
+    }
+    assert_eq!(s.get_task("refused").await.unwrap(), None);
+}
+
+pub async fn a_new_task_with_bad_text_is_refused_and_changes_nothing<S: Store>(s: &S) {
+    for (field, set) in NAMES {
+        for (i, good) in ["pc", "PC", "pc/alice", "a/b/c", "zoë", "a.b_c-d:1"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut new = NewTask::new(format!("{field}-{i}"), "x", "ann");
+            set(&mut new, good.into());
+            create(s, &new, 0).await;
+        }
+    }
+    let before = s.list_tasks(None).await.unwrap();
+
+    for (field, set) in NAMES {
+        for bad in [
+            "a b", " a", "a\t", "a\nb", "a\u{7f}", "a\u{a0}b", "a\0b", "/", "/a", "a/", "a//b",
+        ] {
+            let mut new = NewTask::new("t1", "x", "ann");
+            set(&mut new, bad.into());
+            assert_invalid(s.create_task(&new, 0).await, field);
+        }
+    }
+    let too_long = "i".repeat(1025);
+    for (field, id, title, brief) in [
+        ("id", "a\0b", "x", "x"),
+        ("id", too_long.as_str(), "x", "x"),
+        ("title", "t1", "a\0b", "x"),
+        ("brief", "t1", "x", "a\0b"),
+    ] {
+        let mut new = NewTask::new(id, title, "ann");
+        new.brief = Some(brief.into());
+        assert_invalid(s.create_task(&new, 0).await, field);
+    }
+    assert_eq!(s.list_tasks(None).await.unwrap(), before);
+}
+
+/// Whatever state the task is in, and with the longest ids. What the caller put in
+/// `task` and `received_at` is not written.
+pub async fn a_note_on_a_task_needs_no_claim_and_keeps_its_task_and_time<S: Store>(s: &S) {
+    let longest = "é".repeat(512);
+    let notes = [
+        ("n1", "open"),
+        ("n2", "held"),
+        ("n3", "lapsed"),
+        ("n4", "done"),
+        ("n5", "failed"),
+        (&longest, &longest),
+    ];
+    for (_, task) in notes {
+        s.insert_task(task, "x", 0).await.unwrap();
+    }
+    for (id, ttl) in [
+        ("held", 900),
+        ("lapsed", 30),
+        ("done", 900),
+        ("failed", 900),
+    ] {
+        assert!(s.claim_task_leased(id, "ann", 0, 100, ttl).await.unwrap());
+    }
+    for id in ["done", "failed"] {
+        assert!(s.finish_task(id, "ann", 1, 110, id).await.unwrap());
+    }
+    let before = s.list_tasks(None).await.unwrap();
+
+    for (id, task) in notes {
+        let mut n = Note::new(id, 7, "lead", "decision", "x");
+        n.task = Some("other".into());
+        n.received_at = Some(1);
+        s.insert_note_on_task(&n, task, 200).await.unwrap();
+        n.task = Some(task.into());
+        n.received_at = Some(200);
+        assert_eq!(s.get_note(id).await.unwrap().as_ref(), Some(&n));
+        assert_eq!(s.list_notes(task).await.unwrap(), [n]);
+    }
+    assert_eq!(s.list_tasks(None).await.unwrap(), before);
+}
+
+pub async fn a_note_on_a_task_that_does_not_exist_is_refused_and_not_written<S: Store>(s: &S) {
+    let n = note("n1", 1, "t1");
+    let refuse = async |task: &str| {
+        let got = s.insert_note_on_task(&n, task, 100).await;
+        assert_refused(got, "no_such_task", task);
+    };
+    refuse("t1").await;
+    s.insert_task("t1", "x", 0).await.unwrap();
+    for task in ["t2", "T1", "t1 ", "t%", "t_", ""] {
+        refuse(task).await;
+        assert!(s.list_notes(task).await.unwrap().is_empty(), "{task:?}");
+    }
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+
+    s.insert_note_on_task(&n, "t1", 200).await.unwrap();
+    let stored = s.get_note("n1").await.unwrap().unwrap();
+    assert_eq!(stored.received_at, Some(200));
+}
+
+/// Also when the id is that of another note.
+pub async fn a_repeated_note_on_a_task_changes_nothing<S: Store>(s: &S) {
+    for id in ["t1", "t2"] {
+        s.insert_task(id, "x", 0).await.unwrap();
+    }
+    s.insert_note(&note("plain", 1, "first"), 100)
+        .await
+        .unwrap();
+    let on_task = note("on t1", 2, "first");
+    s.insert_note_on_task(&on_task, "t1", 100).await.unwrap();
+    let before = s.search_notes("").await.unwrap();
+
+    for id in ["plain", "on t1"] {
+        for task in ["t1", "t2", "missing"] {
+            let again = note(id, 9, "second");
+            s.insert_note_on_task(&again, task, 200).await.unwrap();
+        }
+        s.insert_note(&note(id, 9, "second"), 200).await.unwrap();
+    }
+    assert_eq!(s.search_notes("").await.unwrap(), before);
+    assert_eq!(s.list_notes("t1").await.unwrap(), before[1..]);
+    assert!(s.list_notes("t2").await.unwrap().is_empty());
+}
+
+/// Ordered by the writers' `ts`, then by id, and not by when the notes arrived.
+pub async fn a_tasks_notes_are_listed_oldest_first_and_no_others<S: Store>(s: &S) {
+    for id in ["t1", "T1", "t2"] {
+        s.insert_task(id, "x", 0).await.unwrap();
+    }
+    assert!(s.claim_task_leased("t1", "ann", 0, 0, 900).await.unwrap());
+    assert!(s.list_notes("t1").await.unwrap().is_empty());
+
+    for (arrived, (id, ts, task)) in (100..).zip([
+        ("c", 20, "t1"),
+        ("b", 20, "t1"),
+        ("d", -5, "t1"),
+        ("a", 30, "t1"),
+        ("e", 1, "t2"),
+        ("f", 1, "T1"),
+    ]) {
+        let n = note(id, ts, "about t1");
+        s.insert_note_on_task(&n, task, arrived).await.unwrap();
+    }
+    let fenced = note("g", 25, "x");
+    assert!(
+        s.insert_note_fenced(&fenced, "t1", "ann", 1, 200)
+            .await
+            .unwrap()
+    );
+    s.insert_note(&note("t1", 1, "t1"), 300).await.unwrap();
+
+    for (task, want) in [
+        ("t1", &["d", "b", "c", "g", "a"][..]),
+        ("t2", &["e"]),
+        ("T1", &["f"]),
+        ("t_", &[]),
+        ("t%", &[]),
+        ("missing", &[]),
+    ] {
+        let mut stored = Vec::new();
+        for id in want {
+            stored.push(s.get_note(id).await.unwrap().unwrap());
+        }
+        assert_eq!(s.list_notes(task).await.unwrap(), stored, "{task}");
+    }
+}
+
+pub async fn after_a_takeover_the_new_holder_lists_what_the_crashed_one_wrote<S: Store>(s: &S) {
+    s.insert_task("t1", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("t1", "ann", 0, 100, 30).await.unwrap());
+    let begun = note("begun", 110, "the migration is half done");
+    assert!(
+        s.insert_note_fenced(&begun, "t1", "ann", 1, 110)
+            .await
+            .unwrap()
+    );
+    assert!(s.reclaim_expired("t1", "bob", 1, 130, 30).await.unwrap());
+    let late = note("late", 131, "x");
+    assert!(
+        !s.insert_note_fenced(&late, "t1", "ann", 1, 131)
+            .await
+            .unwrap()
+    );
+    let correction = note("correction", 132, "leave the old table alone");
+    s.insert_note_on_task(&correction, "t1", 132).await.unwrap();
+
+    let found = s.list_notes("t1").await.unwrap();
+    let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["begun", "correction"]);
 }

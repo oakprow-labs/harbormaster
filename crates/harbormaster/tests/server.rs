@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewlog::{Db, Store, connect};
+use crewlog::{Db, NewTask, Store, connect};
 use harbormaster::{Server, WriterQueue};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -700,6 +700,96 @@ async fn a_note_reply_says_when_the_server_got_it_and_which_task_it_is_about() {
     }
 }
 
+/// The requests are the ones docs/USAGE.md shows.
+#[tokio::test]
+async fn a_note_can_be_put_on_a_task_without_a_claim_and_is_listed_with_the_others() {
+    let shown = r#"{"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}"#;
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    for request in [shown, list] {
+        assert!(include_str!("../../../docs/USAGE.md").contains(request));
+    }
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    assert_eq!(c.raw(list).await, json!({"notes": []}));
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let before = unix_now();
+    c.ask(json!({"op":"insert_note_fenced","id":"n2","ts":1766275300,"author":"ann","kind":"k","body":"x","task":"t1","owner":"ann","version":1}))
+        .await;
+    c.ask(json!({"op":"insert_note","id":"n1","ts":1,"author":"ann","kind":"k","body":"t1"}))
+        .await;
+    for _ in 0..2 {
+        assert_eq!(c.raw(shown).await, json!({"ok": true}));
+    }
+    let after = unix_now();
+
+    let listed = c.raw(list).await["notes"].take();
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+    for (i, id) in [(0_usize, "n3"), (1, "n2")] {
+        let n = c.ask(json!({"op":"get_note","id":id})).await["note"].take();
+        assert_eq!(listed[i], n);
+        assert_eq!(n["task"], "t1");
+        let received = n["received_at"].as_i64().unwrap();
+        assert!((before..=after).contains(&received), "{n}");
+    }
+    assert_eq!(listed[0]["author"], "server/lead");
+    assert_eq!(listed[0]["kind"], "decision");
+    assert_eq!(listed[0]["body"], "Leave the old table alone.");
+    assert_eq!(listed[0]["ts"], 1_766_275_200);
+}
+
+#[tokio::test]
+async fn a_note_on_a_task_that_does_not_exist_is_refused_with_the_code_no_such_task() {
+    let mut c = start().await;
+    let r = c
+        .ask(json!({"op":"insert_note_on_task","id":"n1","ts":1,"author":"a","kind":"k","body":"b","task":"t9"}))
+        .await;
+    assert_eq!(
+        r,
+        json!({"error": "there is no task t9", "code": "no_such_task"})
+    );
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+    let r = c.ask(json!({"op":"list_notes","task":"t9"})).await;
+    assert_eq!(r, json!({"notes": []}));
+}
+
+/// `owner` and `version` too: a sender that wants the check on its claim must not be
+/// told `ok` by the request that makes none (ADR 0076).
+#[tokio::test]
+async fn the_requests_for_a_tasks_notes_refuse_fields_they_do_not_know() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let note = json!({"op":"insert_note_on_task","id":"n1","ts":1,"author":"a","kind":"k","body":"b","task":"t1"});
+    let list = json!({"op":"list_notes","task":"t1"});
+    for (request, unknown, needed) in [
+        (
+            note,
+            &["owner", "version", "received_at", "tasks"][..],
+            &["id", "ts", "author", "kind", "body", "task"][..],
+        ),
+        (list, &["state", "id", "limit"], &["task"]),
+    ] {
+        for field in unknown {
+            let mut more = request.clone();
+            more[field] = 1.into();
+            let r = c.ask(more).await;
+            let text = r["error"].as_str().unwrap();
+            assert!(text.contains(&format!("unknown field `{field}`")), "{r}");
+            assert_eq!(r.get("code"), None, "{r}");
+        }
+        for field in needed {
+            let mut less = request.clone();
+            less.as_object_mut().unwrap().remove(*field);
+            let r = c.ask(less).await;
+            let text = r["error"].as_str().unwrap();
+            assert!(text.contains(&format!("missing field `{field}`")), "{r}");
+        }
+    }
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+}
+
 /// The task is made and claimed at the store, so that both are long past when the
 /// server renews and finishes it.
 #[tokio::test]
@@ -760,6 +850,146 @@ async fn a_new_task_carries_the_servers_time_and_older_clients_can_read_it() {
     assert_eq!((old.owner, old.version, old.lease_until), (None, 0, None));
 }
 
+/// The request is the one docs/USAGE.md shows.
+#[tokio::test]
+async fn a_created_task_keeps_every_field_and_only_get_task_shows_its_brief() {
+    let shown = r#"{"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}"#;
+    assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    let mut c = start().await;
+    let before = unix_now();
+    assert_eq!(c.raw(shown).await, json!({"created": true}));
+    let after = unix_now();
+    let mut t = c.ask(json!({"op":"get_task","id":"t2"})).await["task"].take();
+    let made = t["created_at"].as_i64().unwrap();
+    assert!((before..=after).contains(&made), "{t}");
+    assert_eq!(
+        t,
+        json!({"id":"t2","title":"fix the login test","state":"open","owner":null,"version":0,
+            "lease_until":null,"repo":"web","assignee":"pc","created_by":"server/lead",
+            "created_at":made,"updated_at":made,
+            "brief":"Run it 50 times and find why it fails."})
+    );
+
+    t.as_object_mut().unwrap().remove("brief");
+    for list in [
+        json!({"op":"list_tasks"}),
+        json!({"op":"list_tasks","state":"open"}),
+    ] {
+        let listed = c.ask(list).await;
+        assert_eq!(listed, json!({"tasks": [t]}), "a list leaves briefs out");
+    }
+}
+
+#[tokio::test]
+async fn a_task_can_be_created_without_the_optional_fields() {
+    let mut c = start().await;
+    let left_out = json!({"op":"create_task","id":"t1","title":"x","created_by":"lead"});
+    let null = json!({"op":"create_task","id":"t1","title":"x","created_by":"lead",
+        "brief":null,"repo":null,"assignee":null});
+    assert_eq!(c.ask(left_out).await, json!({"created": true}));
+    assert_eq!(c.ask(null).await, json!({"created": false}), "the same");
+    let t = c.ask(json!({"op":"get_task","id":"t1"})).await["task"].take();
+    for field in ["brief", "repo", "assignee"] {
+        assert_eq!(t[field], Value::Null, "{t}");
+    }
+
+    for field in ["id", "title", "created_by"] {
+        let mut request = json!({"op":"create_task","id":"t2","title":"x","created_by":"lead"});
+        request.as_object_mut().unwrap().remove(field);
+        let text = c.ask(request).await["error"].take();
+        let missing = format!("missing field `{field}`");
+        assert!(text.as_str().unwrap().contains(&missing), "{text}");
+    }
+    let t = c.ask(json!({"op":"get_task","id":"t2"})).await;
+    assert_eq!(t, json!({"task": null}));
+}
+
+/// The task is made and claimed at the store, long before the server is asked, so
+/// that a repeat which wrote anything would show in the times.
+#[tokio::test]
+async fn creating_a_task_again_changes_nothing_and_a_different_one_is_refused() {
+    let db = database().await;
+    let past = unix_now() - 1_000;
+    let mut task = NewTask::new("t1", "x", "lead");
+    task.brief = Some("do this".into());
+    assert!(db.create_task(&task, past).await.unwrap().created);
+    let claimed = db.claim_task_leased("t1", "ann", 0, past + 1, 28_800).await;
+    assert!(claimed.unwrap());
+    let mut c = Client::connect(serve(db).await).await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let held = c.ask(get.clone()).await;
+    assert_eq!(held["task"]["updated_at"], past + 1);
+
+    let same =
+        json!({"op":"create_task","id":"t1","title":"x","created_by":"lead","brief":"do this"});
+    assert_eq!(c.ask(same.clone()).await, json!({"created": false}));
+    assert_eq!(c.ask(get.clone()).await, held);
+
+    for (field, value) in [
+        ("title", "y"),
+        ("created_by", "someone"),
+        ("brief", "do that"),
+        ("repo", "web"),
+    ] {
+        let mut other = same.clone();
+        other[field] = value.into();
+        let r = c.ask(other).await;
+        assert_eq!(r["code"], "already_exists", "{field}: {r}");
+        let named = format!("`{field}`");
+        assert!(r["error"].as_str().unwrap().contains(&named), "{r}");
+        assert_eq!(c.ask(get.clone()).await, held, "{field}");
+    }
+}
+
+/// A server that drops a field it does not know would answer that it made the task,
+/// and the caller would not learn that the field is missing (ADR 0076).
+#[tokio::test]
+async fn create_task_refuses_a_field_it_does_not_know_and_insert_task_ignores_it() {
+    let mut c = start().await;
+    for (n, field) in ["breif", "blocked_by", "created_at", "now", "Brief"]
+        .into_iter()
+        .enumerate()
+    {
+        let (strict, tolerant) = (format!("new{n}"), format!("old{n}"));
+        let mut create = json!({"op":"create_task","id":strict,"title":"x","created_by":"lead"});
+        create[field] = 1.into();
+        let r = c.ask(create).await;
+        let text = r["error"].as_str().unwrap();
+        assert!(text.contains(&format!("unknown field `{field}`")), "{r}");
+        assert_eq!(r.get("code"), None, "{r}");
+        let t = c.ask(json!({"op":"get_task","id":strict})).await;
+        assert_eq!(t, json!({"task": null}), "{field}");
+
+        let mut insert = json!({"op":"insert_task","id":tolerant,"title":"x"});
+        insert[field] = 1.into();
+        assert_eq!(c.ask(insert).await, json!({"ok": true}), "{field}");
+    }
+}
+
+/// Written with six bytes for each byte of the text, the longest brief is still well
+/// under the longest request line.
+#[tokio::test]
+async fn the_longest_brief_can_be_sent_and_read_and_one_byte_more_is_refused() {
+    let mut c = start().await;
+    let create = |id: &str, brief: &str| json!({"op":"create_task","id":id,"title":"x","created_by":"lead","brief":brief});
+    let longest = "\u{1}".repeat(32_768);
+    let request = create("t1", &longest);
+    assert!(request.to_string().len() > 6 * 32_768);
+    assert_eq!(c.ask(request).await, json!({"created": true}));
+    let t = c.ask(json!({"op":"get_task","id":"t1"})).await;
+    assert!(
+        t["task"]["brief"] == longest.as_str(),
+        "it came back changed"
+    );
+
+    for (id, brief) in [("t2", format!("{longest}a")), ("t3", String::new())] {
+        let r = c.ask(create(id, &brief)).await;
+        assert_eq!(r["code"], "invalid", "{r}");
+        let t = c.ask(json!({"op":"get_task","id":id})).await;
+        assert_eq!(t, json!({"task": null}));
+    }
+}
+
 const ZERO: &str = "a\u{0}b";
 
 /// Every operation that writes, with the fields that are only used to find a row.
@@ -774,7 +1004,17 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
                 "task":"held","owner":"ann","version":1}),
             &["task", "owner"],
         ),
+        (
+            json!({"op":"insert_note_on_task","id":"n3","ts":1,"author":"ann","kind":"k","body":"b",
+                "task":"held"}),
+            &[],
+        ),
         (json!({"op":"insert_task","id":"new","title":"x"}), &[]),
+        (
+            json!({"op":"create_task","id":"new","title":"x","created_by":"lead","brief":"b",
+                "repo":"web","assignee":"pc"}),
+            &[],
+        ),
         (
             json!({"op":"claim_task","id":"open","owner":"ann","expected_version":0}),
             &["id"],
@@ -870,4 +1110,147 @@ async fn a_refusal_keeps_the_connection_and_other_errors_have_no_code() {
         assert_eq!(r.get("code"), None, "{r}");
     }
     assert_eq!(c.ask(json!({"op":"count_notes"})).await["count"], 0);
+}
+
+const BRIEF_NOT_SHOWN: &str = "has a brief that this client cannot show; upgrade harbormaster-mcp";
+
+/// Tasks with a brief: one open, one held for an hour, one whose claim has lapsed and
+/// one that is done.
+async fn board_with_briefs() -> Client {
+    let mut c = start().await;
+    for id in ["open", "held", "lapsed", "done"] {
+        let made = c
+            .ask(json!({"op":"create_task","id":id,"title":"x","created_by":"lead","brief":"do this"}))
+            .await;
+        assert_eq!(made, json!({"created": true}));
+    }
+    for (id, ttl) in [("held", 3600), ("lapsed", 0), ("done", 3600)] {
+        let r = c
+            .ask(
+                json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,"ttl":ttl,
+                "shows_brief":true}),
+            )
+            .await;
+        assert_eq!(r["claimed"], true, "{r}");
+    }
+    let r = c
+        .ask(json!({"op":"finish_task","id":"done","owner":"ann","version":1,"outcome":"done"}))
+        .await;
+    assert_eq!(r["finished"], true);
+    c
+}
+
+/// The first request is the one `0.1.0-alpha.1` sends for a claim without a length, the
+/// second is sent by both alphas and the third by `0.2.0-alpha.1` (ADR 0078).
+#[tokio::test]
+async fn a_task_with_a_brief_is_refused_to_a_client_that_does_not_show_it() {
+    let mut c = board_with_briefs().await;
+    let before = contents(&mut c).await;
+    for id in ["open", "held", "lapsed", "done"] {
+        for request in [
+            json!({"op":"claim_task","id":id,"owner":"bob","expected_version":0}),
+            json!({"op":"claim_task_leased","id":id,"owner":"bob","expected_version":0,"ttl":60}),
+            json!({"op":"reclaim_expired","id":id,"owner":"bob","version":1,"ttl":60}),
+        ] {
+            for shows in [None, Some(Value::Null), Some(false.into())] {
+                let mut request = request.clone();
+                if let Some(shows) = shows {
+                    request["shows_brief"] = shows;
+                }
+                let refused = json!({"error": format!("{id} {BRIEF_NOT_SHOWN}"),
+                    "code": "brief_not_shown"});
+                assert_eq!(c.ask(request.clone()).await, refused, "{request}");
+            }
+        }
+    }
+    assert_eq!(contents(&mut c).await, before);
+}
+
+/// The first request is the one docs/USAGE.md shows.
+#[tokio::test]
+async fn a_client_that_shows_briefs_gets_a_task_with_one() {
+    let shown = r#"{"op":"claim_task_leased","id":"t2","owner":"pc/alice","expected_version":0,"ttl":300,"shows_brief":true}"#;
+    assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    let mut c = start().await;
+    c.ask(json!({"op":"create_task","id":"t2","title":"x","created_by":"lead","brief":"do this"}))
+        .await;
+    let before = unix_now();
+    let r = c.raw(shown).await;
+    let after = unix_now();
+    let until = r["lease_until"].as_i64().unwrap();
+    assert!((before + 300..=after + 300).contains(&until), "{r}");
+    assert_eq!(r, json!({"claimed": true, "lease_until": until}));
+    let r = c.raw(shown).await;
+    assert_eq!(r, json!({"claimed": false}), "it is held now");
+
+    let mut c = board_with_briefs().await;
+    let mut takeover = json!({"op":"reclaim_expired","id":"held","owner":"bob","version":1,"ttl":60,
+        "shows_brief":true});
+    assert_eq!(c.ask(takeover.clone()).await, json!({"reclaimed": false}));
+    takeover["id"] = "lapsed".into();
+    assert_eq!(c.ask(takeover).await["reclaimed"], true);
+    let t = c.ask(json!({"op":"get_task","id":"lapsed"})).await;
+    assert_eq!(
+        (&t["task"]["owner"], &t["task"]["brief"]),
+        (&json!("bob"), &json!("do this"))
+    );
+}
+
+/// Renewing, finishing and releasing hand nothing out.
+#[tokio::test]
+async fn a_holder_that_does_not_show_briefs_can_still_renew_and_end_its_claim() {
+    let mut c = board_with_briefs().await;
+    let holder = |op: &str| json!({"op":op,"id":"held","owner":"ann","version":1});
+    let mut renew = holder("renew_lease");
+    renew["ttl"] = 60.into();
+    assert_eq!(c.ask(renew).await["extended"], true);
+    let r = c.ask(holder("release_task")).await;
+    assert_eq!(r, json!({"released": true}));
+}
+
+#[tokio::test]
+async fn a_task_without_a_brief_is_handed_out_whether_or_not_the_client_shows_briefs() {
+    let mut c = start().await;
+    for (id, shows) in [("t1", None), ("t2", Some(false)), ("t3", Some(true))] {
+        c.ask(json!({"op":"create_task","id":id,"title":"x","created_by":"lead","repo":"web"}))
+            .await;
+        let mut claim =
+            json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,"ttl":0});
+        let mut takeover =
+            json!({"op":"reclaim_expired","id":id,"owner":"bob","version":1,"ttl":60});
+        if let Some(shows) = shows {
+            claim["shows_brief"] = shows.into();
+            takeover["shows_brief"] = shows.into();
+        }
+        assert_eq!(c.ask(claim).await["claimed"], true, "{id}");
+        assert_eq!(c.ask(takeover).await["reclaimed"], true, "{id}");
+    }
+}
+
+/// A task that is made just after the server looked for it could have a brief, so the
+/// claim is not even tried: a `ttl` that every claim refuses shows that.
+#[tokio::test]
+async fn a_task_that_is_not_there_is_not_handed_out() {
+    let mut c = start().await;
+    for (mut request, key) in [
+        (
+            json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}),
+            "claimed",
+        ),
+        (
+            json!({"op":"reclaim_expired","id":"t1","owner":"ann","version":1}),
+            "reclaimed",
+        ),
+    ] {
+        for ttl in [60, 28_801] {
+            request["ttl"] = ttl.into();
+            let r = c.ask(request.clone()).await;
+            assert_eq!(r, json!({ key: false }), "{request}");
+        }
+        request["shows_brief"] = true.into();
+        let r = c.ask(request.clone()).await;
+        assert!(r["error"].as_str().unwrap().contains("ttl"), "{r}");
+        request["ttl"] = 60.into();
+        assert_eq!(c.ask(request.clone()).await, json!({ key: false }));
+    }
 }

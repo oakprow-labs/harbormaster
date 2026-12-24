@@ -46,7 +46,7 @@ const NUMBERS: [&[&str]; 2] = [
     &[VERSION_TABLE, "INSERT INTO schema_version VALUES (1, 1)"],
 ];
 
-/// The columns of number 2 that no operation writes yet.
+/// Fills the columns of number 2 without the store.
 const FILL: &str = "UPDATE tasks SET repo = 'org/app', assignee = 'pc', created_by = 'lead',
      brief = 'do this' WHERE id = 't1'";
 

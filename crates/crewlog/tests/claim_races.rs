@@ -1,10 +1,10 @@
-//! Claims, renewals, reclaims and releases that hit one task at the same moment
+//! Creates, claims, renewals, reclaims, releases and notes that hit one task at the same moment
 //! over separate connections: several stores on one Turso file (plain WAL and
 //! MVCC), or the connection pool of one Postgres store.
 
 use std::sync::Arc;
 
-use crewlog::{Error, PgStore, Store, Task, TursoStore};
+use crewlog::{Error, NewTask, Note, PgStore, Store, Task, TursoStore};
 use tokio::sync::Barrier;
 
 const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
@@ -147,6 +147,103 @@ async fn a_release_against_renewals<S: Store + Send + Sync + 'static>(stores: &[
     }
 }
 
+/// Whether this call made the task, or `None` if a different one has the id.
+async fn create<S: Store>(s: &S, new: &NewTask) -> Option<bool> {
+    loop {
+        match s.create_task(new, 0).await {
+            Ok(answer) => return Some(answer.created),
+            Err(Error::Refused { code, .. }) if code == "already_exists" => return None,
+            Err(Error::Busy { .. }) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// Three callers send one brief and three another. One call makes the task, the two
+/// others with its brief are told that it was there, and the rest are refused.
+async fn many_creators<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    const BRIEFS: [&str; 2] = ["first", "second"];
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        let start = Arc::new(Barrier::new(stores.len()));
+        let running: Vec<_> = (0..stores.len())
+            .map(|i| {
+                let (start, s) = (Arc::clone(&start), Arc::clone(&stores[i]));
+                let mut new = NewTask::new(&id, "contested", "ann");
+                new.brief = Some(BRIEFS[i % 2].into());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    create(&*s, &new).await
+                })
+            })
+            .collect();
+        let mut got = [Vec::new(), Vec::new()];
+        for (i, r) in running.into_iter().enumerate() {
+            got[i % 2].push(r.await.unwrap());
+        }
+        let brief = the_task(stores, &id).await.brief.unwrap();
+        let kept = BRIEFS.iter().position(|b| *b == brief).unwrap();
+        got[kept].sort_unstable();
+        assert_eq!(got[kept], [Some(false), Some(false), Some(true)], "{id}");
+        assert_eq!(got[1 - kept], [None; 3], "{id}");
+    }
+    assert_eq!(stores[0].list_tasks(None).await.unwrap().len(), ROUNDS);
+}
+
+/// Whether this call was told that the note is there.
+async fn put_on_task<S: Store>(s: &S, note: &Note, task: &str) -> bool {
+    loop {
+        match s.insert_note_on_task(note, task, 100).await {
+            Ok(()) => return true,
+            Err(Error::Refused { code, .. }) if code == "no_such_task" => return false,
+            Err(Error::Busy { .. }) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// One caller makes the task while five put three notes on it, two of them twice. A
+/// note is there if a caller was told so, and only then.
+async fn notes_against_the_creation_of_their_task<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+) {
+    for round in 0..ROUNDS {
+        let task = format!("t{round}");
+        let start = Arc::new(Barrier::new(stores.len()));
+        let running: Vec<_> = (0..stores.len())
+            .map(|i| {
+                let (start, s, task) = (Arc::clone(&start), Arc::clone(&stores[i]), task.clone());
+                let note = Note::new(format!("{task}-{}", i % 3), 1, "ann", "k", "x");
+                tokio::spawn(async move {
+                    start.wait().await;
+                    if i == 0 {
+                        assert_eq!(
+                            create(&*s, &NewTask::new(task, "x", "ann")).await,
+                            Some(true)
+                        );
+                        return None;
+                    }
+                    put_on_task(&*s, &note, &task).await.then_some(note.id)
+                })
+            })
+            .collect();
+        let mut told = Vec::new();
+        for r in running {
+            told.extend(r.await.unwrap());
+        }
+        told.sort_unstable();
+        told.dedup();
+        let listed = stores[0].list_notes(&task).await.unwrap();
+        let ids: Vec<_> = listed.into_iter().map(|n| n.id).collect();
+        assert_eq!(ids, told);
+        for i in 0..3 {
+            let id = format!("{task}-{i}");
+            let there = stores[0].get_note(&id).await.unwrap().is_some();
+            assert_eq!(there, told.contains(&id), "{id}");
+        }
+    }
+}
+
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -229,4 +326,6 @@ on_every_backend!(
     many_claimers,
     a_renewal_against_takeovers,
     a_release_against_renewals,
+    many_creators,
+    notes_against_the_creation_of_their_task,
 );

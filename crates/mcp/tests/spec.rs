@@ -264,12 +264,16 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
     let expected = [
         (
             "note_add",
-            "author:string body:string kind:string task:string version:integer",
+            "about:string author:string body:string kind:string task:string version:integer",
             json!(["author", "kind", "body"]),
         ),
         ("note_get", "id:string", json!(["id"])),
         ("note_search", "keyword:string", json!(["keyword"])),
-        ("task_create", "title:string", json!(["title"])),
+        (
+            "task_create",
+            "assignee:string brief:string created_by:string id:string repo:string title:string",
+            json!(["title", "created_by"]),
+        ),
         ("task_claim", lease, json!(["id", "owner"])),
         (
             "task_renew",
@@ -277,7 +281,12 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
             json!(["id", "owner", "version", "ttl_seconds"]),
         ),
         ("task_get", "id:string", json!(["id"])),
-        ("task_list", "state:string", json!([])),
+        (
+            "task_list",
+            "for:string repo:string state:string",
+            json!([]),
+        ),
+        ("task_notes", "id:string", json!(["id"])),
         ("task_done", finish, json!(["id", "owner", "version"])),
         ("task_fail", finish, json!(["id", "owner", "version"])),
         ("task_release", finish, json!(["id", "owner", "version"])),
@@ -449,19 +458,63 @@ fn note_tools_send_the_documented_lines() {
 }
 
 #[test]
+fn a_note_about_a_task_is_put_on_it_without_a_claim() {
+    let args = r#"{"author":"server/lead","kind":"decision","body":"Leave the old table alone.","about":"t1","task":null,"version":null}"#;
+    let line = r#"{"op":"insert_note_on_task","id":"<id>","ts":"<now>","author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}"#;
+    for (reply, says) in [
+        (r#"{"ok":true}"#, Says::Json(r#"{"id":"<id>"}"#)),
+        (
+            r#"{"error":"there is no task t1","code":"no_such_task"}"#,
+            Says::Error("there is no task t1"),
+        ),
+        (
+            r#"{"error":"bad request: unknown variant `insert_note_on_task`, expected one of `insert_note`, `insert_task` at line 1 column 27"}"#,
+            Says::Error(
+                "no note was written: the harbormaster server is too old for `about`; upgrade the server",
+            ),
+        ),
+    ] {
+        check_call("note_add", args, &[(line, reply)], &says);
+    }
+}
+
+#[test]
+fn task_notes_lists_the_notes_on_a_task() {
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let notes = r#"{"notes":[{"id":"n2","ts":5,"author":"pc/a","kind":"handoff","body":"stopped at step 3","task":"t1","received_at":6},{"id":"n1","ts":7,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1","received_at":7}]}"#;
+    let none = r#"{"notes":[]}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
+    let too_old = r#"{"error":"bad request: unknown variant `list_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#;
+    for (wire, says) in [
+        (&[(list, notes)][..], Says::Json(notes)),
+        (&[(list, none), (get, task)], Says::Json(none)),
+        (
+            &[(list, none), (get, r#"{"task":null}"#)],
+            Says::Error("no task t1"),
+        ),
+        (
+            &[(list, too_old)],
+            Says::Error("the harbormaster server is too old for task_notes; upgrade the server"),
+        ),
+        (
+            &[(list, r#"{"error":"bad request: unknown variant `other`"}"#)],
+            Says::Error("unknown variant `other`"),
+        ),
+        (
+            &[(list, r#"{"error":"disk full"}"#)],
+            Says::Error("disk full"),
+        ),
+    ] {
+        check_call("task_notes", r#"{"id":"t1"}"#, wire, &says);
+    }
+}
+
+#[test]
 fn task_tools_send_the_documented_lines() {
     const TASK: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"do this"}"#;
     const LISTED: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300}"#;
     let get = r#"{"op":"get_task","id":"t1"}"#;
-    check_call(
-        "task_create",
-        r#"{"title":"fix CI"}"#,
-        &[(
-            r#"{"op":"insert_task","id":"<id>","title":"fix CI"}"#,
-            r#"{"ok":true}"#,
-        )],
-        &Says::Json(r#"{"id":"<id>"}"#),
-    );
     check_call(
         "task_get",
         r#"{"id":"t1"}"#,
@@ -544,6 +597,107 @@ fn task_tools_send_the_documented_lines() {
     }
 }
 
+#[test]
+fn task_create_sends_what_it_was_given_and_nothing_else() {
+    let short = r#"{"op":"create_task","id":"<id>","title":"fix CI","created_by":"server/lead"}"#;
+    for args in [
+        r#"{"title":"fix CI","created_by":"server/lead"}"#,
+        r#"{"title":"fix CI","created_by":"server/lead","brief":null,"repo":null,"assignee":null,"id":null}"#,
+    ] {
+        check_call(
+            "task_create",
+            args,
+            &[(short, r#"{"created":true}"#)],
+            &Says::Json(r#"{"id":"<id>","created":true}"#),
+        );
+    }
+
+    let args = r#"{"id":"t9","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times.\nSay \"why\".","repo":"web","assignee":"pc"}"#;
+    let full = r#"{"op":"create_task","id":"t9","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times.\nSay \"why\".","repo":"web","assignee":"pc"}"#;
+    for (reply, says) in [
+        (
+            r#"{"created":true}"#,
+            Says::Json(r#"{"id":"t9","created":true}"#),
+        ),
+        (
+            r#"{"created":false}"#,
+            Says::Json(r#"{"id":"t9","created":false}"#),
+        ),
+        (
+            r#"{"error":"a task with this `id` exists and has a different `brief`","code":"already_exists"}"#,
+            Says::Error("exists and has a different `brief`"),
+        ),
+        (r#"{"error":"disk full"}"#, Says::Error("disk full")),
+    ] {
+        check_call("task_create", args, &[(full, reply)], &says);
+    }
+}
+
+/// The reply is the one `0.1.0-alpha.1` and `0.2.0-alpha.1` send. `insert_task` would work
+/// there, but it would lose the brief.
+#[test]
+fn task_create_on_a_server_without_it_says_to_upgrade_and_sends_nothing_more() {
+    check_call(
+        "task_create",
+        r#"{"title":"fix CI","created_by":"server/lead"}"#,
+        &[(
+            r#"{"op":"create_task","id":"<id>","title":"fix CI","created_by":"server/lead"}"#,
+            r#"{"error":"bad request: unknown variant `create_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+        )],
+        &Says::Error(
+            "no task was created: the harbormaster server is too old for task_create; upgrade the server",
+        ),
+    );
+}
+
+/// The state goes to the server, as before. The other two are applied to its answer.
+#[test]
+fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
+    let row = |id: &str, repo: &str, assignee: &str| {
+        format!(
+            r#"{{"id":"{id}","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":{repo},"assignee":{assignee},"created_by":null,"created_at":null,"updated_at":null}}"#
+        )
+    };
+    let rows = [
+        ("t0", "null", "null"),
+        ("t1", r#""web""#, r#""pc""#),
+        ("t2", r#""web""#, r#""pc/alice""#),
+        ("t3", r#""web/api""#, r#""pc/alice""#),
+        ("t4", r#""Web""#, r#""pc/bob""#),
+        ("t5", r#""web""#, r#""pc2""#),
+        ("t6", r#""web""#, r#""PC""#),
+        ("t7", "null", r#""pc/alice/tests""#),
+    ];
+    let tasks = |ids: &[&str]| {
+        let rows = rows.iter().filter(|(id, ..)| ids.contains(id));
+        let rows: Vec<String> = rows.map(|(id, repo, name)| row(id, repo, name)).collect();
+        format!(r#"{{"tasks":[{}]}}"#, rows.join(","))
+    };
+    let all = tasks(&rows.map(|(id, ..)| id));
+    let list = r#"{"op":"list_tasks"}"#;
+    let open = r#"{"op":"list_tasks","state":"open"}"#;
+    for (args, sent, ids) in [
+        (
+            r#"{"repo":null,"for":null}"#,
+            list,
+            &["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"][..],
+        ),
+        (r#"{"repo":"web"}"#, list, &["t1", "t2", "t5", "t6"]),
+        (r#"{"repo":"we"}"#, list, &[]),
+        (r#"{"for":"pc"}"#, list, &["t1"]),
+        (r#"{"for":"pc/alice"}"#, list, &["t1", "t2", "t3"]),
+        (r#"{"for":"pc/alic"}"#, list, &["t1"]),
+        (r#"{"for":"pc2/alice"}"#, list, &["t5"]),
+        (
+            r#"{"state":"open","repo":"web","for":"pc/alice"}"#,
+            open,
+            &["t1", "t2"],
+        ),
+    ] {
+        check_call("task_list", args, &[(sent, &all)], &Says::Json(&tasks(ids)));
+    }
+}
+
 /// USAGE.md: read the task first, then claim with its version. The server alone
 /// says whether a lease has ended, so a takeover is asked for even when this
 /// machine's clock is slow and calls the lease live: the leases here ended in 2025
@@ -557,41 +711,49 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
         )
     };
     let open = task("open", "null", "null");
-    let claim =
-        r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":300}"#;
-    let args = r#"{"id":"t1","owner":"ann","ttl_seconds":300}"#;
-    let won =
-        r#"{"claimed":true,"owner":"ann","ttl_seconds":300,"version":5,"lease_until":1766275500}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
+    let args = r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#;
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    let none = r#"{"notes":[]}"#;
+    let won = |taken_over: bool| {
+        format!(
+            r#"{{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null,"taken_over":{taken_over},"notes":0}}"#
+        )
+    };
     check_call(
         "task_claim",
         args,
         &[
             (get, &open),
             (claim, r#"{"claimed":true,"lease_until":1766275500}"#),
+            (list, none),
         ],
-        &Says::Json(won),
+        &Says::Json(&won(false)),
     );
     check_call(
         "task_claim",
         args,
         &[(get, &open), (claim, r#"{"claimed":false}"#)],
-        &Says::Error("someone else"),
+        &Says::Error(
+            "t1 was claimed by someone else first; list the open tasks again and pick another one at random",
+        ),
     );
     check_call(
         "task_claim",
-        r#"{"id":"t1","owner":"ann"}"#,
+        r#"{"id":"t1","owner":"pc/ann"}"#,
         &[
             (get, &open),
             (
-                r#"{"op":"claim_task_leased","id":"t1","owner":"ann","expected_version":4,"ttl":900}"#,
+                r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":900,"shows_brief":true}"#,
                 r#"{"claimed":true,"lease_until":1766276100}"#,
             ),
+            (list, none),
         ],
         &Says::Json(
-            r#"{"claimed":true,"owner":"ann","ttl_seconds":900,"version":5,"lease_until":1766276100}"#,
+            r#"{"claimed":true,"owner":"pc/ann","ttl_seconds":900,"version":5,"lease_until":1766276100,"title":"x","repo":null,"brief":null,"taken_over":false,"notes":0}"#,
         ),
     );
-    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"ann","version":4,"ttl":300}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
     for until in ["1766275200", "4102444800"] {
         let held = task("claimed", r#""bob""#, until);
         check_call(
@@ -600,8 +762,9 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
             &[
                 (get, &held),
                 (reclaim, r#"{"reclaimed":true,"lease_until":1766275500}"#),
+                (list, none),
             ],
-            &Says::Json(won),
+            &Says::Json(&won(true)),
         );
         // Refused, the task is read again: its holder may have changed.
         for (now_state, says) in [
@@ -639,6 +802,78 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
     }
 }
 
+/// The brief comes from the read before the claim: it never changes.
+#[test]
+fn task_claim_hands_over_the_title_repo_and_brief() {
+    let task = |state: &str, owner: &str, lease: &str| {
+        format!(
+            r#"{{"task":{{"id":"t1","title":"fix the login test","state":"{state}","owner":{owner},"version":4,"lease_until":{lease},"repo":"web","assignee":"pc","created_by":"server/lead","created_at":1766275200,"updated_at":1766275300,"brief":"Run it 50 times.\nSay \"why\"."}}}}"#
+        )
+    };
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t1","owner":"pc/ann","expected_version":4,"ttl":300,"shows_brief":true}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
+    let args = r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#;
+    let list = r#"{"op":"list_notes","task":"t1"}"#;
+    for (before, request, reply, taken_over) in [
+        (
+            task("open", "null", "null"),
+            claim,
+            r#"{"claimed":true,"lease_until":1766275500}"#,
+            false,
+        ),
+        (
+            task("claimed", r#""bob""#, "1766275200"),
+            reclaim,
+            r#"{"reclaimed":true,"lease_until":1766275500}"#,
+            true,
+        ),
+    ] {
+        let won = format!(
+            r#"{{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"fix the login test","repo":"web","brief":"Run it 50 times.\nSay \"why\".","taken_over":{taken_over},"notes":0}}"#
+        );
+        let wire = [
+            (get, before.as_str()),
+            (request, reply),
+            (list, r#"{"notes":[]}"#),
+        ];
+        check_call("task_claim", args, &wire, &Says::Json(&won));
+    }
+}
+
+/// The claim stands whatever the server says to the request for the notes.
+#[test]
+fn task_claim_counts_the_notes_and_says_null_if_it_cannot() {
+    const NOTE: &str = r#"{"id":"n1","ts":1,"author":"pc/bob","kind":"handoff","body":"b","task":"t1","received_at":1}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/bob","version":4,"lease_until":1766275200}}"#;
+    let reclaim = r#"{"op":"reclaim_expired","id":"t1","owner":"pc/ann","version":4,"ttl":300,"shows_brief":true}"#;
+    for (reply, notes) in [
+        (format!(r#"{{"notes":[{NOTE}]}}"#), "1"),
+        (format!(r#"{{"notes":[{NOTE},{NOTE},{NOTE}]}}"#), "3"),
+        (
+            r#"{"error":"bad request: unknown variant `list_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#.into(),
+            "null",
+        ),
+        (r#"{"error":"disk full"}"#.into(), "null"),
+        (r#"{"count":3}"#.into(), "null"),
+        ("not json".into(), "null"),
+    ] {
+        check_call(
+            "task_claim",
+            r#"{"id":"t1","owner":"pc/ann","ttl_seconds":300}"#,
+            &[
+                (get, task),
+                (reclaim, r#"{"reclaimed":true,"lease_until":1766275500}"#),
+                (r#"{"op":"list_notes","task":"t1"}"#, &reply),
+            ],
+            &Says::Json(&format!(
+                r#"{{"claimed":true,"owner":"pc/ann","ttl_seconds":300,"version":5,"lease_until":1766275500,"title":"x","repo":null,"brief":null,"taken_over":true,"notes":{notes}}}"#
+            )),
+        );
+    }
+}
+
 /// "Servers MUST validate all tool inputs"; a validation error is a tool
 /// result the model can read, and nothing is sent to the server.
 #[test]
@@ -657,8 +892,41 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             "version",
         ),
         (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":"t1","task":"t1","version":1}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":"t1","task":"t2"}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":"t1","version":1}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":""}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","about":5}"#,
+            "about",
+        ),
+        (
+            "note_add",
+            r#"{"author":"a","kind":"k","body":"b","task_id":"t1"}"#,
+            "task_id",
+        ),
+        ("task_notes", "{}", "id"),
+        ("task_notes", r#"{"id":5}"#, "id"),
+        ("task_notes", r#"{"id":"t1","kind":"handoff"}"#, "kind"),
+        (
             "task_claim",
-            r#"{"id":"t1","owner":"a","ttl_seconds":-1}"#,
+            r#"{"id":"t1","owner":"pc/a","ttl_seconds":-1}"#,
             "ttl_seconds",
         ),
         ("task_renew", r#"{"id":"t1","owner":"a"}"#, "ttl_seconds"),
@@ -668,6 +936,32 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             "version",
         ),
         ("task_list", r#"{"state":"lost"}"#, "state"),
+        ("task_list", r#"{"repo":5}"#, "repo"),
+        ("task_list", r#"{"for":""}"#, "for"),
+        ("task_list", r#"{"assignee":"pc"}"#, "assignee"),
+        ("task_create", r#"{"title":"x"}"#, "created_by"),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"lead"}"#,
+            "created_by",
+        ),
+        ("task_create", r#"{"created_by":"pc/a"}"#, "title"),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","brief":""}"#,
+            "brief",
+        ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","repo":5}"#,
+            "repo",
+        ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","breif":"Run it."}"#,
+            "breif",
+        ),
+        ("task_claim", r#"{"id":"t1","owner":"alice"}"#, "owner"),
         (
             "task_done",
             r#"{"id":"t1","owner":"a","version":"1"}"#,
