@@ -17,7 +17,7 @@ enum Job {
     Release(String, String, i64, i64, Reply<bool>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     #[cfg(test)]
-    Crash,
+    Crash(oneshot::Receiver<()>),
 }
 
 /// Sends every write through one task, so a plain-mode Turso database sees a
@@ -81,7 +81,10 @@ impl WriterQueue {
                         worker.insert_note_fenced(&n, &task, &owner, v, now).await,
                     ),
                     #[cfg(test)]
-                    Job::Crash => panic!("writer crash for a test"),
+                    Job::Crash(when) => {
+                        let _ = when.await;
+                        panic!("writer crash for a test")
+                    }
                 };
                 if !kept {
                     return;
@@ -98,7 +101,19 @@ impl WriterQueue {
 
     #[cfg(test)]
     pub(crate) async fn crash(&self) {
-        drop(self.tx.send(Job::Crash).await);
+        self.crash_when(oneshot::channel().1).await;
+    }
+
+    /// The writer task starts no other write, and panics once `when` resolves.
+    #[cfg(test)]
+    pub(crate) async fn crash_when(&self, when: oneshot::Receiver<()>) {
+        drop(self.tx.send(Job::Crash(when)).await);
+    }
+
+    /// The writes that wait for the writer task.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.tx.max_capacity() - self.tx.capacity()
     }
 
     pub fn store(&self) -> &Db {
