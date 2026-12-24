@@ -8,7 +8,7 @@ Status: draft, 2026-12-22. Every decision made while building goes in `docs/adr/
 - Correct under concurrency and crashes: no task is claimed twice, no note is lost.
 
 ## Non-goals for 0.2.0
-Authentication, clustering, a web UI that changes the board, power-loss testing. A view-only page is being built (Dashboard, below).
+Authentication, clustering, a web UI that changes the board, power-loss testing. There is a view-only page (Dashboard, below).
 
 ## Components
 - `crewlog` (library): the `Store` trait and two backends, `TursoStore` and `PgStore`.

@@ -21,6 +21,7 @@ Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, ea
 - **MCP arguments.** `task_create`, `task_list` and `note_add` refuse an argument they do not know. Before, they ignored it.
 - **An older `harbormaster-mcp` cannot claim a task that has a brief**, because it would not show the brief. A client of your own has to [say that it shows it](USAGE.md#claiming-a-task-that-has-a-brief).
 - **Postgres:** a second server on the same database no longer runs. The server exits if a write finds Postgres unreachable for 10 to 15 seconds, so let a supervisor start it again. Do not put a pooler in transaction mode in between.
+- **A new `harbormaster-mcp` on a `0.2.0-alpha.1` server** can still claim tasks. `task_create`, `task_notes` and `note_add` with `about` are refused, and the message says to upgrade the server.
 - Text with the character U+0000, and new ids over 1,024 bytes, are refused. Turso accepted both before. What is stored already stays.
 - **Windows:** `turso:///C:/...` is refused. Write `turso://C:\...`.
 - **Rust:** `insert_note` and `insert_task` of the store and of `WriterQueue` take the time as a last argument. Your own `Store` implementation needs five new methods: `create_task`, `insert_note_on_task`, `list_notes`, `snapshot` and `restore`. The methods of `harbormaster-client` did not change.
