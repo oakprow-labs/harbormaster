@@ -72,6 +72,18 @@ const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = t
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
        AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?)))";
 
+/// Begins a claim. At a stricter level the statement would count what was there before the
+/// wait. Postgres ends the connection of a program that stops in the middle of a claim: it
+/// would keep the lock, and a server that waits for it does no other write.
+const BEGIN_CLAIM: &str = "BEGIN ISOLATION LEVEL READ COMMITTED;
+     SET LOCAL lock_timeout = '5s';
+     SET LOCAL idle_in_transaction_session_timeout = '3s'";
+
+/// Gives a row if there is such a task, and locks the limit of its repo if it has one.
+/// `tasks` comes first, as in an upgrade, so that the two cannot deadlock.
+const LOCK_LIMIT: &str = "SELECT (SELECT 1 FROM repo_limits l WHERE l.repo = t.repo FOR UPDATE)
+     FROM tasks t WHERE t.id = $1";
+
 const IN_USE: &str = "another harbormaster server is using this database";
 
 /// First half of the advisory lock's key, "HARB" in ASCII. It must never change:
@@ -349,23 +361,36 @@ impl PgStore {
 /// Runs the statement of a claim. In a repo with a limit it first waits for every other
 /// claim there: two at once would not see each other, and each could take the last place.
 async fn claim(conn: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
-    // At a stricter level the statement would count what was there before the wait.
-    let mut tx = conn
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+    let mut tx = conn.begin_with(BEGIN_CLAIM).await.map_err(backend)?;
+    let there = sqlx::query(LOCK_LIMIT)
+        .bind(id)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(backend)?;
-    // `tasks` comes first, as in an upgrade, so that the two cannot deadlock.
-    sqlx::query(
-        "SELECT 1 FROM tasks t JOIN repo_limits l ON l.repo = t.repo WHERE t.id = $1
-         FOR UPDATE OF l",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .map_err(backend)?;
-    let done = query.execute(&mut *tx).await.map_err(backend)?;
+        .map_err(busy_or_backend)?;
+    // The statement could see a task that is made only now, and would claim it with no lock.
+    let changed = match there {
+        Some(_) => query
+            .execute(&mut *tx)
+            .await
+            .map_err(busy_or_backend)?
+            .rows_affected(),
+        None => 0,
+    };
     tx.commit().await.map_err(backend)?;
-    Ok(done.rows_affected())
+    Ok(changed)
+}
+
+fn lock_timed_out(e: &sqlx::Error) -> bool {
+    let code = e.as_database_error().and_then(|e| e.code());
+    code.is_some_and(|code| code == LOCK_NOT_AVAILABLE)
+}
+
+fn busy_or_backend(e: sqlx::Error) -> Error {
+    if lock_timed_out(&e) {
+        Error::Busy { attempts: 1 }
+    } else {
+        backend(e)
+    }
 }
 
 async fn table_exists(conn: &mut PgConnection, table: &str) -> Result<bool, Error> {
@@ -431,9 +456,12 @@ async fn begin_locked(conn: &mut PgConnection) -> Result<Transaction<'_, Postgre
     .bind(LOCK_CLASS)
     .execute(&mut *tx)
     .await
-    .map_err(|e| match e.as_database_error().and_then(|e| e.code()) {
-        Some(code) if code == LOCK_NOT_AVAILABLE => Error::NotHeld(IN_USE.into()),
-        _ => backend(e),
+    .map_err(|e| {
+        if lock_timed_out(&e) {
+            Error::NotHeld(IN_USE.into())
+        } else {
+            backend(e)
+        }
     })?;
     Ok(tx)
 }
@@ -540,7 +568,7 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
 }
 
 /// Names the row that could not be written. Until ADR 0060 Turso took text and ids that
-/// Postgres cannot store; those are a refusal, since asking again will not cure them.
+/// Postgres cannot store; those are a refusal, since the board has to change first.
 fn refused_row(what: &str, id: &str, e: &sqlx::Error) -> Error {
     let message = format!("{what} {id:?} cannot be stored: {e}");
     match e.as_database_error().and_then(|e| e.code()) {
