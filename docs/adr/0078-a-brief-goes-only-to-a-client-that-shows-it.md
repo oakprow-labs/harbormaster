@@ -34,3 +34,5 @@ Status: proposed, 2026-12-23.
 Tests: `harbormaster/tests/server.rs`, with the lines both alphas send; `client/tests/wire.rs` and `client/tests/client.rs`; `mcp/tests/spec.rs` and `mcp/tests/mcp.rs`.
 
 Revisit: the server's own reply to a claim could carry the brief, so that a program needs no `get_task`. Adding it breaks nobody.
+
+Edit (2026-12-24): the consequence about an id that does not exist says "always `false`". A negative `ttl` is still an error there, because the server checks it before it looks for the task. What became `false` is a `ttl` over the limit and an `owner` with U+0000.
