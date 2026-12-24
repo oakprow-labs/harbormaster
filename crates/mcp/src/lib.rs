@@ -52,6 +52,8 @@ const READ_ONLY_TOOLS: [&str; 5] = [
 const DEFAULT_TTL: i64 = 900;
 /// The longest name the server takes, in bytes.
 const MAX_NAME_BYTES: usize = 200;
+/// The most characters of an id in the answer that there is no such task.
+const SHOWN_ID_CHARS: usize = 100;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -199,6 +201,20 @@ fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
     format!(
         "{owner} holds no live claim on {id} at version {version}; it expired, was taken over, or is already final"
     )
+}
+
+/// An id that is on no task, as the server shows it in its refusal `no_such_task`: quoted
+/// if it is empty or has a character that a reader may not see, and cut if it is long.
+fn shown_id(id: &str) -> String {
+    let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
+    let quoted = format!("{start:?}");
+    let plain = !start.is_empty() && !start.contains(' ') && quoted.len() == start.len() + 2;
+    let cut = start.len() < id.len();
+    let mut shown = if plain { start } else { quoted };
+    if cut {
+        shown.push_str(&format!("... ({} bytes)", id.len()));
+    }
+    shown
 }
 
 fn note_json(n: &Note) -> Value {
@@ -623,7 +639,7 @@ impl McpServer {
     async fn read_task(client: &mut Client, id: &str) -> Result<Task, String> {
         match client.get_task(id).await {
             Ok(Some(t)) => Ok(t),
-            Ok(None) => Err(format!("no task {id}")),
+            Ok(None) => Err(format!("there is no task {}", shown_id(id))),
             Err(e) => Err(fail(&e)),
         }
     }
