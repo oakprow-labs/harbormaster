@@ -140,6 +140,7 @@ fn a_prefix_is_shown_once_where_it_is_explained() {
         "prefix",
         "`mcp__harbormaster__task_claim`",
         "`harbormaster_task_claim`",
+        "Use the names it shows",
     ] {
         assert!(with_prefix[0].contains(part), "missing {part}");
     }
@@ -180,6 +181,16 @@ fn it_says_how_to_name_yourself_and_where_the_instructions_are() {
 }
 
 #[test]
+fn a_session_gets_the_same_name_with_and_without_the_skill() {
+    let page = clients_page();
+    let rule = "the name this machine already has on the board (if it has none, its host name), \
+                then a word that no other running session uses";
+    for text in [SKILL, blocks(&page, "md")[0]] {
+        assert!(text.contains(rule), "no rule for the name in {text}");
+    }
+}
+
+#[test]
 fn it_says_where_a_tasks_notes_are_and_how_to_leave_one() {
     let s = SKILL.to_lowercase();
     assert!(s.contains("unless `notes` in it is 0, read them with `task_notes`"));
@@ -215,23 +226,81 @@ fn every_json_example_can_be_pasted_as_it_is() {
 #[test]
 fn each_program_has_an_example_and_its_setting() {
     let page = clients_page();
-    for (program, setting) in [
-        ("Claude Code", "\"mcp__harbormaster__*\""),
-        ("OpenCode", "\"codemode\": false"),
-        ("Codex CLI", "default_tools_approval_mode = \"approve\""),
-        ("Pi", "\"exposure\": \"direct\""),
-        ("Goose", "type: stdio"),
-        ("Qwen Code", "\"trust\": true"),
-        ("Cline", "\"mcpServers\""),
-        ("Kilo Code", "\"harbormaster_*\": \"allow\""),
-    ] {
+    let examples: [(&str, &[&str]); 8] = [
+        (
+            "Claude Code",
+            &[
+                r#"{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp""#,
+                r#"{"permissions": {"allow": ["mcp__harbormaster__*"]}}"#,
+            ],
+        ),
+        (
+            "OpenCode",
+            &[
+                r#"{"mcp": {"servers": {"harbormaster": {"#,
+                r#""type": "local""#,
+                r#""command": ["harbormaster-mcp", "127.0.0.1:7878"]"#,
+                r#""codemode": false"#,
+            ],
+        ),
+        (
+            "Codex CLI",
+            &[
+                "\n[mcp_servers.harbormaster]\n",
+                "\ncommand = \"harbormaster-mcp\"\n",
+                "\nargs = [\"127.0.0.1:7878\"]\n",
+                "\ndefault_tools_approval_mode = \"approve\"\n",
+            ],
+        ),
+        (
+            "Pi",
+            &[
+                r#"{"mcpServers": {"harbormaster": {"#,
+                r#""command": "harbormaster-mcp""#,
+                r#""exposure": "direct""#,
+            ],
+        ),
+        (
+            "Goose",
+            &[
+                "\nextensions:\n  harbormaster:\n    type: stdio\n",
+                "\n    enabled: true\n",
+                "\n    cmd: harbormaster-mcp\n",
+                "\n    args: [\"127.0.0.1:7878\"]\n",
+            ],
+        ),
+        (
+            "Qwen Code",
+            &[
+                r#"{"mcpServers": {"harbormaster": {"#,
+                r#""command": "harbormaster-mcp""#,
+                r#""trust": true"#,
+            ],
+        ),
+        (
+            "Cline",
+            &[
+                r#"{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp""#,
+                "`CLINE_TRUST_WORKSPACE=1`",
+            ],
+        ),
+        (
+            "Kilo Code",
+            &[
+                r#""mcp": {"harbormaster": {"type": "local", "command": ["harbormaster-mcp""#,
+                r#""permission": {"harbormaster_*": "allow"}"#,
+            ],
+        ),
+    ];
+    for (program, parts) in examples {
         let section = page
             .split("\n## ")
             .flat_map(|part| part.split("\n### "))
             .find(|part| part.lines().next() == Some(program))
             .unwrap_or_else(|| panic!("no section for {program}"));
         let (_, example) = section.split_once("```").expect("an example");
-        for part in ["harbormaster-mcp", "127.0.0.1:7878", setting] {
+        assert!(example.contains("127.0.0.1:7878"), "{program}");
+        for part in parts {
             assert!(example.contains(part), "{program}: no {part}");
         }
     }
