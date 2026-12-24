@@ -1,10 +1,10 @@
 //! The backup file: what is written, what is read back, and every refusal.
 
-use crewlog::{Note, Snapshot, Store, Task, connect};
+use crewlog::{Note, RepoLimit, Snapshot, Store, Task, connect};
 use harbormaster::backup::{self, Backup, Error};
 
-/// A whole file, spelled out so that a change to the format is noticed. Its checksum
-/// was worked out by another program.
+/// A whole file as `0.2.0-alpha.2` writes it, spelled out so that a change to the format is
+/// noticed. Its checksum was worked out by another program.
 const FILE: &str = concat!(
     r#"{"backup":{"format":1,"schema":2,"made_by":"0.2.0-alpha.2","taken_at":1767000500}}"#,
     "\n",
@@ -23,6 +23,31 @@ const FILE: &str = concat!(
     r#""received_at":null}}"#,
     "\n",
     r#"{"end":{"tasks":2,"notes":2,"checksum":"58ebc4df552c5679"}}"#,
+    "\n",
+);
+/// The same board with two limits, as this version writes it.
+const WITH_LIMITS: &str = concat!(
+    r#"{"backup":{"format":1,"schema":3,"made_by":"0.2.0-alpha.3","taken_at":1767000500}}"#,
+    "\n",
+    r#"{"task":{"id":"t1","title":"sort mail","state":"claimed","owner":"ann","version":3,"#,
+    r#""lease_until":1766967300,"repo":"org/app","assignee":"pc","created_by":"lead","#,
+    r#""created_at":1766966000,"updated_at":1766966300,"brief":"Run it.\nThen fix it."}}"#,
+    "\n",
+    r#"{"task":{"id":"t2","title":"é \"quoted\"","state":"open","owner":null,"version":0,"#,
+    r#""lease_until":null,"repo":null,"assignee":null,"created_by":null,"#,
+    r#""created_at":null,"updated_at":null,"brief":null}}"#,
+    "\n",
+    r#"{"note":{"id":"n1","ts":-5,"author":"ann","kind":"observation","body":"a\\b\r\n\u0000","#,
+    r#""task":"t1","received_at":1766966100}}"#,
+    "\n",
+    r#"{"note":{"id":"t1","ts":7,"author":"","kind":"","body":"","task":null,"#,
+    r#""received_at":null}}"#,
+    "\n",
+    r#"{"repo_limit":{"repo":"org/app","max_claims":3}}"#,
+    "\n",
+    r#"{"repo_limit":{"repo":"web","max_claims":0}}"#,
+    "\n",
+    r#"{"end":{"tasks":2,"notes":2,"repo_limits":2,"checksum":"2ba8a2f24d7af5aa"}}"#,
     "\n",
 );
 const TAKEN_AT: i64 = 1_767_000_500;
@@ -56,6 +81,15 @@ fn board() -> Snapshot {
     board
 }
 
+/// What `WITH_LIMITS` holds.
+fn board_with_limits() -> Snapshot {
+    let mut board = board();
+    board
+        .repo_limits
+        .extend([RepoLimit::new("org/app", 3), RepoLimit::new("web", 0)]);
+    board
+}
+
 fn written(board: &Snapshot) -> String {
     backup::lines(board, TAKEN_AT).map(Result::unwrap).collect()
 }
@@ -67,20 +101,27 @@ fn read(text: impl AsRef<[u8]>) -> Result<Backup, Error> {
 /// The file with `lines` before its end, which has the right checksum for them, so that
 /// a test meets the refusal it is about.
 fn sealed(lines: &[&str], tasks: usize, notes: usize) -> String {
+    sealed_with(lines, &format!(r#""tasks":{tasks},"notes":{notes}"#))
+}
+
+/// `sealed` with these `counts` in the last line.
+fn sealed_with(lines: &[&str], counts: &str) -> String {
     let mut text = lines.join("\n") + "\n";
     let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.bytes() {
         sum = (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
-    text += &format!(
-        "{{\"end\":{{\"tasks\":{tasks},\"notes\":{notes},\"checksum\":\"{sum:016x}\"}}}}\n"
-    );
+    text += &format!("{{\"end\":{{{counts},\"checksum\":\"{sum:016x}\"}}}}\n");
     text
 }
 
 /// The lines of `FILE` without the last.
 fn rows() -> Vec<&'static str> {
-    let mut lines: Vec<_> = FILE.lines().collect();
+    rows_of(FILE)
+}
+
+fn rows_of(file: &'static str) -> Vec<&'static str> {
+    let mut lines: Vec<_> = file.lines().collect();
     lines.pop();
     lines
 }
@@ -98,17 +139,22 @@ fn a_known_file_is_read() {
     assert_eq!(backup.made_by, "0.2.0-alpha.2");
     assert_eq!(backup.taken_at, TAKEN_AT);
     assert_eq!(backup.snapshot, board());
+
+    let backup = read(WITH_LIMITS).unwrap();
+    assert_eq!(backup.made_by, "0.2.0-alpha.3");
+    assert_eq!(backup.snapshot, board_with_limits());
 }
 
 #[test]
 fn a_board_is_written_as_the_known_file() {
     let header = format!(
-        r#"{{"backup":{{"format":1,"schema":2,"made_by":"{}","taken_at":1767000500}}}}"#,
+        r#"{{"backup":{{"format":1,"schema":3,"made_by":"{}","taken_at":1767000500}}}}"#,
         env!("CARGO_PKG_VERSION")
     );
-    let mut lines = rows();
+    let mut lines = rows_of(WITH_LIMITS);
     lines[0] = &header;
-    assert_eq!(written(&board()), sealed(&lines, 2, 2));
+    let counts = r#""tasks":2,"notes":2,"repo_limits":2"#;
+    assert_eq!(written(&board_with_limits()), sealed_with(&lines, counts));
 }
 
 #[test]
@@ -124,9 +170,9 @@ fn what_is_written_is_read_back() {
         task.version = HIGHEST;
         odd.tasks.push(task);
     }
-    for board in [Snapshot::default(), board(), odd] {
+    for board in [Snapshot::default(), board_with_limits(), odd] {
         let text = written(&board);
-        let rows = board.tasks.len() + board.notes.len();
+        let rows = board.tasks.len() + board.notes.len() + board.repo_limits.len();
         assert_eq!(text.matches('\n').count(), rows + 2);
         let backup = read(&text).unwrap();
         assert_eq!(backup.made_by, env!("CARGO_PKG_VERSION"));
@@ -167,7 +213,7 @@ fn field_names(debug: &str) -> Vec<&str> {
 /// Here every field of the structs must be in the file, under its own name and not null.
 #[test]
 fn the_file_leaves_out_no_field() {
-    let board = board();
+    let board = board_with_limits();
     let text = written(&board);
     let lines: Vec<serde_json::Value> = text
         .lines()
@@ -176,6 +222,10 @@ fn the_file_leaves_out_no_field() {
     for (row, debug) in [
         (&lines[1]["task"], format!("{:#?}", board.tasks[0])),
         (&lines[3]["note"], format!("{:#?}", board.notes[0])),
+        (
+            &lines[5]["repo_limit"],
+            format!("{:#?}", board.repo_limits[0]),
+        ),
     ] {
         let row = row.as_object().unwrap();
         let mut fields = field_names(&debug);
@@ -189,22 +239,26 @@ fn the_file_leaves_out_no_field() {
 
 #[test]
 fn a_file_cut_at_any_byte_is_refused() {
-    for end in 0..FILE.len() {
-        let result = read(&FILE.as_bytes()[..end]);
-        assert!(
-            matches!(result, Err(Error::CutOff)),
-            "cut at {end}: {result:?}"
-        );
+    for file in [FILE, WITH_LIMITS] {
+        for end in 0..file.len() {
+            let result = read(&file.as_bytes()[..end]);
+            assert!(
+                matches!(result, Err(Error::CutOff)),
+                "cut at {end}: {result:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_file_with_any_one_byte_changed_is_refused() {
-    for at in 0..FILE.len() {
-        for flip in [0x01, 0x20, 0x80] {
-            let mut bytes = FILE.as_bytes().to_vec();
-            bytes[at] ^= flip;
-            assert!(read(&bytes).is_err(), "byte {at} changed by {flip:#x}");
+    for file in [FILE, WITH_LIMITS] {
+        for at in 0..file.len() {
+            for flip in [0x01, 0x20, 0x80] {
+                let mut bytes = file.as_bytes().to_vec();
+                bytes[at] ^= flip;
+                assert!(read(&bytes).is_err(), "byte {at} changed by {flip:#x}");
+            }
         }
     }
 }
@@ -245,6 +299,38 @@ fn a_missing_row_is_noticed() {
 }
 
 #[test]
+fn a_missing_limit_is_noticed() {
+    let rows = rows_of(WITH_LIMITS);
+    for (stated, says) in [
+        (1, "the backup should have 1 repo limits, but has 2"),
+        (3, "the backup should have 3 repo limits, but has 2"),
+    ] {
+        let counts = format!(r#""tasks":2,"notes":2,"repo_limits":{stated}"#);
+        let e = read(sealed_with(&rows, &counts)).unwrap_err();
+        assert!(
+            matches!(e, Error::RepoLimitCount { stated: s, found: 2 } if s == stated),
+            "{e:?}"
+        );
+        assert_eq!(e.to_string(), says);
+    }
+    let e = read(sealed(&rows, 2, 2)).unwrap_err();
+    assert!(
+        matches!(e, Error::RepoLimitCount { stated: 0, .. }),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_second_limit_for_a_repo_is_refused() {
+    let mut lines = rows_of(WITH_LIMITS);
+    lines.push(lines[6]);
+    let counts = r#""tasks":2,"notes":2,"repo_limits":3"#;
+    let (line, reason) = bad_line(&sealed_with(&lines, counts));
+    assert_eq!(line, 8);
+    assert_eq!(reason, "a second limit for the repo \"web\"");
+}
+
+#[test]
 fn crlf_line_endings_are_refused() {
     let e = read(FILE.replace('\n', "\r\n")).unwrap_err();
     assert!(matches!(e, Error::LineEndings), "{e:?}");
@@ -253,8 +339,8 @@ fn crlf_line_endings_are_refused() {
 
 #[test]
 fn an_unknown_field_is_refused_on_every_line() {
-    for number in 1..=5 {
-        let mut lines = rows();
+    for number in 1..=7 {
+        let mut lines = rows_of(WITH_LIMITS);
         let changed = lines[number - 1].replacen("}}", r#","later":null}}"#, 1);
         lines[number - 1] = &changed;
         let (line, reason) = bad_line(&sealed(&lines, 2, 2));
@@ -337,12 +423,12 @@ fn only_format_1_is_read() {
 }
 
 #[test]
-fn only_schema_2_is_read() {
+fn only_schemas_2_and_3_are_read() {
     for (found, says) in [
-        (i64::MIN, "knows 2 to 2"),
-        (1, "knows 2 to 2"),
-        (3, "knows 2 to 2; use a newer one"),
-        (i64::MAX, "knows 2 to 2; use a newer one"),
+        (i64::MIN, "knows 2 to 3"),
+        (1, "knows 2 to 3"),
+        (4, "knows 2 to 3; use a newer one"),
+        (i64::MAX, "knows 2 to 3; use a newer one"),
     ] {
         // A newer header may have a field that this version does not know.
         let header = format!(

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crewlog::{Error, NewTask, Note, PgStore, SCHEMA_NUMBER, Snapshot, Store, Task};
+use crewlog::{Error, NewTask, Note, PgStore, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task};
 
 mod place;
 
@@ -53,6 +53,11 @@ fn odd_board() -> Snapshot {
         Note::new("B", 5, "bob", "decision", "long ".repeat(5_000)),
         Note::new("a", i64::MIN, "bob", "decision", "x"),
     ]);
+    board.repo_limits.extend([
+        RepoLimit::new("org/app", 2),
+        RepoLimit::new("é", 0),
+        RepoLimit::new("Web", i64::MAX),
+    ]);
     board
 }
 
@@ -68,6 +73,7 @@ fn restored(mut board: Snapshot) -> Snapshot {
     board
         .notes
         .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+    board.repo_limits.sort_by(|a, b| a.repo.cmp(&b.repo));
     board
 }
 
@@ -302,6 +308,19 @@ async fn a_database_that_is_not_empty_is_refused_and_not_changed() {
     }
 }
 
+#[tokio::test]
+async fn a_database_that_has_only_a_limit_is_refused_and_not_changed() {
+    for place in Place::all("limit") {
+        let s = place.store().await;
+        let mut limits = Snapshot::default();
+        limits.repo_limits.push(RepoLimit::new("web", 0));
+        s.restore(&limits, NOW).await.unwrap();
+        let says = "0 tasks and 0 notes, and 1 repo limit";
+        assert_not_empty(s.restore(&odd_board(), NOW).await, says, &place);
+        assert_eq!(s.snapshot().await.unwrap(), limits, "{}", place.name());
+    }
+}
+
 /// An older database would be upgraded for nothing, and older servers must not open an
 /// upgraded one.
 #[tokio::test]
@@ -432,10 +451,13 @@ async fn rows_that_postgres_cannot_store_go_back_into_turso_only() {
     in_id
         .notes
         .push(Note::new(long_id(), 1, "ann", "k", "long"));
+    let mut in_repo = Snapshot::default();
+    in_repo.repo_limits.push(RepoLimit::new("a\0b", 1));
     for (board, says) in [
         (in_task, "task \"t\""),
         (in_note, "note \"n\""),
         (in_id, "index row"),
+        (in_repo, r#"repo limit "a\0b""#),
     ] {
         for place in Place::all("nul") {
             let s = place.store().await;
