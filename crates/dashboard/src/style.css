@@ -1,0 +1,124 @@
+:root {
+  color-scheme: light dark;
+  --line: #c9c9c9;
+  --muted: #595959;
+  --alert: #8c1d18;
+  --alert-back: #fce8e6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --line: #4a4a4a;
+    --muted: #b0b0b0;
+    --alert: #ffcdc7;
+    --alert-back: #5c1a15;
+  }
+}
+
+body {
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  margin: 1rem auto;
+  max-width: 70rem;
+  overflow-wrap: anywhere;
+  padding: 0 1rem;
+}
+
+h2 {
+  font-size: 1.25rem;
+  margin: 2rem 0 0;
+}
+
+section p {
+  color: var(--muted);
+  margin: 0.25rem 0 0.75rem;
+}
+
+nav a {
+  display: inline-block;
+  margin-right: 1rem;
+  padding: 0.25rem 0;
+}
+
+.away,
+.badge {
+  background: var(--alert-back);
+  color: var(--alert);
+}
+
+.away {
+  font-weight: bold;
+  padding: 0.75rem 1rem;
+}
+
+.badge {
+  border-radius: 0.25rem;
+  display: inline-block;
+  font-size: 0.875rem;
+  padding: 0 0.4rem;
+}
+
+table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+}
+
+th,
+td {
+  border-top: 1px solid var(--line);
+  /* A letter with a tall stack of marks stays inside its own cell. */
+  overflow: hidden;
+  padding: 0.5rem 0.75rem 0.5rem 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+th:first-child {
+  width: 45%;
+}
+
+td strong {
+  display: block;
+}
+
+td code {
+  color: var(--muted);
+}
+
+/* On a phone each task is a card, with the name of the column before each value. */
+@media (max-width: 40rem) {
+  table,
+  tbody,
+  tr,
+  td {
+    display: block;
+  }
+
+  thead,
+  td:empty {
+    display: none;
+  }
+
+  tr {
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    margin-bottom: 0.75rem;
+    padding: 0.5rem 0.75rem;
+  }
+
+  td {
+    border: 0;
+    padding: 0.125rem 0;
+  }
+
+  td[data-label]::before {
+    color: var(--muted);
+    content: attr(data-label) ": ";
+  }
+}

@@ -46,11 +46,14 @@ const NUMBERS: [&[&str]; 2] = [
     &[VERSION_TABLE, "INSERT INTO schema_version VALUES (1, 1)"],
 ];
 
-/// The columns of number 2 that no operation writes yet.
+/// Fills the columns of number 2 without the store.
 const FILL: &str = "UPDATE tasks SET repo = 'org/app', assignee = 'pc', created_by = 'lead',
      brief = 'do this' WHERE id = 't1'";
 
 const ROUNDS: u32 = 20;
+
+/// Far more than the upgrades ahead of a store need, also where a flush takes 0.1 s.
+const UPGRADE_LIMIT: Duration = Duration::from_secs(120);
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -230,10 +233,26 @@ async fn turso_databases_of_the_alphas_keep_every_row() {
     }
 }
 
+/// Runs `migrate` again for as long as other stores keep the file busy (ADR 0062). Any
+/// other error fails the test. It ends, because a store that is done writes no more.
+async fn migrate_until_not_busy(store: TursoStore) {
+    let upgrade = async {
+        loop {
+            match store.migrate().await {
+                Err(Error::Busy { .. }) => {}
+                done => return done.unwrap(),
+            }
+        }
+    };
+    tokio::time::timeout(UPGRADE_LIMIT, upgrade)
+        .await
+        .expect("the file should not stay busy");
+}
+
 /// Unlike Postgres, Turso takes no lock for an upgrade, so one store can add a column
 /// just before another does. Repeated, because only some rounds meet like that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn turso_stores_that_upgrade_one_file_together_all_succeed() {
+async fn turso_stores_that_upgrade_one_file_together_all_finish() {
     for _ in 0..ROUNDS {
         for file in TursoFile::both("together") {
             file.sql(&ALPHA_TURSO).await;
@@ -241,12 +260,46 @@ async fn turso_stores_that_upgrade_one_file_together_all_succeed() {
             let mut upgrades = tokio::task::JoinSet::new();
             for _ in 0..3 {
                 let store = file.store().await;
-                upgrades.spawn(async move { store.migrate().await });
+                upgrades.spawn(migrate_until_not_busy(store));
             }
             while let Some(done) = upgrades.join_next().await {
-                done.unwrap().unwrap();
+                done.unwrap();
             }
             alpha_rows_are_all_there(&file.store().await).await;
+            assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
+        }
+    }
+}
+
+/// The answer to a file that stays busy, on which `migrate_until_not_busy` relies.
+#[tokio::test]
+async fn a_turso_upgrade_of_a_busy_file_keeps_every_row_and_can_run_again() {
+    for number in NUMBERS {
+        for file in TursoFile::both("busy") {
+            file.sql(&ALPHA_TURSO).await;
+            file.sql(&ALPHA_ROWS).await;
+            file.sql(number).await;
+            let s = file.store().await;
+            let db = turso::Builder::new_local(&file.path())
+                .build()
+                .await
+                .unwrap();
+            let holder = db.connect().unwrap();
+            holder.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+
+            let result = s.migrate().await;
+
+            assert!(
+                matches!(result, Err(Error::Busy { attempts: 8 })),
+                "{result:?}"
+            );
+            holder.execute("ROLLBACK", ()).await.unwrap();
+            if !number.is_empty() {
+                assert_eq!(file.version_rows().await, numbers([1, 1]));
+            }
+
+            s.migrate().await.unwrap();
+            alpha_rows_are_all_there(&s).await;
             assert_eq!(file.version_rows().await, numbers([1, CURRENT]));
         }
     }

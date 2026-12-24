@@ -3,7 +3,7 @@
 Status: proposed, 2026-12-23.
 
 ## Context
-- `insert_task` stores only an id and a title. The columns for a brief (the written instructions), a repo, an assignee and a maker exist since [ADR 0062](0062-times-and-task-columns.md), but nothing writes them.
+- `insert_task` stores only an id and a title. The columns for a brief (the written instructions), a repo, an assignee and a maker exist since [ADR 0062](0062-times-and-task-columns.md), but nothing sets them on a new task.
 - A repeated `insert_task` is an error, whether or not the first one was the same. A caller whose connection broke before the reply cannot tell "my task is stored" from "someone else has this id".
 
 ## Decision

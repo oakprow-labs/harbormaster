@@ -1,6 +1,6 @@
 use harbormaster_dashboard::rules::{
     Badge, Ended, LastNote, NEWEST_ENDED, NEWEST_WITH_QUESTION, OLD_SECONDS, Placement,
-    QUIET_SECONDS, Section, Task, newest_done, newest_failed, place,
+    QUIET_SECONDS, Section, Task, all_ended, known_count, newest_done, newest_failed, place,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -303,6 +303,37 @@ fn passed_around_is_shown_beside_what_makes_a_task_stuck() {
             Badge::PassedAround { times: 10 },
         ],
     );
+}
+
+/// A restore makes the version a time in milliseconds, which counts nothing (ADR 0063).
+#[test]
+fn a_version_from_10_to_the_12_on_is_no_count() {
+    let version = |version, task| Task { version, ..task };
+    let ended = || Task {
+        lease_until: Some(NOW),
+        ..claimed()
+    };
+    let highest = 999_999_999_999;
+    let passed_around = Badge::PassedAround { times: highest };
+    assert_eq!(known_count(highest), Some(highest));
+    check(version(highest, open()), Section::Stuck, &[passed_around]);
+    check(
+        version(highest, claimed()),
+        Section::Working,
+        &[passed_around],
+    );
+    let claim_ended = Badge::ClaimEnded { seconds: 0 };
+    check(
+        version(highest, ended()),
+        Section::Stuck,
+        &[claim_ended, passed_around],
+    );
+    for restored in [1_000_000_000_000, 1_000_000_000_001, i64::MAX] {
+        assert_eq!(known_count(restored), None);
+        check(version(restored, open()), Section::Open, &[]);
+        check(version(restored, claimed()), Section::Working, &[]);
+        check(version(restored, ended()), Section::Stuck, &[claim_ended]);
+    }
 }
 
 #[test]
@@ -611,5 +642,32 @@ fn ended_tasks_with_a_question_are_shown_besides_the_newest_50() {
                 "{asking} {state}"
             );
         }
+    }
+}
+
+#[test]
+fn a_page_of_all_ended_tasks_leaves_none_out() {
+    let ids = ids(201);
+    for state in ["failed", "done"] {
+        let mut tasks = ended(&ids, state);
+        for task in &mut tasks[..150] {
+            task.open_questions = Some(1);
+        }
+        tasks[7].changed_at = Some(NOW + 1);
+        let mut newest: Vec<usize> = (0..201).rev().filter(|&i| i != 7).collect();
+        newest.insert(0, 7);
+        let mut expected = Ended {
+            with_question: vec![],
+            more_with_question: 0,
+            newest,
+            total: 201,
+            order_known: true,
+        };
+        tasks.push(open());
+        assert_eq!(all_ended(&tasks, state), expected);
+
+        tasks[0].changed_at = None;
+        expected.order_known = false;
+        assert_eq!(all_ended(&tasks, state), expected);
     }
 }

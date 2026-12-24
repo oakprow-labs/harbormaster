@@ -35,7 +35,8 @@ mod turso_store;
 
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
-pub use store::{Created, Error, NewTask, Note, Store, Task};
+pub use schema::SCHEMA_NUMBER;
+pub use store::{Created, Error, NewTask, Note, Snapshot, Store, Task};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
@@ -179,6 +180,29 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
             message: format!("a task with this `id` exists and has a different `{field}`"),
         }),
     }
+}
+
+/// Refuses to restore into a database that has rows.
+pub(crate) fn check_empty(tasks: i64, notes: i64) -> Result<(), Error> {
+    if (tasks, notes) == (0, 0) {
+        return Ok(());
+    }
+    let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    Err(Error::Refused {
+        code: "not_empty".into(),
+        message: format!(
+            "the database is not empty: it has {} and {}",
+            count(tasks, "task"),
+            count(notes, "note")
+        ),
+    })
+}
+
+/// What a restore gives if the database returns other rows than it was given.
+pub(crate) fn not_as_written() -> Error {
+    Error::Backend(
+        "the database did not return the rows as they were written, so none were kept".into(),
+    )
 }
 
 /// The answer to a note for a task that does not exist.

@@ -5,7 +5,9 @@ For one organisation: one server and one Postgres database on a machine every me
 ## What has been run
 On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. The request that frees a stuck claim (section 4) was run against a server on loopback with a Turso file. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
 
-**Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the SSH tunnel and its key options, the host firewall, the mesh, and a second machine.
+On 2026-12-23 the steps "Back up", "Check a backup" and "Restore" of section 5 were run on one Linux machine, with the same changes: a board went from a Turso file to Postgres 16.2 and back, and both copies were compared with the first through `sqlite3` and `psql`, not harbormaster. Cron, a second machine and the other steps of "Move a board to another machine" were not part of it.
+
+**Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the host firewall, the mesh, and a second machine. The SSH tunnel has its own list in [TUNNEL.md](TUNNEL.md).
 
 ## What you need
 - A Linux host for the server (the "hub"). It can be a small cloud machine.
@@ -74,7 +76,7 @@ WantedBy=multi-user.target
 
 The server exits if the mesh address does not exist yet. `Restart=on-failure` with `StartLimitIntervalSec=0` makes systemd keep trying until it does.
 
-Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 to 15 seconds, and systemd starts it again. Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one. Run one server per database with the released `0.2.0-alpha.1` and `0.1.0-alpha.1` too: they do not take this lock, so nothing stops a second one, and the exit and pooler notes above do not apply to them.
+Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 to 15 seconds, and systemd starts it again. The exit can take up to 5 seconds longer, while the last replies are sent (ADR 0032). Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one. Run one server per database with the released `0.2.0-alpha.1` and `0.1.0-alpha.1` too: they do not take this lock, so nothing stops a second one, and the exit and pooler notes above do not apply to them.
 
 ```sh
 sudo systemctl daemon-reload
@@ -83,6 +85,8 @@ journalctl -u harbormaster
 ```
 
 Also block the port with the host firewall for anything but the mesh interface and the loopback interface. Sessions and checks on the hub, even ones that use the mesh address, go over loopback, and so does the SSH tunnel. The allowlist already drops other peers, but a closed port is a second gate.
+
+To see the tasks in a browser, run the dashboard beside the server: [DASHBOARD.md](DASHBOARD.md).
 
 ## 3. Each machine
 Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
@@ -98,24 +102,9 @@ Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/
 Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `CLAUDE.md`, the same for every session on that machine.
 
 ### Before the mesh is up: an SSH tunnel
-On the hub, keep the server on loopback (`HARBORMASTER_ADDR=127.0.0.1:7878`, with `127.0.0.1/32` in `HARBORMASTER_ALLOW`). Give each machine's key only the one forwarded port, not a login. Create a user for tunnels, with a home directory, no password and a `nologin` shell:
+The server stays on loopback and each machine forwards one port to it over SSH, with a key that can do nothing else. [TUNNEL.md](TUNNEL.md) has the steps for a Windows PC, a trial to run first on a throwaway board, and what to do when something fails.
 
-```sh
-sudo useradd --create-home --shell /usr/sbin/nologin tunnel
-sudo install -d -o tunnel -g tunnel -m 700 /home/tunnel/.ssh
-```
-
-Put one line per machine in `/home/tunnel/.ssh/authorized_keys` (owned by `tunnel`, mode 600):
-
-```
-restrict,port-forwarding,permitopen="127.0.0.1:7878",permitlisten="localhost:1",command="/bin/false" ssh-ed25519 AAAA... machine-name
-```
-
-`restrict` turns everything off, `port-forwarding` turns forwarding back on, `permitopen` limits it to the server's port, `permitlisten` leaves no usable reverse forward and `command` refuses a shell or a command. Neither `permitopen` nor `permitlisten` covers forwarding of Unix sockets, in either direction, so also set `AllowStreamLocalForwarding no` for that user (a `Match User tunnel` block in `sshd_config`).
-
-On the other machine run `ssh -N -L 7878:127.0.0.1:7878 tunnel@hub`, then use `127.0.0.1:7878` in `.mcp.json`. A tunnel that drops fails the call at once, and one that hangs fails it after 30 seconds (5 if it was still connecting); `harbormaster-mcp` reconnects on the next tool call once the tunnel is back. A write that got no answer may have gone through, so check the board before repeating it. Add `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` to the `ssh` command so that it gives up on a link that has stopped carrying data without closing.
-
-A session may start before the hub or the tunnel is up: the tools are listed, and calls fail until the server answers. With no tunnel up, or with no tunnel in use and the server down, a call says "cannot reach harbormaster". With the tunnel up but the server down, `ssh` accepts the connection and then closes it, so a call says "the server closed the connection", or gives an error that starts with "io:" (a reset).
+A session may start before the server or the tunnel is up: the tools are listed, and calls fail until the server answers.
 
 ## 4. Check it works
 From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick check is one request:
@@ -142,9 +131,93 @@ printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' |
 `{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released; claim the task again (`task_claim` takes it over).
 
 ## 5. Backups
-harbormaster keeps no state outside its database. Keep dumps and copies on a second disk or another machine: a backup on the same disk as the database is lost with it.
+harbormaster keeps no state outside its database. Keep backups on a second disk or another machine: a backup on the same disk as the database is lost with it. Whoever can read a backup can read every note and brief.
 
-### Postgres
+`harbormaster backup` and `harbormaster restore` work the same on Turso and Postgres ([ADR 0063](adr/0063-backup-file.md)). They are newer than `0.2.0-alpha.1`: with that version, or if you prefer the database's own tools, use "Postgres dumps" and "Turso files" below.
+
+### Back up
+The server keeps running. The address is the one it listens on:
+
+```sh
+sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
+sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
+```
+
+It says how many tasks and notes it wrote, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+
+The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
+
+### Check a backup
+Restore it into memory. This reads and checks the whole file, writes every row to a database and compares them, and leaves nothing behind:
+
+```sh
+sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup turso://:memory:
+```
+
+For a server that uses Postgres, also try it once in a scratch database, as "Restore" below says.
+
+### Restore
+1. Stop every session and every `harbormaster-mcp`, then the server (`sudo systemctl stop harbormaster`).
+2. If the old database can still be read, start the server on a loopback port only you know, take a last backup and stop it again. Work done after the backup you restore is lost.
+3. Move the old database away and restore into a new one. Keep the old one until the new one is checked:
+
+   ```sh
+   # Postgres
+   sudo -u postgres psql -c "ALTER DATABASE harbormaster RENAME TO \"harbormaster_old_$(date +%F_%H%M%S)\""
+   sudo -u postgres createdb --owner harbormaster harbormaster
+   sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup 'postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql'
+
+   # Turso
+   old=/var/lib/harbormaster/old-$(date +%F-%H%M%S)
+   sudo -u harbormaster mkdir -m 700 "$old" &&
+     sudo -u harbormaster sh -c 'mv /var/lib/harbormaster/crew.db* "$1"/' sh "$old"
+   sudo -u harbormaster harbormaster restore /var/backups/harbormaster/NAME.backup turso:///var/lib/harbormaster/crew.db
+   ```
+
+   Add `?mvcc` to the Turso URL if the server uses it. If you restore a second time, for example because it was the wrong backup, run all of these lines again. The time in the name gives each old database a place of its own; never move one into a directory that has another in it.
+4. Start the server, check `count_notes` (section 4), then start the sessions.
+
+What it refuses, and what to do:
+
+| Message | What to do |
+|---|---|
+| "the backup is cut off", "the backup is damaged", "line endings were changed to CRLF" | the database was not touched; copy the file again or use another one |
+| "the backup has schema ...; use a newer one" | install the version that made it, or a newer one |
+| "the database is not empty" | nothing was changed; restore into an empty one |
+| "another harbormaster server is using this database" (Postgres), "Locking error" (Turso) | stop the server |
+| "... is left from another database" | move that `-wal` or `.db-log` file away with its database |
+| "... is an empty file and not a database" | remove that file |
+| "another restore into ... is running" | wait for it |
+| "... is whole, but its directory could not be synced" | the board or the backup is there and complete; check the disk, and run `sync` |
+
+**A warning about two clocks.** "one of two clocks is wrong" means that the backup carries a later time than this machine has. The restore goes on, and the next line says how it ended. Set the wrong clock right. If you restore the same file again, make sure that no session from after the first restore is still running: its claims may not be refused.
+
+A restore that failed or was killed leaves the database empty or, if it was at its very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. For a new Turso file, a restore that was killed also leaves a directory `crew.db.restoring`. It may hold a copy of the board; the next restore into `crew.db` clears it.
+
+**Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. It can be taken over when its lease has ended, or freed at once as "Free a stuck claim" (section 4) says.
+
+### Move a board to another machine
+The same steps move a board from Turso to Postgres or back.
+
+1. Let the sessions finish or release their tasks, then stop them and every `harbormaster-mcp`.
+2. On the old machine, stop the server and start it by hand on another loopback port, so that no forgotten session can write to it. Leave it running in that terminal:
+
+   ```sh
+   sudo systemctl stop harbormaster
+   sudo -u harbormaster harbormaster 'DATABASE-URL' 127.0.0.1:7999
+   ```
+3. In a second terminal, take the backup from that port (`harbormaster backup 127.0.0.1:7999 move.backup`). Then stop the server with Ctrl-C, and make sure it does not start again (`sudo systemctl disable harbormaster`).
+4. Copy the file to the new machine over an encrypted link (`scp`). There, give it to the server's user, delete the copy, and check it as above:
+
+   ```sh
+   sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
+   sudo install -o harbormaster -g harbormaster -m 600 move.backup /var/backups/harbormaster/
+   ```
+5. On the new machine, make the database (section 1), restore into it, and start the server (section 2).
+6. Point every `.mcp.json` at the new address, and start the sessions.
+7. Keep the old database until the new board has been used for a while, but never start a server on it again. Then delete it and `move.backup`.
+
+### Postgres dumps
 Dumps can be taken while the server runs:
 
 ```sh
@@ -167,7 +240,7 @@ Start a second server on it, on another loopback port, and check the reply to `c
 sudo -u harbormaster harbormaster 'postgres://harbormaster@localhost/harbormaster_restore?host=/var/run/postgresql' 127.0.0.1:7879
 ```
 
-Then stop it with Ctrl-C and drop the scratch database (`sudo -u postgres dropdb harbormaster_restore`). To restore for real:
+Then stop it with Ctrl-C and drop the scratch database (`sudo -u postgres dropdb harbormaster_restore`). To restore a dump for real:
 
 ```sh
 sudo systemctl stop harbormaster
@@ -177,7 +250,9 @@ sudo -u harbormaster pg_restore --exit-on-error --dbname=harbormaster /var/backu
 sudo systemctl start harbormaster
 ```
 
-### Turso
+A restored dump brings the old versions of the tasks back, so stop every session before it: one that goes on with an old claim is not always refused.
+
+### Turso files
 A server can use a Turso file in place of Postgres (`turso:///var/lib/harbormaster/crew.db`, `?mvcc` for MVCC). The server does not create the directory, so make it first:
 
 ```sh
@@ -192,7 +267,7 @@ Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` 
 Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names, make them owned by `harbormaster` again (`sudo chown harbormaster:harbormaster /var/lib/harbormaster/crew.db*`) and start it. The server cannot open a file it may not write.
 
 ## 6. Upgrades
-Stop the server and every `harbormaster-mcp`, back up, install the new binaries everywhere, start the server, then the sessions. The server updates the schema on start.
+Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
