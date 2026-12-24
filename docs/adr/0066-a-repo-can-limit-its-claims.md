@@ -91,3 +91,22 @@ Sources: PostgreSQL, [transaction isolation](https://www.postgresql.org/docs/18/
 Revisit:
 - An index on `tasks`, if claims in a repo with a limit become slow. It is a new schema number and breaks nobody.
 - Counting machines or workers, once something proves who is calling.
+
+Edit (2026-12-24): on the wire and from the command line. This is the next change that the Decision names.
+- `set_repo_limit {repo, limit}` answers `{"ok": true}`. `limit` must be there: a number from 0 on, or `null` for none. `list_repos {}` answers `{"repos": [{"repo", "limit", "claimed"}]}`, in byte order. Both refuse a field they do not know ([ADR 0076](0076-create-task-refuses-unknown-fields.md)). A server without them answers `unknown variant` and changes nothing.
+- A person uses `harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>` and `harbormaster list-repos <127.0.0.1:port>`. Like `backup`, they ask the running server and exit 0, 1 or 2 ([ADR 0063](0063-backup-file.md)). A limit that is neither `none` nor a number from 0 on is a wrong command line, and nothing is sent.
+- `list-repos` writes `web limit 2 claimed 1`, one line for each repo, so a person can read it and a script can split it at the spaces. An odd name is quoted and stays one word. An empty board gives an empty list, a remark on stderr and exit 0.
+- **A hint for a name that is spelled differently.** `web` and `Web` are two repos, and a limit under the wrong one counts for nothing. So `set-repo-limit` first asks for the list. If the name is not in it but others are, it sets the limit all the same and then names the others, at most 20, on stderr.
+- Agents get no tool for either, and the skill tells them never to change a limit.
+
+Edit (2026-12-24): rejected for the requests and the commands:
+- A missing `limit` read as `null`: a sender that misspells it would lift the limit.
+- Refusing a limit for a name that is not in the list: a limit can be set before the first task.
+- Guessing which name was meant: a rule for likeness can be wrong, and showing the names needs none.
+- A table with a heading, or JSON, from `list-repos`: a script would have to skip the heading, a person would have to read JSON. Programs have the request.
+- A tool for agents: the one that is stopped by a limit could raise it.
+- The two requests in the client library: nothing here would use them there, since the commands send their own lines (ADR 0063). Adding them later breaks nobody.
+
+Edit (2026-12-24): limits of the hint. It does not know a repo whose tasks are all finished and that has no limit, so it can ask about a name that is right. And a task that is made under a misspelled repo still gets no hint, and no limit of the real repo counts for it.
+
+Edit (2026-12-24): tests for the requests and the commands: `harbormaster/tests/server.rs`, `harbormaster/tests/commands.rs` (on Turso, MVCC and Postgres, also after a `kill -9` and with a server that is too old) and `mcp/tests/skill.rs`.

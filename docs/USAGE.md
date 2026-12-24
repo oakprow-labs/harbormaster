@@ -115,7 +115,7 @@ web limit 2 claimed 1
 - **Look at the name.** Upper and lower case differ, so a limit for `Web` does nothing for `web`. If the repo had no limit and has no unfinished task, but other repos do, `set-repo-limit` does what you asked and then lists the others: `is Web spelled right? ...`. To undo a limit under a wrong name, set it to `none`.
 - A script can split the lines of `list-repos` at the spaces. If there is nothing to list, stdout is empty and the exit status is still 0. Hints and errors go to stderr. A name with a space or a character that cannot be seen is in quotes, with that character escaped.
 - Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line, which a limit such as `-1` or `two` is too. If the connection breaks after the limit was sent, the message says that it may be set. Setting it again is safe.
-- Anyone who can reach the server can change a limit, and nothing records who did. Agents have no tool for it.
+- Anyone who can reach the server can change a limit, and nothing records who did. Agents have no tool for it, and the skill tells them not to.
 
 Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is missing, or a request has a field that the server does not know, it is a bad request and nothing changes. `0.2.0-alpha.2` and older do not have the two requests: they answer `unknown variant`. In Rust, `crewlog` has both; the client library has neither.
 
