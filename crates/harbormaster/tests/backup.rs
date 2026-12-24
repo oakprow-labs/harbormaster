@@ -449,6 +449,17 @@ fn only_schemas_2_and_3_are_read() {
     assert!(reason.starts_with("missing field `schema`"), "{reason}");
 }
 
+/// `0.2.0-alpha.2` does not know such a line and refuses it too.
+#[test]
+fn a_limit_in_a_file_with_schema_2_is_refused() {
+    let limit = r#"{"repo_limit":{"repo":"web","max_claims":0}}"#;
+    let counts = r#""tasks":0,"notes":0,"repo_limits":1"#;
+    let (line, reason) = bad_line(&sealed_with(&[rows()[0], limit], counts));
+    assert_eq!(line, 2);
+    let says = "a board with schema 2 has no `repo_limit`";
+    assert!(reason.starts_with(says), "{reason}");
+}
+
 /// A restore makes a version of the time, so a time that gives too high a one is refused
 /// as well.
 #[test]
