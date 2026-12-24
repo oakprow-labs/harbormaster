@@ -395,6 +395,80 @@ async fn repos_with_a_limit_or_an_unfinished_task_are_listed() {
     }
 }
 
+/// Makes the task and gives `new_repo`: whether its repo is new beside others.
+async fn makes_new_repo(s: &Db, repo: Option<&str>, id: &str) -> bool {
+    let mut new = NewTask::new(id, "x", "lead");
+    new.repo = repo.map(Into::into);
+    let made = s.create_task(&new, 0).await.unwrap();
+    assert!(made.created, "{id}");
+    let again = s.create_task(&new, 0).await.unwrap();
+    assert!(!again.created && !again.new_repo, "{id}: nothing was made");
+    made.new_repo
+}
+
+#[tokio::test]
+async fn a_new_task_says_if_its_repo_is_new_beside_others() {
+    for (_place, s) in boards("new_repo").await {
+        assert!(!makes_new_repo(&s, None, "none").await);
+        assert!(
+            !makes_new_repo(&s, Some("web"), "t1").await,
+            "the only repo"
+        );
+        assert!(!makes_new_repo(&s, Some("web"), "t2").await);
+        assert!(!makes_new_repo(&s, None, "t3").await);
+        assert!(makes_new_repo(&s, Some("Web"), "t4").await);
+        assert!(!makes_new_repo(&s, Some("Web"), "t5").await, "there by now");
+        s.set_repo_limit("api", Some(1)).await.unwrap();
+        assert!(!makes_new_repo(&s, Some("api"), "t6").await, "a limit");
+        assert!(makes_new_repo(&s, Some("docs"), "t7").await);
+        assert!(claim(&s, "t7", 5).await.unwrap());
+        assert!(!makes_new_repo(&s, Some("docs"), "t8").await, "a claim");
+    }
+}
+
+/// The answer to each create is worked out from the list before it.
+#[tokio::test]
+async fn a_repo_is_new_exactly_if_the_list_has_others_and_not_this_one() {
+    const NAMES: [Option<&str>; 4] = [Some("web"), Some("Web"), Some("api"), None];
+    for (place, s) in boards("agrees").await {
+        let mut rolls = Rolls(1);
+        let mut seen = [0; 3];
+        for step in 0..300 {
+            let name = NAMES[rolls.below(4)];
+            let unfinished = s.list_tasks(Some("open")).await.unwrap();
+            match (rolls.below(4), name, unfinished.first()) {
+                (0, Some(repo), _) => {
+                    let limit = [None, None, Some(3)][rolls.below(3)];
+                    s.set_repo_limit(repo, limit).await.unwrap();
+                }
+                (1 | 2, _, Some(task)) => {
+                    s.claim_task_leased(&task.id, "ann", 0, 5, 30)
+                        .await
+                        .unwrap();
+                    let outcome = ["done", "failed"][rolls.below(2)];
+                    let done = s.finish_task(&task.id, "ann", 1, 6, outcome).await;
+                    assert!(done.unwrap());
+                }
+                _ => {
+                    let there = repos(&s, 5).await;
+                    let known = there.iter().any(|r| Some(r.0.as_str()) == name);
+                    let expected = name.is_some() && !known && !there.is_empty();
+                    let got = makes_new_repo(&s, name, &format!("t{step:03}")).await;
+                    let at = format!("{}, step {step}: {name:?} beside {there:?}", place.name());
+                    assert_eq!(got, expected, "{at}");
+                    let case = if there.is_empty() {
+                        0
+                    } else {
+                        1 + usize::from(got)
+                    };
+                    seen[case] += usize::from(name.is_some());
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n >= 10), "{}: {seen:?}", place.name());
+    }
+}
+
 /// The rule for the name is that of a new task. It counts bytes: `é` has two.
 #[tokio::test]
 async fn a_limit_below_0_or_for_no_name_is_refused_and_changes_nothing() {
