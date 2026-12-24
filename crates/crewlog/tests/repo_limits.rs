@@ -436,12 +436,12 @@ async fn a_repo_is_new_exactly_if_the_list_has_others_and_not_this_one() {
         for step in 0..300 {
             let name = NAMES[rolls.below(4)];
             let unfinished = s.list_tasks(Some("open")).await.unwrap();
-            match (rolls.below(4), name, unfinished.first()) {
+            match (rolls.below(6), name, unfinished.first()) {
                 (0, Some(repo), _) => {
-                    let limit = [None, None, Some(3)][rolls.below(3)];
+                    let limit = [None, None, None, Some(3)][rolls.below(4)];
                     s.set_repo_limit(repo, limit).await.unwrap();
                 }
-                (1 | 2, _, Some(task)) => {
+                (1..4, _, Some(task)) => {
                     s.claim_task_leased(&task.id, "ann", 0, 5, 30)
                         .await
                         .unwrap();
