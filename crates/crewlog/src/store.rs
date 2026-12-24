@@ -365,8 +365,8 @@ pub trait Store {
     ///
     /// - `not_for_you`: a task that has an assignee goes only to that name and to names that
     ///   begin with it and a `/` (ADR 0065).
-    /// - `waiting`: a blocker of the task is not `done`. The message names those that are not
-    ///   (ADR 0067).
+    /// - `waiting`: a blocker of the task is not `done`. The message names at most five of those
+    ///   that are not (ADR 0067).
     /// - `repo_full`: the task's repo has as many claims as its limit. The message says when
     ///   the next lease there ends, if a claim has one and the limit is not 0 (ADR 0066).
     fn claim_task_leased(
