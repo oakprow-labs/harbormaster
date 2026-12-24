@@ -1,0 +1,86 @@
+# Lists breaking changes in the Rust API of the published crates, before a
+# publish. release.yml does not wait for it: read the result before approving
+# the publish (docs/RELEASING.md, docs/adr/0073).
+name: Semver
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "Published version to compare with, such as 0.2.0-alpha.1 (empty: the last one)"
+        type: string
+
+permissions: {}
+
+jobs:
+  semver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-semver-checks@0.52.0
+          fallback: none
+      # Left to itself the tool lets any change through between alphas of one
+      # version, from an alpha to its final release, and with a higher x in
+      # x.y.z or, while x is 0, a higher y: it checks nothing and passes.
+      # --release-type minor makes it list the breaking changes anyway. If there
+      # are any, a second run without it says whether the versions allow them.
+      - name: Breaking changes since the last published version
+        env:
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -o pipefail
+          report="$RUNNER_TEMP/report.txt"
+          check() {
+            cargo semver-checks ${BASELINE:+"--baseline-version=$BASELINE"} "$@" 2>&1 | tee "$report"
+          }
+          say() {
+            echo "::$1::$2"
+            echo "$2" >> "$GITHUB_STEP_SUMMARY"
+          }
+          fail() {
+            say error "$1"
+            exit 1
+          }
+
+          found=0
+          check --release-type minor || found=$?
+          {
+            echo '```'
+            grep -E '^ *(Checking|Checked|Summary|Warning) |^--- ' "$report" || echo 'no crate was compared'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$found" in
+            0|100) ;;
+            *) fail "The check could not run (exit code $found), so breaking changes are unknown. See the log." ;;
+          esac
+
+          if grep -qE '^ *Checking [^ ]+ v([^ ]+) -> v\1 ' "$report"; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              fail "This version is already on crates.io and was compared with itself, so nothing was checked. Run this workflow by hand with an older baseline."
+            fi
+            say notice "The last published version has the same number as this commit. If this is the published commit, nothing was compared."
+          fi
+
+          if [ "$found" = 0 ]; then
+            say notice "No breaking changes found."
+            exit 0
+          fi
+          allowed=0
+          check || allowed=$?
+          case "$allowed" in
+            0) say warning "Breaking changes found. The version numbers allow them (between alphas of one version, from an alpha to its final release, or with a higher x in x.y.z or y in 0.y.z). Name them in the release notes." ;;
+            100) fail "Breaking changes found, and the version numbers do not allow them. Raise the version further or undo the change." ;;
+            *) fail "Breaking changes found, but the check of the version numbers could not run (exit code $allowed). See the log." ;;
+          esac
