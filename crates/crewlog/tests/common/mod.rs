@@ -181,6 +181,8 @@ pub async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner<S: Store>(s
         assert!(!s.renew_lease(id, "ann", 1, late, 30).await.unwrap());
         assert!(!s.release_task(id, "bob", 1, late).await.unwrap());
         assert!(!s.finish_task(id, "bob", 1, late, "done").await.unwrap());
+        assert!(!s.assign_task(id, Some("bob"), 1, late).await.unwrap());
+        assert!(!s.assign_task(id, None, 1, late).await.unwrap());
     }
     assert_eq!(s.list_tasks(None).await.unwrap(), stored);
 
@@ -1224,5 +1226,150 @@ pub async fn a_refusal_shows_an_odd_or_long_name_in_quotes_or_cut<S: Store>(s: &
             Err(Error::Refused { message, .. }) => assert_eq!(message, says),
             other => panic!("{owner:?}: {other:?}"),
         }
+    }
+}
+
+/// Whatever the task was assigned to before, and also to the same name again.
+pub async fn assigning_an_open_task_changes_whom_it_is_for<S: Store>(s: &S) {
+    create(s, &new_task("t1"), 10).await;
+    let mut expected = s.get_task("t1").await.unwrap().unwrap();
+    let steps = [Some("box/w3"), Some("box/w3"), None, None, Some("pc")];
+    for (version, assignee) in (0..).zip(steps) {
+        let now = 100 + version;
+        let assigned = s.assign_task("t1", assignee, version, now).await;
+        assert!(assigned.unwrap(), "{assignee:?}");
+        expected.assignee = assignee.map(Into::into);
+        expected.version = version + 1;
+        expected.updated_at = Some(now);
+        let stored = s.get_task("t1").await.unwrap();
+        assert_eq!(stored.as_ref(), Some(&expected));
+    }
+    let again = s.create_task(&new_task("t1"), 999).await.unwrap();
+    assert!(!again.created, "the maker may ask again");
+    assert_eq!(s.get_task("t1").await.unwrap(), Some(expected));
+}
+
+/// Alice and the box have both read the task before it is assigned again.
+pub async fn a_claim_at_the_version_from_before_a_reassignment_is_refused<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    assert!(s.assign_task("t1", Some("box"), 0, 100).await.unwrap());
+    let assigned = s.get_task("t1").await.unwrap();
+    for who in ["pc/alice", "box/w3"] {
+        let late = s.claim_task_leased("t1", who, 0, 101, 30).await;
+        assert!(!late.unwrap(), "{who}");
+    }
+    let hers = s.claim_task_leased("t1", "pc/alice", 1, 101, 30).await;
+    assert_refused(hers, "not_for_you", "t1 is for box, not pc/alice");
+    assert_eq!(s.get_task("t1").await.unwrap(), assigned);
+    let theirs = s.claim_task_leased("t1", "box/w3", 1, 101, 30).await;
+    assert!(theirs.unwrap());
+
+    addressed(s, "t2", Some("pc")).await;
+    assert!(s.assign_task("t2", None, 0, 100).await.unwrap());
+    for (version, wins) in [(0, false), (1, true)] {
+        let claim = s.claim_task_leased("t2", "lab/x", version, 101, 30).await;
+        assert_eq!(claim.unwrap(), wins, "at version {version}");
+    }
+}
+
+/// The claim ends at 130.
+pub async fn a_claim_can_be_reassigned_from_the_second_it_ends<S: Store>(s: &S) {
+    for (now, ended) in [(129, false), (130, true), (131, true)] {
+        let id = format!("t{now}");
+        addressed(s, &id, Some("pc")).await;
+        let claim = s.claim_task_leased(&id, "pc/alice", 0, 100, 30).await;
+        assert!(claim.unwrap());
+        let mut expected = s.get_task(&id).await.unwrap().unwrap();
+        let assigned = s.assign_task(&id, Some("box"), 1, now).await;
+        assert_eq!(assigned.unwrap(), ended, "at {now}");
+        if ended {
+            expected.state = "open".into();
+            expected.owner = None;
+            expected.version = 2;
+            expected.lease_until = None;
+            expected.assignee = Some("box".into());
+            expected.updated_at = Some(now);
+        }
+        let stored = s.get_task(&id).await.unwrap();
+        assert_eq!(stored, Some(expected), "at {now}");
+    }
+}
+
+/// Her clock may be behind, so her calls carry a time at which her claim was live.
+pub async fn a_reassignment_fences_the_old_holder<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    let alice = "pc/alice";
+    assert!(s.claim_task_leased("t1", alice, 0, 100, 30).await.unwrap());
+    assert!(s.assign_task("t1", Some("pc"), 1, 130).await.unwrap());
+    let refuse = async || {
+        let before = s.get_task("t1").await.unwrap();
+        let late = note("late", 1, "x");
+        for late in [
+            s.renew_lease("t1", alice, 1, 120, 30).await,
+            s.release_task("t1", alice, 1, 120).await,
+            s.finish_task("t1", alice, 1, 120, "done").await,
+            s.insert_note_fenced(&late, "t1", alice, 1, 120).await,
+            s.reclaim_expired("t1", alice, 1, 140, 30).await,
+        ] {
+            assert!(!late.unwrap());
+        }
+        assert_eq!(s.get_task("t1").await.unwrap(), before);
+    };
+    refuse().await;
+    assert!(s.claim_task_leased("t1", alice, 2, 110, 30).await.unwrap());
+    refuse().await;
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+}
+
+pub async fn a_reassignment_that_does_not_fit_changes_nothing<S: Store>(s: &S) {
+    for id in ["open", "held", "lapsed", "done", "failed"] {
+        addressed(s, id, Some("pc")).await;
+    }
+    for (id, ttl) in [("held", 900), ("lapsed", 30), ("done", 30), ("failed", 30)] {
+        assert!(s.claim_task_leased(id, "pc", 0, 100, ttl).await.unwrap());
+    }
+    for id in ["done", "failed"] {
+        assert!(s.finish_task(id, "pc", 1, 110, id).await.unwrap());
+    }
+    let before = s.list_tasks(None).await.unwrap();
+    for (id, version) in [
+        ("open", -1),
+        ("open", 1),
+        ("held", 1),
+        ("lapsed", 0),
+        ("lapsed", 2),
+        ("done", 1),
+        ("failed", 1),
+        ("missing", 0),
+    ] {
+        for assignee in [Some("box"), Some("pc"), None] {
+            let got = s.assign_task(id, assignee, version, 200).await;
+            assert!(!got.unwrap(), "{id} at {version} to {assignee:?}");
+        }
+    }
+    assert_eq!(s.list_tasks(None).await.unwrap(), before);
+}
+
+/// The rule is that of a new task. It counts bytes: `é` has two.
+pub async fn a_new_assignee_that_is_no_name_is_refused_and_changes_nothing<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    let longest = "é".repeat(100);
+    let too_long = format!("{longest}a");
+    assert_eq!((longest.len(), too_long.len()), (200, 201));
+    let before = s.get_task("t1").await.unwrap();
+    for bad in [
+        "a\0b", "\0", "", "a b", "a\n", "/", "/a", "a/", "a//b", &too_long,
+    ] {
+        for (id, version) in [("t1", 0), ("t1", 1), ("missing", 0)] {
+            let got = s.assign_task(id, Some(bad), version, 100).await;
+            assert_invalid(got, "`assignee`");
+        }
+    }
+    assert_eq!(s.get_task("t1").await.unwrap(), before);
+    for (version, good) in (0..).zip([longest.as_str(), "a", "a/b/c"]) {
+        let got = s.assign_task("t1", Some(good), version, 100).await;
+        assert!(got.unwrap(), "{good}");
+        let stored = s.get_task("t1").await.unwrap().unwrap();
+        assert_eq!(stored.assignee.as_deref(), Some(good));
     }
 }
