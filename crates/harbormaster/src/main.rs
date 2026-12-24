@@ -1,4 +1,5 @@
 mod commands;
+mod hint;
 mod repos;
 
 use std::io::Write;

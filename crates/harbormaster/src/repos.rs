@@ -9,9 +9,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::commands::{Failure, SILENCE, broke, reach, say, silent, warn};
-
-/// How many repos the hint about a new name shows.
-const SHOWN_REPOS: usize = 20;
+use crate::hint::{self, word};
 
 #[derive(Deserialize)]
 struct Repo {
@@ -51,7 +49,9 @@ pub async fn set_limit(addr: &str, repo: &str, limit: Option<i64>) -> Result<(),
         Some(0) => format!("{name} is paused: its limit is 0"),
         Some(limit) => format!("{name} has a limit of {limit}"),
     });
-    if let Some(hint) = hint(repo, &there) {
+    // A limit under a misspelled name counts for no task, and `none` leaves the real one.
+    let there: Vec<_> = there.iter().map(|r| r.repo.as_str()).collect();
+    if let Some(hint) = hint::about(repo, "had no limit and has no unfinished task", &there) {
         warn(&hint);
     }
     Ok(())
@@ -77,36 +77,6 @@ pub async fn list(addr: &str) -> Result<(), Failure> {
 fn line(r: &Repo) -> String {
     let limit = r.limit.map_or("none".into(), |limit| limit.to_string());
     format!("{} limit {limit} claimed {}\n", word(&r.repo), r.claimed)
-}
-
-/// `name` as one word on one line. It is quoted if it is empty or has a space, a quote, a
-/// backslash, a combining accent or a character that nobody would see. A backup that was
-/// changed by hand can bring any name.
-fn word(name: &str) -> String {
-    let quoted = format!("{name:?}").replace(' ', "\\u{20}");
-    if name.is_empty() || quoted.len() != name.len() + 2 {
-        quoted
-    } else {
-        name.to_owned()
-    }
-}
-
-/// What to say about a `repo` that is not among those that are `there`. A limit under a
-/// misspelled name counts for no task, and `none` leaves the real one as it was.
-fn hint(repo: &str, there: &[Repo]) -> Option<String> {
-    if there.is_empty() || there.iter().any(|r| r.repo == repo) {
-        return None;
-    }
-    let shown = there.iter().take(SHOWN_REPOS).map(|r| word(&r.repo));
-    let mut others = shown.collect::<Vec<_>>().join(", ");
-    if there.len() > SHOWN_REPOS {
-        others += &format!(" and {} more", there.len() - SHOWN_REPOS);
-    }
-    Some(format!(
-        "is {} spelled right? It had no limit and has no unfinished task. The repos that have \
-         either: {others}",
-        word(repo)
-    ))
 }
 
 /// A connection to the running server.
