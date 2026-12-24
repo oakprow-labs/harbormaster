@@ -1,5 +1,11 @@
 //! The skill and docs/CLIENTS.md must stay in step with the tools the MCP server offers.
 
+use std::collections::BTreeSet;
+use std::net::{Ipv4Addr, SocketAddr};
+
+use harbormaster_mcp::McpServer;
+use serde_json::{Value, json};
+
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
 const TOOLS: [&str; 12] = [
     "note_add",
@@ -37,13 +43,58 @@ fn the_frontmatter_names_the_skill_and_says_when_to_use_it() {
     assert!(desc.to_lowercase().contains("claim"), "{desc}");
 }
 
-/// Every name in `text` that looks like one of our tools, without a prefix in front.
-fn tool_names(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter_map(|word| {
-            let at = word.find("task_").or_else(|| word.find("note_"))?;
-            word.get(at..)
+/// Words that may stand in backticks although they are no tool, argument or argument's value:
+/// the server's name, the kinds of note, and what the reply to `task_claim` calls its fields.
+const OTHER_WORDS: [&str; 6] = [
+    "harbormaster",
+    "decision",
+    "handoff",
+    "observation",
+    "notes",
+    "taken_over",
+];
+
+/// The server's own names for its tools, their arguments and the values it lists for those,
+/// and `OTHER_WORDS`.
+async fn known_words() -> BTreeSet<String> {
+    let mut server = McpServer::connect_lazy(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)));
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+    let reply = server.handle_line(&list).await.expect("a reply");
+    let reply: Value = serde_json::from_str(&reply).expect("JSON");
+    let mut words = BTreeSet::from(OTHER_WORDS.map(str::to_owned));
+    for tool in reply["result"]["tools"].as_array().expect("tools") {
+        words.insert(tool["name"].as_str().expect("a name").to_owned());
+        let arguments = tool["inputSchema"]["properties"].as_object();
+        for (name, schema) in arguments.expect("arguments") {
+            words.insert(name.clone());
+            let values = schema["enum"].as_array().into_iter().flatten();
+            words.extend(values.filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
+    words
+}
+
+/// The words of `text` that must be ours, without a program's prefix: each with an underscore
+/// in it, and each that stands alone in backticks.
+fn code_words(text: &str) -> impl Iterator<Item = &str> {
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    let with_underscore = text
+        .split(move |c| !in_word(c))
+        .filter(|word| word.contains('_'));
+    let in_backticks = text.split('`').skip(1).step_by(2);
+    with_underscore
+        .chain(in_backticks.filter(move |word| word.chars().all(in_word)))
+        .map(|word| match word.split_once("harbormaster_") {
+            Some((_, name)) => name.trim_start_matches('_'),
+            None => word,
         })
+}
+
+async fn unknown_words(text: &str) -> Vec<&str> {
+    let known = known_words().await;
+    code_words(text)
+        .filter(|word| !known.contains(*word))
+        .collect()
 }
 
 #[test]
@@ -53,10 +104,28 @@ fn every_tool_is_mentioned_by_its_plain_name() {
     }
 }
 
-#[test]
-fn no_tool_name_is_invented() {
-    for tool in tool_names(SKILL) {
-        assert!(TOOLS.contains(&tool), "unknown tool {tool}");
+#[tokio::test]
+async fn no_tool_name_is_invented() {
+    let unknown = unknown_words(SKILL).await;
+    assert!(unknown.is_empty(), "not ours: {unknown:?}");
+}
+
+#[tokio::test]
+async fn a_wrong_tool_name_is_seen_in_every_spelling() {
+    for wrong in [
+        "`claim_task`",
+        "claim_task",
+        "`mcp__harbormaster__claim_task`",
+        "`harbormaster_claim_task`",
+        "`renew_lease`",
+        "`task_finish`",
+        "`claim`",
+    ] {
+        let text = format!("Before you touch anything, call {wrong}.");
+        assert!(
+            !unknown_words(&text).await.is_empty(),
+            "{wrong} is not seen"
+        );
     }
 }
 
@@ -138,7 +207,7 @@ fn every_json_example_can_be_pasted_as_it_is() {
     let examples = blocks(&page, "json");
     assert!(!examples.is_empty());
     for example in examples {
-        let parsed = serde_json::from_str::<serde_json::Value>(example);
+        let parsed = serde_json::from_str::<Value>(example);
         assert!(parsed.is_ok(), "{parsed:?} in {example}");
     }
 }
@@ -168,16 +237,15 @@ fn each_program_has_an_example_and_its_setting() {
     }
 }
 
-#[test]
-fn the_lines_for_agents_md_are_short_and_name_only_real_tools() {
+#[tokio::test]
+async fn the_lines_for_agents_md_are_short_and_name_only_real_tools() {
     let page = clients_page();
     let [lines] = blocks(&page, "md")[..] else {
         panic!("one block to paste into AGENTS.md");
     };
     assert!(lines.lines().count() <= 14, "every session reads it");
-    for tool in tool_names(lines) {
-        assert!(TOOLS.contains(&tool), "unknown tool {tool}");
-    }
+    let unknown = unknown_words(lines).await;
+    assert!(unknown.is_empty(), "not ours: {unknown:?}");
     for part in [
         "`machine/session`",
         "`task_claim`",
