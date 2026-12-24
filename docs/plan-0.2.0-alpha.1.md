@@ -64,7 +64,7 @@ With A2 (ADR 0052), a `0.1.0-alpha.1` client can no longer renew or take over a 
 ## After the tag
 The order of releases is in [ADR 0054](adr/0054-release-order.md):
 
-1. **0.2.0-alpha.2**, no date yet: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, and a Windows check in CI. Before it, the 12-hour soak: 12 hours of mixed work with repeated kills, on both backends, with no acknowledged note lost, no task with two holders, and memory and open files level.
+1. **0.2.0-alpha.2**, no date yet: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, and a Windows check in CI. Before it, the 12-hour soak: 12 hours of mixed work with repeated kills, on both backends, with no acknowledged note lost, no task with two holders, and memory and open files level. (On 2026-12-24 the limit, the addressee and the links moved to 0.2.0-alpha.3.)
 2. The same build running locally on a second machine, on Windows, with its own data, before anything connects.
 3. **0.3.0**: one server for the organisation on a cloud machine, a second machine connecting to it, a token per machine, and agents on both sharing one task list.
 
