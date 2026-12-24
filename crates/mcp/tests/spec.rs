@@ -1040,7 +1040,7 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
         ),
         (
             "task_assign",
-            r#"{"id":"t1","assignee":"pc","version":0}"#,
+            r#"{"id":"t1","assignee":"pc","expected_version":0,"version":0}"#,
             "version",
         ),
         (
