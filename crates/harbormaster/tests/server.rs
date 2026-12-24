@@ -1073,6 +1073,7 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
             json!({"op":"assign_task","id":"open","assignee":"pc","expected_version":0}),
             &["id"],
         ),
+        (json!({"op":"set_repo_limit","repo":"web","limit":1}), &[]),
     ]
 }
 
@@ -1091,10 +1092,11 @@ async fn board() -> Client {
     c
 }
 
-async fn contents(c: &mut Client) -> (Value, Value) {
+async fn contents(c: &mut Client) -> (Value, Value, Value) {
     (
         c.ask(json!({"op":"count_notes"})).await,
         c.ask(json!({"op":"list_tasks"})).await,
+        c.ask(json!({"op":"list_repos"})).await,
     )
 }
 
@@ -1443,4 +1445,112 @@ async fn a_claim_in_a_full_repo_is_refused_and_says_when_the_next_lease_ends() {
     let release = json!({"op":"release_task","id":"held","owner":"ann","version":1});
     assert_eq!(c.ask(release).await["released"], true);
     assert_eq!(c.ask(claim).await["claimed"], true);
+}
+
+/// The requests are the ones docs/USAGE.md shows. A repo needs no task to have a limit.
+#[tokio::test]
+async fn a_repo_can_be_given_a_limit_and_is_listed_with_its_claims() {
+    let set = r#"{"op":"set_repo_limit","repo":"web","limit":2}"#;
+    let list = r#"{"op":"list_repos"}"#;
+    for shown in [set, list] {
+        assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    }
+    let mut c = start().await;
+    assert_eq!(c.raw(list).await, json!({"repos": []}));
+    assert_eq!(c.raw(set).await, json!({"ok": true}));
+    let empty = json!({"repos": [{"repo": "web", "limit": 2, "claimed": 0}]});
+    assert_eq!(c.raw(list).await, empty);
+
+    for (id, repo) in [("t1", "web"), ("t2", "org/api"), ("t3", "docs")] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"lead",
+            "repo":repo});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    for (id, ttl) in [("t1", 600), ("t2", 0), ("t3", 600)] {
+        let claim = json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,
+            "ttl":ttl});
+        assert_eq!(c.ask(claim).await["claimed"], true);
+    }
+    let done = json!({"op":"finish_task","id":"t3","owner":"ann","version":1,"outcome":"done"});
+    assert_eq!(c.ask(done).await["finished"], true);
+    let listed = json!({"repos": [
+        {"repo": "org/api", "limit": null, "claimed": 0},
+        {"repo": "web", "limit": 2, "claimed": 1},
+    ]});
+    assert_eq!(c.raw(list).await, listed);
+}
+
+#[tokio::test]
+async fn a_limit_is_0_or_more_or_null() {
+    let mut c = start().await;
+    let set = |limit: Value| json!({"op":"set_repo_limit","repo":"web","limit":limit});
+    let list = json!({"op":"list_repos"});
+    for limit in [0, 1, i64::MAX] {
+        assert_eq!(c.ask(set(limit.into())).await, json!({"ok": true}));
+        assert_eq!(c.ask(list.clone()).await["repos"][0]["limit"], limit);
+    }
+    let before = contents(&mut c).await;
+    for limit in [-1, i64::MIN] {
+        let refused = json!({"error": format!("`limit` must be 0 or more, not {limit}"),
+            "code": "invalid"});
+        assert_eq!(c.ask(set(limit.into())).await, refused);
+    }
+    for limit in [json!(i64::MAX as u64 + 1), json!(1.5), json!("2")] {
+        let r = c.ask(set(limit.clone())).await;
+        let text = r["error"].as_str().unwrap();
+        assert!(text.starts_with("bad request: "), "{limit}: {r}");
+        assert_eq!(r.get("code"), None, "{r}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+    for _ in 0..2 {
+        assert_eq!(c.ask(set(Value::Null)).await, json!({"ok": true}));
+        assert_eq!(c.ask(list.clone()).await, json!({"repos": []}));
+    }
+}
+
+/// A limit under a name that no task can have would never count.
+#[tokio::test]
+async fn a_limit_needs_a_name_that_a_task_can_have() {
+    let mut c = start().await;
+    let set = |repo: &str| json!({"op":"set_repo_limit","repo":repo,"limit":1});
+    let longest = "r".repeat(200);
+    assert_eq!(c.ask(set(&longest)).await, json!({"ok": true}));
+    let before = contents(&mut c).await;
+    let too_long = "r".repeat(201);
+    for bad in ["", &too_long, "a b", "a\nb", "a\0b", "org/", "/web", "a//b"] {
+        let r = c.ask(set(bad)).await;
+        assert_eq!(r["code"], "invalid", "{bad:?}: {r}");
+        assert!(r["error"].as_str().unwrap().contains("`repo`"), "{r}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+}
+
+/// Without a `limit` the sender may have forgotten or misspelled it. Read as null, that
+/// would lift the limit.
+#[tokio::test]
+async fn the_requests_for_limits_refuse_a_missing_and_an_unknown_field() {
+    let mut c = start().await;
+    let set = json!({"op":"set_repo_limit","repo":"web","limit":1});
+    assert_eq!(c.ask(set.clone()).await, json!({"ok": true}));
+    let before = contents(&mut c).await;
+    let mut bad = Vec::new();
+    for field in ["repo", "limit"] {
+        let mut less = set.clone();
+        less.as_object_mut().unwrap().remove(field);
+        bad.push((less, format!("missing field `{field}`")));
+    }
+    for mut more in [set, json!({"op":"list_repos"})] {
+        more["max_claims"] = 5.into();
+        bad.push((more, "unknown field `max_claims`".into()));
+    }
+    for (request, says) in bad {
+        let r = c.ask(request).await;
+        let text = r["error"].as_str().unwrap();
+        assert!(
+            text.starts_with("bad request: ") && text.contains(&says),
+            "{r}"
+        );
+        assert_eq!(r.get("code"), None, "{r}");
+    }
+    assert_eq!(contents(&mut c).await, before);
 }
