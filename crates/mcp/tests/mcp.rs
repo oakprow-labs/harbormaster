@@ -112,6 +112,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "note_add",
             "note_get",
             "note_search",
+            "task_assign",
             "task_claim",
             "task_create",
             "task_done",
@@ -330,6 +331,31 @@ async fn a_claim_of_a_task_for_another_machine_says_whom_it_is_for() {
     assert_eq!(text(&refused), "server: t1 is for pc, not box/w3");
     let got = text(&call(&mut m, claim("pc/alice")).await);
     assert_eq!(got["claimed"], true);
+}
+
+/// The holder's claim is dated in the past at the store: its machine crashed.
+#[tokio::test]
+async fn a_task_whose_machine_is_gone_can_be_assigned_to_another_one() {
+    let db = database().await;
+    let mut new = crewlog::NewTask::new("t1", "x", "server/lead");
+    new.assignee = Some("pc".into());
+    db.create_task(&new, 0).await.unwrap();
+    let claimed = db.claim_task_leased("t1", "pc/alice", 0, 100, 60).await;
+    assert!(claimed.unwrap());
+    let mut m = McpServer::connect(serve(db).await).await.unwrap();
+    let claim = tool("task_claim", json!({"id":"t1","owner":"box/w3"}));
+    let refused = call(&mut m, claim.clone()).await;
+    assert_eq!(text(&refused), "server: t1 is for pc, not box/w3");
+
+    let task = text(&call(&mut m, tool("task_get", json!({"id":"t1"}))).await);
+    let assign = json!({"id":"t1","assignee":"box","expected_version":task["version"]});
+    let assign = tool("task_assign", assign);
+    let r = call(&mut m, assign.clone()).await;
+    assert_eq!(text(&r), json!({"assigned":true,"version":2}));
+    let got = text(&call(&mut m, claim).await);
+    assert_eq!(got["version"], 3, "{got}");
+    let late = call(&mut m, assign).await;
+    assert!(is_error(&late), "{late}");
 }
 
 /// The server does not check an owner's name, so the MCP server does, by the rule the
@@ -996,7 +1022,7 @@ fn ids_and_how_they_are_shown() -> [(String, String); 8] {
 }
 
 /// The server words it for `note_add`, with the prefix that all its errors have, and the
-/// MCP server for the other three. Both must show an odd or long id in the same way.
+/// MCP server for the other four. Both must show an odd or long id in the same way.
 #[tokio::test]
 async fn every_tool_says_in_the_same_words_that_there_is_no_such_task() {
     let mut m = mcp().await;
@@ -1006,6 +1032,10 @@ async fn every_tool_says_in_the_same_words_that_there_is_no_such_task() {
             ("task_get", json!({"id": id})),
             ("task_notes", json!({"id": id})),
             ("task_claim", json!({"id": id, "owner":"pc/a"})),
+            (
+                "task_assign",
+                json!({"id": id, "assignee":null, "expected_version":0}),
+            ),
         ] {
             let r = call(&mut m, tool(tool_name, arguments)).await;
             assert!(is_error(&r), "{r}");

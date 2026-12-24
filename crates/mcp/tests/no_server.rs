@@ -192,6 +192,11 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
         ("task_done", claim.clone(), true),
         ("task_fail", claim.clone(), true),
         ("task_release", claim, true),
+        (
+            "task_assign",
+            json!({"id": "t1", "assignee": "box", "expected_version": 1}),
+            true,
+        ),
     ];
     for (name, args, writes) in cases {
         let (addr, _) = scripted(vec![vec![FROZEN.into()]]).await;
