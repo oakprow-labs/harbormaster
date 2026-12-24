@@ -1,6 +1,6 @@
 # 0066. A repo can limit how many of its tasks are claimed at once
 
-Status: proposed, 2026-12-24. Updates ADR 0060, 0063 and 0065.
+Status: proposed, 2026-12-24. Updates ADR 0060, 0063, 0065, 0071 and 0076.
 
 ## Context
 - Nothing limits how many tasks of one repo are claimed at once, and nothing can pause a repo.
@@ -29,7 +29,7 @@ AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
 **The answer** to a claim that would have won with a place left is a refusal with the new code word `repo_full`: `web is full: 2 claimed, the limit is 2; the next lease ends at 1766275500`. The last part is left out if no claim there has an end. For a limit of 0 it is `web is paused: its limit is 0`.
 
 - The reasons come in this order: a wrong version or state gives `false`; then `not_for_you` ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)); then `repo_full`.
-- Until now a code meant that asking again will not help ([ADR 0060](0060-refusal-codes-and-portable-text.md)). This one passes by itself when enough claims have ended, or, for a paused repo, when the limit is raised or taken away. The sentence is now "asking again at once will not help; the text says what has to change".
+- Until now a code meant that asking again will not help ([ADR 0060](0060-refusal-codes-and-portable-text.md)). This one can pass by itself: when enough claims have ended. For a paused repo it passes when the limit is raised or taken away. The sentence is now "asking again at once will not help; the text says what has to change".
 
 **Renewing, finishing and releasing never look at the limit.** A lower limit ends no claim. It keeps new ones out until enough have ended.
 
@@ -110,3 +110,24 @@ Edit (2026-12-24): rejected for the requests and the commands:
 Edit (2026-12-24): limits of the hint. It does not know a repo whose tasks are all finished and that has no limit, so it can ask about a name that is right. And a task that is made under a misspelled repo still gets no hint, and no limit of the real repo counts for it.
 
 Edit (2026-12-24): tests for the requests and the commands: `harbormaster/tests/server.rs`, `harbormaster/tests/commands.rs` (on Turso, MVCC and Postgres, also after a `kill -9` and with a server that is too old) and `mcp/tests/skill.rs`.
+
+Edit (2026-12-24): a new task gets the hint too. So the last sentence about the limits of the hint above, that a task under a misspelled repo gets none, no longer holds.
+- **The rule and the words are those of `set-repo-limit`.** If the task's repo has no limit and no other unfinished task, but other repos have, `create_task` makes the task and answers `{"created": true, "hint": "is Web spelled right? It has no limit and no other unfinished task. The repos that have either: org/api, web"}`. The server and the command build the text from the same code.
+- An older client reads `created` and ignores the rest. A newer client gets no `hint` from an older server.
+- The client library has it as `Created::hint`, an `Option<String>`, and `task_create` of `harbormaster-mcp` as `hint` in its reply, only if there is one. The skill says what to do then. The repo of a task never changes ([ADR 0071](0071-create-a-task-with-its-brief.md)), so a wrong one is made again and the first is ended.
+- In `Store`, `Created` has a new field, `new_repo`. The `INSERT` that makes the task works it out in its `RETURNING`, on both databases, so a create is still one statement. SQLite does not say whether a subquery there sees the row that was just added, so the rule leaves that row out by its id and the answer is the same either way. Only if it is true does the server ask for the list of repos, as a read beside the writer queue. If that read fails, the answer has no hint, because the task is made.
+
+Edit (2026-12-24): rejected for the hint of a new task:
+- `"new_repo": true` in the reply, without the names: agents have no tool that lists the repos, and each client would need a request and words of its own.
+- The names as a list in the reply: each client would have to write the sentence. The list can be added later and breaks nobody.
+- Refusing the task, or asking for a second request that confirms the name: the first task of every new repo would need it.
+- Reading the list of repos before or after each create: a second round trip to Postgres for every task that has a repo.
+
+Edit (2026-12-24): limits of the hint of a new task:
+- The first task of a new repo gets it, and so does the next one in a repo without a limit whose tasks are all finished. It is a question and no error.
+- A repeated create makes nothing and gets no hint. If the connection broke before the first answer, nobody sees it.
+- Two tasks that are made at one moment by two Postgres stores without `hold()` do not see each other, so both can get it.
+- A create in a repo now reads `tasks` until it finds another unfinished task of that repo, as there is no index. With 10,000 finished tasks and that one behind them all, it took 3.9 ms at the median and not 3.5 on Turso, 5.7 and not 5.0 with MVCC, and 0.9 to 1.4 and not 0.4 on Postgres (100 creates each, in two runs on a small shared machine).
+- Because of that read, two creates at one moment can fail on a Postgres database whose default isolation level is `SERIALIZABLE`, if two stores without `hold()` make them: "could not serialize access". Nothing is written, and asking again is safe. A server has one writer, so its creates do not fail this way.
+
+Edit (2026-12-24): tests for the hint of a new task: `crewlog/tests/repo_limits.rs` (also 300 random calls whose answer is worked out from the list before), `harbormaster/tests/server.rs`, `client/tests/wire.rs` and `client.rs`, `mcp/tests/spec.rs` and `skill.rs`. Sources: PostgreSQL, [`INSERT`](https://www.postgresql.org/docs/18/sql-insert.html) ("Only rows that were successfully inserted or updated will be returned"), and SQLite, whose form Turso takes, [`RETURNING`](https://sqlite.org/lang_returning.html) (a subquery there that reads the changed table "might depend on unspecified behavior").
