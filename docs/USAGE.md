@@ -51,7 +51,7 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
-| `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when the lease ends that the error names. |
+| `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none. |
 | `no_such_task` | `insert_note_on_task` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 

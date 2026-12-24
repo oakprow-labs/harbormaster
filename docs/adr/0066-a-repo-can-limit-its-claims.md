@@ -24,6 +24,7 @@ AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
 - If the task is not there when the lock is asked for, the claim wins nothing and the statement does not run. It could see a task that was made in between, and would claim it with no lock. If the task is there, its repo is known, since that never changes.
 - Only claims and takeovers in the same repo ask for the same lock, and only if it has a limit. But a server has one writer, so while its claim waits, all its other writes wait too.
 - So nobody can keep the lock for long. If a program stops in the middle of a claim, Postgres ends its connection after 3 seconds, and nothing of that claim is written. Whoever waits then goes on. A claim that waits for one lock for 5 seconds gives `Busy`, has written nothing, and can be asked again.
+- A claim that fails is rolled back before its error goes out, and so is an upgrade or a restore. If its transaction stayed open until the next write, a database with an `idle_in_transaction_session_timeout` of its own would end the connection, and the lock of `hold()` with it.
 
 **The answer** to a claim that would have won with a place left is a refusal with the new code word `repo_full`: `web is full: 2 claimed, the limit is 2; the next lease ends at 1766275500`. The last part is left out if no claim there has an end. For a limit of 0 it is `web is paused: its limit is 0`.
 
@@ -43,6 +44,7 @@ There is no request or command for them yet. They come in the next change. The r
 **Snapshot, restore and the backup file** carry the limits ([ADR 0063](0063-backup-file.md)):
 - After the notes comes a line for each limit, `{"repo_limit":{"repo":"web","max_claims":2}}`, and the last line counts them in `repo_limits`. The format is still 1, and `schema` is 3.
 - Files with schema 2 can still be read; they have no limits.
+- A limit below 0 is refused, as `set_repo_limit` refuses it.
 - A database that has only limits is not empty, so `restore` refuses it.
 
 ## Breaks
@@ -72,6 +74,7 @@ What older versions do after the upgrade:
 ## Consequences
 - Each claim on Postgres is now four round trips and not one.
 - A server that stands still for 3 seconds in the middle of a claim loses its connection and with it the lock on its database. Its next write takes the lock again, as after any lost connection (ADR 0058).
+- In the same way, a Rust caller that called `hold()` and drops the future of a claim halfway can lose its lock until its next write; the server drops none.
 - In a repo with a limit, a claim reads the whole table `tasks` to count, as there is no index. With 10,000 finished tasks, a claim took 3.7 ms at the median and not 3.0 on Turso, 4.6 and not 2.9 with MVCC, and 1.6 and not 1.0 on Postgres (100 claims each, in one run on a small shared machine).
 - What a refusal says is read just after the claim. If a place became free in between, the answer is `false`.
 
@@ -81,7 +84,7 @@ Known limits:
 - A worker that lost its lease and works on is not counted.
 - There is no authentication yet, so any program that can write to the database can change a limit.
 
-Tests: `crewlog/tests/repo_limits.rs` (the rules, the second a lease ends, 1,000 random calls, a lock that is not given back, a program that stops in a claim), `claim_races.rs` (claims and takeovers at once, claims of tasks that are being made, two Postgres stores at three isolation levels), `hold_pg.rs` (a claim's time limits end with it), `restore.rs`, `snapshot.rs` and `schema_version.rs`, all on Turso, MVCC and Postgres; the unit tests in `crewlog/src/schema.rs` for `kill -9` around each statement of the upgrade and for the older version's rule; `harbormaster/tests/backup.rs`, `queue.rs` and `server.rs`.
+Tests: `crewlog/tests/repo_limits.rs` (the rules, the second a lease ends, 1,000 random calls, a lock that is not given back, a program that stops in a claim), `claim_races.rs` (claims and takeovers at once, claims of tasks that are being made, two Postgres stores at three isolation levels), `hold_pg.rs` (a claim's time limits end with it, and one that fails keeps the lock), `restore.rs`, `snapshot.rs` and `schema_version.rs`, all on Turso, MVCC and Postgres; the unit tests in `crewlog/src/schema.rs` for `kill -9` around each statement of the upgrade and for the older version's rule; `harbormaster/tests/backup.rs`, `queue.rs` and `server.rs`.
 
 Sources: PostgreSQL, [transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html) (each statement at `READ COMMITTED` sees what was committed before it began), [row locks](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS), [`lock_timeout`](https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-LOCK-TIMEOUT) and [`idle_in_transaction_session_timeout`](https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-IDLE-IN-TRANSACTION-SESSION-TIMEOUT).
 

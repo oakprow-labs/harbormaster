@@ -301,7 +301,7 @@ pub trait Store {
     ///
     /// If only the limit of the task's repo is in the way, it is `Error::Refused` with the
     /// code `repo_full`, here and in `reclaim_expired`. The message says when the next lease
-    /// in that repo ends (ADR 0066).
+    /// in that repo ends, unless the limit is 0 (ADR 0066).
     fn claim_task_leased(
         &self,
         id: &str,
