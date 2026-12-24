@@ -52,7 +52,7 @@ const READ_ONLY_TOOLS: [&str; 5] = [
 const DEFAULT_TTL: i64 = 900;
 /// The longest name the server takes, in bytes.
 const MAX_NAME_BYTES: usize = 200;
-/// The most characters of an id in the answer that there is no such task.
+/// The most characters of an id that [`shown_id`] shows.
 const SHOWN_ID_CHARS: usize = 100;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -199,13 +199,14 @@ fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
 
 fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
     format!(
-        "{owner} holds no live claim on {id} at version {version}; it expired, was taken over, or is already final"
+        "{owner} holds no live claim on {} at version {version}; it expired, was taken over, or is already final",
+        shown_id(id)
     )
 }
 
-/// An id that is on no task, as the server shows it in its refusal `no_such_task`: cut if
-/// it is long, and written as a Rust string if it is empty or has a space or a character
-/// to escape.
+/// An id that may be on no task, so it can be anything and as long as a request. It is
+/// shown as in the server's refusal `no_such_task`: cut if it is long, and written as a
+/// Rust string if it is empty or has a space or a character to escape.
 fn shown_id(id: &str) -> String {
     let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
     let quoted = format!("{start:?}");
