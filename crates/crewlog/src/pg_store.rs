@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
-use crate::{Error, Note, Snapshot, Store, Task, numbered_placeholders};
+use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task, numbered_placeholders};
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
 /// note takes its own, so an upgrade and a writer cannot deadlock.
@@ -504,6 +504,32 @@ impl Store for PgStore {
         )
         .await
         .map(drop)
+    }
+
+    async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
+        crate::check_new_task(new)?;
+        let changed = self
+            .run(
+                "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+                 created_by, created_at, updated_at, brief)
+                 VALUES (?, ?, 'open', NULL, 0, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (id) DO NOTHING",
+                |q| {
+                    q.bind(&new.id)
+                        .bind(&new.title)
+                        .bind(&new.repo)
+                        .bind(&new.assignee)
+                        .bind(&new.created_by)
+                        .bind(now)
+                        .bind(now)
+                        .bind(&new.brief)
+                },
+            )
+            .await?;
+        if changed == 1 {
+            return Ok(Created { created: true });
+        }
+        crate::already_there(new, self.get_task(&new.id).await?)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {

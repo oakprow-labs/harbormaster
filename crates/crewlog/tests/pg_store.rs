@@ -108,6 +108,11 @@ contract!(
     a_note_under_a_claim_keeps_its_task_and_time,
     text_with_a_zero_byte_is_refused_and_changes_nothing,
     an_id_of_1024_bytes_is_stored_and_1025_is_refused,
+    a_created_task_keeps_every_field_and_lists_without_its_brief,
+    repeating_a_create_changes_nothing,
+    a_create_that_differs_already_exists_and_changes_nothing,
+    a_brief_and_names_are_stored_up_to_their_limit,
+    a_new_task_with_bad_text_is_refused_and_changes_nothing,
 );
 
 #[tokio::test]

@@ -89,6 +89,47 @@ impl Task {
     }
 }
 
+/// A task to make with [`Store::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NewTask {
+    pub id: String,
+    pub title: String,
+    /// Who makes the task.
+    pub created_by: String,
+    /// What to do, in full.
+    pub brief: Option<String>,
+    pub repo: Option<String>,
+    /// Who the task is meant for. It is a label: anyone can claim the task.
+    pub assignee: Option<String>,
+}
+
+impl NewTask {
+    /// A task with no brief, repo or assignee.
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        created_by: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            created_by: created_by.into(),
+            brief: None,
+            repo: None,
+            assignee: None,
+        }
+    }
+}
+
+/// The answer of [`Store::create_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Created {
+    /// False if an earlier call had made the same task.
+    pub created: bool,
+}
+
 /// Every task and note of a board, all as they were at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -196,6 +237,21 @@ pub trait Store {
         title: &str,
         now: i64,
     ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Adds an open, unowned task at version 0, made at `now`.
+    ///
+    /// Asking again is safe. If the id has a task with the same title, brief, repo and
+    /// maker, the answer is `created: false` and nothing changes, whatever happened to
+    /// the task since. The assignee is not compared. If one of the four differs, it is
+    /// `Error::Refused` with the code `already_exists`.
+    ///
+    /// `Error::Refused` with the code `invalid`: a brief that is empty or over 32,768
+    /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
+    /// has a space, a control character or an empty part around a `/` (ADR 0071).
+    fn create_task(
+        &self,
+        task: &NewTask,
+        now: i64,
+    ) -> impl Future<Output = Result<Created, Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
     /// Claims an open task if its version is still `expected_version`; true means this
     /// call won (ADR 0052). The claim ends at `now + ttl`, so a claimer that crashes does

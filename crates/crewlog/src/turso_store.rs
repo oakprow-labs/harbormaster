@@ -9,7 +9,7 @@ use turso::{Connection, Database, Row, Value};
 
 use crate::new_mvcc;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
-use crate::{Error, Note, Snapshot, Store, Task};
+use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
@@ -598,6 +598,31 @@ impl Store for TursoStore {
         )
         .await
         .map(drop)
+    }
+
+    async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
+        crate::check_new_task(new)?;
+        let changed = self
+            .run(
+                "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+                 created_by, created_at, updated_at, brief)
+                 VALUES (?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7)
+                 ON CONFLICT (id) DO NOTHING",
+                vec![
+                    s(&new.id),
+                    s(&new.title),
+                    text_or_null(&new.repo),
+                    text_or_null(&new.assignee),
+                    s(&new.created_by),
+                    Value::Integer(now),
+                    text_or_null(&new.brief),
+                ],
+            )
+            .await?;
+        if changed == 1 {
+            return Ok(Created { created: true });
+        }
+        crate::already_there(new, self.get_task(&new.id).await?)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
