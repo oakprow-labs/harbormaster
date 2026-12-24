@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use harbormaster_client::{Client, Error, Note, Task};
+use harbormaster_client::{Client, Error, NewTask, Note, Task};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
@@ -41,6 +41,10 @@ const TOOL_NAMES: [&str; 11] = [
 /// The tools that write nothing, so that a call without an answer is safe to repeat.
 const READ_ONLY_TOOLS: [&str; 4] = ["note_get", "note_search", "task_get", "task_list"];
 const DEFAULT_TTL: i64 = 900;
+/// How the answer to `create_task` begins on a server from before it, which makes no task.
+const NO_CREATE_TASK: &str = "bad request: unknown variant `create_task`";
+/// The longest name the server takes, in bytes.
+const MAX_NAME_BYTES: usize = 200;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -83,6 +87,7 @@ fn new_id(prefix: &str) -> String {
 
 fn tool_defs() -> Value {
     let s = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    let session = json!({"type": "string", "description": "your name as machine/session, for example pc/alice"});
     json!([
         {"name": "note_add", "description": "Write a note (decision, handoff, observation) to the shared board.",
          "inputSchema": s(json!({"author": {"type": "string"}, "kind": {"type": "string"}, "body": {"type": "string"}, "task": {"type": "string", "description": "write only while author holds a live claim on this task"}, "version": {"type": "integer", "description": "the claim's version; required with task"}}), &["author", "kind", "body"])},
@@ -90,16 +95,16 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "note_search", "description": "Find notes whose body contains a keyword.",
          "inputSchema": s(json!({"keyword": {"type": "string"}}), &["keyword"])},
-        {"name": "task_create", "description": "Create an open task; returns its id.",
-         "inputSchema": s(json!({"title": {"type": "string"}}), &["title"])},
+        {"name": "task_create", "description": "Create an open task; returns its id. Say in `brief` what to do: it cannot be changed later.",
+         "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its title, repo and brief (what to do).",
-         "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
+         "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
-        {"name": "task_get", "description": "Read a task: state, owner, version, lease expiry, when it was made and last changed.",
+        {"name": "task_get", "description": "Read a task: its brief, repo, assignee, state, owner, version, lease expiry, when it was made and last changed.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
-        {"name": "task_list", "description": "List tasks in id order, optionally only those in one state.",
-         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}}), &[])},
+        {"name": "task_list", "description": "List tasks in id order, without their briefs; optionally only those in one state, of one repo or for one name.",
+         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}, "repo": {"type": "string"}, "for": {"type": "string", "description": "only tasks meant for this name; for pc/alice, those for pc and for pc/alice"}}), &[])},
         {"name": "task_done", "description": "Mark your claimed task done. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
         {"name": "task_fail", "description": "Mark your claimed task failed. Pass the version task_claim returned.",
@@ -114,6 +119,50 @@ fn str_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| format!("`{key}` must be a string"))
+}
+
+/// An argument that may be left out. Empty is an error: a model that fills in every
+/// argument would otherwise filter a list down to nothing.
+fn optional_arg(args: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+        Some(_) => Err(format!(
+            "`{key}` must be a string that is not empty; leave it out if there is none"
+        )),
+    }
+}
+
+/// The caller's own name. Its first part will be matched to a machine once there is
+/// authentication, so a name without one is refused.
+fn session_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
+    let name = str_arg(args, key)?;
+    let whole = name.contains('/') && name.split('/').all(|part| !part.is_empty());
+    let odd = name.contains(|c: char| c.is_whitespace() || c.is_control());
+    if !whole || odd || name.len() > MAX_NAME_BYTES {
+        return Err(format!(
+            "`{key}` must be your name as `machine/session`, for example `pc/alice`, with no spaces and at most {MAX_NAME_BYTES} bytes"
+        ));
+    }
+    Ok(name)
+}
+
+/// Refuses an argument the tool does not have. A misspelled `brief` would otherwise be
+/// lost, and a misspelled filter would show every task.
+fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
+    match args.keys().find(|k| !known.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(k) => Err(format!(
+            "unknown argument `{k}`; the arguments are {}",
+            known.join(", ")
+        )),
+    }
+}
+
+/// Whether a task for `assignee` is for `name`: `pc` is for `pc` and `pc/alice`, not `pc2`.
+fn is_for(assignee: &str, name: &str) -> bool {
+    name.strip_prefix(assignee)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, String> {
@@ -418,20 +467,31 @@ impl McpServer {
                     .map_err(|e| fail(&e))
             }
             "task_create" => {
+                only_args(
+                    args,
+                    &["title", "created_by", "brief", "repo", "assignee", "id"],
+                )?;
                 let title = str_arg(args, "title")?;
-                let id = new_id("t");
-                client
-                    .insert_task(&id, &title)
-                    .await
-                    .map(|()| json!({"id": id}))
-                    .map_err(|e| fail(&e))
+                let created_by = session_arg(args, "created_by")?;
+                let id = optional_arg(args, "id")?.unwrap_or_else(|| new_id("t"));
+                let mut task = NewTask::new(id, title, created_by);
+                task.brief = optional_arg(args, "brief")?;
+                task.repo = optional_arg(args, "repo")?;
+                task.assignee = optional_arg(args, "assignee")?;
+                match client.create_task(&task).await {
+                    Ok(made) => Ok(json!({"id": task.id, "created": made.created})),
+                    Err(Error::Server(e)) if e.starts_with(NO_CREATE_TASK) => {
+                        Err("no task was created: the harbormaster server is too old for task_create; upgrade the server".into())
+                    }
+                    Err(e) => Err(fail(&e)),
+                }
             }
             "task_get" => {
                 let id = str_arg(args, "id")?;
                 Self::read_task(client, &id).await.map(|t| task_json(&t))
             }
             "task_claim" => {
-                let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
+                let (id, owner) = (str_arg(args, "id")?, session_arg(args, "owner")?);
                 let ttl = ttl_arg(args, Some(DEFAULT_TTL))?;
                 Self::claim(client, &id, &owner, ttl).await
             }
@@ -450,6 +510,7 @@ impl McpServer {
                 }
             }
             "task_list" => {
+                only_args(args, &["state", "repo", "for"])?;
                 let state = match args.get("state") {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(
@@ -458,11 +519,17 @@ impl McpServer {
                             .ok_or("`state` must be open, claimed, done or failed")?,
                     ),
                 };
-                client
-                    .list_tasks(state)
-                    .await
-                    .map(|ts| json!({"tasks": ts.iter().map(listed_json).collect::<Vec<_>>()}))
-                    .map_err(|e| fail(&e))
+                let repo = optional_arg(args, "repo")?;
+                let name = optional_arg(args, "for")?;
+                let mut tasks = client.list_tasks(state).await.map_err(|e| fail(&e))?;
+                if repo.is_some() {
+                    tasks.retain(|t| t.repo == repo);
+                }
+                if let Some(name) = name {
+                    tasks.retain(|t| t.assignee.as_deref().is_some_and(|a| is_for(a, &name)));
+                }
+                let rows: Vec<Value> = tasks.iter().map(listed_json).collect();
+                Ok(json!({"tasks": rows}))
             }
             "task_done" | "task_fail" => {
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);

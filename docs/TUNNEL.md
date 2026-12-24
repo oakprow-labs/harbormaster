@@ -15,6 +15,8 @@ On one Linux machine (OpenSSH 9.6p1, harbormaster built from commit `621eb90`), 
 - the claim whose answer is lost: only by [`scripts/test_tunnel_trial.py`](../scripts/test_tunnel_trial.py), through its TCP relay on the same machine, not through `ssh`;
 - keep-alive (with an earlier build, `aeebdd1`, as were the refusals above): with the server's side stopped, `ssh` gave up after 46 seconds; with `ssh` stopped, the server dropped the session after 117 seconds.
 
+The script has changed since those runs: it names its sessions `trial/a` and `trial/b` and sends `created_by`, as `harbormaster-mcp` now requires ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). With that change it has been run only by `scripts/test_tunnel_trial.py`, on one machine, not through `ssh`.
+
 **Not run: anything on Windows.** No PowerShell command here, `tunnel.ps1`, the scheduled task, a Windows build of `harbormaster-mcp` or the trial script on Windows. Also not run: a system `sshd`, `sudo`, a separate `tunnel` user with a `nologin` shell, two machines, a real sleep, and Claude Code sessions (the script drives `harbormaster-mcp` itself). The test `sshd` needed `StrictModes no` and `UsePAM no`; leave your server's settings for both as they are. Refusal of a *local* Unix-socket forward is not proven: an `sshd` without root refused it whatever its settings.
 
 ## 1. Server side
@@ -174,7 +176,7 @@ On the PC, with the tunnel up on 7879, in a checkout of this repository at the s
 py -3 scripts\tunnel_trial.py --addr 127.0.0.1:7879 STEP
 ```
 
-The script runs two sessions (`trial-a`, `trial-b`), each its own `harbormaster-mcp`. It writes every call and its answer to `tunnel-trial.jsonl`, then checks the board: each acknowledged write is there (a renewed claim that is still held ends no earlier than the last renewal said), and no note is there twice. A write that got no answer may be there or not. It prints `PASS` or `FAIL` and exits non-zero on a failure. It refuses a board holding any task it did not make. Do not point it at a real board: what it writes stays.
+The script runs two sessions (`trial/a`, `trial/b`), each its own `harbormaster-mcp`. It writes every call and its answer to `tunnel-trial.jsonl`, then checks the board: each acknowledged write is there (a renewed claim that is still held ends no earlier than the last renewal said), and no note is there twice. A write that got no answer may be there or not. It prints `PASS` or `FAIL` and exits non-zero on a failure. It refuses a board holding any task it did not make. Do not point it at a real board: what it writes stays.
 
 `check` reads every run in `tunnel-trial.jsonl`. If the trial server's database is new and the file is left from an earlier one, rename or delete the file first, or `check` reports the old writes as lost.
 
@@ -186,7 +188,7 @@ The script runs two sessions (`trial-a`, `trial-b`), each its own `harbormaster-
 | `cut-claim` `cut-note` `cut-finish`, **suspend and resume** | At "Cut the link", suspend the tunnel's `ssh.exe`: Resource Monitor (`resmon`, may ask for an administrator), CPU tab, right-click, Suspend Process. Press Enter, wait about 30 s for "Restore the link", then Resume Process and press Enter. | The call ends with "did not answer ... within 30s". The script reads the board and either leaves the write alone or repeats it. In the Linux run the claim had not arrived, and the note and the finish had. | `PASS` for each step |
 | The same three, **suspend and end** | As above, but at "Restore the link" end the suspended process (`Stop-Process -Id ID -Force`). | The same message. The loop starts `ssh` again, a few "not back yet" lines follow, and the write is repeated because it never arrived. | `PASS` for each step |
 | The same three, **network off** | At "Cut the link", switch Wi-Fi off or unplug; at "Restore", back on. | The same message, or "closed the connection". Either outcome for the write is fine. | `PASS` for each step |
-| `killed` | Nothing. The first session claims a task for 120 s and its process is killed. | The second session is refused, waits, and takes the task over after about 2 minutes. A new `trial-a` with the old version can neither finish nor note. | `PASS killed` |
+| `killed` | Nothing. The first session claims a task for 120 s and its process is killed. | The second session is refused, waits, and takes the task over after about 2 minutes. A new `trial/a` with the old version can neither finish nor note. | `PASS killed` |
 | `sleep` | At the prompt, put the PC to sleep (Start, Power, Sleep) for 3 minutes or more, wake it and press Enter. | The task with the 120 s lease can no longer be finished by its old holder and is taken over; the task with the long lease is finished by its holder. Note the "board answered ... later" time. | `PASS sleep`, and the board answers within 2 minutes of waking |
 | `check` | Stop the trial server with Ctrl+C, start it again with the same command, then run `check`. | Every recorded write is still as acknowledged. | `PASS check` |
 
@@ -194,7 +196,7 @@ A step that says "the cut did not take" tried nothing: the call was answered, so
 
 A claim that reaches the board while its answer is lost is the awkward case: nobody holds its `version`, and it waits for its lease. A cut link rarely lands there, because `task_claim` reads the task first. `scripts/test_tunnel_trial.py` forces it.
 
-Then once with real sessions, because the script is not Claude Code: open two, ask the first to create a task titled `trial by hand`, claim it for 120 seconds as `session-a` and write a handoff note; close its window; ask the second to claim the task as `session-b`. It should be refused, with the holder's name and the time, and succeed after that time.
+Then once with real sessions, because the script is not Claude Code: open two, ask the first to create a task titled `trial by hand`, claim it for 120 seconds as `pc/session-a` and write a handoff note; close its window; ask the second to claim the task as `pc/session-b`. It should be refused, with the holder's name and the time, and succeed after that time.
 
 Afterwards stop the tunnel and the trial server, and delete `~/tunnel-trial` on the server.
 
@@ -232,7 +234,7 @@ A tunnel that drops fails the call at once; one that hangs fails it after 30 sec
 | `task_renew` | `task_get` | a later `lease_until` means it worked |
 | `task_done`, `task_fail`, `task_release` | `task_get` | the state shows it |
 
-After the link is back, wait a little and look again before repeating a `task_create` or a `note_add`: a write the old connection still carried can land after your first look, and repeating it stores it twice.
+After the link is back, wait a little and look again before repeating a `task_create` or a `note_add`: a write the old connection still carried can land after your first look, and repeating it stores it twice. A `task_create` that you gave an `id` of your own is different: repeat it with the same arguments, and no second task is made ([USAGE.md](USAGE.md)).
 
 A claim lasts 900 seconds unless you ask for more, and the time runs while the PC sleeps or is cut off. Once it has ended, the old holder can no longer finish: claim the task again.
 

@@ -253,8 +253,8 @@ class Wiring(unittest.TestCase):
         )
         self.failures("killed", answer, ttl=0)
         calls = answer.calls
-        self.assertLess(calls.index("trial-a task_claim"), calls.index("kill trial-a"))
-        self.assertLess(calls.index("kill trial-a"), calls.index("trial-b task_claim"))
+        self.assertLess(calls.index("trial/a task_claim"), calls.index("kill trial/a"))
+        self.assertLess(calls.index("kill trial/a"), calls.index("trial/b task_claim"))
 
     def test_a_cut_that_the_call_got_through_fails_the_step(self):
         answer = Scripted(task_create=CREATED, task_claim=[claimed(1)], note_add=[("ok", {"id": "n1"})])
@@ -281,7 +281,7 @@ class Wiring(unittest.TestCase):
                 task_get=[("ok", task("done"))],
             )
             self.cut_step("cut-note", answer)
-            self.assertEqual(answer.calls.count("trial-a note_add"), writes)
+            self.assertEqual(answer.calls.count("trial/a note_add"), writes)
 
     def test_each_call_goes_to_the_record_file(self):
         trial = self.trial(Scripted(note_add=[("ok", {"id": "n1"})]))
@@ -289,7 +289,7 @@ class Wiring(unittest.TestCase):
         for _ in range(2):
             trial.run("basic")
         written = [json.loads(line) for line in self.record_path.read_text().splitlines()]
-        self.assertEqual([(r["session"], r["tool"], r["reply"]) for r in written], [("trial-a", "note_add", {"id": "n1"})] * 2)
+        self.assertEqual([(r["session"], r["tool"], r["reply"]) for r in written], [("trial/a", "note_add", {"id": "n1"})] * 2)
 
     def test_all_runs_every_step(self):
         ran = []
@@ -307,7 +307,7 @@ class Wiring(unittest.TestCase):
         answer = Scripted(task_list=[("ok", {"tasks": [task("open", title="fix the build")]})])
         with self.assertRaises(tt.NotThrowaway):
             self.trial(answer).run("basic")
-        self.assertEqual(answer.calls, ["trial-check task_list"])
+        self.assertEqual(answer.calls, ["trial/check task_list"])
         self.assertEqual(self.main(answer, "basic"), 2)
 
     def test_the_check_step_fails_on_a_lost_write(self):
@@ -472,8 +472,8 @@ class AgainstAServer(unittest.TestCase):
         self.run_step("cut-claim", lose_the_reply, restore)
         claims = [r for r in map(json.loads, self.trial.record_path.read_text().splitlines()) if r["tool"] == "task_claim"]
         lost, second, *_, takeover = claims
-        self.assertEqual((lost["outcome"], second["session"], second["outcome"]), ("error", "trial-b", "error"))
-        self.assertIn("is held by trial-a", second["reply"])
+        self.assertEqual((lost["outcome"], second["session"], second["outcome"]), ("error", "trial/b", "error"))
+        self.assertIn("is held by trial/a", second["reply"])
         self.assertEqual(takeover["outcome"], "ok")
         lease_until = int(second["reply"].rsplit(" ", 1)[1])
         self.assertGreaterEqual(takeover["time"], lease_until)

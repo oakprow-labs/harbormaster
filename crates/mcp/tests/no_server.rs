@@ -22,7 +22,7 @@ use tokio::time::{Instant, timeout};
 const FROZEN: &str = "";
 const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"a","kind":"k","body":"hello"}}"#;
 const OPEN: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
-const HELD: &str = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"a","version":1,"lease_until":4102444800}}"#;
+const HELD: &str = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/a","version":1,"lease_until":4102444800}}"#;
 
 type Seen = Arc<Mutex<Vec<Value>>>;
 
@@ -146,7 +146,7 @@ async fn a_peer_that_stops_half_way_through_a_reply_fails_the_call_and_the_next_
 
 #[tokio::test]
 async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
-    let claim = json!({"id": "t1", "owner": "a", "version": 1, "ttl_seconds": 60});
+    let claim = json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60});
     let cases = [
         ("note_get", json!({"id": "n1"}), false),
         ("note_search", json!({"keyword": "k"}), false),
@@ -157,7 +157,11 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
             json!({"author": "a", "kind": "k", "body": "b"}),
             true,
         ),
-        ("task_create", json!({"title": "x"}), true),
+        (
+            "task_create",
+            json!({"title": "x", "created_by": "pc/a"}),
+            true,
+        ),
         ("task_claim", claim.clone(), true),
         ("task_renew", claim.clone(), true),
         ("task_done", claim.clone(), true),
@@ -186,13 +190,13 @@ async fn a_claim_that_went_through_unanswered_is_not_handed_out_again_by_owner_n
     ])
     .await;
     let mut m = McpServer::connect(addr).await.unwrap();
-    let claim = json!({"id": "t1", "owner": "a"});
+    let claim = json!({"id": "t1", "owner": "pc/a"});
     let said = call_frozen(&mut m, "task_claim", claim.clone(), CALL_LIMIT).await;
     assert!(said.contains("may have gone through"), "{said}");
     assert_eq!(ops(&seen), ["get_task", "claim_task_leased"]);
 
     let said = call(&mut m, "task_claim", claim).await.unwrap_err();
-    assert_eq!(said, "t1 is held by a until 4102444800");
+    assert_eq!(said, "t1 is held by pc/a until 4102444800");
 }
 
 #[tokio::test]
@@ -271,7 +275,7 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
     let tools: Value = serde_json::from_str(&ask(list).await).unwrap();
     assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 11);
 
-    let create = request("task_create", &json!({"title": "x"}));
+    let create = request("task_create", &json!({"title": "x", "created_by": "pc/a"}));
     let said = outcome(&ask(create.clone()).await).unwrap_err();
     assert!(
         said.contains(&format!("cannot reach harbormaster at {addr}")),
