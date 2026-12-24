@@ -54,3 +54,5 @@ Edit (2026-12-23): consequences of the requests on the wire:
 - The MCP tools do not use the two requests yet.
 
 Edit (2026-12-23): tests for the requests on the wire: `harbormaster/tests/server.rs`, `harbormaster/tests/queue.rs`, `client/tests/client.rs` and `client/tests/wire.rs`.
+
+Edit (2026-12-23): the MCP tools use the two requests since [ADR 0083](0083-a-tasks-notes-in-the-mcp-tools.md).

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewlog::{DEFAULT_LEASE_SECS, Db, MAX_LEASE_SECS, Store, connect};
+use crewlog::{DEFAULT_LEASE_SECS, Db, MAX_LEASE_SECS, Note, Store, connect};
 use harbormaster::{Server, WriterQueue};
 use harbormaster_client::{Client, NewTask};
 use harbormaster_mcp::McpServer;
@@ -118,6 +118,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "task_fail",
             "task_get",
             "task_list",
+            "task_notes",
             "task_release",
             "task_renew"
         ]
@@ -151,7 +152,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 12);
 }
 
 #[tokio::test]
@@ -911,6 +912,101 @@ async fn a_note_under_a_claim_is_refused_once_the_claim_is_gone() {
     assert!(
         !is_error(&call(&mut m, plain).await),
         "a note with no task needs no claim"
+    );
+}
+
+#[tokio::test]
+async fn a_note_about_a_task_is_found_with_it_whoever_holds_it() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    let add = |body: &str, about: &str| {
+        tool(
+            "note_add",
+            json!({"author":"server/lead","kind":"decision","body":body,"about":about}),
+        )
+    };
+    let listed = async |m: &mut McpServer| {
+        let r = call(m, tool("task_notes", json!({"id": id}))).await;
+        assert!(!is_error(&r), "{r}");
+        let mut bodies: Vec<String> = text(&r)["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["body"].as_str().unwrap().to_owned())
+            .collect();
+        bodies.sort();
+        bodies
+    };
+    assert!(listed(&mut m).await.is_empty());
+
+    let claim = json!({"id": id, "owner":"pc/a"});
+    let done = json!({"id": id, "owner":"pc/a","version":1});
+    for (body, then) in [
+        ("1 open", tool("task_claim", claim)),
+        ("2 held", tool("task_done", done)),
+        ("3 done", tool("task_get", json!({"id": id}))),
+    ] {
+        let r = call(&mut m, add(body, &id)).await;
+        assert!(!is_error(&r), "{body}: {r}");
+        assert!(!is_error(&call(&mut m, then).await), "{body}");
+    }
+    let plain = json!({"author":"pc/a","kind":"k","body":format!("4 names {id} in its text")});
+    assert!(!is_error(&call(&mut m, tool("note_add", plain)).await));
+    assert_eq!(listed(&mut m).await, ["1 open", "2 held", "3 done"]);
+
+    let lost = call(&mut m, add("5 lost", "nope")).await;
+    assert!(is_error(&lost), "{lost}");
+    assert!(text(&lost).as_str().unwrap().contains("no task nope"));
+    let found = call(&mut m, tool("note_search", json!({"keyword":"5 lost"}))).await;
+    assert_eq!(text(&found), json!([]), "nothing was written");
+    let r = call(&mut m, tool("task_notes", json!({"id":"nope"}))).await;
+    assert!(is_error(&r), "{r}");
+}
+
+/// The first holder's claim is dated in the past at the store: it wrote a note, then crashed.
+#[tokio::test]
+async fn whoever_takes_a_task_over_is_told_so_and_finds_its_notes() {
+    let db = database().await;
+    db.insert_task("t1", "x", 0).await.unwrap();
+    db.insert_task("t2", "never held", 0).await.unwrap();
+    assert!(
+        db.claim_task_leased("t1", "pc/a", 0, 100, 60)
+            .await
+            .unwrap()
+    );
+    let left = Note::new("n1", 110, "pc/a", "handoff", "stopped at step 3");
+    let written = db.insert_note_fenced(&left, "t1", "pc/a", 1, 110).await;
+    assert!(written.unwrap());
+    let addr = serve(db).await;
+    let mut lead = McpServer::connect(addr).await.unwrap();
+    let mut worker = McpServer::connect(addr).await.unwrap();
+    let correction = json!({"author":"server/lead","kind":"decision",
+        "body":"Leave the old table alone.","about":"t1"});
+    let r = call(&mut lead, tool("note_add", correction)).await;
+    assert!(!is_error(&r), "{r}");
+
+    let claim = |id: &str| tool("task_claim", json!({"id":id,"owner":"pc/b"}));
+    let got = text(&call(&mut worker, claim("t1")).await);
+    assert_eq!(
+        (&got["taken_over"], &got["notes"], &got["version"]),
+        (&json!(true), &json!(2), &json!(2)),
+        "{got}"
+    );
+    let r = call(&mut worker, tool("task_notes", json!({"id":"t1"}))).await;
+    let notes = text(&r)["notes"].clone();
+    let read = |n: usize| (notes[n]["author"].as_str(), notes[n]["body"].as_str());
+    assert_eq!(read(0), (Some("pc/a"), Some("stopped at step 3")));
+    assert_eq!(
+        read(1),
+        (Some("server/lead"), Some("Leave the old table alone."))
+    );
+    assert_eq!(notes.as_array().unwrap().len(), 2);
+
+    let fresh = text(&call(&mut worker, claim("t2")).await);
+    assert_eq!(
+        (&fresh["taken_over"], &fresh["notes"]),
+        (&json!(false), &json!(0)),
+        "{fresh}"
     );
 }
 

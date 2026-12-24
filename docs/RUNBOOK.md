@@ -277,7 +277,7 @@ Stop the sessions and every `harbormaster-mcp`, take a backup while the server s
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
-Copy the new skill to every project as well (section 3). With the old one, sessions use names without a machine, which `task_claim` and `task_create` refuse.
+Copy the new skill to every project as well (section 3). With the old one, sessions use names without a machine, which `task_claim` and `task_create` refuse. Do not copy it before the new `harbormaster-mcp` is there: an old one ignores `about` and puts the note on no task.
 
 The database keeps the number of its schema (ADR 0059). A server that is older than the database changes nothing and exits 1 with "this database has schema 2; this harbormaster knows up to 1; use a newer one" (with the real numbers): install the newer version, or restore the backup. A server that was already running does the same at its next write after it has lost the lock, for example when Postgres restarts. A server that lost its lock keeps answering reads from a newer database until its next write. The unit restarts a server that exits every 2 seconds without limit, so stop it with `sudo systemctl stop harbormaster` and look for the message with `journalctl -u harbormaster`.
 
