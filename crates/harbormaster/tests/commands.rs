@@ -1343,7 +1343,21 @@ fn an_odd_name_is_one_word_on_one_line_of_the_list() {
 }
 
 /// Answers each line of one connection with the next of `replies`, then closes it.
-fn scripted_server(replies: &'static [&'static str]) -> String {
+fn scripted_server<R: AsRef<[u8]> + Sync>(replies: &'static [R]) -> String {
+    server_that_ends_with(replies, |_| ())
+}
+
+/// Leaves the request after `replies` unread and closes, which resets the connection.
+fn resetting_server(replies: &'static [&'static str]) -> String {
+    server_that_ends_with(replies, |socket| {
+        socket.peek(&mut [0]).unwrap();
+    })
+}
+
+fn server_that_ends_with<R: AsRef<[u8]> + Sync>(
+    replies: &'static [R],
+    end: fn(&TcpStream),
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
@@ -1351,8 +1365,9 @@ fn scripted_server(replies: &'static [&'static str]) -> String {
         let mut requests = BufReader::new(socket.try_clone().unwrap()).lines();
         for reply in replies {
             requests.next().unwrap().unwrap();
-            (&socket).write_all(reply.as_bytes()).unwrap();
+            (&socket).write_all(reply.as_ref()).unwrap();
         }
+        end(&socket);
     });
     addr
 }
@@ -1399,6 +1414,29 @@ fn a_server_that_does_not_answer_as_it_should_is_an_error() {
         let error = fails(args);
         assert!(error.contains(&format!("cannot reach {closed}")), "{error}");
     }
+}
+
+/// `backup` says the same for the first.
+#[test]
+fn a_connection_that_is_reset_and_a_reply_that_is_no_text_are_said_as_such() {
+    let reset = "harbormaster: the connection to the server broke: ";
+    for args in [&["list-repos"][..], &["set-repo-limit", "web", "1"]] {
+        let with = |addr: &str| {
+            let mut args = args.to_vec();
+            args.insert(1, addr);
+            fails(&args)
+        };
+        let error = with(&resetting_server(&[]));
+        assert!(error.starts_with(reset), "{args:?}: {error}");
+        assert!(!error.contains("may be set"), "nothing was sent: {error}");
+        let addr = scripted_server(&[b"\xff\xfe\n"]);
+        let another = format!("harbormaster: {addr} is not a harbormaster server\n");
+        assert_eq!(with(&addr), another, "{args:?}");
+    }
+    let addr = resetting_server(&["{\"repos\":[]}\n"]);
+    let error = fails(&["set-repo-limit", &addr, "web", "1"]);
+    assert!(error.starts_with(reset), "{error}");
+    assert!(error.contains("; the limit may be set"), "{error}");
 }
 
 /// A script must not take a list that was cut off for a whole one.
