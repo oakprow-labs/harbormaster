@@ -740,7 +740,8 @@ mod tests {
         }
     }
 
-    /// The step takes the tables in the opposite order to a creation with links and to a list.
+    /// The step takes the tables in the opposite order to a creation with links, a list and a
+    /// claim.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_postgres_upgrade_and_tasks_with_links_do_not_deadlock() {
         const LINKS_FIRST: [Step; 5] = [
@@ -772,6 +773,10 @@ mod tests {
                             assert!(s.create_task(&new, 0).await.unwrap().created);
                             let waiting = s.list_tasks(Some("waiting")).await.unwrap();
                             assert!(waiting.iter().any(|t| t.id == new.id));
+                            match s.claim_task_leased(&new.id, "ann", 0, 0, 30).await {
+                                Err(Error::Refused { code, .. }) => assert_eq!(code, "waiting"),
+                                early => panic!("{early:?}"),
+                            }
                             assert!(s.remove_blocker(&new.id, "a").await.unwrap());
                             made += 1;
                         }
