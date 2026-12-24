@@ -1,8 +1,10 @@
 //! Tasks that wait for other tasks (ADR 0067). Each test runs on every database in `place`.
 
 use std::task::Poll;
+use std::time::Duration;
 
-use crewlog::{Db, Error, Link, NewTask, Store, Task};
+use crewlog::{Db, Error, Link, NewTask, Note, Store, Task};
+use tokio::time::timeout;
 
 mod place;
 
@@ -75,6 +77,11 @@ async fn put(place: &Place, tasks: &[(&str, &str)], links: &[(&str, &str)]) {
         .iter()
         .map(|(task, blocker)| format!("INSERT INTO task_blockers VALUES ('{task}', '{blocker}')"));
     place.sql(&tasks.chain(links).collect::<Vec<_>>()).await;
+}
+
+async fn clear(place: &Place) {
+    let all = ["DELETE FROM tasks", "DELETE FROM task_blockers"];
+    place.sql(&all.map(str::to_owned)).await;
 }
 
 type Seen = (String, String, Vec<(String, String)>);
@@ -179,28 +186,197 @@ async fn the_last_blocker_that_is_done_opens_the_task_and_does_not_change_it() {
     }
 }
 
-/// Why a claim was lost is worked out from the task, and that must know the new word too.
+/// Puts a task that waits for `blockers`. It is open at version 0, or `ended`: claimed by ann at
+/// version 1 until second 100. No call can make the second one, but deleting a blocker by hand
+/// can, and so can an alpha that does not know the links.
+async fn put_wanted(place: &Place, id: &str, ended: bool, blockers: &[&str]) {
+    let links: Vec<_> = blockers.iter().map(|b| (id, *b)).collect();
+    put(place, &[(id, "open")], &links).await;
+    if ended {
+        let sql = format!(
+            "UPDATE tasks SET state = 'claimed', owner = 'ann', version = 1, lease_until = 100
+             WHERE id = '{id}'"
+        );
+        place.sql(&[sql]).await;
+    }
+}
+
+/// `owner` claims the open task of `put_wanted` at second 100, or takes over the `ended` one.
+async fn take(s: &Db, id: &str, ended: bool, owner: &str) -> Result<bool, Error> {
+    if ended {
+        s.reclaim_expired(id, owner, 1, 100, 30).await
+    } else {
+        s.claim_task_leased(id, owner, 0, 100, 30).await
+    }
+}
+
 #[tokio::test]
-async fn a_waiting_task_that_is_not_for_the_caller_or_in_a_full_repo_says_so() {
-    for (place, s) in boards("lost").await {
+async fn only_a_blocker_that_is_done_lets_a_task_be_claimed_or_taken_over() {
+    for (place, s) in boards("claim").await {
+        let tasks = [
+            ("b-claimed", "claimed"),
+            ("b-done", "done"),
+            ("b-failed", "failed"),
+            ("b-open", "open"),
+            ("b-waiting", "open"),
+        ];
+        put(&place, &tasks, &[("b-waiting", "b-open")]).await;
+        for ended in [false, true] {
+            for state in ["open", "waiting", "claimed", "failed", "missing", "done"] {
+                let (id, blocker) = (format!("{state}-{ended}"), format!("b-{state}"));
+                put_wanted(&place, &id, ended, &[&blocker]).await;
+                let before = s.snapshot().await.unwrap();
+                let got = take(&s, &id, ended, "bob").await;
+                if state == "done" {
+                    assert!(got.unwrap(), "{}, {id}", place.name());
+                    let t = s.get_task(&id).await.unwrap().unwrap();
+                    let held = (t.state.as_str(), t.owner.as_deref(), t.lease_until);
+                    assert_eq!(held, ("claimed", Some("bob"), Some(130)));
+                    assert_eq!(t.version, 1 + i64::from(ended));
+                } else {
+                    let says = format!("{id} is waiting for {blocker} ({state})");
+                    assert_refused(got, "waiting", &says);
+                    assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+                }
+            }
+        }
+    }
+}
+
+/// Those that are done are left out, and at most five are named.
+#[tokio::test]
+async fn the_refusal_names_what_the_task_waits_for() {
+    for (place, s) in boards("names").await {
+        let tasks = [
+            ("B", "claimed"),
+            ("a b", "failed"),
+            ("b1", "done"),
+            ("b2", "open"),
+            ("b3", "open"),
+            ("b4", "open"),
+        ];
+        put(&place, &tasks, &[]).await;
+        let five = "B (claimed), \"a b\" (failed), b2 (open), b3 (open), b4 (open)";
+        let cases: [(&[&str], String); 4] = [
+            (&["b2", "b1"], "b2 (open)".into()),
+            (&["b1", "a b", "B"], "B (claimed), \"a b\" (failed)".into()),
+            (&["b4", "b3", "b2", "b1", "a b", "B"], five.into()),
+            (
+                &["b4", "b3", "b2", "b1", "a b", "B", "gone", "lost"],
+                format!("{five} and 2 more"),
+            ),
+        ];
+        for (i, (blockers, named)) in cases.iter().enumerate() {
+            for ended in [false, true] {
+                let id = format!("t{i}-{ended}");
+                put_wanted(&place, &id, ended, blockers).await;
+                let says = format!("{id} is waiting for {named}");
+                assert_refused(take(&s, &id, ended, "bob").await, "waiting", &says);
+            }
+        }
+    }
+}
+
+/// First what makes a claim false, then whom the task is for, then its blockers, and last the
+/// limit of its repo.
+#[tokio::test]
+async fn a_task_that_waits_and_has_other_reasons_gives_the_first_one() {
+    for (place, s) in boards("reasons").await {
+        put(&place, &[("b", "open"), ("held", "open")], &[]).await;
+        for ended in [false, true] {
+            put_wanted(&place, &format!("any-{ended}"), ended, &["b"]).await;
+            put_wanted(&place, &format!("for-pc-{ended}"), ended, &["b"]).await;
+        }
+        put_wanted(&place, "live", true, &["b"]).await;
+        let set = [
+            "UPDATE tasks SET repo = 'web' WHERE id <> 'b'",
+            "UPDATE tasks SET assignee = 'pc' WHERE id LIKE 'for-pc-%'",
+            "UPDATE tasks SET lease_until = 101 WHERE id = 'live'",
+        ];
+        place.sql(&set.map(str::to_owned)).await;
+        assert!(
+            s.claim_task_leased("held", "ann", 0, 100, 30)
+                .await
+                .unwrap()
+        );
+
+        for (limit, full) in [
+            (
+                2,
+                "web is full: 2 claimed, the limit is 2; the next lease ends at 101",
+            ),
+            (0, "web is paused: its limit is 0"),
+        ] {
+            s.set_repo_limit("web", Some(limit)).await.unwrap();
+            let before = s.snapshot().await.unwrap();
+            let at = format!("{}, limit {limit}", place.name());
+            for id in ["any", "for-pc"] {
+                for wrong in [-1, 1] {
+                    let open = format!("{id}-false");
+                    let claimed = s.claim_task_leased(&open, "bob", wrong, 100, 30).await;
+                    assert!(!claimed.unwrap(), "{at}, {open} at {wrong}");
+                    let ended = format!("{id}-true");
+                    let taken = s.reclaim_expired(&ended, "bob", 1 + wrong, 100, 30).await;
+                    assert!(!taken.unwrap(), "{at}, {ended} at {}", 1 + wrong);
+                }
+            }
+            for id in ["any-true", "live"] {
+                let claimed = s.claim_task_leased(id, "bob", 1, 100, 30).await;
+                assert!(!claimed.unwrap(), "{at}, {id} is not open");
+            }
+            let live = s.reclaim_expired("live", "bob", 1, 100, 30).await;
+            assert!(!live.unwrap(), "{at}");
+
+            for ended in [false, true] {
+                let (any, for_pc) = (format!("any-{ended}"), format!("for-pc-{ended}"));
+                let says = format!("{for_pc} is for pc, not bob");
+                assert_refused(take(&s, &for_pc, ended, "bob").await, "not_for_you", &says);
+                for (id, owner) in [(&any, "bob"), (&for_pc, "pc/ann")] {
+                    let says = format!("{id} is waiting for b (open)");
+                    assert_refused(take(&s, id, ended, owner).await, "waiting", &says);
+                }
+            }
+            assert_eq!(s.snapshot().await.unwrap(), before, "{at}");
+
+            for ended in [false, true] {
+                let id = format!("any-{ended}");
+                assert!(s.remove_blocker(&id, "b").await.unwrap());
+                assert_refused(take(&s, &id, ended, "bob").await, "repo_full", full);
+                put(&place, &[], &[(&id, "b")]).await;
+            }
+        }
+    }
+}
+
+/// A claim that is there is never ended, or kept from its holder, because of a blocker.
+#[tokio::test]
+async fn whoever_holds_a_task_that_waits_can_go_on_with_it() {
+    for (place, s) in boards("holder").await {
         put(&place, &[("b", "open")], &[]).await;
-        for id in ["for-pc", "in-web"] {
-            let mut new = NewTask::new(id, "x", "lead");
-            new.repo = Some("web".into());
-            new.assignee = (id == "for-pc").then(|| "pc".into());
-            assert!(s.create_task(&new, 0).await.unwrap().created);
-            put(&place, &[], &[(id, "b")]).await;
+        for id in ["done", "failed", "given-back"] {
+            put_wanted(&place, id, true, &["b"]).await;
+            assert!(s.renew_lease(id, "ann", 1, 99, 30).await.unwrap(), "{id}");
+            assert!(s.renew_lease(id, "ann", 1, 128, 30).await.unwrap(), "{id}");
+            let note = Note::new(id, 1, "ann", "handoff", "x");
+            let noted = s.insert_note_fenced(&note, id, "ann", 1, 157).await;
+            assert!(noted.unwrap(), "{}, {id}", place.name());
         }
-        s.set_repo_limit("web", Some(0)).await.unwrap();
-        for (id, word) in [("for-pc", "not_for_you"), ("in-web", "repo_full")] {
-            assert_eq!(get(&s, id).await.1, "waiting");
-            let lost = s.claim_task_leased(id, "ann", 0, 5, 30).await;
-            assert!(
-                matches!(&lost, Err(Error::Refused { code, .. }) if code == word),
-                "{}: {lost:?}",
-                place.name()
-            );
+        for id in ["done", "failed"] {
+            assert!(s.finish_task(id, "ann", 1, 157, id).await.unwrap());
+            assert_eq!(get(&s, id).await.1, id);
         }
+        assert!(s.release_task("given-back", "ann", 1, 157).await.unwrap());
+        assert_eq!(get(&s, "given-back").await.1, "waiting");
+        let again = s.claim_task_leased("given-back", "ann", 2, 158, 30).await;
+        assert_refused(again, "waiting", "given-back is waiting for b (open)");
+
+        assert!(
+            s.assign_task("given-back", Some("pc"), 2, 159)
+                .await
+                .unwrap()
+        );
+        let theirs = s.claim_task_leased("given-back", "pc", 3, 160, 30).await;
+        assert_refused(theirs, "waiting", "given-back is waiting for b (open)");
     }
 }
 
@@ -284,8 +460,7 @@ async fn random_boards_are_read_as_the_rule_says_by_every_way_to_read() {
     for (place, s) in boards("random").await {
         for round in 0..25 {
             let model = Model::random(&mut random);
-            let clear = ["DELETE FROM tasks", "DELETE FROM task_blockers"];
-            place.sql(&clear.map(str::to_owned)).await;
+            clear(&place).await;
             let tasks: Vec<_> = model.tasks.iter().map(|(t, s)| (t.as_str(), *s)).collect();
             let links = model.links.iter();
             let links: Vec<_> = links.map(|(t, b)| (t.as_str(), b.as_str())).collect();
@@ -312,6 +487,85 @@ async fn random_boards_are_read_as_the_rule_says_by_every_way_to_read() {
             assert!(board.tasks.iter().all(|t| t.blocked_by.is_empty()), "{at}");
             let kept = links.iter().map(|(t, b)| Link::new(*t, *b));
             assert_eq!(board.links, kept.collect::<Vec<_>>(), "{at}");
+        }
+    }
+}
+
+/// Every task of a random board is asked for. One that is won stays unfinished, so the answer
+/// for the others is the same.
+#[tokio::test]
+async fn random_boards_let_go_only_of_the_tasks_that_the_rule_lets_go() {
+    let mut random = Random(0x25);
+    for (place, s) in boards("random_claims").await {
+        let (mut won, mut waited) = (0, 0);
+        for round in 0..25 {
+            let model = Model::random(&mut random);
+            clear(&place).await;
+            let tasks: Vec<_> = model.tasks.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+            let links = model.links.iter();
+            let links: Vec<_> = links.map(|(t, b)| (t.as_str(), b.as_str())).collect();
+            put(&place, &tasks, &links).await;
+            let end = "UPDATE tasks SET version = 1, lease_until = 100 WHERE state = 'claimed'";
+            place.sql(&[end.into()]).await;
+
+            for (id, state) in &tasks {
+                let at = format!("{}, round {round}, {id} is {state}", place.name());
+                let ready = model.blockers(id).all(|b| model.stored(b) == "done");
+                for ended in [false, true] {
+                    let got = take(&s, id, ended, "bob").await;
+                    if *state != if ended { "claimed" } else { "open" } {
+                        assert!(!got.unwrap(), "{at}");
+                    } else if ready {
+                        assert!(got.unwrap(), "{at}");
+                        won += 1;
+                        break;
+                    } else {
+                        let code =
+                            matches!(&got, Err(Error::Refused { code, .. }) if code == "waiting");
+                        assert!(code, "{at}: {got:?}");
+                        waited += 1;
+                    }
+                }
+            }
+        }
+        assert!(won > 20 && waited > 20, "{won} won, {waited} waited");
+    }
+}
+
+/// Another program has written that the blocker is done, or that the link is gone, and has not
+/// committed it. The claim does not wait for it.
+#[tokio::test]
+async fn a_postgres_claim_goes_by_what_is_committed() {
+    for (place, s) in boards("committed").await {
+        let Place::Postgres { url, schema } = &place else {
+            continue;
+        };
+        let mut raw = place::pg_connection(url, schema).await;
+        for change in [
+            "UPDATE tasks SET state = 'done' WHERE id = 'b'",
+            "DELETE FROM task_blockers WHERE blocker = 'b'",
+        ] {
+            for ended in [false, true] {
+                put(&place, &[("b", "claimed")], &[]).await;
+                put_wanted(&place, "t", ended, &["b"]).await;
+                for commit in [false, true] {
+                    let mut other = sqlx::Connection::begin(&mut raw).await.unwrap();
+                    let written = sqlx::query(change).execute(&mut *other).await.unwrap();
+                    assert_eq!(written.rows_affected(), 1);
+                    let early = timeout(Duration::from_secs(4), take(&s, "t", ended, "bob"));
+                    let early = early.await.expect("the claim waits for the other program");
+                    assert_refused(early, "waiting", "t is waiting for b (claimed)");
+                    if commit {
+                        other.commit().await.unwrap();
+                        assert!(take(&s, "t", ended, "bob").await.unwrap(), "{change}");
+                    } else {
+                        other.rollback().await.unwrap();
+                        let still = take(&s, "t", ended, "bob").await;
+                        assert_refused(still, "waiting", "t is waiting for b (claimed)");
+                    }
+                }
+                clear(&place).await;
+            }
         }
     }
 }
@@ -770,8 +1024,7 @@ async fn random_calls_give_what_the_rule_says_and_never_a_circle() {
     for (place, s) in boards("calls").await {
         let mut circles_asked = 0;
         for board in 0..6 {
-            let clear = ["DELETE FROM tasks", "DELETE FROM task_blockers"];
-            place.sql(&clear.map(str::to_owned)).await;
+            clear(&place).await;
             let (tasks, links) = (Vec::new(), Vec::new());
             let mut model = Model { tasks, links };
             let mut order: Vec<String> = Vec::new();
