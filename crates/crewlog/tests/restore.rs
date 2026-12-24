@@ -324,24 +324,33 @@ async fn a_database_that_has_only_a_limit_is_refused_and_not_changed() {
 /// As `set_repo_limit` refuses it, and before the tables are made. 0 pauses the repo.
 #[tokio::test]
 async fn a_limit_below_0_is_refused_and_nothing_is_made() {
-    let board = |limit: i64| {
+    let board = |limits: [i64; 3]| {
         let mut board = odd_board();
-        board.repo_limits.push(RepoLimit::new("web", limit));
+        board.repo_limits = ["api", "docs", "web"]
+            .into_iter()
+            .zip(limits)
+            .map(|(repo, limit)| RepoLimit::new(repo, limit))
+            .collect();
         board
     };
     for place in Place::all("below") {
         let s = place.unmigrated().await;
-        match s.restore(&board(-1), NOW).await {
-            Err(Error::Refused { code, message }) => {
-                assert_eq!(code, "invalid", "{}", place.name());
-                assert_eq!(message, "`limit` must be 0 or more, not -1");
+        for at in 0..3 {
+            let mut limits = [0, 1, 2];
+            limits[at] = -1;
+            match s.restore(&board(limits), NOW).await {
+                Err(Error::Refused { code, message }) => {
+                    assert_eq!(code, "invalid", "{limits:?}, {}", place.name());
+                    assert_eq!(message, "`limit` must be 0 or more, not -1");
+                }
+                other => panic!("{limits:?}, {}: {other:?}", place.name()),
             }
-            other => panic!("{}: {other:?}", place.name()),
+            let made = place.columns().await;
+            assert!(made.is_empty(), "{limits:?}, {}", place.name());
         }
-        assert!(place.columns().await.is_empty(), "{}", place.name());
-        s.restore(&board(0), NOW).await.unwrap();
+        s.restore(&board([0, 1, 2]), NOW).await.unwrap();
         let left = s.snapshot().await.unwrap();
-        assert_eq!(left, restored(board(0)), "{}", place.name());
+        assert_eq!(left, restored(board([0, 1, 2])), "{}", place.name());
     }
 }
 
