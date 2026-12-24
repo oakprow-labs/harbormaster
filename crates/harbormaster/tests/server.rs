@@ -865,7 +865,7 @@ async fn a_new_task_carries_the_servers_time_and_older_clients_can_read_it() {
         t,
         json!({"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null,
             "repo":null,"assignee":null,"created_by":null,
-            "created_at":made,"updated_at":made,"brief":null})
+            "created_at":made,"updated_at":made,"blocked_by":[],"brief":null})
     );
 
     t.as_object_mut().unwrap().remove("brief");
@@ -896,7 +896,7 @@ async fn a_created_task_keeps_every_field_and_only_get_task_shows_its_brief() {
         t,
         json!({"id":"t2","title":"fix the login test","state":"open","owner":null,"version":0,
             "lease_until":null,"repo":"web","assignee":"pc","created_by":"server/lead",
-            "created_at":made,"updated_at":made,
+            "created_at":made,"updated_at":made,"blocked_by":[],
             "brief":"Run it 50 times and find why it fails."})
     );
 
@@ -915,13 +915,14 @@ async fn a_task_can_be_created_without_the_optional_fields() {
     let mut c = start().await;
     let left_out = json!({"op":"create_task","id":"t1","title":"x","created_by":"lead"});
     let null = json!({"op":"create_task","id":"t1","title":"x","created_by":"lead",
-        "brief":null,"repo":null,"assignee":null});
+        "brief":null,"repo":null,"assignee":null,"blocked_by":null});
     assert_eq!(c.ask(left_out).await, json!({"created": true}));
     assert_eq!(c.ask(null).await, json!({"created": false}), "the same");
     let t = c.ask(json!({"op":"get_task","id":"t1"})).await["task"].take();
     for field in ["brief", "repo", "assignee"] {
         assert_eq!(t[field], Value::Null, "{t}");
     }
+    assert_eq!(t["blocked_by"], json!([]), "{t}");
 
     for field in ["id", "title", "created_by"] {
         let mut request = json!({"op":"create_task","id":"t2","title":"x","created_by":"lead"});
@@ -976,7 +977,7 @@ async fn creating_a_task_again_changes_nothing_and_a_different_one_is_refused() 
 #[tokio::test]
 async fn create_task_refuses_a_field_it_does_not_know_and_insert_task_ignores_it() {
     let mut c = start().await;
-    for (n, field) in ["breif", "blocked_by", "created_at", "now", "Brief"]
+    for (n, field) in ["breif", "blockers", "created_at", "now", "Brief"]
         .into_iter()
         .enumerate()
     {
@@ -1042,7 +1043,7 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
         (json!({"op":"insert_task","id":"new","title":"x"}), &[]),
         (
             json!({"op":"create_task","id":"new","title":"x","created_by":"lead","brief":"b",
-                "repo":"web","assignee":"pc"}),
+                "repo":"web","assignee":"pc","blocked_by":["held"]}),
             &[],
         ),
         (
@@ -1073,6 +1074,10 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
             json!({"op":"assign_task","id":"open","assignee":"pc","expected_version":0}),
             &["id"],
         ),
+        (
+            json!({"op":"remove_blocker","id":"open","blocker":"held"}),
+            &["id", "blocker"],
+        ),
         (json!({"op":"set_repo_limit","repo":"web","limit":1}), &[]),
     ]
 }
@@ -1100,29 +1105,27 @@ async fn contents(c: &mut Client) -> (Value, Value, Value) {
     )
 }
 
-/// Each text field of each request is given U+0000 in turn, so a field added to
-/// one of these requests is covered without naming it.
+/// Each text field of each request, and the first text of each list, is given U+0000 in
+/// turn, so a field added to one of these requests is covered without naming it.
 #[tokio::test]
 async fn a_zero_byte_in_any_stored_field_is_refused_with_the_code_invalid() {
     for (request, lookups) in writing_requests() {
-        let fields: Vec<String> = request
-            .as_object()
-            .unwrap()
-            .iter()
-            .filter(|(key, value)| *key != "op" && value.is_string())
-            .map(|(key, _)| key.clone())
-            .collect();
-        for field in fields {
-            if lookups.contains(&field.as_str()) {
+        for (field, value) in request.as_object().unwrap() {
+            let text = match value {
+                Value::String(_) => format!("/{field}"),
+                Value::Array(_) => format!("/{field}/0"),
+                _ => continue,
+            };
+            if field == "op" || lookups.contains(&field.as_str()) {
                 continue;
             }
             let mut c = board().await;
             let before = contents(&mut c).await;
             let mut bad = request.clone();
-            bad[&field] = ZERO.into();
+            *bad.pointer_mut(&text).unwrap() = ZERO.into();
             let r = c.ask(bad.clone()).await;
             assert_eq!(r["code"], "invalid", "{bad}: {r}");
-            assert!(r["error"].as_str().unwrap().contains(&field), "{bad}: {r}");
+            assert!(r["error"].as_str().unwrap().contains(field), "{bad}: {r}");
             assert_eq!(contents(&mut c).await, before, "{bad}");
         }
     }
@@ -1262,7 +1265,7 @@ async fn a_task_for_someone_else_is_refused_with_the_name_it_is_for() {
     }
 }
 
-/// No request makes a link yet, but a board that is restored can have some.
+/// No request gives a claimed task a link, but a board that is restored can have one.
 #[tokio::test]
 async fn a_task_that_waits_is_refused_with_what_it_waits_for() {
     let db = database().await;
@@ -1295,6 +1298,276 @@ async fn a_task_that_waits_is_refused_with_what_it_waits_for() {
     let refused = json!({"error": "lapsed is waiting for c (failed)", "code": "waiting"});
     assert_eq!(c.ask(takeover).await, refused);
     assert_eq!(contents(&mut c).await, before);
+}
+
+/// The two requests and the refusal are the ones docs/USAGE.md shows.
+#[tokio::test]
+async fn a_task_waits_until_each_blocker_is_done_or_its_link_is_taken_away() {
+    let create = r#"{"op":"create_task","id":"t3","title":"release it","created_by":"server/lead","blocked_by":["t1","t2"]}"#;
+    let remove = r#"{"op":"remove_blocker","id":"t3","blocker":"t2"}"#;
+    let refused = r#"{"error":"t3 is waiting for t2 (open)","code":"waiting"}"#;
+    for shown in [create, remove, refused] {
+        assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    }
+    let mut c = start().await;
+    for id in ["t1", "t2"] {
+        c.ask(json!({"op":"insert_task","id":id,"title":"x"})).await;
+    }
+    assert_eq!(c.raw(create).await, json!({"created": true}));
+    let get = json!({"op":"get_task","id":"t3"});
+    let mut t = c.ask(get.clone()).await["task"].take();
+    let made = t["created_at"].clone();
+    let both = json!([{"id":"t1","state":"open"},{"id":"t2","state":"open"}]);
+    assert_eq!(
+        t,
+        json!({"id":"t3","title":"release it","state":"waiting","owner":null,"version":0,
+            "lease_until":null,"repo":null,"assignee":null,"created_by":"server/lead",
+            "created_at":made,"updated_at":made,"blocked_by":both,"brief":null})
+    );
+
+    let claim = |id: &str| json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0});
+    assert_eq!(c.ask(claim("t1")).await["claimed"], true);
+    let done = json!({"op":"finish_task","id":"t1","owner":"ann","version":1,"outcome":"done"});
+    assert_eq!(c.ask(done).await["finished"], true);
+    t["blocked_by"][0]["state"] = "done".into();
+    assert_eq!(c.ask(get.clone()).await["task"], t);
+    let mut listed = t.clone();
+    listed.as_object_mut().unwrap().remove("brief");
+    let list = c.ask(json!({"op":"list_tasks","state":"waiting"})).await;
+    assert_eq!(list, json!({"tasks": [listed]}));
+    let refused: Value = serde_json::from_str(refused).unwrap();
+    assert_eq!(c.ask(claim("t3")).await, refused);
+    assert_eq!(c.raw(create).await, json!({"created": false}));
+    assert_eq!(c.ask(get.clone()).await["task"], t);
+
+    assert_eq!(c.raw(remove).await, json!({"removed": true}));
+    t["state"] = "open".into();
+    t["blocked_by"] = json!([{"id":"t1","state":"done"}]);
+    assert_eq!(c.raw(remove).await, json!({"removed": false}));
+    assert_eq!(c.raw(create).await, json!({"created": false}));
+    assert_eq!(c.ask(get).await["task"], t, "nothing else changed");
+    assert_eq!(c.ask(claim("t3")).await["claimed"], true);
+}
+
+/// The requests are the lines that the client library of `0.2.0-alpha.2` sends.
+#[tokio::test]
+async fn an_older_client_sees_no_waiting_task_among_the_open_ones_and_a_claim_says_why() {
+    let mut c = start().await;
+    for (id, blockers) in [
+        ("t1", json!([])),
+        ("t2", json!(["t1"])),
+        ("t3", json!(["t2", "t1"])),
+    ] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"lead",
+            "blocked_by":blockers});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    for (request, wanted) in [
+        (r#"{"op":"list_tasks","state":"open"}"#, "t1 open"),
+        (r#"{"op":"list_tasks"}"#, "t1 open, t2 waiting, t3 waiting"),
+    ] {
+        let tasks = c.raw(request).await["tasks"].take();
+        let tasks: Vec<older::Task> = serde_json::from_value(tasks).unwrap();
+        let seen: Vec<_> = tasks
+            .iter()
+            .map(|t| format!("{} {}", t.id, t.state))
+            .collect();
+        assert_eq!(seen.join(", "), wanted);
+    }
+    let claim = r#"{"expected_version":0,"id":"t3","op":"claim_task_leased","owner":"pc/alice","shows_brief":true,"ttl":300}"#;
+    let says = "t3 is waiting for t1 (open), t2 (waiting)";
+    assert_eq!(
+        c.raw(claim).await,
+        json!({"error": says, "code": "waiting"})
+    );
+}
+
+/// The ids and the brief are the longest there are, in characters that JSON writes with six
+/// bytes, and still fit in a request line.
+#[tokio::test]
+async fn a_task_can_wait_for_100_tasks_and_not_for_101() {
+    let mut c = start().await;
+    let rest = "\u{1}".repeat(1021);
+    let ids: Vec<_> = (0..101).map(|i| format!("{i:03}{rest}")).collect();
+    for id in &ids {
+        let insert = json!({"op":"insert_task","id":id,"title":"x"});
+        assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    }
+    let brief = "\u{1}".repeat(32_768);
+    for (n, wanted) in [
+        (99, json!({"created": true})),
+        (100, json!({"created": true})),
+        (
+            101,
+            json!({"error": "`blocked_by` must have at most 100 ids, not 101", "code": "invalid"}),
+        ),
+    ] {
+        let id = format!("t{n}");
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"lead",
+            "brief":brief,"blocked_by":ids[..n]});
+        assert_eq!(c.ask(create).await, wanted, "{n}");
+        let t = c.ask(json!({"op":"get_task","id":id})).await["task"].take();
+        let blockers = ids[..n]
+            .iter()
+            .map(|id| json!({"id": id, "state": "open"}))
+            .collect();
+        let blockers: Option<Vec<_>> = (n <= 100).then_some(blockers);
+        assert!(t["blocked_by"] == json!(blockers), "{n}");
+    }
+}
+
+#[tokio::test]
+async fn blockers_that_a_task_cannot_wait_for_are_refused_and_nothing_is_made() {
+    let mut c = board().await;
+    let before = contents(&mut c).await;
+    let create = |blocked_by: Value| json!({"op":"create_task","id":"new","title":"x","created_by":"lead","blocked_by":blocked_by});
+    let long = "i".repeat(1025);
+    let no_long = format!("there is no task {}... (1025 bytes)", &long[..100]);
+    for (blocked_by, code, says) in [
+        (
+            json!(["open", "held", "open"]),
+            "invalid",
+            "`blocked_by` has open twice",
+        ),
+        (
+            json!(["open", "new"]),
+            "invalid",
+            "a task cannot wait for itself",
+        ),
+        (
+            json!(["open", ZERO]),
+            "invalid",
+            "`blocked_by` must not contain U+0000",
+        ),
+        (
+            json!(["open", "gone", "held"]),
+            "no_such_task",
+            "there is no task gone",
+        ),
+        (json!(["Open"]), "no_such_task", "there is no task Open"),
+        (json!([""]), "no_such_task", "there is no task \"\""),
+        (json!([long]), "no_such_task", &no_long),
+    ] {
+        let refused = json!({"error": says, "code": code});
+        assert_eq!(c.ask(create(blocked_by)).await, refused);
+    }
+
+    let list = "a sequence";
+    let text = "a string";
+    let mut bad = Vec::new();
+    for (blocked_by, wanted) in [
+        (json!("open"), list),
+        (json!(5), list),
+        (json!(true), list),
+        (json!({"id": "open"}), list),
+        (json!(["open", 5]), text),
+        (json!([null]), text),
+        (json!([["open"]]), text),
+        (json!([{"id": "open"}]), text),
+    ] {
+        bad.push((create(blocked_by).to_string(), format!("expected {wanted}")));
+    }
+    let twice = create(json!(["open"])).to_string();
+    let twice = twice.replacen('{', r#"{"blocked_by":[],"#, 1);
+    bad.push((twice, "duplicate field `blocked_by`".into()));
+    assert_bad_requests(&mut c, bad).await;
+    assert_eq!(contents(&mut c).await, before);
+
+    let insert = json!({"op":"insert_task","id":"new","title":"x","blocked_by":["open"]});
+    assert_eq!(c.ask(insert).await, json!({"ok": true}), "it ignores them");
+    let t = c.ask(json!({"op":"get_task","id":"new"})).await;
+    assert_eq!(t["task"]["blocked_by"], json!([]));
+}
+
+/// Each request must be a bad request that says what is wrong with it.
+async fn assert_bad_requests(c: &mut Client, requests: Vec<(String, String)>) {
+    for (request, says) in requests {
+        let r = c.raw(&request).await;
+        let text = r["error"].as_str().unwrap();
+        assert!(
+            text.starts_with("bad request: ") && text.contains(&says),
+            "{request}: {r}"
+        );
+        assert_eq!(r.get("code"), None, "{r}");
+    }
+}
+
+#[tokio::test]
+async fn remove_blocker_needs_the_two_ids_of_a_link_and_nothing_else() {
+    let mut c = board().await;
+    let create = json!({"op":"create_task","id":"waits","title":"x","created_by":"lead",
+        "blocked_by":["open"]});
+    assert_eq!(c.ask(create).await, json!({"created": true}));
+    let before = contents(&mut c).await;
+    let long = "i".repeat(100_000);
+    for (id, blocker) in [
+        ("open", "waits"),
+        ("waits", "waits"),
+        ("waits", "held"),
+        ("waits", "Open"),
+        ("gone", "open"),
+        ("waits", ""),
+        ("waits", ZERO),
+        (&long, &long),
+    ] {
+        let r = c
+            .ask(json!({"op":"remove_blocker","id":id,"blocker":blocker}))
+            .await;
+        assert_eq!(r, json!({"removed": false}));
+    }
+
+    let request = json!({"op":"remove_blocker","id":"waits","blocker":"open"});
+    let mut bad = Vec::new();
+    for field in ["id", "blocker"] {
+        let mut less = request.clone();
+        less.as_object_mut().unwrap().remove(field);
+        bad.push((less.to_string(), format!("missing field `{field}`")));
+        for value in [Value::Null, json!(5), json!(["open"])] {
+            let mut other = request.clone();
+            other[field] = value;
+            bad.push((other.to_string(), "expected a string".into()));
+        }
+    }
+    for field in ["expected_version", "blocked_by", "task"] {
+        let mut more = request.clone();
+        more[field] = 0.into();
+        bad.push((more.to_string(), format!("unknown field `{field}`")));
+    }
+    assert_bad_requests(&mut c, bad).await;
+    assert_eq!(contents(&mut c).await, before);
+    assert_eq!(c.ask(request).await, json!({"removed": true}));
+}
+
+/// Someone deleted the task t by hand, and its links are left.
+#[tokio::test]
+async fn a_new_task_whose_id_is_left_in_links_is_refused_until_they_are_removed() {
+    let db = database().await;
+    let mut board = Snapshot::default();
+    board.tasks = vec![Task::new("a", "x"), Task::new("b", "x")];
+    board.links = vec![Link::new("b", "t"), Link::new("t", "a")];
+    db.restore(&board, 0).await.unwrap();
+    let mut c = Client::connect(serve(db).await).await;
+    let b = c.ask(json!({"op":"get_task","id":"b"})).await["task"].take();
+    let missing = json!([{"id":"t","state":"missing"}]);
+    assert_eq!(
+        (&b["state"], &b["blocked_by"]),
+        (&"waiting".into(), &missing)
+    );
+
+    let create = json!({"op":"create_task","id":"t","title":"x","created_by":"lead"});
+    let refused = json!({"code": "has_links", "error":
+        "t is in links that a deleted task left: b waits for t, t waits for a; remove them first"});
+    for request in [
+        json!({"op":"insert_task","id":"t","title":"x"}),
+        create.clone(),
+    ] {
+        assert_eq!(c.ask(request).await, refused);
+    }
+    for (id, blocker) in [("b", "t"), ("t", "a")] {
+        let remove = json!({"op":"remove_blocker","id":id,"blocker":blocker});
+        assert_eq!(c.ask(remove).await, json!({"removed": true}));
+    }
+    assert_eq!(c.ask(create).await, json!({"created": true}));
 }
 
 /// The first request is the one docs/USAGE.md shows. The task is made at the store, long

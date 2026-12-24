@@ -733,6 +733,9 @@ mod tests {
         for (id, at) in [("held", now()), ("over", 0)] {
             assert!(q.claim_task_leased(id, "ann", 0, at, 900).await.unwrap());
         }
+        let mut waits = NewTask::new("waits", "x", "ann");
+        waits.blocked_by = vec!["open".into()];
+        assert!(q.create_task(&waits, 0).await.unwrap().created);
         let before = q.store().snapshot().await.unwrap();
         q.crash().await;
 
@@ -746,6 +749,9 @@ mod tests {
             format!(r#"{{"op":"insert_note_on_task",{note},"task":"open"}}"#),
             r#"{"op":"insert_task","id":"new","title":"x"}"#.into(),
             r#"{"op":"create_task","id":"new","title":"x","created_by":"ann"}"#.into(),
+            r#"{"op":"create_task","id":"new","title":"x","created_by":"ann","blocked_by":["open"]}"#
+                .into(),
+            r#"{"op":"remove_blocker","id":"waits","blocker":"open"}"#.into(),
             r#"{"op":"claim_task","id":"open","owner":"bob","expected_version":0}"#.into(),
             format!(r#"{{"op":"renew_lease",{held},"ttl":1000}}"#),
             r#"{"op":"reclaim_expired","id":"over","owner":"bob","version":1,"ttl":9}"#.into(),
