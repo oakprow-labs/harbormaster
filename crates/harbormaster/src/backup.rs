@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 const FORMAT: i64 = 1;
 /// The schema number from which there are backups (ADR 0062).
 const FIRST_SCHEMA: i64 = 2;
+/// The schema number from which a board has limits (ADR 0066).
+const LIMITS_SCHEMA: i64 = 3;
 /// The highest version of a task in a file: 2^53, as far as every reader of JSON counts
 /// exactly. Above the highest number the databases know there is no next claim. A restore
 /// makes a version of `taken_at` in milliseconds, so that has a limit too.
@@ -446,6 +448,12 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     });
                 }
                 snapshot.notes.push(row.into());
+            }
+            Line::RepoLimit(_) if header.schema < LIMITS_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `repo_limit`", header.schema),
+                });
             }
             Line::RepoLimit(row) => {
                 if !limited.insert(row.repo.clone()) {
