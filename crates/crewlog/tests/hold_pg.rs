@@ -180,13 +180,16 @@ async fn a_holder_that_cannot_read_the_number_is_refused_after_ten_seconds() {
     s.hold().await.unwrap();
 }
 
-/// The upgrade's 10 second limit on locks ends with it.
+/// The upgrade's 10 second limit on locks ends with it, and the 5 seconds of a claim with
+/// the claim.
 #[tokio::test]
-async fn a_write_after_an_upgrade_may_wait_longer_than_ten_seconds() {
+async fn a_write_after_an_upgrade_and_a_claim_may_wait_longer_than_ten_seconds() {
     let Some(schema) = Schema::new().await else {
         return;
     };
     let s = schema.held_store().await;
+    s.insert_task("t", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("t", "ann", 0, 0, 30).await.unwrap());
     let mut raw = PgConnection::connect(&schema.url).await.unwrap();
     let mut busy = raw.begin().await.unwrap();
     let lock = format!("LOCK TABLE {}.notes IN SHARE MODE", schema.name);
@@ -316,5 +319,20 @@ async fn a_refused_statement_keeps_the_lock() {
         Err(Error::Backend(_))
     ));
     s.insert_task("u", "x", 0).await.unwrap();
+    assert_eq!(schema.holder().await, before);
+}
+
+/// Postgres ends a connection that stands still in the middle of a claim. That must not
+/// happen after one.
+#[tokio::test]
+async fn a_claim_that_wins_nothing_keeps_the_lock() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    let before = schema.holder().await;
+    let won = s.claim_task_leased("no such task", "ann", 0, 100, 30).await;
+    assert!(!won.unwrap());
+    tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(schema.holder().await, before);
 }

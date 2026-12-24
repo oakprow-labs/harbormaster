@@ -1,14 +1,18 @@
 //! The limit on how many tasks of one repo may be claimed at once (ADR 0066). Each test
 //! runs on every database in `place`. What happens at one moment is in `claim_races.rs`.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::pin::pin;
+use std::time::{Duration, Instant};
 
 use crewlog::{Db, Error, NewTask, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task};
+use tokio::time::{sleep, timeout};
 
 mod place;
 
 use place::Place;
+
+/// Longer than any claim may take, however slow the machine is.
+const LONG: Duration = Duration::from_secs(15);
 
 /// What `0.2.0-alpha.2` leaves, in types that both databases know.
 const ALPHA_2: [&str; 6] = [
@@ -487,14 +491,13 @@ async fn random_calls_never_pass_a_limit_and_get_the_right_answer() {
     }
 }
 
-/// Someone else is in the middle of a claim in `web` and does not go on.
+/// Someone else has the lock of a claim in `web`, and Postgres does not end their transaction.
 #[tokio::test]
-async fn a_postgres_claim_that_hangs_holds_up_only_claims_in_its_repo() {
-    for (place, s) in boards("hangs").await {
+async fn a_postgres_claim_waits_5_seconds_for_another_in_its_repo_and_writes_nothing() {
+    for (place, s) in boards("waits").await {
         let Place::Postgres { url, schema } = &place else {
             continue;
         };
-        let s = Arc::new(s);
         create(&s, Some("web"), &["held", "back", "open"]).await;
         create(&s, Some("api"), &["other"]).await;
         for id in ["held", "back"] {
@@ -514,13 +517,71 @@ async fn a_postgres_claim_that_hangs_holds_up_only_claims_in_its_repo() {
         assert!(s.release_task("back", "ann", 1, 110).await.unwrap());
         assert!(claim(&s, "other", 110).await.unwrap());
         assert_eq!(repos(&s, 110).await.len(), 2);
-        let waiting = tokio::spawn({
-            let s = Arc::clone(&s);
-            async move { claim(&s, "open", 110).await }
+
+        let asked = Instant::now();
+        let (busy, noted) = tokio::join!(timeout(LONG, claim(&s, "open", 110)), async {
+            sleep(Duration::from_millis(300)).await;
+            let note = Note::new("n", 1, "ann", "handoff", "x");
+            timeout(LONG, s.insert_note(&note, 110)).await
         });
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(!waiting.is_finished());
-        hung.rollback().await.unwrap();
-        assert!(waiting.await.unwrap().unwrap());
+        let waited = asked.elapsed();
+        let busy = busy.expect("the claim has no time limit");
+        assert!(matches!(busy, Err(Error::Busy { attempts: 1 })), "{busy:?}");
+        noted.expect("another write waits for good").unwrap();
+        assert!(
+            (Duration::from_secs(5)..Duration::from_secs(10)).contains(&waited),
+            "{waited:?}"
+        );
+        assert_eq!(s.get_task("open").await.unwrap().unwrap().version, 0);
+
+        let (full, ()) = tokio::join!(claim(&s, "open", 110), async {
+            sleep(Duration::from_millis(300)).await;
+            sqlx::query("UPDATE repo_limits SET max_claims = 1 WHERE repo = 'web'")
+                .execute(&mut *hung)
+                .await
+                .unwrap();
+            hung.commit().await.unwrap();
+        });
+        let says = "web is full: 1 claimed, the limit is 1; the next lease ends at 140";
+        assert_refused(full, "repo_full", says);
+    }
+}
+
+/// A future that nobody polls does not go on, like a program that was paused. It has the lock
+/// of the repo by then.
+#[tokio::test]
+async fn a_program_that_stops_in_a_postgres_claim_holds_up_nobody_for_long() {
+    for (place, s) in boards("stops").await {
+        let Place::Postgres { url, schema } = &place else {
+            continue;
+        };
+        create(&s, Some("web"), &["t1", "t2"]).await;
+        s.set_repo_limit("web", Some(2)).await.unwrap();
+        let program = place.store().await;
+        let mut raw = place::pg_connection(url, schema).await;
+        let mut first = sqlx::Connection::begin(&mut raw).await.unwrap();
+        sqlx::query("SELECT 1 FROM repo_limits FOR UPDATE")
+            .execute(&mut *first)
+            .await
+            .unwrap();
+        let mut stopped = pin!(claim(&program, "t1", 100));
+        let waits = timeout(Duration::from_millis(500), &mut stopped).await;
+        assert!(waits.is_err(), "{waits:?}");
+        first.rollback().await.unwrap();
+        sleep(Duration::from_millis(300)).await;
+
+        let (claimed, noted) = tokio::join!(timeout(LONG, claim(&s, "t2", 100)), async {
+            sleep(Duration::from_millis(300)).await;
+            let note = Note::new("n", 1, "ann", "handoff", "x");
+            timeout(LONG, s.insert_note(&note, 100)).await
+        });
+        let claimed = claimed.expect("a claim waits for good");
+        assert!(claimed.unwrap(), "the lock was not free in time");
+        noted.expect("another write waits for good").unwrap();
+
+        let late = stopped.await;
+        assert!(matches!(late, Err(Error::Backend(_))), "{late:?}");
+        assert_eq!(repos(&s, 100).await, [("web".into(), Some(2), 1)]);
+        assert!(claim(&program, "t1", 100).await.unwrap());
     }
 }

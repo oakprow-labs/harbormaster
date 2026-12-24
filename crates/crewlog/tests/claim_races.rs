@@ -396,6 +396,47 @@ async fn claims_and_takeovers_under_one_limit<S: Store + Send + Sync + 'static>(
     }
 }
 
+/// Asks until the task is there. Nobody else wants it, so it is won or its repo is full.
+async fn claim_new<S: Store>(s: &S, id: &str) -> bool {
+    loop {
+        match s.claim_task_leased(id, "ann", 0, 100, 30).await {
+            Ok(true) => return true,
+            Ok(false) | Err(Error::Busy { .. }) => tokio::task::yield_now().await,
+            Err(Error::Refused { code, .. }) if code == "repo_full" => return false,
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// Three make a task each in a repo with room for one claim, and three claim them at that
+/// very moment.
+async fn claims_of_tasks_that_are_being_made<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let repo = format!("web{round}");
+        stores[0].set_repo_limit(&repo, Some(1)).await.unwrap();
+        let start = Arc::new(Barrier::new(stores.len()));
+        let running: Vec<_> = (0..stores.len())
+            .map(|i| {
+                let (start, s, repo) = (Arc::clone(&start), Arc::clone(&stores[i]), repo.clone());
+                tokio::spawn(async move {
+                    let id = format!("{repo}-{}", i / 2);
+                    start.wait().await;
+                    if i % 2 == 0 {
+                        insert_in(&*s, &id, &repo).await;
+                        return false;
+                    }
+                    claim_new(&*s, &id).await
+                })
+            })
+            .collect();
+        let mut won = Vec::new();
+        for r in running {
+            won.push(r.await.unwrap());
+        }
+        assert_eq!(wins(&won), 1, "{repo}: {won:?}");
+    }
+}
+
 /// Numbers that look random and are the same in every run.
 struct Rolls(u64);
 
@@ -558,5 +599,6 @@ on_every_backend!(
     many_creators,
     notes_against_the_creation_of_their_task,
     claims_and_takeovers_under_one_limit,
+    claims_of_tasks_that_are_being_made,
     random_calls_under_one_limit,
 );
