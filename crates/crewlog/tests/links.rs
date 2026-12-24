@@ -528,7 +528,7 @@ async fn random_boards_let_go_only_of_the_tasks_that_the_rule_lets_go() {
                 }
             }
         }
-        assert!(won > 20 && waited > 20, "{won} won, {waited} waited");
+        assert!(won > 10 && waited > 50, "{won} won, {waited} waited");
     }
 }
 
