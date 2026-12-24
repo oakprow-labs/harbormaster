@@ -39,6 +39,7 @@ Claude Code reads [`.claude/skills/`](https://code.claude.com/docs/en/skills) an
 - Keeping Claude Code's names: five of the eight programs show others, so the skill would name tools that are not in the model's list.
 - A copy of the skill for each program, or a script that fills in the prefix: more files to keep in step, for a difference that one sentence explains.
 - A placeholder such as `<prefix>task_claim`: longer, and the model has to work out the name all the same.
+- `trust` in Qwen Code's set-up: in its default mode a model still reviews every call to a trusted server, even one that an allow rule covers. CLIENTS.md gives the allow rule alone.
 - The same guidance in the MCP server's `instructions`: ADR 0023 left it out because it costs context on every connection. That can be decided again on its own.
 
 ## Consequences

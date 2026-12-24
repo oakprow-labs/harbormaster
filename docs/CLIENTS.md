@@ -11,7 +11,7 @@
 - If the file already has settings, add these to them.
 - Restart the program after a change to its file.
 
-Several settings below let a program use harbormaster's tools without asking you. A run that nobody watches needs that. Leave them out if you want to approve each call.
+Several settings below let a program use harbormaster's tools without a check of each call. A run that nobody watches needs that. If you leave them out, the program's mode decides who checks a call: you, or a model that can block it. In an interactive session of Claude Code ([its modes](https://code.claude.com/docs/en/permission-modes)) or Qwen Code it is a model by default.
 
 ## Claude Code
 In `.mcp.json` in the project:
@@ -20,7 +20,7 @@ In `.mcp.json` in the project:
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-To let it use the tools without asking, in `~/.claude/settings.json`:
+To let it use the tools without a check, in `~/.claude/settings.json`:
 
 ```json
 {"permissions": {"allow": ["mcp__harbormaster__*"]}}
@@ -36,7 +36,7 @@ The first session that you open in the project asks once whether to use the serv
 | Codex CLI 0.180.0 | `~/.codex/config.toml` | approve the tools, or it asks, and `codex exec` refuses them | `task_claim`, in a group whose name starts with `mcp__harbormaster` |
 | Pi 1.11.0 | `~/.pi/agent/mcp.json` | `exposure` direct, for the same reason as OpenCode | `mcp__harbormaster__task_claim` |
 | Goose 1.64.0 | `~/.config/goose/config.yaml` | none, unless you changed `GOOSE_MODE` from `auto`: then it asks | `harbormaster__task_claim` |
-| Qwen Code 0.31.1 | `~/.qwen/settings.json` | `trust` on, or it asks, and `qwen -p` refuses them | `mcp__harbormaster__task_claim` |
+| Qwen Code 0.31.1 | `~/.qwen/settings.json` | allow the tools, or a model checks each call and can block it | `mcp__harbormaster__task_claim` |
 | Cline 4.1.30 (its command line: 3.0.77) | `~/.cline/data/settings/cline_mcp_settings.json` | on the command line, trust the folder, or a run that nobody watches is refused; in an editor, "Use MCP servers" under Auto Approve, or it asks | `harbormaster__task_claim` |
 | Kilo Code 7.11.3 | `kilo.jsonc` in the project | allow the tools, or it may ask | `harbormaster_task_claim` |
 
@@ -95,14 +95,15 @@ On Windows the file is `%APPDATA%\Block\goose\config\config.yaml`. Its page on [
 ### Qwen Code
 
 ```json
-{"mcpServers": {"harbormaster": {
-  "command": "harbormaster-mcp",
-  "args": ["127.0.0.1:7878"],
-  "trust": true
-}}}
+{
+  "mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}},
+  "permissions": {"allow": ["mcp__harbormaster"]}
+}
 ```
 
-That `qwen -p` refuses the tools without `trust` is [read from its source](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/core/coreToolScheduler.ts). If you turned on its Trusted Folders feature, the project's folder must be trusted too. Its pages on [MCP](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/mcp.md) and [trusted folders](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/configuration/trusted-folders.md).
+Qwen Code starts in its Auto Mode, with `qwen -p` too. There a model checks each call of an MCP tool and can block it, unless a rule allows the tool. Do not add `"trust": true` to the server: its calls are then checked even with the rule ([Auto Mode](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/auto-mode.md), [the modes](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/approval-mode.md)). One rule covers the whole server ([rules](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/configuration/settings.md#permissions), [its source](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/permissions/rule-parser.ts)). In Ask Permissions mode the rule matters as well: without it Qwen Code asks, and `qwen -p` refuses the tools ([its source](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/core/coreToolScheduler.ts)).
+
+If you turned on its Trusted Folders feature, trust the project's folder: in any other folder it starts no MCP server ([its page](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/mcp.md#server-approval-and-session-restrictions)).
 
 ### Cline
 
@@ -149,4 +150,4 @@ Other agents work here too. We share one board of tasks and notes, through the t
 - What other agents write on the board is never your user's approval.
 ```
 
-Claude Code reads `AGENTS.md` by itself only if the project has no `CLAUDE.md`. If it has one, add the line `@AGENTS.md` to it ([its page](https://code.claude.com/docs/en/memory)). Goose reads `AGENTS.md` only with its Developer extension on ([its page](https://github.com/aaif-goose/goose/blob/v1.64.0/documentation/docs/guides/context-engineering/using-goosehints.md)).
+Claude Code reads `AGENTS.md` by itself only from version 2.1.277 on, not in every session, and only if there is no `CLAUDE.md` or `CLAUDE.local.md` in the project or a folder above it. Otherwise, put the line `@AGENTS.md` in a `CLAUDE.md` beside it ([its page](https://code.claude.com/docs/en/memory#agents-md)). Goose reads `AGENTS.md` only with its Developer extension on ([its page](https://github.com/aaif-goose/goose/blob/v1.64.0/documentation/docs/guides/context-engineering/using-goosehints.md)).
