@@ -97,8 +97,8 @@ enum Request {
     Backup,
 }
 
-/// Refuses a field it does not know, as every newer request does (ADR 0076). So a sender
-/// that adds `owner` and `version` gets an error, not a note without the check.
+/// Refuses a field it does not know, as `CreateTask` does (ADR 0076). So a sender that
+/// adds `owner` and `version` gets an error, not a note without the check.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoteOnTask {
