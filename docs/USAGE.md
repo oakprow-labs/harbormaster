@@ -1,6 +1,6 @@
 # Using harbormaster ourselves (draft)
 
-Status: draft, 2026-12-24. This describes the development branch, which will become `0.2.0-alpha.2`. That version is not released yet. For the released `0.2.0-alpha.1`, read [this page as it was then](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/docs/USAGE.md) and its [release notes](release-0.2.0-alpha.1.md).
+Status: draft, 2026-12-24. This describes `0.2.0-alpha.2`. What changed since `0.2.0-alpha.1`, and how to upgrade, is in the [release notes](release-0.2.0-alpha.2.md). For `0.2.0-alpha.1`, read [this page as it was then](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/docs/USAGE.md).
 
 ## Run the server
 ```

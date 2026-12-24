@@ -13,7 +13,7 @@ On 2026-12-23, on one Linux machine, against throwaway boards and with other por
 **Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo`, PowerShell or Windows, a second machine, a mesh address, and a browser: the pages were fetched with `curl`.
 
 ## 1. Install
-The dashboard is not released. Build it on the server's machine, from the same commit as the server:
+The dashboard is not on crates.io. Build it on the server's machine, from the same commit as the server. For the released server, write `--tag v0.2.0-alpha.2` in place of `--rev COMMIT`:
 
 ```sh
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-dashboard

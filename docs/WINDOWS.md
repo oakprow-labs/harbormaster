@@ -50,11 +50,19 @@ Invoke-WebRequest https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-w
 Run `.\rustup-init.exe` only if that says `True`, and accept its defaults. The checksum is the one the Rust project gives for [version 1.29.4](https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe.sha256); other versions are in the [rustup book](https://rust-lang.github.io/rustup/installation/other.html). Then open a new PowerShell window, so that it finds `cargo`.
 
 ### 3. harbormaster
-From a commit of this repository that you have chosen:
+The released version:
+
+```powershell
+cargo install --locked harbormaster@0.2.0-alpha.2 harbormaster-mcp@0.2.0-alpha.2
+```
+
+Or a commit of this repository that you have chosen:
 
 ```powershell
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster harbormaster-mcp
 ```
+
+`0.2.0-alpha.1` is too old for this page: it has no `harbormaster backup` and does not stop cleanly on Ctrl+Break.
 
 To upgrade, stop the server and close the sessions that use `harbormaster-mcp` first: Windows does not replace a program that is running.
 
