@@ -154,7 +154,7 @@ The refusal has the code `waiting` and names the blockers that are not `done`, a
 
 **No new lock on Postgres.** A claim goes by what was committed before its statement began, and it does not wait for someone who is just finishing a blocker. An old picture can only refuse a claim that would now win, never let one through too early, because `done` is final and a task gets no new links after it is made. Whoever changes one of these two needs a lock here.
 
-If the last blocker is done after the claim lost and before the reason is read, the answer is `false`. The caller then sees a task that is `open`, and asking again wins.
+If the last blocker is done after the claim lost and before the reason is read, the answer is `false`, or `repo_full` if the repo has no place left at that moment. After `false` the caller sees a task that is `open`, and asking again wins.
 
 Until step 4, `harbormaster-mcp` reads the task first and answers "is already waiting" without sending a claim.
 
@@ -178,6 +178,8 @@ Edit (2026-12-24): what step 3 costs. A claim on a board of 10,000 tasks that al
 | 1, open: now refused | 4.6–5.0 | 3.6–8.6 | 4.5–6.1 | 3.5–3.6 | 1.0–1.1 | 0.2–0.4 |
 
 So on this machine a claim costs about the same as before up to 10 blockers, and with 100 it can take 1 to 3 ms longer. The rule looks only at the links of the one task and finds each blocker by its id, so the size of the board hardly matters.
+
+Postgres does so only once it has [statistics](https://www.postgresql.org/docs/18/routine-vacuuming.html#VACUUM-FOR-STATISTICS) of the two tables. Just after a restore it has none until autovacuum has analysed them, and until then a claim of a task that has blockers reads the whole of `tasks`. That adds about 0.5 ms with 10,000 tasks and 5 to 6 ms with 100,000. Running `ANALYZE` after a restore ends it at once.
 
 Edit (2026-12-24): tests for step 3: `crewlog/tests/links.rs` (a blocker in each state for claims and takeovers, every other reason beside this one, what a holder can still do, 25 random boards on each database against the rule written a second time), `claim_races.rs` (a blocker that is done, fails or loses its link while five others claim, workers that ask for every task of a chain and a diamond, two Postgres stores at three isolation levels), `claim_crash.rs` (`kill -9` while a program works through a chain), `crewlog/src/schema.rs` (no deadlock with an upgrade) and `harbormaster/tests/server.rs` (the refusal on the wire).
 
