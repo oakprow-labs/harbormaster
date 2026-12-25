@@ -24,9 +24,10 @@ struct State {
     waiting: VecDeque<Job>,
 }
 
-/// Half of the processors, so that short requests have the other half.
+/// Half of the processors, so that short requests have the other half, but never only one
+/// thread: then one long read would hold up the next.
 fn most_at_once(processors: usize) -> usize {
-    processors.div_ceil(2)
+    processors.div_ceil(2).max(2)
 }
 
 fn spawn(work: Job) -> io::Result<()> {

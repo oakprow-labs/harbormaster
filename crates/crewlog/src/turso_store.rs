@@ -87,13 +87,18 @@ impl Drop for CheckpointTask {
 ///
 /// Turso does the work of a statement inside one poll. So a read that takes longer the
 /// more the board holds runs on a thread of the store's own, and its future only waits:
-/// it holds up no other task, on any runtime or none. Half as many of them run at once as
-/// there are processors, and the others wait their turn. Dropping the future stops the
-/// read soon. Reads by id, writes and checkpoints run where they are polled (ADR 0089).
+/// it holds up no other task, on any runtime or none. At most half as many searches and
+/// snapshots run at once as there are processors, but at least two, and the others wait
+/// their turn. The same goes for lists and counts, apart from the searches. Dropping the
+/// future stops the read soon. Reads by id, writes and checkpoints run where they are
+/// polled (ADR 0089).
 pub struct TursoStore {
     db: Database,
     conn: Connection,
-    readers: Arc<Readers>,
+    /// For what goes through every note: searches and snapshots.
+    searches: Arc<Readers>,
+    /// For lists and counts, which are short on most boards and must not wait for searches.
+    lists: Arc<Readers>,
 }
 
 fn is_retryable(err: &turso::Error) -> bool {
@@ -205,7 +210,8 @@ impl TursoStore {
         Ok(Self {
             db,
             conn,
-            readers: Readers::new(),
+            searches: Readers::new(),
+            lists: Readers::new(),
         })
     }
 
@@ -349,7 +355,8 @@ impl TursoStore {
     }
 
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
-        self.rows(
+        self.rows_on(
+            &self.searches,
             &format!(
                 "SELECT {NOTE} FROM notes
                  WHERE lower(body) LIKE lower(?1) ESCAPE '\\' ORDER BY ts, id"
@@ -374,24 +381,37 @@ impl TursoStore {
         .await
     }
 
-    /// Reads what grows with the board, so not on the caller's thread.
+    /// Reads a list or a count, which can grow with the board, so not on the caller's thread.
     pub(crate) async fn rows<T: Send + 'static>(
         &self,
         sql: &str,
         params: Vec<Value>,
         read: fn(&Row) -> Result<T, turso::Error>,
     ) -> Result<Vec<T>, Error> {
+        self.rows_on(&self.lists, sql, params, read).await
+    }
+
+    async fn rows_on<T: Send + 'static>(
+        &self,
+        readers: &Arc<Readers>,
+        sql: &str,
+        params: Vec<Value>,
+        read: fn(&Row) -> Result<T, turso::Error>,
+    ) -> Result<Vec<T>, Error> {
         self.retrying(|| {
             let (sql, params) = (sql.to_owned(), params.clone());
-            self.aside(async move |conn| fetch(&conn, &sql, params, read).await)
+            self.aside(readers, async move |conn| {
+                fetch(&conn, &sql, params, read).await
+            })
         })
         .await
     }
 
-    /// Runs `read` on a thread of the store's own, with a connection of its own. If the
-    /// returned future is dropped, the read stops and closes the connection.
+    /// Runs `read` on a thread of `readers`, with a connection of its own. If the returned
+    /// future is dropped, the read stops and closes the connection.
     async fn aside<T, F>(
         &self,
+        readers: &Arc<Readers>,
         read: impl FnOnce(Connection) -> F + Send + 'static,
     ) -> Result<T, turso::Error>
     where
@@ -402,7 +422,7 @@ impl TursoStore {
         let caller = Arc::new(());
         let waits = Arc::downgrade(&caller);
         let db = self.db.clone();
-        self.readers.run(Box::new(move || {
+        readers.run(Box::new(move || {
             let gone = move || waits.strong_count() == 0;
             if gone() {
                 return;
@@ -807,7 +827,7 @@ impl Store for TursoStore {
 
     async fn snapshot(&self) -> Result<Snapshot, Error> {
         self.retrying(|| {
-            self.aside(async |mut conn| {
+            self.aside(&self.searches, async |mut conn| {
                 let tx = conn.transaction().await?;
                 let board = match schema::check_current(&STEPS, schema_number(&tx).await?) {
                     Ok(()) => Ok(read_board(&tx).await?),
@@ -1018,6 +1038,10 @@ mod tests {
         testing.join().unwrap();
     }
 
+    async fn endless(s: &TursoStore, readers: &Arc<Readers>) -> Result<Vec<()>, Error> {
+        s.rows_on(readers, ENDLESS, vec![], |_| Ok(())).await
+    }
+
     /// Polls each of `reads` once, which must leave it waiting.
     async fn begin<F: Future>(reads: impl IntoIterator<Item = F>) -> Vec<Pin<Box<F>>> {
         let mut reads: Vec<_> = reads.into_iter().map(Box::pin).collect();
@@ -1045,8 +1069,8 @@ mod tests {
         within_a_minute(async || {
             for (_folder, s) in stores("endless").await {
                 s.insert_task("t", "work", 0).await.unwrap();
-                let _search = begin([s.rows(ENDLESS, vec![], |_| Ok(()))]).await;
-                let _list = begin([s.rows(ENDLESS, vec![], |_| Ok(()))]).await;
+                let _search = begin([endless(&s, &s.searches)]).await;
+                let _list = begin([endless(&s, &s.lists)]).await;
                 until_one_reads(&s).await;
 
                 assert!(s.get_task("t").await.unwrap().is_some());
@@ -1066,7 +1090,7 @@ mod tests {
     fn lists_and_counts_do_not_wait_for_searches() {
         within_a_minute(async || {
             for (_folder, s) in stores("lists").await {
-                let _searches = begin((0..100).map(|_| s.rows(ENDLESS, vec![], |_| Ok(())))).await;
+                let _searches = begin((0..100).map(|_| endless(&s, &s.searches))).await;
                 until_one_reads(&s).await;
 
                 assert!(s.count_notes().await.unwrap() > 1);
@@ -1082,7 +1106,8 @@ mod tests {
     fn a_dropped_read_frees_its_thread_and_its_transaction() {
         within_a_minute(async || {
             for (_folder, s) in stores("drop").await {
-                let reads = begin((0..100).map(|_| s.rows(ENDLESS, vec![], |_| Ok(())))).await;
+                let both = [&s.searches, &s.lists].repeat(100);
+                let reads = begin(both.into_iter().map(|readers| endless(&s, readers))).await;
                 until_one_reads(&s).await;
                 drop(reads);
 
