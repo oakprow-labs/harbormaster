@@ -985,7 +985,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::pin::Pin;
-    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::sync::mpsc::{RecvError, RecvTimeoutError, channel};
 
     /// A read of the board that gives one row and then never ends.
     const ENDLESS: &str = "WITH RECURSIVE n (i, first) AS (
@@ -1118,6 +1118,25 @@ mod tests {
                     assert_eq!(next.await.unwrap().len(), later + 2);
                     while s.checkpoint().await.is_err() {}
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn a_read_dropped_before_its_turn_never_starts() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("turn").await {
+                let busy = begin((0..100).map(|_| endless(&s, &s.searches))).await;
+                let (started, start) = channel();
+                let queued = begin([s.aside(&s.searches, async move |_| {
+                    let _ = started.send(());
+                    Ok(())
+                })])
+                .await;
+                drop(queued);
+                drop(busy);
+
+                assert_eq!(start.recv(), Err(RecvError));
             }
         });
     }
