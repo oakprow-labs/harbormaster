@@ -99,9 +99,11 @@ pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(60);
 
     /// A job that says that it has started and then waits for `end`.
     fn job(started: &Sender<u32>, name: u32, end: Receiver<()>) -> Job {
@@ -116,6 +118,7 @@ mod tests {
     fn jobs_run_in_turn_and_never_more_than_the_most_at_once() {
         let readers = Readers::at_most(2);
         let (started, start) = channel();
+        let next = || start.recv_timeout(LIMIT).unwrap();
         let ends: Vec<_> = (0..4)
             .map(|name| {
                 let (end, ended) = channel();
@@ -123,13 +126,28 @@ mod tests {
                 end
             })
             .collect();
-        let mut first = [start.recv().unwrap(), start.recv().unwrap()];
+        let mut first = [next(), next()];
         first.sort();
         assert_eq!(first, [0, 1]);
         assert!(start.recv_timeout(Duration::from_millis(100)).is_err());
         for (name, end) in ends.into_iter().enumerate().take(2) {
             drop(end);
-            assert_eq!(start.recv().unwrap(), name as u32 + 2);
+            assert_eq!(next(), name as u32 + 2);
+        }
+    }
+
+    #[test]
+    fn a_thread_ends_when_nothing_waits_and_the_next_job_gets_a_new_one() {
+        let readers = Readers::at_most(1);
+        let (started, start) = channel();
+        for name in 0..3 {
+            readers.run(job(&started, name, channel().1));
+            assert_eq!(start.recv_timeout(LIMIT), Ok(name));
+            let since = Instant::now();
+            while readers.state().threads > 0 {
+                assert!(since.elapsed() < LIMIT, "the thread of job {name} is there");
+                thread::yield_now();
+            }
         }
     }
 
@@ -142,6 +160,8 @@ mod tests {
         readers.run(Box::new(|| panic!("a job that panics for a test")));
         readers.run(job(&started, 2, channel().1));
         drop(end);
-        assert_eq!(start.iter().take(2).collect::<Vec<_>>(), [1, 2]);
+        for name in [1, 2] {
+            assert_eq!(start.recv_timeout(LIMIT), Ok(name));
+        }
     }
 }
