@@ -53,7 +53,7 @@ pub struct Task {
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0 and only rises: by one on each claim, takeover, release,
-    /// assignment and cancellation, and by more in a restore (ADR 0063).
+    /// assignment, cancellation and reopen, and by more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
@@ -66,8 +66,8 @@ pub struct Task {
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing
-    /// happened to the task since before the column existed.
+    /// assigned, finished, cancelled or reopened. A renewal is not a change. `None` if
+    /// nothing happened to the task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
