@@ -122,6 +122,7 @@ Three servers ran at the same time for 12 hours, on Turso, Turso with `?mvcc` an
 | Backup, slowest | 32 s | 24 s | 19 s |
 | Search, median near the end | 0.6 s | 0.6 s | 0.1 s |
 | Search, slowest | 7.1 s | 8.1 s | 1.4 s |
+| Count or list, slowest | 1.0 s | 2.7 s | 1.5 s |
 | Claim through MCP, slowest | 0.8 s | 2.2 s | 0.3 s |
 | Read by id, note or claim over the wire, slowest | 0.4 s | 0.3 s | 1.5 s |
 
