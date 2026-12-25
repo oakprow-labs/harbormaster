@@ -317,7 +317,7 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
     let list = tools.iter().find(|t| t["name"] == "task_list").unwrap();
     assert_eq!(
         list["inputSchema"]["properties"]["state"]["enum"],
-        json!(["open", "waiting", "claimed", "done", "failed"])
+        json!(["open", "waiting", "claimed", "done", "failed", "cancelled"])
     );
     mcp.finish();
 }
