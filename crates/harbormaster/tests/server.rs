@@ -1715,6 +1715,62 @@ async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
 }
 
 #[tokio::test]
+async fn a_task_in_a_misspelled_repo_is_replaced_as_usage_md_says() {
+    let advice = include_str!("../../../docs/USAGE.md")
+        .lines()
+        .find(|l| l.contains("If the name is wrong"))
+        .unwrap();
+    let step = "cancel](#cancel-and-reopen) the wrong one at the `version` that `get_task` shows";
+    assert!(advice.contains(step), "{advice}");
+    assert!(!advice.contains("claim the task"), "{advice}");
+
+    let mut c = start().await;
+    let create = |id: &str, repo: &str| {
+        json!({"op":"create_task","id":id,"title":"x","created_by":"p/lead","repo":repo})
+    };
+    c.ask(create("a", "web")).await;
+    assert!(c.ask(create("wrong", "Web")).await["hint"].is_string());
+    let version = c.ask(json!({"op":"get_task","id":"wrong"})).await["task"]["version"].clone();
+    c.ask(create("right", "web")).await;
+    let cancel = json!({"op":"cancel_task","id":"wrong","expected_version":version});
+    assert_eq!(c.ask(cancel).await, json!({"cancelled": true}));
+
+    assert!(c.ask(create("held", "Web")).await["hint"].is_string());
+    c.ask(json!({"op":"claim_task","id":"held","owner":"p/l","expected_version":0}))
+        .await;
+    let cancel = json!({"op":"cancel_task","id":"held","expected_version":1});
+    assert_eq!(c.ask(cancel).await, json!({"cancelled": false}));
+}
+
+#[tokio::test]
+async fn a_higher_version_shows_a_reopen_even_if_the_task_has_failed_again() {
+    let row = include_str!("../../../docs/TUNNEL.md")
+        .lines()
+        .find(|l| l.starts_with("| `task_reopen` |"))
+        .unwrap();
+    let sign = "a higher `version` shows that it was reopened, even if it is `failed`";
+    assert!(row.contains(sign), "{row}");
+
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    c.ask(json!({"op":"fail_task","id":"t1","owner":"ann","version":1}))
+        .await;
+    let reopen = json!({"op":"reopen_task","id":"t1","expected_version":2});
+    assert_eq!(c.ask(reopen.clone()).await, json!({"reopened": true}));
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"bob","expected_version":3}))
+        .await;
+    c.ask(json!({"op":"fail_task","id":"t1","owner":"bob","version":4}))
+        .await;
+    let task = c.ask(json!({"op":"get_task","id":"t1"})).await;
+    assert_eq!(task["task"]["state"], "failed");
+    assert_eq!(task["task"]["version"], 5);
+    assert_eq!(c.ask(reopen).await, json!({"reopened": false}));
+}
+
+#[tokio::test]
 async fn an_ended_claim_can_be_cancelled_over_the_wire() {
     let mut c = board().await;
     let get = json!({"op":"get_task","id":"lapsed"});
