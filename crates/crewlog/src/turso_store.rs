@@ -891,3 +891,103 @@ impl Store for TursoStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A read of the board that never ends and gives no row.
+    const ENDLESS: &str = "WITH RECURSIVE n (i) AS (
+        SELECT COUNT(*) FROM notes UNION ALL SELECT i + 1 FROM n
+    ) SELECT i FROM n WHERE i < 0";
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn stores(test: &str) -> [(Folder, TursoStore); 2] {
+        let dir = |mode| {
+            let name = format!("crewlog-read-{test}-{mode}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("crew.db").display().to_string();
+            (Folder(dir), path)
+        };
+        let ((plain, path), (mvcc, mvcc_path)) = (dir("plain"), dir("mvcc"));
+        let stores = [
+            (plain, TursoStore::open(&path).await.unwrap()),
+            (mvcc, TursoStore::open_mvcc(&mvcc_path).await.unwrap()),
+        ];
+        for (_, s) in &stores {
+            s.migrate().await.unwrap();
+            let note = Note::new("n", 0, "ann", "k", "b");
+            s.insert_note(&note, 0).await.unwrap();
+        }
+        stores
+    }
+
+    /// A read that went on would keep its thread and its transaction for good, and with
+    /// them every later read and checkpoint.
+    #[tokio::test]
+    async fn a_dropped_read_frees_its_thread_and_its_transaction() {
+        for (_folder, s) in stores("drop").await {
+            {
+                let mut reads: Vec<_> = (0..100)
+                    .map(|_| Box::pin(s.rows(ENDLESS, vec![], |_| Ok(()))))
+                    .collect();
+                for read in &mut reads {
+                    let started = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx)));
+                    assert!(started.await.is_pending());
+                }
+                let blocked = s.checkpoint().await;
+                assert!(matches!(blocked, Err(Error::Busy { .. })), "{blocked:?}");
+            }
+
+            let freed = async {
+                assert_eq!(s.count_notes().await.unwrap(), 1);
+                while s.checkpoint().await.is_err() {}
+            };
+            let limit = Duration::from_secs(60);
+            tokio::time::timeout(limit, freed)
+                .await
+                .expect("still held");
+        }
+    }
+
+    #[test]
+    fn a_runtime_can_end_during_a_read() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (folder, s) in runtime.block_on(stores("runtime")) {
+            let s = Arc::new(s);
+            let reading = Arc::clone(&s);
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.spawn(async move { reading.rows(ENDLESS, vec![], |_| Ok(())).await });
+            let (ended, end) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                drop(runtime);
+                ended.send(())
+            });
+            end.recv_timeout(Duration::from_secs(60)).unwrap();
+            drop((s, folder));
+        }
+    }
+
+    /// Turso panics on some damaged files.
+    #[tokio::test]
+    async fn a_panic_in_a_read_is_an_error_for_its_caller() {
+        for (_folder, s) in stores("panic").await {
+            let failed = s.rows("SELECT id FROM notes", vec![], |_| panic!("for a test"));
+            let failed: Result<Vec<()>, _> = failed.await;
+            assert!(matches!(failed, Err(Error::Backend(_))), "{failed:?}");
+            assert_eq!(s.count_notes().await.unwrap(), 1);
+        }
+    }
+}
