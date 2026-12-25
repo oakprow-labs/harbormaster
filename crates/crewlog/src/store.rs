@@ -47,9 +47,9 @@ pub struct Task {
     pub id: String,
     pub title: String,
     /// `open`, `claimed`, then `done` or `failed` (ADR 0043), or `cancelled` without being
-    /// finished (ADR 0068). An open task with a blocker
-    /// that is not `done` is `waiting`. That word is worked out on each read and is not
-    /// stored, so a [`Snapshot`] has `open` (ADR 0067).
+    /// finished (ADR 0068). An open task with a blocker that is not `done` is `waiting`.
+    /// That word is worked out on each read and is not stored, so a [`Snapshot`] has `open`
+    /// (ADR 0067).
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0 and only rises: by one on each claim, takeover, release,
@@ -66,8 +66,8 @@ pub struct Task {
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing happened to the
-    /// task since before the column existed.
+    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing
+    /// happened to the task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
@@ -445,9 +445,9 @@ pub trait Store {
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
     /// they are missing. A database that has a task, a note, a limit, a link or a record of
-    /// an ended task is left as it is and gives `Error::Refused` with the code `not_empty` (ADR 0063). These in `board`
-    /// are refused with the code `invalid`, before anything is made: a limit below 0, and a
-    /// task that is `waiting` or has a `blocked_by`.
+    /// an ended task is left as it is and gives `Error::Refused` with the code `not_empty`
+    /// (ADR 0063). These in `board` are refused with the code `invalid`, before anything is
+    /// made: a limit below 0, and a task that is `waiting` or has a `blocked_by`.
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// `done`. That becomes `now` (Unix seconds) times 1000, or one more than it was if

@@ -1,7 +1,7 @@
-//! Creates, claims, renewals, reclaims, releases, reassignments, cancellations, reopens and notes that hit one task at
-//! the same moment over separate connections: several stores on one Turso file (plain WAL and
-//! MVCC), or the connection pool of one Postgres store. Also claims of several tasks of one
-//! repo that has a limit, and of tasks that wait for others.
+//! Creates, claims, renewals, reclaims, releases, reassignments, cancellations, reopens and
+//! notes that hit one task at the same moment over separate connections: several stores on
+//! one Turso file (plain WAL and MVCC), or the connection pool of one Postgres store. Also
+//! claims of several tasks of one repo that has a limit, and of tasks that wait for others.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
