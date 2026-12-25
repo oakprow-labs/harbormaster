@@ -40,6 +40,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 {"op":"assign_task","id":"t1","assignee":"box","expected_version":0}  -> {"assigned":true}   (null for anyone; an open task, or a claim that has ended, at its current version, which rises by one)
+{"op":"cancel_task","id":"t1","expected_version":0}  -> {"cancelled":true}   (nobody is to do it; an open task, or a claim that has ended, at its current version, which rises by one)
+{"op":"reopen_task","id":"t1","expected_version":1}  -> {"reopened":true}   (a `failed` or `cancelled` task, at its current version, which rises by one; a `done` one stays done)
 {"op":"set_repo_limit","repo":"web","limit":2}  -> {"ok":true}   (at most 2 of its tasks claimed at once; 0 pauses the repo, null is no limit)
 {"op":"list_repos"}  -> {"repos":[{"claimed":1,"limit":2,"repo":"web"}]}   (every repo that has a limit or a task that is not finished; `limit` is null for none)
 ```
