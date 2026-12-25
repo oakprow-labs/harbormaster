@@ -22,7 +22,8 @@ What each experiment on the old code showed (release build, 80 MiB board, 8 proc
 
 ## Decision
 - **A read that takes longer the more the board holds runs on a thread of the store's own**, with a connection of its own: both searches, the lists, `count_notes` and `snapshot`. Its future only waits for the answer. This is in `TursoStore`, so every user of crewlog has it, with a runtime of one thread, inside another runtime, or with no runtime at all.
-- **At most half as many of these threads as the machine has processors** (rounded up). More reads wait in turn. The other half stays free for short requests.
+- **Searches and backups have their threads, and lists and counts have others.** Every search and backup goes through all notes. A list or a count is short on most boards, and much depends on it: the dashboard and `task_claim` send lists, and the check in the runbook is a count that gives up after 2 seconds. So these never wait for a search.
+- **At most half as many threads of each kind as the machine has processors** (rounded up), **and at least two.** More reads of a kind wait in turn. With only one thread, one long read would hold up the next of its kind.
 - **A thread starts when there is work and ends when nothing waits.** An idle store has none.
 - **Dropping the future stops the read.** The read looks every 256 of Turso's instructions whether its caller has gone, with Turso's [progress handler](https://docs.rs/crate/turso/0.9.0-pre.10/source/src/connection.rs), and then closes its connection. That frees the thread and what the transaction held back. A read that has not started never does.
 - **The connection is closed before the caller has the answer**, so a caller can still close the database, or run a checkpoint, straight after a read.
@@ -39,6 +40,8 @@ No public name, no dependency and no file changes.
 - **Giving way between rows.** A sorted read does its work before the first row, so there is nowhere to give way.
 - **Reading the board in pieces, by row number.** Each piece would still be one long poll on the caller's thread, and lists and searches would lose their one moment in time or need a transaction across the pieces, and a sort of our own.
 - **A limit on long reads with a semaphore in the caller's future.** A caller that stops polling one read and waits for another could then wait for ever ([futurelock](https://rfd.shared.oxide.computer/rfd/0609)). Our queue moves on without being polled.
+- **One queue for all long reads.** We had it first. As many searches as threads, which is one search on a machine with two processors, then held up every list and count until one of them ended (see "Tried").
+- **Trying each read on the caller's thread first, for a fixed number of instructions.** A short list would then need no thread at all. But one instruction can copy a long note or compare it with a pattern, so a number of instructions is no limit in time, and a read that goes on starts again.
 - **No limit.** Many searches at once would take every processor from the short requests, and gain nothing (see "Tried").
 - **Keeping idle threads.** It would save about 35 µs on each such read.
 - **Waking a worker from outside every millisecond.** It hides the fault, and a runtime with one thread has no other worker.
@@ -46,14 +49,15 @@ No public name, no dependency and no file changes.
 
 ## Limits
 - **A write and a checkpoint still run in one poll, with their flush to the disk**, so a slow disk holds up the others for the same reason. With each flush made 300 ms longer, `get_task` took 321 ms at the 95th percentile before this change and 289 ms after it. That is a change of its own, because it touches the path of every write.
+- **As many long reads of one kind as there are threads for it still hold up others of that kind.** On a machine with up to four processors these are two, with eight they are four. So two slow searches there hold up other searches and backups, but no list, count, read by id or write. Several clients that list a big board without a pause can make a short list or count take about twice as long as before.
 - **A stop waits at most 10 seconds for requests, as ADR 0046 says, also while searches run.** Before, a search held up that clock too: eight searches of about 9 seconds kept the server for 13 to 14 seconds, and it exited 0. Now it stops after 10.7 seconds. The searches are still at work then, so the final checkpoint fails, the server exits 1, and the log files stay for the next start. Nothing is lost.
-- **A scheduled checkpoint still fails while long reads overlap for more than about 0.6 seconds.** This change makes that neither better nor worse.
+- **A scheduled checkpoint still fails while long reads overlap for more than about 0.6 seconds, and with few processors that now happens more easily.** Before, searches on every worker held up the checkpoint too, so it ran just after one of them ended. With 2 processors and three clients that search without a pause, 1 of 67 checkpoints failed before and 47 of 48 do now. With 8 processors it was 21 of 58 and is 26 of 56. With one such client, or with half a second between searches, almost none failed, before or after. A failed checkpoint loses nothing and is tried again at the next interval, but the log file grows until one succeeds. That needs a change of its own.
 - A client that hangs up during a search is noticed only when the search ends, as before. Until then the search keeps its thread.
 - A read looks whether its caller has gone only between Turso's instructions. Comparing one note with a pattern is one instruction, so a very long note with a very long pattern can take a while to stop.
 - `count_notes` on a small board takes about 65 µs in place of 31 µs, the price of the thread. While all processors are busy it can be 1 to 2 ms, because the new thread waits for its turn.
 
 ## Tried
-On Linux with 8 processors that other work shared, so single worst values also hold waits for the disk. Ten clients asked for one task about every 250 ms and one wrote a note, while one more client did one long read after the other. Each value is the time of a `get_task` in ms, 95th percentile and worst, each the higher of two runs of 15 s. "Before" is commit `ae0d9d6`.
+**Reads by id during a long read.** On Linux with 8 processors that other work shared, so single worst values also hold waits for the disk. Ten clients asked for one task about every 250 ms and one wrote a note, while one more client did one long read after the other. Each value is the time of a `get_task` in ms, 95th percentile and worst, each the higher of two runs of 15 s. "Before" is commit `ae0d9d6`. "After" was measured with one queue for all long reads. With two, the 95th percentile on 80 MiB (release), on 2 and on 8 processors, was 3 to 5 ms during searches, once 8, and 5 to 9 ms during two backups at once. On 25 MiB, with searches and lists filling all their threads, it was 3 to 13 ms, against 12 to 125 ms before.
 
 | Board, build | Long read | Plain, before | Plain, after | MVCC, before | MVCC, after |
 |---|---|---|---|---|---|
@@ -68,11 +72,38 @@ On Linux with 8 processors that other work shared, so single worst values also h
 
 - Of the short requests sent during a read of over 40 ms, 2605 of 3593 were answered only when it ended before the change, and 9 of 5916 after it.
 - On a board of 2 MiB a release build shows no difference beyond the noise. In a debug build the 95th percentile during searches fell from 6 to 10 ms to 2 to 4 ms.
-- The long reads themselves take as long as before.
+- The long reads themselves take as long as before on 8 processors. On one processor a search now shares it with the requests that it used to hold up: one of 0.5 s took 0.8 to 1.4 s while five other clients worked.
 - With nothing long running, `get_task` and `get_note` take 34 to 40 µs and a write 3 to 4 ms, before and after.
+
+**Lists during long searches.** One client asked for the open tasks of a board of 25 MiB, one each for a count, the notes of a task and a task, and one wrote notes, each with a pause of 5 ms, while others searched without a pause. The server had only the processors named here. Each value is the time of the list in ms at the 95th percentile, plain / MVCC, the higher of two runs of 8 s (release build).
+
+| Processors | At the same time | Before | One queue | Two queues |
+|---|---|---|---|---|
+| 1 | 1 slow search (0.5 s) | 996 / 977 | 487 / 485 | 10 / 29 |
+| 2 | 1 slow search | 11 / 33 | 499 / 488 | 7 / 22 |
+| 4 | 2 slow searches | 7 / 19 | 458 / 502 | 8 / 20 |
+| 8 | 4 slow searches | 7 / 18 | 456 / 462 | 10 / 18 |
+| 2 | 3 clients with short searches (10 to 20 ms) | 23 / 52 | 29 / 38 | 7 / 25 |
+| 4 | 3 clients with short searches | 11 / 18 | 17 / 18 | 7 / 21 |
+| 4 | 3 clients that list all tasks | 10 / 23 | 12 / 22 | 13 / 22 |
+
+- With slow searches on 2, 4 and 8 processors, the worst value before the change was a whole search, 460 to 520 ms. With two queues it is 26 to 29 ms.
+- Counts and the notes of a task behave in the same way.
+
+**The rest:**
 - **The number of threads**, with 16 clients that all search 25 MiB for something that every note has: 1 thread did 25 searches a second, 2 did 42, 4 did 56, 8 did 53 and 64 did 53. The old code did 38. `get_task` stayed at 1 to 4 ms at the 95th percentile with each number, against 105 ms before.
 - **A read that was dropped** after 5 to 49 ms had let go of the database, checkpoint included, 2 to 21 ms later in the median and 52 ms at worst.
-- **Checkpoints**, one each second on 80 MiB, plain and MVCC together, old and new code in turn: with two to eight clients that search without a pause, 138 failed before and 143 after in the same time; with two or four clients that pause, 29 and 25; during two backups at once, none.
+- **Checkpoints**, one each second on 80 MiB, plain and MVCC together, old and new code in turn, while clients searched for a word that many notes have (0.1 s each) and five others sent a short request every 250 ms:
+
+| Processors | Clients that search | Failed before | Failed after |
+|---|---|---|---|
+| 2 | 1, without a pause | 0 of 72 | 1 of 71 |
+| 2 | 3, without a pause | 1 of 67 | 47 of 48 |
+| 2 | 2, every 0.5 s | 0 of 75 | 0 of 74 |
+| 8 | 1, without a pause | 0 of 75 | 0 of 74 |
+| 8 | 3, without a pause | 21 of 58 | 26 of 56 |
+| 8 | 2, every 0.5 s | 0 of 76 | 0 of 76 |
+
 - **A stop** during a search or a backup of 25 MiB exits 0 with empty logs, before and after, also if the client has gone. During eight searches at once it takes about twice as long as before (3 to 4 seconds against 1.4 to 1.8), because half as many run at a time.
 - **Without threads:** with a limit that lets the server start no thread, every long read still gives its answer.
 
