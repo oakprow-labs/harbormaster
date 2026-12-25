@@ -697,6 +697,7 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
     let changed = "t1 is at version 5 now, not 4; read it again with task_get";
     for (stored, why) in [
         (task("open", "null", 5, "null"), changed),
+        (task("waiting", "null", 5, "null"), changed),
         (task("claimed", ann, 5, "4102444800"), changed),
         (
             task("claimed", ann, 4, "4102444800"),
