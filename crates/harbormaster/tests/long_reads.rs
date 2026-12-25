@@ -1,16 +1,14 @@
 //! A client that searches a big board does not hold up the others (ADR 0089).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use crewlog::{Note, Snapshot, Store, Task, connect};
 use harbormaster::{Server, WriterQueue};
 use serde_json::{Value, json};
-
-const NOTES: usize = 60;
-const LETTERS: usize = 8 * 1024;
 
 struct Folder(PathBuf);
 
@@ -48,8 +46,12 @@ fn serve(name: &str, option: &str, board: &Snapshot) -> (Folder, SocketAddr) {
 struct Client(BufReader<TcpStream>);
 
 impl Client {
+    /// It fails if a reply takes a minute.
     fn new(addr: SocketAddr) -> Self {
-        Self(BufReader::new(TcpStream::connect(addr).unwrap()))
+        let stream = TcpStream::connect(addr).unwrap();
+        let limit = Some(Duration::from_secs(60));
+        stream.set_read_timeout(limit).unwrap();
+        Self(BufReader::new(stream))
     }
 
     fn send(&mut self, request: &Value) {
@@ -69,43 +71,36 @@ impl Client {
     }
 }
 
-/// One open task, and notes of nothing but the letter `a`.
-fn board() -> Snapshot {
+fn others_are_answered_during_a_search(name: &str, option: &str) {
     let mut board = Snapshot::default();
     board.tasks.push(Task::new("t", "work"));
-    for i in 0..NOTES {
-        let note = Note::new(format!("n{i:03}"), 0, "ann", "k", "a".repeat(LETTERS));
-        board.notes.push(note);
-    }
-    board
-}
-
-fn others_are_answered_during_a_search(name: &str, option: &str) {
-    let (_folder, addr) = serve(name, option, &board());
+    let long = Note::new("long", 0, "ann", "k", "a".repeat(8 << 20));
+    board.notes.push(long);
+    let (_folder, addr) = serve(name, option, &board);
     let (mut searcher, mut other) = (Client::new(addr), Client::new(addr));
-    // At each letter of a note 200 more are compared before it is clear that it does not
-    // match, so this search reads little and takes long.
-    let pattern = format!("%{}_b%", "a".repeat(200));
+    // At each letter of the note 40,000 more are compared before it is clear that it does
+    // not match. These 300 thousand million steps take minutes on any machine, and the
+    // search ends with the test.
+    let pattern = format!("%{}_b%", "a".repeat(40_000));
     searcher.send(&json!({"op":"search_notes_pattern","pattern":pattern}));
-    let (found, find) = mpsc::channel();
-    let searching = std::thread::spawn(move || found.send(searcher.line()).unwrap());
 
-    let mut answered = 0;
-    let reply = loop {
-        if let Ok(reply) = find.try_recv() {
-            break reply;
-        }
+    for i in 0..20 {
         let task = other.ask(&json!({"op":"get_task","id":"t"}));
         assert_eq!(task["task"]["title"], "work", "{task}");
-        let note = json!({"op":"insert_note","id":format!("s{answered}"),"ts":0,
-            "author":"bob","kind":"k","body":"b"});
+        let note = json!({"op":"insert_note_on_task","id":format!("s{i}"),"ts":0,
+            "author":"bob","kind":"k","body":"b","task":"t"});
         assert_eq!(other.ask(&note), json!({"ok":true}));
-        answered += 1;
-    };
+        assert_eq!(other.ask(&json!({"op":"count_notes"}))["count"], i + 2);
+        let tasks = other.ask(&json!({"op":"list_tasks"}));
+        assert_eq!(tasks["tasks"][0]["id"], "t", "{tasks}");
+        let notes = other.ask(&json!({"op":"list_notes","task":"t"}));
+        assert_eq!(notes["notes"][i]["body"], "b", "{notes}");
+    }
 
-    searching.join().unwrap();
-    assert_eq!(reply, "{\"notes\":[]}\n");
-    assert!(answered >= 20, "only {answered} before the search");
+    let searcher = searcher.0.get_mut();
+    searcher.set_nonblocking(true).unwrap();
+    let reply = searcher.read(&mut [0]).map_err(|e| e.kind());
+    assert_eq!(reply, Err(ErrorKind::WouldBlock), "the search has ended");
 }
 
 #[test]

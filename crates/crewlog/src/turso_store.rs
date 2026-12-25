@@ -964,6 +964,8 @@ impl Store for TursoStore {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::sync::mpsc::RecvTimeoutError;
 
     /// A read of the board that never ends and gives no row.
     const ENDLESS: &str = "WITH RECURSIVE n (i) AS (
@@ -999,35 +1001,96 @@ mod tests {
         stores
     }
 
+    /// Runs `test` on a runtime with one thread, where nothing is answered while a read
+    /// keeps that busy. A test that is held up for ever fails.
+    fn within_a_minute(test: impl AsyncFnOnce() + Send + 'static) {
+        let (ended, end) = std::sync::mpsc::channel::<()>();
+        let testing = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test());
+            drop(ended);
+        });
+        let waited = end.recv_timeout(Duration::from_secs(60));
+        assert_eq!(waited, Err(RecvTimeoutError::Disconnected));
+        testing.join().unwrap();
+    }
+
+    /// Polls each of `reads` once, which must leave it waiting.
+    async fn begin<F: Future>(reads: impl IntoIterator<Item = F>) -> Vec<Pin<Box<F>>> {
+        let mut reads: Vec<_> = reads.into_iter().map(Box::pin).collect();
+        for read in &mut reads {
+            let polled = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx)));
+            assert!(polled.await.is_pending());
+        }
+        reads
+    }
+
+    /// Waits for a read to be under way: once it has its transaction, a later note cannot
+    /// be checkpointed.
+    async fn until_one_reads(s: &TursoStore) {
+        for later in 0.. {
+            let note = Note::new(format!("later{later}"), 0, "ann", "k", "b");
+            s.insert_note(&note, 0).await.unwrap();
+            if s.checkpoint().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_that_never_ends_holds_up_no_other_request() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("endless").await {
+                s.insert_task("t", "work", 0).await.unwrap();
+                let _search = begin([s.rows(ENDLESS, vec![], |_| Ok(()))]).await;
+                let _list = begin([s.rows(ENDLESS, vec![], |_| Ok(()))]).await;
+                until_one_reads(&s).await;
+
+                assert!(s.get_task("t").await.unwrap().is_some());
+                assert!(s.get_note("n").await.unwrap().is_some());
+                let note = Note::new("short", 0, "bob", "k", "short");
+                s.insert_note_on_task(&note, "t", 0).await.unwrap();
+                assert!(s.count_notes().await.unwrap() > 1);
+                assert_eq!(s.list_tasks(None).await.unwrap().len(), 1);
+                assert_eq!(s.list_notes("t").await.unwrap().len(), 1);
+                assert_eq!(s.search_notes("short").await.unwrap().len(), 1);
+                assert_eq!(s.snapshot().await.unwrap().tasks.len(), 1);
+            }
+        });
+    }
+
+    #[test]
+    fn lists_and_counts_do_not_wait_for_searches() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("lists").await {
+                let _searches = begin((0..100).map(|_| s.rows(ENDLESS, vec![], |_| Ok(())))).await;
+                until_one_reads(&s).await;
+
+                assert!(s.count_notes().await.unwrap() > 1);
+                assert!(s.list_tasks(None).await.unwrap().is_empty());
+                assert!(s.list_notes("t").await.unwrap().is_empty());
+            }
+        });
+    }
+
     /// A read that went on would keep its thread and its transaction for good, and with
     /// them every later read and checkpoint.
-    #[tokio::test]
-    async fn a_dropped_read_frees_its_thread_and_its_transaction() {
-        for (_folder, s) in stores("drop").await {
-            let dropped = async {
-                let mut reads: Vec<_> = (0..100)
-                    .map(|_| Box::pin(s.rows(ENDLESS, vec![], |_| Ok(()))))
-                    .collect();
-                for read in &mut reads {
-                    let started = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx)));
-                    assert!(started.await.is_pending());
-                }
-                // Once a read has its transaction, a later note cannot be checkpointed.
-                for later in 0.. {
-                    let note = Note::new(format!("later{later}"), 0, "ann", "k", "b");
-                    s.insert_note(&note, 0).await.unwrap();
-                    if s.checkpoint().await.is_err() {
-                        break;
-                    }
-                }
+    #[test]
+    fn a_dropped_read_frees_its_thread_and_its_transaction() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("drop").await {
+                let reads = begin((0..100).map(|_| s.rows(ENDLESS, vec![], |_| Ok(())))).await;
+                until_one_reads(&s).await;
                 drop(reads);
 
                 s.count_notes().await.unwrap();
+                s.search_notes("b").await.unwrap();
                 while s.checkpoint().await.is_err() {}
-            };
-            let limit = Duration::from_secs(60);
-            tokio::time::timeout(limit, dropped).await.unwrap();
-        }
+            }
+        });
     }
 
     #[test]

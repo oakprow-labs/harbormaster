@@ -32,11 +32,15 @@ impl Board {
         if self.mvcc { "mvcc" } else { "plain" }
     }
 
-    /// A database with one task and `NOTES` notes on it, each `LETTERS` times the letter `a`.
-    async fn filled(&self) -> Db {
+    async fn open(&self) -> Db {
         let path = self.dir.join("crew.db").display().to_string();
         let option = if self.mvcc { "?mvcc" } else { "" };
-        let db = connect(&format!("turso://{path}{option}")).await.unwrap();
+        connect(&format!("turso://{path}{option}")).await.unwrap()
+    }
+
+    /// A database with one task and `NOTES` notes on it, each `LETTERS` times the letter `a`.
+    async fn filled(&self) -> Db {
+        let db = self.open().await;
         db.migrate().await.unwrap();
         db.insert_task("t", "work", 0).await.unwrap();
         for i in 0..NOTES {
@@ -53,40 +57,8 @@ impl Drop for Board {
     }
 }
 
-/// A pattern that no note of `Board::filled` matches. At each of a note's letters 200
-/// more are compared before that is clear, so a search reads little and takes long.
-fn hopeless() -> String {
-    format!("%{}_b%", "a".repeat(200))
-}
-
 async fn poll_once<F: Future>(f: &mut Pin<&mut F>) -> Poll<F::Output> {
     std::future::poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx))).await
-}
-
-/// The runtime has one thread, so nothing is answered while a read keeps that busy.
-#[tokio::test]
-async fn short_requests_are_answered_while_a_long_read_runs() {
-    for board in Board::both("order") {
-        let db = board.filled().await;
-        let pattern = hopeless();
-        let mut search = pin!(db.search_notes_pattern(&pattern));
-
-        let mut answered = 0;
-        let found = loop {
-            if let Poll::Ready(found) = poll_once(&mut search).await {
-                break found.unwrap();
-            }
-            let task = db.get_task("t").await.unwrap();
-            assert_eq!(task.map(|t| t.title).as_deref(), Some("work"));
-            let note = Note::new(format!("short{answered}"), 0, "bob", "k", "b");
-            db.insert_note(&note, 0).await.unwrap();
-            answered += 1;
-        };
-
-        assert!(found.is_empty());
-        let name = board.name();
-        assert!(answered >= 20, "{name}: only {answered} before the search");
-    }
 }
 
 /// Whether `read` ever goes on in another thread. One that is over at once can hide that,
@@ -177,5 +149,26 @@ fn long_reads_need_no_thread_of_tokios() {
         let handle = runtime.handle().clone();
         let counted = runtime.spawn_blocking(move || handle.block_on(db.count_notes()));
         assert_eq!(runtime.block_on(counted).unwrap().unwrap(), NOTES as i64);
+    }
+}
+
+/// A connection that outlives its read keeps the database open after its last user.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_read_has_closed_its_connection_when_it_answers() {
+    let open_in = |dir: &std::path::Path| {
+        let files = std::fs::read_dir("/proc/self/fd").unwrap();
+        let paths = files.filter_map(|f| std::fs::read_link(f.unwrap().path()).ok());
+        paths.filter(|p| p.starts_with(dir)).count()
+    };
+    for board in Board::both("closed") {
+        let mut db = board.filled().await;
+        for _ in 0..20 {
+            assert!(open_in(&board.dir) > 0);
+            db.count_notes().await.unwrap();
+            drop(db);
+            assert_eq!(open_in(&board.dir), 0, "{}", board.name());
+            db = board.open().await;
+        }
     }
 }

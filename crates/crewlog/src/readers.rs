@@ -125,6 +125,25 @@ mod tests {
         })
     }
 
+    /// One long read must leave a thread for the next, however small the machine is.
+    #[test]
+    fn half_of_the_processors_read_and_at_least_two_threads() {
+        for (processors, most) in [(1, 2), (2, 2), (3, 2), (4, 2), (5, 3), (8, 4)] {
+            assert_eq!(most_at_once(processors), most, "{processors} processors");
+        }
+    }
+
+    #[test]
+    fn a_job_runs_at_once_if_the_system_gives_no_thread() {
+        let readers = Readers::with(1, |_| Err(io::Error::other("no thread")));
+        let (started, start) = channel();
+        for name in 0..2 {
+            let (_, ended) = channel();
+            readers.run(job(&started, name, ended));
+            assert_eq!(start.try_recv(), Ok(name));
+        }
+    }
+
     #[test]
     fn jobs_run_in_turn_and_never_more_than_the_most_at_once() {
         let readers = Readers::with(2, spawn);
