@@ -57,7 +57,10 @@ async fn timer_and_writer(store: TursoStore, pause_after: Option<u32>) {
         async move {
             let mut written = 0;
             while !stop.load(Ordering::Relaxed) && since.elapsed() < LIMIT {
-                store.insert_note(&note(format!("n{written}")), 0).await.unwrap();
+                store
+                    .insert_note(&note(format!("n{written}")), 0)
+                    .await
+                    .unwrap();
                 written += 1;
                 if pause_after == Some(written) {
                     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -75,7 +78,10 @@ async fn timer_and_writer(store: TursoStore, pause_after: Option<u32>) {
     let waited = timer.await.unwrap();
     stop.store(true, Ordering::Relaxed);
     assert!(writer.await.unwrap() > 0);
-    assert!(waited < LIMIT, "the timer waited for the writer: {waited:?}");
+    assert!(
+        waited < LIMIT,
+        "the timer waited for the writer: {waited:?}"
+    );
 }
 
 fn run(runtime: &mut Builder, test: impl Future<Output = ()>) {
@@ -132,7 +138,11 @@ async fn a_write_that_is_dropped_at_its_first_pause_stores_nothing() {
         for id in ["open", "claimed"] {
             s.insert_task(id, "work", 0).await.unwrap();
         }
-        assert!(s.claim_task_leased("claimed", "ann", 0, 0, 10).await.unwrap());
+        assert!(
+            s.claim_task_leased("claimed", "ann", 0, 0, 10)
+                .await
+                .unwrap()
+        );
         let before = s.snapshot().await.unwrap();
         let new = NewTask::new("new", "work", "ann");
 
