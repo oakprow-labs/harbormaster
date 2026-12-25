@@ -1,6 +1,6 @@
 # 0067. A task can wait for other tasks
 
-Status: proposed, 2026-12-24. Updates ADR 0043, 0060, 0063, 0065, 0066 and 0071.
+Status: proposed, 2026-12-24. Updates ADR 0043, 0060, 0063, 0065, 0066, 0071 and 0076.
 
 ## Context
 - Whoever splits work into tasks has to hold back the later ones by hand and watch for the earlier ones to finish.
