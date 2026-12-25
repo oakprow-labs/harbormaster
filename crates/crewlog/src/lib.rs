@@ -204,10 +204,10 @@ fn check_limit(limit: i64) -> Result<(), Error> {
 /// subquery may or may not see the new row, so that row is left out.
 pub(crate) const NEW_REPO: &str = "tasks.repo IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.repo = tasks.repo AND t.id <> tasks.id
-       AND t.state NOT IN ('done', 'failed'))
+       AND t.state NOT IN ('done', 'failed', 'cancelled'))
      AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo)
      AND (EXISTS (SELECT 1 FROM tasks t WHERE t.repo <> tasks.repo
-         AND t.state NOT IN ('done', 'failed'))
+         AND t.state NOT IN ('done', 'failed', 'cancelled'))
        OR EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo <> tasks.repo))";
 
 /// The answer to a create that wrote nothing because `stored` has the id. The fields

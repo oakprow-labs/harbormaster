@@ -59,6 +59,9 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         blocker TEXT NOT NULL,
         PRIMARY KEY (task, blocker)
     )"],
+    // No table changes. From this number on a task can be `cancelled`, which an older
+    // build must not meet (ADR 0068).
+    &[],
 ];
 
 /// The columns `note` reads.
@@ -1035,6 +1038,19 @@ impl Store for TursoStore {
         Ok(changed == 1)
     }
 
+    async fn cancel_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
+        let changed = self
+            .run(
+                "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
+                 lease_until = NULL, updated_at = ?3
+                 WHERE id = ?1 AND version = ?2 AND (state = 'open' OR (state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?3))",
+                vec![s(id), Value::Integer(expected_version), Value::Integer(now)],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
     async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
         crate::check_repo_limit(repo, limit)?;
         match limit {
@@ -1059,7 +1075,7 @@ impl Store for TursoStore {
             "SELECT repo, MAX(max_claims), SUM(live) FROM (
                SELECT repo, NULL AS max_claims, CASE WHEN state = 'claimed'
                  AND (lease_until IS NULL OR lease_until > ?1) THEN 1 ELSE 0 END AS live
-               FROM tasks WHERE repo IS NOT NULL AND state NOT IN ('done', 'failed')
+               FROM tasks WHERE repo IS NOT NULL AND state NOT IN ('done', 'failed', 'cancelled')
                UNION ALL SELECT repo, max_claims, 0 FROM repo_limits)
              GROUP BY repo ORDER BY repo",
             vec![Value::Integer(now)],

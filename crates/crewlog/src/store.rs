@@ -46,13 +46,14 @@ impl Note {
 pub struct Task {
     pub id: String,
     pub title: String,
-    /// `open`, `claimed`, then `done` or `failed` (ADR 0043). An open task with a blocker
+    /// `open`, `claimed`, then `done` or `failed` (ADR 0043), or `cancelled` without being
+    /// finished (ADR 0068). An open task with a blocker
     /// that is not `done` is `waiting`. That word is worked out on each read and is not
     /// stored, so a [`Snapshot`] has `open` (ADR 0067).
     pub state: String,
     pub owner: Option<String>,
-    /// Starts at 0 and only rises: by one on each claim, takeover, release and
-    /// assignment, and by more in a restore (ADR 0063).
+    /// Starts at 0 and only rises: by one on each claim, takeover, release,
+    /// assignment and cancellation, and by more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
@@ -65,7 +66,7 @@ pub struct Task {
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned or finished. A renewal is not a change. `None` if nothing happened to the
+    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing happened to the
     /// task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
@@ -222,7 +223,8 @@ impl Snapshot {
     pub(crate) fn restored(&self, now: i64) -> Self {
         let mut board = self.clone();
         for t in &mut board.tasks {
-            // A finished task cannot be claimed, so no number was given after its last.
+            // A done or failed task cannot be claimed, so no number was given after its
+            // last. A cancelled one gets a new number like any other.
             if !matches!(t.state.as_str(), "done" | "failed") {
                 t.version = t.version.saturating_add(1).max(now.saturating_mul(1000));
             }
@@ -413,7 +415,7 @@ pub trait Store {
     /// task that is `waiting` or has a `blocked_by`.
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
-    /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if
+    /// `done` or `failed`. That becomes `now` (Unix seconds) times 1000, or one more than it was if
     /// that is higher, so no claim from before the restore still counts. If the same board
     /// is restored a second time, that needs a `now` that is later than the last one and
     /// past the versions in `board`.
@@ -448,7 +450,7 @@ pub trait Store {
     ///
     /// `expected_version` is the version the caller read. False means that nothing
     /// changed: the version is another one, the claim is live or has no lease, or the task
-    /// is finished or does not exist. Anyone may assign a task.
+    /// is finished, cancelled or does not exist. Anyone may assign a task.
     ///
     /// An `assignee` that `create_task` would refuse is `Error::Refused` with the code
     /// `invalid`.
@@ -456,6 +458,21 @@ pub trait Store {
         &self,
         id: &str,
         assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Ends a task that nobody will work on: its state is `cancelled`, it has no owner and no
+    /// lease, and its version rises by one. It works on an open task, also a waiting one, one
+    /// that is for someone or one in a paused repo, and on a claim whose lease has ended
+    /// (`now >= lease_until`). Its links and notes stay, and a task that waits for it goes on
+    /// waiting, because only `done` counts as finished (ADR 0068).
+    ///
+    /// `expected_version` is the version the caller read. False means that nothing changed:
+    /// the version is another one, the claim is live or has no lease, or the task is done,
+    /// failed, cancelled or does not exist. Anyone may cancel a task.
+    fn cancel_task(
+        &self,
+        id: &str,
         expected_version: i64,
         now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
@@ -471,8 +488,8 @@ pub trait Store {
         repo: &str,
         limit: Option<i64>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
-    /// Every repo that has a limit or a task that is not finished, in the order of the
-    /// repos' bytes. `now` says which leases have ended.
+    /// Every repo that has a limit or a task that is not `done`, `failed` or `cancelled`,
+    /// in the order of the repos' bytes. `now` says which leases have ended.
     fn list_repos(&self, now: i64) -> impl Future<Output = Result<Vec<Repo>, Error>> + Send;
     /// Appends `note` only while `owner` holds a live claim on `task_id` at `version`
     /// (the rules of `finish_task`); false means nothing was written. Repeating an
