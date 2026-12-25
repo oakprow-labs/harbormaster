@@ -440,3 +440,18 @@ async fn a_task_waits_for_its_blockers_and_a_claim_says_for_which() {
     assert!(!c.remove_blocker("t3", "t2").await.unwrap());
     assert!(c.claim_task_leased("t3", "ann", 0, 60).await.unwrap());
 }
+
+#[tokio::test]
+async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
+    let mut c = start().await;
+    c.insert_task("t1", "x").await.unwrap();
+    assert!(!c.reopen_task("t1", 0).await.unwrap(), "open");
+    assert!(c.cancel_task("t1", 0).await.unwrap());
+    let task = c.get_task("t1").await.unwrap().unwrap();
+    assert_eq!((task.state.as_str(), task.version), ("cancelled", 1));
+    assert_eq!(c.list_tasks(Some("cancelled")).await.unwrap(), [task]);
+    assert!(!c.reopen_task("t1", 0).await.unwrap(), "stale version");
+    assert!(c.reopen_task("t1", 1).await.unwrap());
+    let task = c.get_task("t1").await.unwrap().unwrap();
+    assert_eq!((task.state.as_str(), task.version), ("open", 2));
+}

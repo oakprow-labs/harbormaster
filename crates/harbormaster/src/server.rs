@@ -775,6 +775,8 @@ mod tests {
             format!(r#"{{"op":"release_task",{held}}}"#),
             r#"{"op":"assign_task","id":"open","assignee":"pc","expected_version":0}"#.into(),
             r#"{"op":"set_repo_limit","repo":"web","limit":1}"#.into(),
+            r#"{"op":"cancel_task","id":"open","expected_version":0}"#.into(),
+            r#"{"op":"reopen_task","id":"open","expected_version":0}"#.into(),
         ] {
             let (Reply::Line(reply), _) = answer(&q, &write).await else {
                 panic!("{write}: a backup");

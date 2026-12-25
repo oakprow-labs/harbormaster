@@ -1078,6 +1078,14 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
             json!({"op":"remove_blocker","id":"open","blocker":"held"}),
             &["id", "blocker"],
         ),
+        (
+            json!({"op":"cancel_task","id":"open","expected_version":0}),
+            &["id"],
+        ),
+        (
+            json!({"op":"reopen_task","id":"open","expected_version":0}),
+            &["id"],
+        ),
         (json!({"op":"set_repo_limit","repo":"web","limit":1}), &[]),
     ]
 }
@@ -1662,6 +1670,126 @@ async fn assign_task_needs_every_field_and_refuses_one_it_does_not_know() {
         assert_eq!(r.get("code"), None, "{r}");
     }
     assert_eq!(contents(&mut c).await, before);
+}
+
+#[tokio::test]
+async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
+    let cancel = r#"{"op":"cancel_task","id":"t1","expected_version":0}"#;
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":1}"#;
+    for shown in [cancel, reopen] {
+        assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    }
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let mut expected = c.ask(get.clone()).await["task"].take();
+
+    assert_eq!(c.raw(reopen).await, json!({"reopened": false}), "open");
+    assert_eq!(c.raw(cancel).await, json!({"cancelled": true}));
+    assert_eq!(c.raw(cancel).await, json!({"cancelled": false}), "again");
+    let task = c.ask(get.clone()).await["task"].take();
+    expected["state"] = "cancelled".into();
+    expected["version"] = 1.into();
+    expected["updated_at"] = task["updated_at"].clone();
+    assert_eq!(task, expected);
+    let listed = c.ask(json!({"op":"list_tasks","state":"cancelled"})).await;
+    assert_eq!(listed["tasks"][0]["id"], "t1");
+
+    assert_eq!(c.raw(reopen).await, json!({"reopened": true}));
+    assert_eq!(c.raw(reopen).await, json!({"reopened": false}), "again");
+    let task = c.ask(get).await["task"].take();
+    expected["state"] = "open".into();
+    expected["version"] = 2.into();
+    expected["updated_at"] = task["updated_at"].clone();
+    assert_eq!(task, expected);
+}
+
+#[tokio::test]
+async fn a_cancel_or_reopen_that_cannot_be_made_is_false_and_changes_nothing() {
+    let mut c = board().await;
+    let claim = json!({"op":"claim_task","id":"open","owner":"ann","expected_version":0});
+    assert_eq!(c.ask(claim).await["claimed"], true);
+    let done = json!({"op":"finish_task","id":"open","owner":"ann","version":1,"outcome":"done"});
+    assert_eq!(c.ask(done).await["finished"], true);
+    let before = contents(&mut c).await;
+    for (op, key, why, id, version) in [
+        ("cancel_task", "cancelled", "a live claim", "held", 1),
+        ("cancel_task", "cancelled", "another version", "lapsed", 0),
+        ("cancel_task", "cancelled", "a done task", "open", 2),
+        ("cancel_task", "cancelled", "no such task", "t9", 0),
+        ("reopen_task", "reopened", "a done task", "open", 2),
+        ("reopen_task", "reopened", "a claimed task", "held", 1),
+        ("reopen_task", "reopened", "no such task", "t9", 0),
+    ] {
+        let r = c
+            .ask(json!({"op":op,"id":id,"expected_version":version}))
+            .await;
+        assert_eq!(r, json!({ key: false }), "{op}: {why}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+}
+
+#[tokio::test]
+async fn cancel_task_and_reopen_task_need_every_field_and_refuse_one_they_do_not_know() {
+    let mut c = board().await;
+    let before = contents(&mut c).await;
+    let mut bad = Vec::new();
+    for op in ["cancel_task", "reopen_task"] {
+        let request = json!({"op":op,"id":"open","expected_version":0});
+        for field in ["id", "expected_version"] {
+            let mut less = request.clone();
+            less.as_object_mut().unwrap().remove(field);
+            bad.push((less.to_string(), format!("missing field `{field}`")));
+        }
+        for field in ["owner", "version", "now"] {
+            let mut more = request.clone();
+            more[field] = 0.into();
+            bad.push((more.to_string(), format!("unknown field `{field}`")));
+        }
+    }
+    assert_bad_requests(&mut c, bad).await;
+    assert_eq!(contents(&mut c).await, before);
+}
+
+/// A failed first task holds the whole chain. Reopened and done, the rest follows with
+/// its links as they were made.
+#[tokio::test]
+async fn a_chain_with_a_failed_first_task_goes_on_once_it_is_reopened_and_done() {
+    let mut c = start().await;
+    for (id, blockers) in [
+        ("t1", json!([])),
+        ("t2", json!(["t1"])),
+        ("t3", json!(["t2"])),
+    ] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"server/lead",
+            "blocked_by":blockers});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    let claim = |id: &str, version: i64| json!({"op":"claim_task","id":id,"owner":"ann","expected_version":version});
+    let end = |id: &str, version: i64, outcome: &str| json!({"op":"finish_task","id":id,"owner":"ann","version":version,"outcome":outcome});
+    assert_eq!(c.ask(claim("t1", 0)).await["claimed"], true);
+    assert_eq!(c.ask(end("t1", 1, "failed")).await["finished"], true);
+    assert_eq!(
+        c.ask(claim("t2", 0)).await,
+        json!({"error": "t2 is waiting for t1 (failed)", "code": "waiting"})
+    );
+
+    let reopen = json!({"op":"reopen_task","id":"t1","expected_version":1});
+    assert_eq!(c.ask(reopen).await, json!({"reopened": true}));
+    for (id, blocker, version) in [("t2", "t1", 0), ("t3", "t2", 0)] {
+        let get = json!({"op":"get_task","id":id});
+        let task = c.ask(get).await["task"].take();
+        assert_eq!(task["state"], "waiting", "{task}");
+        assert_eq!(task["version"], version, "{task}");
+        assert_eq!(task["blocked_by"][0]["id"], blocker, "{task}");
+    }
+
+    for (id, version) in [("t1", 2), ("t2", 0), ("t3", 0)] {
+        assert_eq!(c.ask(claim(id, version)).await["claimed"], true, "{id}");
+        let done = end(id, version + 1, "done");
+        assert_eq!(c.ask(done).await["finished"], true, "{id}");
+    }
 }
 
 /// Renewing, finishing and releasing hand nothing out.
