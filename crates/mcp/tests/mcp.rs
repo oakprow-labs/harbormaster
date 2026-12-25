@@ -113,6 +113,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "note_get",
             "note_search",
             "task_assign",
+            "task_cancel",
             "task_claim",
             "task_create",
             "task_done",
@@ -122,6 +123,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "task_notes",
             "task_release",
             "task_renew",
+            "task_reopen",
             "task_unblock"
         ]
     );
@@ -154,7 +156,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 16);
 }
 
 #[tokio::test]
@@ -1224,4 +1226,56 @@ async fn a_task_waits_for_its_blocker_and_a_failed_one_until_it_is_unblocked() {
     assert_eq!(listed(&mut m, "waiting").await, [""; 0]);
     let won = call(&mut m, claim("t3")).await;
     assert_eq!(text(&won)["claimed"], true, "{won}");
+}
+
+#[tokio::test]
+async fn a_chain_goes_on_once_its_failed_first_task_is_reopened_and_done() {
+    let mut m = McpServer::connect(start_server().await).await.unwrap();
+    for (id, blocked_by) in [
+        ("t1", json!([])),
+        ("t2", json!(["t1"])),
+        ("t3", json!(["t2"])),
+    ] {
+        let args = json!({"id":id,"title":"x","created_by":"pc/lead","blocked_by":blocked_by});
+        assert!(!is_error(&call(&mut m, tool("task_create", args)).await));
+    }
+    let claim = |id: &str| tool("task_claim", json!({"id":id,"owner":"pc/a"}));
+    assert!(!is_error(&call(&mut m, claim("t1")).await));
+    let fail = json!({"id":"t1","owner":"pc/a","version":1});
+    assert!(!is_error(&call(&mut m, tool("task_fail", fail)).await));
+
+    let reopen = |version: i64| tool("task_reopen", json!({"id":"t1","expected_version":version}));
+    let r = call(&mut m, reopen(1)).await;
+    assert_eq!(text(&r), json!({"reopened":true,"version":2}));
+    let again = call(&mut m, reopen(1)).await;
+    assert_eq!(
+        text(&again),
+        "t1 is open; only a failed or cancelled task can be reopened"
+    );
+
+    let cancel = |version: i64| tool("task_cancel", json!({"id":"t1","expected_version":version}));
+    let r = call(&mut m, cancel(2)).await;
+    assert_eq!(text(&r), json!({"cancelled":true,"version":3}));
+    let listed = call(&mut m, tool("task_list", json!({"state":"cancelled"}))).await;
+    assert_eq!(text(&listed)["tasks"][0]["id"], "t1", "{listed}");
+    let refused = call(&mut m, claim("t1")).await;
+    assert_eq!(text(&refused), "t1 is already cancelled");
+    let refused = call(&mut m, claim("t2")).await;
+    assert_eq!(text(&refused), "server: t2 is waiting for t1 (cancelled)");
+    let r = call(&mut m, reopen(3)).await;
+    assert_eq!(text(&r), json!({"reopened":true,"version":4}));
+
+    for id in ["t1", "t2", "t3"] {
+        let won = call(&mut m, claim(id)).await;
+        let version = text(&won)["version"].clone();
+        let done = json!({"id":id,"owner":"pc/a","version":version});
+        assert!(
+            !is_error(&call(&mut m, tool("task_done", done)).await),
+            "{id}"
+        );
+    }
+    let task = text(&call(&mut m, tool("task_get", json!({"id":"t2"}))).await);
+    assert_eq!(task["blocked_by"], json!([{"id":"t1","state":"done"}]));
+    let done = call(&mut m, reopen(5)).await;
+    assert_eq!(text(&done), "t1 is done, and a done task stays done");
 }

@@ -1,7 +1,7 @@
 //! The Claude Code skill must stay in step with the tools the MCP server offers.
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
-const TOOLS: [&str; 14] = [
+const TOOLS: [&str; 16] = [
     "note_add",
     "note_get",
     "note_search",
@@ -16,6 +16,8 @@ const TOOLS: [&str; 14] = [
     "task_release",
     "task_assign",
     "task_unblock",
+    "task_cancel",
+    "task_reopen",
 ];
 
 fn frontmatter(text: &str) -> &str {
@@ -135,4 +137,14 @@ fn it_tells_a_lead_and_a_worker_what_a_waiting_task_and_a_failed_blocker_mean() 
     assert!(s.contains("a failed blocker holds up everything behind it until its link is removed"));
     assert!(s.contains("`mcp__harbormaster__task_fail` holds up every task that waits for it"));
     assert!(s.contains("never remove a link to get round a refusal"));
+}
+
+#[test]
+fn it_tells_a_lead_what_to_do_when_a_task_in_a_chain_fails() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("call `mcp__harbormaster__task_reopen`"));
+    assert!(s.contains("the links stay"));
+    assert!(s.contains("a `done` task cannot be reopened"));
+    assert!(s.contains("`mcp__harbormaster__task_cancel`"));
+    assert!(s.contains("tasks that wait for it go on waiting"));
 }
