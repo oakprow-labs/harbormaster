@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::future::Future;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,6 +14,7 @@ type Job = Box<dyn FnOnce() + Send>;
 /// polled, and waits for no other work of the caller's.
 pub(crate) struct Readers {
     most: usize,
+    spawn: fn(Job) -> io::Result<()>,
     state: Mutex<State>,
 }
 
@@ -22,16 +24,26 @@ struct State {
     waiting: VecDeque<Job>,
 }
 
+/// Half of the processors, so that short requests have the other half.
+fn most_at_once(processors: usize) -> usize {
+    processors.div_ceil(2)
+}
+
+fn spawn(work: Job) -> io::Result<()> {
+    let thread = thread::Builder::new().name("crewlog-read".into());
+    thread.spawn(work).map(drop)
+}
+
 impl Readers {
-    /// Half of the processors at most, so that short requests have the other half.
     pub(crate) fn new() -> Arc<Self> {
         let processors = thread::available_parallelism().map_or(1, usize::from);
-        Self::at_most(processors.div_ceil(2))
+        Self::with(most_at_once(processors), spawn)
     }
 
-    fn at_most(most: usize) -> Arc<Self> {
+    fn with(most: usize, spawn: fn(Job) -> io::Result<()>) -> Arc<Self> {
         Arc::new(Self {
             most,
+            spawn,
             state: Mutex::default(),
         })
     }
@@ -52,8 +64,7 @@ impl Readers {
             state.threads += 1;
         }
         let readers = Arc::clone(self);
-        let thread = thread::Builder::new().name("crewlog-read".into());
-        if thread.spawn(move || readers.work()).is_err() {
+        if (self.spawn)(Box::new(move || readers.work())).is_err() {
             self.work();
         }
     }
@@ -116,7 +127,7 @@ mod tests {
 
     #[test]
     fn jobs_run_in_turn_and_never_more_than_the_most_at_once() {
-        let readers = Readers::at_most(2);
+        let readers = Readers::with(2, spawn);
         let (started, start) = channel();
         let next = || start.recv_timeout(LIMIT).unwrap();
         let ends: Vec<_> = (0..4)
@@ -138,7 +149,7 @@ mod tests {
 
     #[test]
     fn a_thread_ends_when_nothing_waits_and_the_next_job_gets_a_new_one() {
-        let readers = Readers::at_most(1);
+        let readers = Readers::with(1, spawn);
         let (started, start) = channel();
         for name in 0..3 {
             readers.run(job(&started, name, channel().1));
@@ -153,7 +164,7 @@ mod tests {
 
     #[test]
     fn a_panic_frees_the_thread_and_the_next_job_runs() {
-        let readers = Readers::at_most(1);
+        let readers = Readers::with(1, spawn);
         let (started, start) = channel();
         let (end, ended) = channel();
         readers.run(job(&started, 1, ended));
