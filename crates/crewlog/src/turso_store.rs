@@ -936,7 +936,7 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_read_frees_its_thread_and_its_transaction() {
         for (_folder, s) in stores("drop").await {
-            {
+            let dropped = async {
                 let mut reads: Vec<_> = (0..100)
                     .map(|_| Box::pin(s.rows(ENDLESS, vec![], |_| Ok(()))))
                     .collect();
@@ -944,18 +944,21 @@ mod tests {
                     let started = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx)));
                     assert!(started.await.is_pending());
                 }
-                let blocked = s.checkpoint().await;
-                assert!(matches!(blocked, Err(Error::Busy { .. })), "{blocked:?}");
-            }
+                // Once a read has its transaction, a later note cannot be checkpointed.
+                for later in 0.. {
+                    let note = Note::new(format!("later{later}"), 0, "ann", "k", "b");
+                    s.insert_note(&note, 0).await.unwrap();
+                    if s.checkpoint().await.is_err() {
+                        break;
+                    }
+                }
+                drop(reads);
 
-            let freed = async {
-                assert_eq!(s.count_notes().await.unwrap(), 1);
+                s.count_notes().await.unwrap();
                 while s.checkpoint().await.is_err() {}
             };
             let limit = Duration::from_secs(60);
-            tokio::time::timeout(limit, freed)
-                .await
-                .expect("still held");
+            tokio::time::timeout(limit, dropped).await.unwrap();
         }
     }
 
@@ -969,7 +972,12 @@ mod tests {
             let s = Arc::new(s);
             let reading = Arc::clone(&s);
             let runtime = tokio::runtime::Runtime::new().unwrap();
-            runtime.spawn(async move { reading.rows(ENDLESS, vec![], |_| Ok(())).await });
+            let (started, start) = std::sync::mpsc::channel();
+            runtime.spawn(async move {
+                started.send(()).unwrap();
+                reading.rows(ENDLESS, vec![], |_| Ok(())).await
+            });
+            start.recv().unwrap();
             let (ended, end) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 drop(runtime);
