@@ -32,10 +32,10 @@ The only way to end a task was to claim it and finish it. A task can be waiting,
 
 ## Consequences
 - A failed or cancelled task blocks the tasks behind it until it is reopened and done; `remove_blocker` is the other way past it.
-- `0.2.0-alpha.2` and later refuse the upgraded database. `0.1.0-alpha.1` and `0.2.0-alpha.1` do not read the schema number and must not be started on it (ADR 0059).
+- `0.2.0-alpha.2`, and every later build that does not know the schema number of the upgraded database, refuse it. `0.1.0-alpha.1` and `0.2.0-alpha.1` do not read the schema number and must not be started on it (ADR 0059).
 - A server, client and MCP tools that offer cancelling and reopening over the wire are a later change. Until then only a program that uses `crewlog` or the writer queue can do them.
 - Whoever has their own `Store` must add the two methods.
-- `0.2.0-alpha.2` and later refuse a backup file with schema 6.
+- `0.2.0-alpha.2`, and every later build that does not know number 6, refuse a backup file with schema 6.
 - A record stays if its task is deleted by hand.
 
 Revisit: if a task with a live claim must be stopped at once, `cancel_task` could also take a claim at its version; the holder's next call would then be false.
