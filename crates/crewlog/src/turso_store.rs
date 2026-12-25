@@ -97,7 +97,8 @@ pub struct TursoStore {
     conn: Connection,
     /// For what goes through every note: searches and snapshots.
     searches: Arc<Readers>,
-    /// For lists and counts, which are short on most boards and must not wait for searches.
+    /// For lists and counts, which must not wait for searches. Most are short, but
+    /// `list_notes` goes through every note, since there is no index on `notes.task`.
     lists: Arc<Readers>,
 }
 
