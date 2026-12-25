@@ -90,8 +90,13 @@ impl Drop for CheckpointTask {
 /// it holds up no other task, on any runtime or none. At most half as many searches and
 /// snapshots run at once as there are processors, but at least two, and the others wait
 /// their turn. The same goes for lists and counts, apart from the searches. Dropping the
-/// future stops the read soon. Reads by id, writes and checkpoints run where they are
-/// polled (ADR 0089).
+/// future stops the read soon.
+///
+/// Reads by id, writes and checkpoints run where they are polled, so a slow one holds up
+/// its thread. Every write, `restore` and `migrate` too, gives way once before it stores
+/// anything: a loop of writes does not stop the caller's timers and other tasks, and a
+/// write that is dropped at that first pause stored nothing. Reads by id and checkpoints
+/// do not give way, so a loop of those alone needs a pause of its own (ADR 0089).
 pub struct TursoStore {
     db: Database,
     conn: Connection,
@@ -310,6 +315,20 @@ impl TursoStore {
         unreachable!("the loop returns on its last attempt")
     }
 
+    /// [`retrying`](Self::retrying) for a write. It gives way first, before it takes a
+    /// connection or a lock and before anything is stored: Turso does a whole write, its
+    /// flush to the disk too, in one poll, so a loop of writes would never give way. It
+    /// never gives way after the commit, where a caller who drops it would not learn
+    /// that it was stored (ADR 0089).
+    async fn writing<T, F, Fut>(&self, op: F) -> Result<T, Error>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, turso::Error>>,
+    {
+        tokio::task::yield_now().await;
+        self.retrying(op).await
+    }
+
     /// Folds the WAL into the database file and truncates it (ADR 0002, point 4).
     pub async fn checkpoint(&self) -> Result<(), Error> {
         self.retrying(|| async {
@@ -503,7 +522,7 @@ impl TursoStore {
     }
 
     pub(crate) async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {
-        self.retrying(|| self.conn.execute(sql, params.clone()))
+        self.writing(|| self.conn.execute(sql, params.clone()))
             .await
     }
 }
@@ -847,7 +866,7 @@ impl Store for TursoStore {
             .await??;
         self.migrate().await?;
         let board = board.restored(now);
-        self.retrying(|| async {
+        self.writing(|| async {
             let mut conn = self.db.connect()?;
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
