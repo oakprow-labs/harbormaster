@@ -88,7 +88,10 @@ async fn kill_9_loses_no_acknowledged_reopen_and_leaves_none_by_half() {
         let mut seen: Vec<Task> = Vec::new();
         for cycle in 0..killed::cycles() {
             let told = killed::run_and_kill(url, cycle);
-            let board = connect(url).await.unwrap().snapshot().await.unwrap();
+            let s = connect(url).await.unwrap();
+            // Postgres may still be at the last write of the program that was killed.
+            s.hold().await.unwrap();
+            let board = s.snapshot().await.unwrap();
             let tasks = board.tasks;
             assert_eq!(tasks[..seen.len()], seen, "{url}");
             let mut expected = Vec::new();

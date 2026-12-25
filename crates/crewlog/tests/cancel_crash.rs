@@ -57,7 +57,10 @@ async fn kill_9_loses_no_acknowledged_cancellation_and_leaves_none_by_half() {
         let mut seen: Vec<Task> = Vec::new();
         for cycle in 0..killed::cycles() {
             let told = killed::run_and_kill(url, cycle);
-            let tasks = connect(url).await.unwrap().list_tasks(None).await.unwrap();
+            let s = connect(url).await.unwrap();
+            // Postgres may still be at the last write of the program that was killed.
+            s.hold().await.unwrap();
+            let tasks = s.list_tasks(None).await.unwrap();
             assert_eq!(tasks[..seen.len()], seen, "{url}");
             for (n, t) in (0i64..).zip(&tasks).skip(seen.len()) {
                 let steps = if n <= told { 3 } else { t.version + 1 };
