@@ -1725,9 +1725,7 @@ async fn a_task_in_a_misspelled_repo_is_replaced_as_usage_md_says() {
     assert!(!advice.contains("claim the task"), "{advice}");
 
     let mut c = start().await;
-    let create = |id: &str, repo: &str| {
-        json!({"op":"create_task","id":id,"title":"x","created_by":"p/lead","repo":repo})
-    };
+    let create = |id: &str, repo: &str| json!({"op":"create_task","id":id,"title":"x","created_by":"p/lead","repo":repo});
     c.ask(create("a", "web")).await;
     assert!(c.ask(create("wrong", "Web")).await["hint"].is_string());
     let version = c.ask(json!({"op":"get_task","id":"wrong"})).await["task"]["version"].clone();
