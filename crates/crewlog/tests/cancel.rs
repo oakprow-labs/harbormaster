@@ -259,11 +259,13 @@ async fn a_cancelled_task_is_listed_as_cancelled_and_its_repo_has_no_work_from_i
 async fn columns(place: &Place) -> Vec<(String, String, bool)> {
     let all = place.columns().await;
     all.into_iter()
+        .filter(|c| c.table != "task_ends")
         .map(|c| (c.table, c.name, c.is_text))
         .collect()
 }
 
-/// Number 5 changes no table: it keeps a build that does not know `cancelled` out.
+/// Number 5 changed no table: it keeps a build that does not know `cancelled` out. Number 6
+/// adds `task_ends` and changes no other one.
 #[tokio::test]
 async fn an_upgrade_from_number_4_keeps_every_row_and_table() {
     for place in Place::all("number_4") {
@@ -281,7 +283,7 @@ async fn an_upgrade_from_number_4_keeps_every_row_and_table() {
             s.migrate().await.unwrap();
         }
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 5);
+        assert_eq!(SCHEMA_NUMBER, 6);
         assert_eq!(self::columns(&place).await, columns, "{name}");
         let board = s.snapshot().await.unwrap();
         assert_eq!(board.repo_limits, [RepoLimit::new("web", 2)], "{name}");

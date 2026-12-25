@@ -72,10 +72,10 @@ fn odd_board() -> Snapshot {
 }
 
 /// `board` as a restore at `NOW` leaves it: in the order of a snapshot, and with a new
-/// number on each task that is not finished.
+/// number on each task that is not done.
 fn restored(mut board: Snapshot) -> Snapshot {
     for t in &mut board.tasks {
-        if t.state == "open" || t.state == "claimed" {
+        if t.state != "done" {
             t.version = RAISED;
         }
     }

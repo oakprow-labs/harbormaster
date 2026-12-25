@@ -201,3 +201,15 @@ async fn a_cancellation_is_a_write_of_the_queue() {
     assert_eq!((t.state.as_str(), t.version), ("cancelled", 1));
     assert_eq!(t.updated_at, Some(7));
 }
+
+#[tokio::test]
+async fn a_reopen_is_a_write_of_the_queue() {
+    let q = queue().await;
+    q.insert_task("t1", "x", 0).await.unwrap();
+    assert!(q.cancel_task("t1", 0, 7).await.unwrap());
+    assert!(q.reopen_task("t1", 1, 8).await.unwrap());
+    assert!(!q.reopen_task("t1", 2, 9).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.state.as_str(), t.version), ("open", 2));
+    assert_eq!(t.updated_at, Some(8));
+}

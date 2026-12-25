@@ -1,4 +1,4 @@
-//! Creates, claims, renewals, reclaims, releases, reassignments and notes that hit one task at
+//! Creates, claims, renewals, reclaims, releases, reassignments, cancellations, reopens and notes that hit one task at
 //! the same moment over separate connections: several stores on one Turso file (plain WAL and
 //! MVCC), or the connection pool of one Postgres store. Also claims of several tasks of one
 //! repo that has a limit, and of tasks that wait for others.
@@ -25,6 +25,7 @@ enum Op {
     /// With the outcome last.
     Finish(&'static str, i64, i64, &'static str),
     Cancel(i64, i64),
+    Reopen(i64, i64),
     /// Takes away the blocker that `blocker_of` names.
     Unblock,
 }
@@ -46,6 +47,7 @@ async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
             Op::Finish(who, v, now, how) => s.finish_task(id, who, v, now, how).await,
             Op::Unblock => s.remove_blocker(id, &blocker_of(id)).await,
             Op::Cancel(v, now) => s.cancel_task(id, v, now).await,
+            Op::Reopen(v, now) => s.reopen_task(id, v, now).await,
         };
         match done {
             Err(Error::Busy { .. }) => {}
@@ -277,6 +279,55 @@ async fn a_cancellation_against_the_holder_and_takeovers<S: Store + Send + Sync 
             other => panic!("{id}: {other:?} {won:?}"),
         }
     }
+}
+
+/// A cancelled task: of the reopens one wins, and a claim or a cancellation at the version
+/// that the reopen gives can follow it, never one at the version from before.
+async fn reopens_against_claims_and_cancellations<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+    cancel: bool,
+) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        stores[0].insert_task(&id, "contested", 0).await.unwrap();
+        assert!(run(&*stores[0], &id, Op::Cancel(0, 50)).await);
+        let mut ops = [
+            Op::Reopen(1, 100),
+            Op::Reopen(1, 100),
+            Op::ClaimLeased("ann", 2, 100, 30),
+            Op::ClaimLeased("bob", 1, 100, 30),
+            Op::Cancel(2, 100),
+            Op::Cancel(1, 100),
+        ];
+        if !cancel {
+            ops[4] = Op::ClaimLeased("cat", 2, 100, 30);
+            ops[5] = Op::Reopen(1, 100);
+        }
+        let won = race(stores, &id, ops).await;
+        // Of the reopens one wins. With `cancel` the last two ops cancel, without it they
+        // are another claim and another reopen.
+        let reopened = won[0] || won[1] || (!cancel && won[5]);
+        let reopens = wins(&won[..2]) + usize::from(!cancel && won[5]);
+        assert!(reopened && reopens == 1, "{id}: {won:?}");
+        assert!(!won[3] && !(cancel && won[5]), "{id}: {won:?}");
+        let claimed = won[2] || (!cancel && won[4]);
+        let cancelled = cancel && won[4];
+        assert!(!(won[2] && won[4]), "{id}: {won:?}");
+        let state = match (claimed, cancelled) {
+            (true, _) => ("claimed", 3),
+            (_, true) => ("cancelled", 3),
+            _ => ("open", 2),
+        };
+        let t = the_task(stores, &id).await;
+        assert_eq!((t.state.as_str(), t.version), state, "{id}: {won:?}");
+        let ends = stores[0].snapshot().await.unwrap().task_ends;
+        let of_task = ends.iter().filter(|e| e.task == id).count();
+        assert_eq!(of_task, 1, "{id}: {ends:?}");
+    }
+}
+
+async fn reopens_and_claims_and_cancellations<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    reopens_against_claims_and_cancellations(stores, true).await;
 }
 
 /// One name throughout: the old holder renews in the last second it may, or in
@@ -864,6 +915,17 @@ async fn two_postgres_stores(tag: &str, level: &str) -> Option<[Arc<PgStore>; OW
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_postgres_stores_reopen_a_task_once() {
+    for level in LEVELS {
+        if let Some(stores) = two_postgres_stores("reopen", level).await {
+            // Without the cancellations: one is a single statement, which a stricter level
+            // answers with an error when it loses, as it does for every such write.
+            reopens_against_claims_and_cancellations(&stores, false).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_postgres_stores_keep_one_limit() {
     for level in LEVELS {
         if let Some(stores) = two_postgres_stores("limit", level).await {
@@ -921,6 +983,7 @@ macro_rules! on_every_backend {
 on_every_backend!(
     a_cancellation_against_claims,
     a_cancellation_against_the_holder_and_takeovers,
+    reopens_and_claims_and_cancellations,
     many_claimers,
     one_addressee_among_others,
     reassignments_against_claims,

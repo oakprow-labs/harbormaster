@@ -864,7 +864,7 @@ fn a_restore_warns_when_this_clock_is_behind_the_backup() {
         (5, "claimed", later * 1000, true),
         (5, "open", now() * 1000, false),
         (5, "done", later * 1000, false),
-        (5, "failed", later * 1000, false),
+        (5, "failed", later * 1000, true),
     ] {
         let mut board = large_board(1);
         board.tasks[0].state = state.into();
