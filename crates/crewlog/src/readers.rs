@@ -24,8 +24,8 @@ struct State {
     waiting: VecDeque<Job>,
 }
 
-/// Half of the processors, so that short requests have the other half, but never only one
-/// thread: then one long read would hold up the next.
+/// Half of the processors, to leave some to short requests and to reads of another kind,
+/// but never only one thread: then one long read would hold up the next.
 fn most_at_once(processors: usize) -> usize {
     processors.div_ceil(2).max(2)
 }
