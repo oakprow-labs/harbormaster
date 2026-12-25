@@ -4,15 +4,20 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Database, Row, Value};
 
 use crate::new_mvcc;
+use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
+/// After how many of Turso's instructions a read looks again whether its caller has gone.
+/// A row takes about 15.
+const LOOK_EVERY: u64 = 256;
 
 const SCHEMA: [&str; 2] = [
     "CREATE TABLE IF NOT EXISTS notes (
@@ -79,9 +84,16 @@ impl Drop for CheckpointTask {
 /// own: Turso refuses concurrent use of a single connection (ADR 0018).
 /// Writes still share one connection, so callers must serialise them, as the
 /// server's writer queue does.
+///
+/// Turso does the work of a statement inside one poll. So a read that takes longer the
+/// more the board holds runs on a thread of the store's own, and its future only waits:
+/// it holds up no other task, on any runtime or none. Half as many of them run at once as
+/// there are processors, and the others wait their turn. Dropping the future stops the
+/// read soon. Reads by id, writes and checkpoints run where they are polled (ADR 0089).
 pub struct TursoStore {
     db: Database,
     conn: Connection,
+    readers: Arc<Readers>,
 }
 
 fn is_retryable(err: &turso::Error) -> bool {
@@ -190,7 +202,11 @@ impl TursoStore {
     async fn build(path: &str) -> Result<Self, turso::Error> {
         let db = turso::Builder::new_local(path).build().await?;
         let conn = db.connect()?;
-        Ok(Self { db, conn })
+        Ok(Self {
+            db,
+            conn,
+            readers: Readers::new(),
+        })
     }
 
     /// Opens a database in MVCC mode. The mode is chosen once, when the file
@@ -344,7 +360,8 @@ impl TursoStore {
         .await
     }
 
-    pub(crate) async fn rows<T>(
+    /// Reads by a key, which is short however big the board is, so it is done here.
+    async fn look_up<T>(
         &self,
         sql: &str,
         params: Vec<Value>,
@@ -355,6 +372,52 @@ impl TursoStore {
             fetch(&conn, sql, params.clone(), read).await
         })
         .await
+    }
+
+    /// Reads what grows with the board, so not on the caller's thread.
+    pub(crate) async fn rows<T: Send + 'static>(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+        read: fn(&Row) -> Result<T, turso::Error>,
+    ) -> Result<Vec<T>, Error> {
+        self.retrying(|| {
+            let (sql, params) = (sql.to_owned(), params.clone());
+            self.aside(async move |conn| fetch(&conn, &sql, params, read).await)
+        })
+        .await
+    }
+
+    /// Runs `read` on a thread of the store's own, with a connection of its own. If the
+    /// returned future is dropped, the read stops and closes the connection.
+    async fn aside<T, F>(
+        &self,
+        read: impl FnOnce(Connection) -> F + Send + 'static,
+    ) -> Result<T, turso::Error>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, turso::Error>>,
+    {
+        let (answer, answered) = oneshot::channel();
+        let caller = Arc::new(());
+        let waits = Arc::downgrade(&caller);
+        let db = self.db.clone();
+        self.readers.run(Box::new(move || {
+            let gone = move || waits.strong_count() == 0;
+            if gone() {
+                return;
+            }
+            // The connection and the database are let go before the answer is given.
+            let out = readers::block_on(async move {
+                let conn = db.connect()?;
+                conn.set_progress_handler(LOOK_EVERY, Some(gone))?;
+                read(conn).await
+            });
+            drop(answer.send(out));
+        }));
+        let out = answered.await;
+        drop(caller);
+        out.unwrap_or_else(|_| Err(turso::Error::Error("the database panicked in a read".into())))
     }
 
     pub(crate) async fn schema_number(&self) -> Result<i64, Error> {
@@ -400,7 +463,7 @@ impl TursoStore {
     }
 
     async fn columns(&self, table: &str) -> Result<Vec<String>, Error> {
-        self.rows(&format!("PRAGMA table_info({table})"), vec![], |r| {
+        self.look_up(&format!("PRAGMA table_info({table})"), vec![], |r| {
             text(r.get_value(1)?)
         })
         .await
@@ -563,7 +626,7 @@ impl Store for TursoStore {
 
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
         let rows = self
-            .rows(
+            .look_up(
                 &format!("SELECT {NOTE} FROM notes WHERE id = ?1"),
                 vec![s(id)],
                 note,
@@ -627,7 +690,7 @@ impl Store for TursoStore {
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
         let rows = self
-            .rows(
+            .look_up(
                 &format!("SELECT {TASK}, brief FROM tasks WHERE id = ?1"),
                 vec![s(id)],
                 task,
@@ -739,15 +802,16 @@ impl Store for TursoStore {
     }
 
     async fn snapshot(&self) -> Result<Snapshot, Error> {
-        self.retrying(|| async {
-            let mut conn = self.db.connect()?;
-            let tx = conn.transaction().await?;
-            let board = match schema::check_current(&STEPS, schema_number(&tx).await?) {
-                Ok(()) => Ok(read_board(&tx).await?),
-                Err(e) => Err(e),
-            };
-            tx.commit().await?;
-            Ok(board)
+        self.retrying(|| {
+            self.aside(async |mut conn| {
+                let tx = conn.transaction().await?;
+                let board = match schema::check_current(&STEPS, schema_number(&tx).await?) {
+                    Ok(()) => Ok(read_board(&tx).await?),
+                    Err(e) => Err(e),
+                };
+                tx.commit().await?;
+                Ok(board)
+            })
         })
         .await?
     }

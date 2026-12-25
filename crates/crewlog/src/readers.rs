@@ -1,0 +1,147 @@
+use std::collections::VecDeque;
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Threads for the reads that can take long (ADR 0089). A thread ends when nothing waits
+/// for one. They belong to no runtime, so a read goes on whether or not its future is
+/// polled, and waits for no other work of the caller's.
+pub(crate) struct Readers {
+    most: usize,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    threads: usize,
+    waiting: VecDeque<Job>,
+}
+
+impl Readers {
+    /// Half of the processors at most, so that short requests have the other half.
+    pub(crate) fn new() -> Arc<Self> {
+        let processors = thread::available_parallelism().map_or(1, usize::from);
+        Self::at_most(processors.div_ceil(2))
+    }
+
+    fn at_most(most: usize) -> Arc<Self> {
+        Arc::new(Self {
+            most,
+            state: Mutex::default(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `job` on a thread as soon as fewer than `most` are at work, in turn. If the
+    /// system gives no thread, it runs here.
+    pub(crate) fn run(self: &Arc<Self>, job: Job) {
+        {
+            let mut state = self.state();
+            state.waiting.push_back(job);
+            if state.threads == self.most {
+                return;
+            }
+            state.threads += 1;
+        }
+        let readers = Arc::clone(self);
+        let thread = thread::Builder::new().name("crewlog-read".into());
+        if thread.spawn(move || readers.work()).is_err() {
+            self.work();
+        }
+    }
+
+    fn work(&self) {
+        while let Some(job) = self.take() {
+            // A panic is the job's own failure: its caller gets no answer.
+            drop(catch_unwind(AssertUnwindSafe(job)));
+        }
+    }
+
+    fn take(&self) -> Option<Job> {
+        let mut state = self.state();
+        let job = state.waiting.pop_front();
+        if job.is_none() {
+            state.threads -= 1;
+        }
+        job
+    }
+}
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Runs `f` to its end on this thread, without a runtime.
+pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut f = pin!(f);
+    loop {
+        match f.as_mut().poll(&mut cx) {
+            Poll::Ready(out) => return out,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A job that says that it has started and then waits for `end`.
+    fn job(started: &Sender<u32>, name: u32, end: Receiver<()>) -> Job {
+        let started = started.clone();
+        Box::new(move || {
+            started.send(name).unwrap();
+            let _ = end.recv();
+        })
+    }
+
+    #[test]
+    fn jobs_run_in_turn_and_never_more_than_the_most_at_once() {
+        let readers = Readers::at_most(2);
+        let (started, start) = channel();
+        let ends: Vec<_> = (0..4)
+            .map(|name| {
+                let (end, ended) = channel();
+                readers.run(job(&started, name, ended));
+                end
+            })
+            .collect();
+        let mut first = [start.recv().unwrap(), start.recv().unwrap()];
+        first.sort();
+        assert_eq!(first, [0, 1]);
+        assert!(start.recv_timeout(Duration::from_millis(100)).is_err());
+        for (name, end) in ends.into_iter().enumerate().take(2) {
+            drop(end);
+            assert_eq!(start.recv().unwrap(), name as u32 + 2);
+        }
+    }
+
+    #[test]
+    fn a_panic_frees_the_thread_and_the_next_job_runs() {
+        let readers = Readers::at_most(1);
+        let (started, start) = channel();
+        let (end, ended) = channel();
+        readers.run(job(&started, 1, ended));
+        readers.run(Box::new(|| panic!("a job that panics for a test")));
+        readers.run(job(&started, 2, channel().1));
+        drop(end);
+        assert_eq!(start.iter().take(2).collect::<Vec<_>>(), [1, 2]);
+    }
+}
