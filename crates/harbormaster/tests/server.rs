@@ -1754,17 +1754,17 @@ async fn a_higher_version_shows_a_reopen_even_if_the_task_has_failed_again() {
         .await;
     c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
         .await;
-    c.ask(json!({"op":"fail_task","id":"t1","owner":"ann","version":1}))
+    c.ask(json!({"op":"finish_task","id":"t1","owner":"ann","version":1,"outcome":"failed"}))
         .await;
-    let reopen = json!({"op":"reopen_task","id":"t1","expected_version":2});
+    let reopen = json!({"op":"reopen_task","id":"t1","expected_version":1});
     assert_eq!(c.ask(reopen.clone()).await, json!({"reopened": true}));
-    c.ask(json!({"op":"claim_task","id":"t1","owner":"bob","expected_version":3}))
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"bob","expected_version":2}))
         .await;
-    c.ask(json!({"op":"fail_task","id":"t1","owner":"bob","version":4}))
+    c.ask(json!({"op":"finish_task","id":"t1","owner":"bob","version":3,"outcome":"failed"}))
         .await;
     let task = c.ask(json!({"op":"get_task","id":"t1"})).await;
     assert_eq!(task["task"]["state"], "failed");
-    assert_eq!(task["task"]["version"], 5);
+    assert_eq!(task["task"]["version"], 3);
     assert_eq!(c.ask(reopen).await, json!({"reopened": false}));
 }
 
