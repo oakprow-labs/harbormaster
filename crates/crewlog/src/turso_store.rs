@@ -985,12 +985,12 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::pin::Pin;
-    use std::sync::mpsc::RecvTimeoutError;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
 
-    /// A read of the board that never ends and gives no row.
-    const ENDLESS: &str = "WITH RECURSIVE n (i) AS (
-        SELECT COUNT(*) FROM notes UNION ALL SELECT i + 1 FROM n
-    ) SELECT i FROM n WHERE i < 0";
+    /// A read of the board that gives one row and then never ends.
+    const ENDLESS: &str = "WITH RECURSIVE n (i, first) AS (
+        SELECT COUNT(*), 1 FROM notes UNION ALL SELECT i + 1, 0 FROM n
+    ) SELECT i FROM n WHERE first = 1";
 
     struct Folder(PathBuf);
 
@@ -1024,7 +1024,7 @@ mod tests {
     /// Runs `test` on a runtime with one thread, where nothing is answered while a read
     /// keeps that busy. A test that is held up for ever fails.
     fn within_a_minute(test: impl AsyncFnOnce() + Send + 'static) {
-        let (ended, end) = std::sync::mpsc::channel::<()>();
+        let (ended, end) = channel::<()>();
         let testing = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1052,18 +1052,6 @@ mod tests {
         reads
     }
 
-    /// Waits for a read to be under way: once it has its transaction, a later note cannot
-    /// be checkpointed.
-    async fn until_one_reads(s: &TursoStore) {
-        for later in 0.. {
-            let note = Note::new(format!("later{later}"), 0, "ann", "k", "b");
-            s.insert_note(&note, 0).await.unwrap();
-            if s.checkpoint().await.is_err() {
-                break;
-            }
-        }
-    }
-
     #[test]
     fn a_read_that_never_ends_holds_up_no_other_request() {
         within_a_minute(async || {
@@ -1071,13 +1059,12 @@ mod tests {
                 s.insert_task("t", "work", 0).await.unwrap();
                 let _search = begin([endless(&s, &s.searches)]).await;
                 let _list = begin([endless(&s, &s.lists)]).await;
-                until_one_reads(&s).await;
 
                 assert!(s.get_task("t").await.unwrap().is_some());
                 assert!(s.get_note("n").await.unwrap().is_some());
                 let note = Note::new("short", 0, "bob", "k", "short");
                 s.insert_note_on_task(&note, "t", 0).await.unwrap();
-                assert!(s.count_notes().await.unwrap() > 1);
+                assert_eq!(s.count_notes().await.unwrap(), 2);
                 assert_eq!(s.list_tasks(None).await.unwrap().len(), 1);
                 assert_eq!(s.list_notes("t").await.unwrap().len(), 1);
                 assert_eq!(s.search_notes("short").await.unwrap().len(), 1);
@@ -1091,8 +1078,7 @@ mod tests {
         within_a_minute(async || {
             for (_folder, s) in stores("kinds").await {
                 let searches = begin((0..100).map(|_| endless(&s, &s.searches))).await;
-                until_one_reads(&s).await;
-                assert!(s.count_notes().await.unwrap() > 1);
+                assert_eq!(s.count_notes().await.unwrap(), 1);
                 assert!(s.list_tasks(None).await.unwrap().is_empty());
                 assert!(s.list_notes("t").await.unwrap().is_empty());
                 drop(searches);
@@ -1110,14 +1096,28 @@ mod tests {
     fn a_dropped_read_frees_its_thread_and_its_transaction() {
         within_a_minute(async || {
             for (_folder, s) in stores("drop").await {
-                let both = [&s.searches, &s.lists].repeat(100);
-                let reads = begin(both.into_iter().map(|readers| endless(&s, readers))).await;
-                until_one_reads(&s).await;
-                drop(reads);
+                for (later, readers) in [&s.searches, &s.lists].into_iter().enumerate() {
+                    let (begun, first) = channel();
+                    let reads = begin((0..100).map(|_| {
+                        let begun = begun.clone();
+                        s.aside(readers, async move |conn| {
+                            let mut rows = conn.query(ENDLESS, ()).await?;
+                            rows.next().await?;
+                            let _ = begun.send(());
+                            rows.next().await
+                        })
+                    }))
+                    .await;
+                    first.recv().unwrap();
+                    let note = Note::new(format!("later{later}"), 0, "ann", "k", "b");
+                    s.insert_note(&note, 0).await.unwrap();
+                    assert!(s.checkpoint().await.is_err());
+                    drop(reads);
 
-                s.count_notes().await.unwrap();
-                s.search_notes("b").await.unwrap();
-                while s.checkpoint().await.is_err() {}
+                    let next = s.rows_on(readers, "SELECT 1 FROM notes", vec![], |_| Ok(()));
+                    assert_eq!(next.await.unwrap().len(), later + 2);
+                    while s.checkpoint().await.is_err() {}
+                }
             }
         });
     }
@@ -1132,13 +1132,13 @@ mod tests {
             let s = Arc::new(s);
             let reading = Arc::clone(&s);
             let runtime = tokio::runtime::Runtime::new().unwrap();
-            let (started, start) = std::sync::mpsc::channel();
+            let (started, start) = channel();
             runtime.spawn(async move {
                 started.send(()).unwrap();
                 reading.rows(ENDLESS, vec![], |_| Ok(())).await
             });
             start.recv().unwrap();
-            let (ended, end) = std::sync::mpsc::channel();
+            let (ended, end) = channel();
             std::thread::spawn(move || {
                 drop(runtime);
                 ended.send(())
