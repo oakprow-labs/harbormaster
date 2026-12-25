@@ -363,7 +363,7 @@ mod tests {
                 let statements = s.upgrade_plan(&STEPS).await.unwrap().len();
                 drop(s);
                 if done > statements {
-                    assert_eq!(statements, 8 - from);
+                    assert_eq!(statements, 7 - from);
                     break;
                 }
 
@@ -382,7 +382,7 @@ mod tests {
                 s.migrate().await.unwrap();
                 assert_eq!(s.schema_number().await.unwrap(), 5, "after {done}");
                 assert_eq!(old_columns(&s).await, before, "after {done}");
-                for table in ["repo_limits", "task_blockers", "task_ends"] {
+                for table in ["repo_limits", "task_blockers"] {
                     let sql = format!("SELECT 1 FROM {table}");
                     let rows = s.rows(&sql, vec![], |_| Ok(())).await.unwrap();
                     assert!(rows.is_empty(), "{table} after {done}");
@@ -587,11 +587,9 @@ mod tests {
     const KILLED_SCHEMA: &str = "CREWLOG_KILLED_SCHEMA";
     const PG_LIMITS: &str = pg_store::STEPS[2][0];
     const PG_LINKS: &str = pg_store::STEPS[3][0];
-    const PG_ENDS: &str = pg_store::STEPS[4][0];
     const WAIT: &str = "SELECT pg_sleep(1)";
-    /// The upgrade from number 2, which waits before, between and after its three
-    /// statements.
-    const WAITING: [[Step; 5]; 4] = [
+    /// The upgrade from number 2, which waits before, between and after its two statements.
+    const WAITING: [[Step; 5]; 3] = [
         [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
@@ -610,15 +608,8 @@ mod tests {
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
-            pg_store::STEPS[3],
-            &[WAIT, PG_ENDS],
-        ],
-        [
-            pg_store::STEPS[0],
-            pg_store::STEPS[1],
-            pg_store::STEPS[2],
-            pg_store::STEPS[3],
-            &[PG_ENDS, WAIT],
+            &[PG_LINKS, WAIT],
+            pg_store::STEPS[4],
         ],
     ];
 
@@ -638,7 +629,7 @@ mod tests {
     #[tokio::test]
     async fn a_postgres_upgrade_survives_kill_9_around_each_statement() {
         for at in 0..WAITING.len() {
-            assert_eq!(pg_store::STEPS[2..].concat().len(), 3);
+            assert_eq!(pg_store::STEPS[2..].concat().len(), 2);
             let Some(pg) = Pg::new("killed").await else {
                 return;
             };
@@ -663,11 +654,11 @@ mod tests {
 
             assert_eq!(pg.number().await, 2, "at {at}");
             let tables = "SELECT count(*) FROM pg_tables
-                WHERE schemaname = $1 AND tablename IN ('repo_limits', 'task_blockers', 'task_ends')";
+                WHERE schemaname = $1 AND tablename IN ('repo_limits', 'task_blockers')";
             pg.wait_for(tables, 0).await;
             s.migrate().await.unwrap();
             assert_eq!(pg.number().await, 5, "at {at}");
-            pg.wait_for(tables, 3).await;
+            pg.wait_for(tables, 2).await;
             let t = s.get_task("t").await.unwrap().unwrap();
             assert_eq!((t.title.as_str(), t.created_at), ("x", Some(5)), "at {at}");
             pg.drop_schema().await;

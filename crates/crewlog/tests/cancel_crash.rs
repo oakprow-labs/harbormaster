@@ -59,9 +59,7 @@ async fn kill_9_loses_no_acknowledged_cancellation_and_leaves_none_by_half() {
             let told = killed::run_and_kill(url, cycle);
             let tasks = connect(url).await.unwrap().list_tasks(None).await.unwrap();
             assert_eq!(tasks[..seen.len()], seen, "{url}");
-            for n in seen.len()..tasks.len() {
-                let t = &tasks[n];
-                let n = i64::try_from(n).unwrap();
+            for (n, t) in (0i64..).zip(&tasks).skip(seen.len()) {
                 let steps = if n <= told { 3 } else { t.version + 1 };
                 assert_eq!(*t, task(n, steps), "{url}: told {told}");
             }

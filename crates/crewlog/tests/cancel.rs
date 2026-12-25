@@ -256,8 +256,16 @@ async fn a_cancelled_task_is_listed_as_cancelled_and_its_repo_has_no_work_from_i
     }
 }
 
+async fn columns(place: &Place) -> Vec<(String, String, bool)> {
+    let all = place.columns().await;
+    all.into_iter()
+        .map(|c| (c.table, c.name, c.is_text))
+        .collect()
+}
+
+/// Number 5 changes no table: it keeps a build that does not know `cancelled` out.
 #[tokio::test]
-async fn an_upgrade_from_number_4_adds_an_empty_table_and_keeps_every_row() {
+async fn an_upgrade_from_number_4_keeps_every_row_and_table() {
     for place in Place::all("number_4") {
         let s = place.unmigrated().await;
         place.sql(&NUMBER_4.map(str::to_owned)).await;
@@ -268,28 +276,13 @@ async fn an_upgrade_from_number_4_adds_an_empty_table_and_keeps_every_row() {
                 "INSERT INTO repo_limits VALUES ('web', 2)".into(),
             ])
             .await;
+        let columns = columns(&place).await;
         for _ in 0..2 {
             s.migrate().await.unwrap();
         }
         let name = place.name();
         assert_eq!(SCHEMA_NUMBER, 5);
-        let columns = place.columns().await;
-        let ends: Vec<_> = columns
-            .iter()
-            .filter(|c| c.table == "task_ends")
-            .map(|c| (c.name.as_str(), c.is_text))
-            .collect();
-        assert_eq!(
-            ends,
-            [
-                ("task", true),
-                ("version", false),
-                ("state", true),
-                ("owner", true),
-                ("ended_at", false),
-            ],
-            "{name}"
-        );
+        assert_eq!(self::columns(&place).await, columns, "{name}");
         let board = s.snapshot().await.unwrap();
         assert_eq!(board.repo_limits, [RepoLimit::new("web", 2)], "{name}");
         assert_eq!(board.links.len(), 1, "{name}");
