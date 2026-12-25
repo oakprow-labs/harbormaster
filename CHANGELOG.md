@@ -10,7 +10,7 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 
 ## [Unreleased]
 
-## [0.2.0-alpha.2] - TODO-DATE
+## [0.2.0-alpha.2] - 2026-12-26
 
 [Release notes](docs/release-0.2.0-alpha.2.md), with the upgrade steps, the known limits and what was not tested.
 
@@ -53,6 +53,7 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 - A server that stops by itself, for example because another one has the database, first sends the replies in progress, for at most 5 seconds. Before, a client whose write was refused could see only a closed connection. ([#95])
 - On Windows, the server stops cleanly also on Ctrl+Break and on a Ctrl+C sent right after it starts, and ignores a second key press while it stops. ([#72], [ADR 0061](docs/adr/0061-windows.md))
 - A Turso database that cannot be opened is named in the error: `cannot open <path>: ...`. ([#85])
+- **On Turso, one long read no longer holds up most other requests.** Before, a search of a big board, a long list or a backup did so until it ended. `crewlog` now runs such reads on threads of its own. On a machine with few processors that is searched without a pause, scheduled checkpoints now fail more often, and the log file grows until one succeeds. If a search or a backup is still running 10 seconds after a stop signal, the server stops then, and can exit 1 with the log files left for the next start. Nothing is lost. ([#108], [ADR 0089](docs/adr/0089-long-reads-on-their-own-threads.md))
 
 ## [0.2.0-alpha.1] - 2026-12-22
 
@@ -175,3 +176,4 @@ The first release, an experiment for people to try. It has no notes file; its [r
 [#103]: https://github.com/oakprow-labs/harbormaster/pull/103
 [#104]: https://github.com/oakprow-labs/harbormaster/pull/104
 [#107]: https://github.com/oakprow-labs/harbormaster/pull/107
+[#108]: https://github.com/oakprow-labs/harbormaster/pull/108
