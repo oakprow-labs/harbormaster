@@ -62,6 +62,13 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
+/// The `updated_at` of `task`, which must lie between `before` and now.
+fn changed_since(before: i64, task: &Value) -> i64 {
+    let changed = task["updated_at"].as_i64().unwrap();
+    assert!((before..=unix_now()).contains(&changed), "{task}");
+    changed
+}
+
 #[tokio::test]
 async fn notes_can_be_inserted_fetched_counted_and_searched() {
     let mut c = start().await;
@@ -1686,22 +1693,42 @@ async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
     let mut expected = c.ask(get.clone()).await["task"].take();
 
     assert_eq!(c.raw(reopen).await, json!({"reopened": false}), "open");
+    let before = unix_now();
     assert_eq!(c.raw(cancel).await, json!({"cancelled": true}));
     assert_eq!(c.raw(cancel).await, json!({"cancelled": false}), "again");
     let task = c.ask(get.clone()).await["task"].take();
     expected["state"] = "cancelled".into();
     expected["version"] = 1.into();
-    expected["updated_at"] = task["updated_at"].clone();
+    expected["updated_at"] = changed_since(before, &task).into();
     assert_eq!(task, expected);
     let listed = c.ask(json!({"op":"list_tasks","state":"cancelled"})).await;
     assert_eq!(listed["tasks"][0]["id"], "t1");
 
+    let before = unix_now();
     assert_eq!(c.raw(reopen).await, json!({"reopened": true}));
     assert_eq!(c.raw(reopen).await, json!({"reopened": false}), "again");
     let task = c.ask(get).await["task"].take();
     expected["state"] = "open".into();
     expected["version"] = 2.into();
-    expected["updated_at"] = task["updated_at"].clone();
+    expected["updated_at"] = changed_since(before, &task).into();
+    assert_eq!(task, expected);
+}
+
+#[tokio::test]
+async fn an_ended_claim_can_be_cancelled_over_the_wire() {
+    let mut c = board().await;
+    let get = json!({"op":"get_task","id":"lapsed"});
+    let mut expected = c.ask(get.clone()).await["task"].take();
+
+    let before = unix_now();
+    let cancel = json!({"op":"cancel_task","id":"lapsed","expected_version":1});
+    assert_eq!(c.ask(cancel).await, json!({"cancelled": true}));
+    let task = c.ask(get).await["task"].take();
+    expected["state"] = "cancelled".into();
+    expected["owner"] = Value::Null;
+    expected["lease_until"] = Value::Null;
+    expected["version"] = 2.into();
+    expected["updated_at"] = changed_since(before, &task).into();
     assert_eq!(task, expected);
 }
 
