@@ -1,0 +1,79 @@
+# 0089. Long reads on Turso run on threads of the store's own
+
+Status: proposed, 2026-12-25. Changes how ADR 0018 runs a read, and adds to ADR 0063.
+
+## Context
+In a 12-hour load run on Turso, plain and MVCC, one long read (a search of a big board, a long list, a backup) held up most other requests until it ended. The bigger the board grew, the longer they waited. On Postgres this did not happen, and nothing was lost.
+
+Two things together cause it:
+
+1. **Turso does all the work of a statement inside one poll.** On Unix [a read of the file is done when the call returns](https://docs.rs/crate/turso_core/0.9.0-pre.10/source/io/unix.rs), so nothing in a scan ever waits. A search, a list of notes and a backup are sorted too, so nearly all of their work comes before the first row.
+2. **tokio does not replace a worker that is busy in a poll.** The worker that waits for the network takes the first request itself. If that was the only one, [it wakes no other worker on purpose](https://docs.rs/crate/tokio/1.54.2/source/src/runtime/scheduler/multi_thread/worker.rs) (`transition_from_parked`). Until its poll ends, nobody looks at the network, although the other workers are idle.
+
+What each experiment on the old code showed (release build, 80 MiB board, 8 processors, 10 clients):
+
+| Suspect | Experiment | Result |
+|---|---|---|
+| The query keeps its thread | Count the polls of a search | 67 ms in one poll, plain and MVCC |
+| A lock or a connection that all share | Short reads on threads of their own during searches of about 65 ms, no server | worst `get_task` 2.1 ms: not the cause |
+| Writes wait for the reader | The same with writes | worst write 30 ms plain, 5 ms MVCC, none waited for a search to end: not the cause |
+| Nobody watches the network | The server, with another thread that starts an empty task each millisecond | `get_task` p95 falls from 61 to 0.3 ms: **the cause** |
+| The request handling | A small TCP server without a database that computes for 300 ms in one poll | the others wait 293 ms at p95: any long poll does it |
+
+## Decision
+- **A read that takes longer the more the board holds runs on a thread of the store's own**, with a connection of its own: both searches, the lists, `count_notes` and `snapshot`. Its future only waits for the answer. This is in `TursoStore`, so every user of crewlog has it, with a runtime of one thread, inside another runtime, or with no runtime at all.
+- **At most half as many of these threads as the machine has processors** (rounded up). More reads wait in turn. The other half stays free for short requests.
+- **A thread starts when there is work and ends when nothing waits.** An idle store has none.
+- **Dropping the future stops the read.** The read looks every 256 of Turso's instructions whether its caller has gone, with Turso's [progress handler](https://docs.rs/crate/turso/0.9.0-pre.10/source/src/connection.rs), and then closes its connection. That frees the thread and what the transaction held back. A read that has not started never does.
+- **The connection is closed before the caller has the answer**, so a caller can still close the database, or run a checkpoint, straight after a read.
+- **A panic of Turso in such a read is an error for its caller.** The server then answers with an error line, where it used to close the connection.
+- **If the system gives no thread, the read runs where it was asked for**, as before.
+- **The server writes a long list in turns of 64 KiB** and lets others go first in between. The reply to a search that matches everything took as long to write as the search itself, in one poll. The bytes on the wire are the same. A backup already went out in pieces.
+- **Reads by id, all writes, checkpoints and `restore` run where they did.** No write rule, claim rule or retry changes, and Postgres is untouched.
+
+No public name, no dependency and no file changes.
+
+## Rejected
+- **[`spawn_blocking`](https://docs.rs/tokio/1.54.2/tokio/task/fn.spawn_blocking.html).** It panics outside a tokio runtime. If the caller has filled the pool with work that waits for a read, both wait for ever. A runtime that shuts down waits for a read that has started, and up to 512 of them run at once.
+- **[`block_in_place`](https://docs.rs/tokio/1.54.2/tokio/task/fn.block_in_place.html).** It panics on a runtime with one thread, and it needs a tokio feature that crewlog does not use.
+- **Giving way between rows.** A sorted read does its work before the first row, so there is nowhere to give way.
+- **Reading the board in pieces, by row number.** Each piece would still be one long poll on the caller's thread, and lists and searches would lose their one moment in time or need a transaction across the pieces, and a sort of our own.
+- **A limit on long reads with a semaphore in the caller's future.** A caller that stops polling one read and waits for another could then wait for ever ([futurelock](https://rfd.shared.oxide.computer/rfd/0609)). Our queue moves on without being polled.
+- **No limit.** Many searches at once would take every processor from the short requests, and gain nothing (see "Tried").
+- **Keeping idle threads.** It would save about 35 µs on each such read.
+- **Waking a worker from outside every millisecond.** It hides the fault, and a runtime with one thread has no other worker.
+- **Sending a long list in several writes.** Small writes that wait for each other's acknowledgement can add 40 ms.
+
+## Limits
+- **A write and a checkpoint still run in one poll, with their flush to the disk**, so a slow disk holds up the others for the same reason. With each flush made 300 ms longer, `get_task` took 321 ms at the 95th percentile before this change and 289 ms after it. That is a change of its own, because it touches the path of every write.
+- **A stop waits at most 10 seconds for requests, as ADR 0046 says, also while searches run.** Before, a search held up that clock too: eight searches of about 9 seconds kept the server for 13 to 14 seconds, and it exited 0. Now it stops after 10.7 seconds. The searches are still at work then, so the final checkpoint fails, the server exits 1, and the log files stay for the next start. Nothing is lost.
+- **A scheduled checkpoint still fails while long reads overlap for more than about 0.6 seconds.** This change makes that neither better nor worse.
+- A client that hangs up during a search is noticed only when the search ends, as before. Until then the search keeps its thread.
+- A read looks whether its caller has gone only between Turso's instructions. Comparing one note with a pattern is one instruction, so a very long note with a very long pattern can take a while to stop.
+- `count_notes` on a small board takes about 65 µs in place of 31 µs, the price of the thread. While all processors are busy it can be 1 to 2 ms, because the new thread waits for its turn.
+
+## Tried
+On Linux with 8 processors that other work shared, so single worst values also hold waits for the disk. Ten clients asked for one task about every 250 ms and one wrote a note, while one more client did one long read after the other. Each value is the time of a `get_task` in ms, 95th percentile and worst, each the higher of two runs of 15 s. "Before" is commit `ae0d9d6`.
+
+| Board, build | Long read | Plain, before | Plain, after | MVCC, before | MVCC, after |
+|---|---|---|---|---|---|
+| 25 MiB, release | search (22 ms) | 40 / 164 | 2 / 114 | 3 / 35 | 2 / 5 |
+| | backup (85 ms) | 5 / 74 | 2 / 8 | 12 / 44 | 2 / 18 |
+| 80 MiB, release | search (70 ms) | 30 / 70 | 2 / 8 | 50 / 118 | 3 / 41 |
+| | backup (0.3 s) | 60 / 131 | 2 / 8 | 73 / 241 | 2 / 18 |
+| 25 MiB, debug | search (0.36 s) | 339 / 375 | 23 / 128 | 362 / 402 | 4 / 12 |
+| | backup (0.7 s) | 227 / 309 | 3 / 11 | 258 / 374 | 4 / 54 |
+| 80 MiB, debug | search (1.2 s) | 1122 / 1360 | 4 / 72 | 1190 / 1217 | 4 / 7 |
+| | backup (2.3 s) | 706 / 901 | 4 / 8 | 804 / 1025 | 4 / 63 |
+
+- Of the short requests sent during a read of over 40 ms, 2605 of 3593 were answered only when it ended before the change, and 9 of 5916 after it.
+- On a board of 2 MiB a release build shows no difference beyond the noise. In a debug build the 95th percentile during searches fell from 6 to 10 ms to 2 to 4 ms.
+- The long reads themselves take as long as before.
+- With nothing long running, `get_task` and `get_note` take 34 to 40 µs and a write 3 to 4 ms, before and after.
+- **The number of threads**, with 16 clients that all search 25 MiB for something that every note has: 1 thread did 25 searches a second, 2 did 42, 4 did 56, 8 did 53 and 64 did 53. The old code did 38. `get_task` stayed at 1 to 4 ms at the 95th percentile with each number, against 105 ms before.
+- **A read that was dropped** after 5 to 49 ms had let go of the database, checkpoint included, 2 to 21 ms later in the median and 52 ms at worst.
+- **Checkpoints**, one each second on 80 MiB, plain and MVCC together, old and new code in turn: with two to eight clients that search without a pause, 138 failed before and 143 after in the same time; with two or four clients that pause, 29 and 25; during two backups at once, none.
+- **A stop** during a search or a backup of 25 MiB exits 0 with empty logs, before and after, also if the client has gone. During eight searches at once it takes about twice as long as before (3 to 4 seconds against 1.4 to 1.8), because half as many run at a time.
+- **Without threads:** with a limit that lets the server start no thread, every long read still gives its answer.
+
+Revisit: run the writes and the checkpoint on a thread as well, so that a slow disk holds up nobody. If Turso gets file access that waits without holding the thread, or gives way by itself during a statement, this can go: it is private to `turso_store.rs` and `readers.rs`.
