@@ -133,6 +133,6 @@ fn it_tells_a_lead_and_a_worker_what_a_waiting_task_and_a_failed_blocker_mean() 
     assert!(s.contains("a link cannot be added later"));
     assert!(s.contains("refused as `waiting`"));
     assert!(s.contains("a failed blocker holds up everything behind it until its link is removed"));
-    assert!(s.contains("`task_fail` holds up every task that waits for it"));
+    assert!(s.contains("`mcp__harbormaster__task_fail` holds up every task that waits for it"));
     assert!(s.contains("never remove a link to get round a refusal"));
 }
