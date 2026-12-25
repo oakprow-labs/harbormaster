@@ -45,6 +45,7 @@ Edit (2026-12-25): cancelling and reopening in the server, the client library, t
 - **Client library:** `cancel_task` and `reopen_task`.
 - **MCP:** the tools `task_cancel` and `task_reopen`, which answer with the new version and, on `false`, read the task to say why, as `task_assign` does. `task_list` can filter by `cancelled`.
 - **Dashboard:** no new section. A cancelled task is listed under Other with its state, like a waiting one.
+- **Tests:** for the requests, `harbormaster/tests/server.rs`, `client/tests/client.rs` and `client/tests/wire.rs`; for the tools, `mcp/tests/spec.rs`, `mcp/tests/mcp.rs`, `mcp/tests/no_server.rs` and `mcp/tests/skill.rs`.
 
 Older versions, tried with programs built from `0.2.0-alpha.2` and from this change, on Turso and Postgres:
 

@@ -36,12 +36,14 @@ pub struct Task<'a> {
     pub id: &'a str,
     pub state: &'a str,
     /// Rises by one each time the task is claimed, taken over, released, assigned,
-    /// cancelled or reopened, and in a restore becomes a time. [`known_count`] tells the two apart.
+    /// cancelled or reopened, and in a restore becomes a time. [`known_count`] tells the
+    /// two apart.
     pub version: i64,
     /// When the claim ends; a claimed task without it has a claim that never does.
     pub lease_until: Option<i64>,
     /// When the task was last made, claimed, taken over, released, assigned, finished,
-    /// cancelled or reopened, if known. A renewal is not a change, so for a claimed task this is "held since".
+    /// cancelled or reopened, if known. A renewal is not a change, so for a claimed task
+    /// this is "held since".
     pub changed_at: Option<i64>,
     pub last_note: LastNote,
     /// How many questions to a person are unanswered, if known.
