@@ -109,3 +109,12 @@ No public name, no dependency and no file changes.
 - **Without threads:** with a limit that lets the server start no thread, every long read still gives its answer.
 
 Revisit: run the writes and the checkpoint on a thread as well, so that a slow disk holds up nobody. If Turso gets file access that waits without holding the thread, or gives way by itself during a statement, this can go: it is private to `turso_store.rs` and `readers.rs`.
+
+Edit (2026-12-25): every write on Turso now gives way once before it starts.
+
+- **What was wrong.** A write runs in one poll, its flush included, so a caller of the library that wrote in a loop with no other `await` never gave way. The timers and other tasks of its runtime could then stop, the timer of `checkpoint_every` among them, on plain WAL and on MVCC: always on a runtime with one thread, and on one with several when the loop was in a spawned task on the worker that watches the timers. The server was not affected, since its writes go through the writer queue.
+- **Now** every write of `TursoStore`, `restore` and each statement of `migrate` included, calls tokio's `yield_now` before it takes a connection or a lock. It never gives way after the commit: a caller with a timeout could then drop a write that is stored and never learn the result. A write that is dropped at its first pause stored nothing. An upgrade can now be cut off between two of its statements, which the next `migrate` completes (ADR 0062).
+- **Reads by id and checkpoints do not give way.** A loop of those alone still holds up the others.
+- **Cost** per write, median of five runs, release build: in memory 12.8 µs before and 13.2 µs after on a runtime with one thread, and 12.8 and 14.4 µs in a spawned task on two workers. A write to the disk takes about 2.9 ms (plain) or 2.7 ms (MVCC), before and after.
+- **Scheduled checkpoints** can also fail while writes run without any pause, with no long read, on plain WAL and on MVCC. In a release build, one spawned task that wrote without a pause on two workers, with a checkpoint every second, saw 3 (plain) and 2 (MVCC) failures in 12 seconds. On a runtime with one thread none failed, since the checkpoint gets its turn between two writes. A failed one is tried again at the next interval. Turso's own checkpoint still keeps the log at about 4 MB.
+- **Rejected for now:** moving writes to a thread, as under Revisit. A slow disk still holds up the thread that writes, but a thread for writes changes the path of each of them and needs a rule for a write whose caller has gone.
