@@ -1127,7 +1127,8 @@ fn a_missing_name_is_named_with_an_example_of_a_right_one() {
 
 #[test]
 fn task_create_sends_its_blockers_and_says_if_the_server_is_too_old_for_them() {
-    let args = r#"{"id":"t3","title":"release","created_by":"server/lead","blocked_by":["t1","t2"]}"#;
+    let args =
+        r#"{"id":"t3","title":"release","created_by":"server/lead","blocked_by":["t1","t2"]}"#;
     let sent = r#"{"op":"create_task","id":"t3","title":"release","created_by":"server/lead","blocked_by":["t1","t2"]}"#;
     for (reply, says) in [
         (
