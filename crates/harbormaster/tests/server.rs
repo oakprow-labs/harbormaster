@@ -1746,7 +1746,7 @@ async fn a_higher_version_shows_a_reopen_even_if_the_task_has_failed_again() {
         .lines()
         .find(|l| l.starts_with("| `task_reopen` |"))
         .unwrap();
-    let sign = "a higher `version` shows that it was reopened, even if it is `failed`";
+    let sign = "a `version` higher than the `expected_version` you sent shows that it was reopened";
     assert!(row.contains(sign), "{row}");
 
     let mut c = start().await;

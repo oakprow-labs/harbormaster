@@ -126,6 +126,9 @@ fn it_says_what_to_do_about_a_task_in_a_misspelled_repo() {
     let s = SKILL.to_lowercase();
     assert!(s.contains("if the reply has a `hint`"));
     assert!(s.contains("create it again with the right `repo` and another `id`"));
+    assert!(s.contains(
+        "end the wrong one with `mcp__harbormaster__task_cancel`, with its `id` and `expected_version` as above"
+    ));
 }
 
 #[test]
