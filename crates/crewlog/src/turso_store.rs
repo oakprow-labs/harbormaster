@@ -93,10 +93,9 @@ impl Drop for CheckpointTask {
 /// future stops the read soon.
 ///
 /// Reads by id, writes and checkpoints run where they are polled, so a slow one holds up
-/// its thread. Every write, `restore` and `migrate` too, gives way once before it stores
-/// anything: a loop of writes does not stop the caller's timers and other tasks, and a
-/// write that is dropped at that first pause stored nothing. Reads by id and checkpoints
-/// do not give way, so a loop of those alone needs a pause of its own (ADR 0089).
+/// its thread. Each gives way once before it begins, so a loop of them does not stop the
+/// caller's timers and other tasks. No write gives way after its commit: one that is
+/// dropped at that first pause stored nothing, `restore` and `migrate` too (ADR 0089).
 pub struct TursoStore {
     db: Database,
     conn: Connection,
@@ -329,8 +328,10 @@ impl TursoStore {
         self.retrying(op).await
     }
 
-    /// Folds the WAL into the database file and truncates it (ADR 0002, point 4).
+    /// Folds the WAL into the database file and truncates it (ADR 0002, point 4). It
+    /// gives way first, so that a loop of checkpoints holds up no other task.
     pub async fn checkpoint(&self) -> Result<(), Error> {
+        tokio::task::yield_now().await;
         self.retrying(|| async {
             let conn = self.db.connect()?;
             let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
@@ -399,6 +400,30 @@ impl TursoStore {
             fetch(&conn, sql, params.clone(), read).await
         })
         .await
+    }
+
+    /// [`Store::get_note`] without giving way, for a write that reads after it has run.
+    async fn note_by_id(&self, id: &str) -> Result<Option<Note>, Error> {
+        let rows = self
+            .look_up(
+                &format!("SELECT {NOTE} FROM notes WHERE id = ?1"),
+                vec![s(id)],
+                note,
+            )
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// [`Store::get_task`] without giving way, for a write that reads after it has run.
+    async fn task_by_id(&self, id: &str) -> Result<Option<Task>, Error> {
+        let rows = self
+            .look_up(
+                &format!("SELECT {TASK}, brief FROM tasks WHERE id = ?1"),
+                vec![s(id)],
+                task,
+            )
+            .await?;
+        Ok(rows.into_iter().next())
     }
 
     /// Reads a list or a count, which can grow with the board, so not on the caller's thread.
@@ -669,14 +694,8 @@ impl Store for TursoStore {
     }
 
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
-        let rows = self
-            .look_up(
-                &format!("SELECT {NOTE} FROM notes WHERE id = ?1"),
-                vec![s(id)],
-                note,
-            )
-            .await?;
-        Ok(rows.into_iter().next())
+        tokio::task::yield_now().await;
+        self.note_by_id(id).await
     }
 
     async fn count_notes(&self) -> Result<i64, Error> {
@@ -729,18 +748,12 @@ impl Store for TursoStore {
         if changed == 1 {
             return Ok(Created { created: true });
         }
-        crate::already_there(new, self.get_task(&new.id).await?)
+        crate::already_there(new, self.task_by_id(&new.id).await?)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
-        let rows = self
-            .look_up(
-                &format!("SELECT {TASK}, brief FROM tasks WHERE id = ?1"),
-                vec![s(id)],
-                task,
-            )
-            .await?;
-        Ok(rows.into_iter().next())
+        tokio::task::yield_now().await;
+        self.task_by_id(id).await
     }
 
     async fn claim_task_leased(
@@ -961,7 +974,7 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        Ok(changed == 1 || self.get_note(&n.id).await?.is_some())
+        Ok(changed == 1 || self.note_by_id(&n.id).await?.is_some())
     }
 
     async fn insert_note_on_task(&self, n: &Note, task_id: &str, now: i64) -> Result<(), Error> {
@@ -984,7 +997,7 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        if changed == 1 || self.get_note(&n.id).await?.is_some() {
+        if changed == 1 || self.note_by_id(&n.id).await?.is_some() {
             return Ok(());
         }
         Err(crate::no_such_task(task_id))
