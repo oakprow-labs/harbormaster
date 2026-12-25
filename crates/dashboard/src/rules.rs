@@ -9,7 +9,7 @@ pub const QUIET_SECONDS: i64 = 2 * 60 * 60;
 pub const OLD_SECONDS: i64 = 3 * 24 * 60 * 60;
 /// A task is passed around from this version on, up to [`NO_COUNT_VERSION`].
 pub const PASSED_AROUND_VERSION: i64 = 10;
-/// From this version on it is a time: a restore sets the version of an unfinished task to
+/// From this version on it is a time: a restore sets the version of a task that is not done to
 /// Unix milliseconds (ADR 0063), and no count gets this high.
 pub const NO_COUNT_VERSION: i64 = 1_000_000_000_000;
 /// How many failed, and how many done, tasks the page shows.

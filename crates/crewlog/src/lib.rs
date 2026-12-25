@@ -39,7 +39,7 @@ pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
 pub use store::{
-    Blocker, Created, Error, Link, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
+    Blocker, Created, Error, Link, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd,
 };
 pub use turso_store::{CheckpointTask, TursoStore};
 
@@ -243,13 +243,23 @@ pub(crate) fn deleted_meanwhile() -> Error {
 }
 
 /// Refuses to restore into a database that has rows.
-pub(crate) fn check_empty(tasks: i64, notes: i64, limits: i64, links: i64) -> Result<(), Error> {
-    if [tasks, notes, limits, links] == [0; 4] {
+pub(crate) fn check_empty(
+    tasks: i64,
+    notes: i64,
+    limits: i64,
+    links: i64,
+    ends: i64,
+) -> Result<(), Error> {
+    if [tasks, notes, limits, links, ends] == [0; 5] {
         return Ok(());
     }
     let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let mut has = format!("{} and {}", count(tasks, "task"), count(notes, "note"));
-    for (n, what) in [(limits, "repo limit"), (links, "task link")] {
+    for (n, what) in [
+        (limits, "repo limit"),
+        (links, "task link"),
+        (ends, "task end"),
+    ] {
         if n > 0 {
             has += &format!(", and {}", count(n, what));
         }

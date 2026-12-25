@@ -75,11 +75,11 @@ pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
 
 /// How many seconds this clock is behind the latest time in the backup, if it is. After a
 /// restore the version of a task is a time too, and `Store::restore` adds one to it if the
-/// task is not finished.
+/// task is not done.
 fn seconds_ahead(backup: &Backup, now: i64) -> Option<i64> {
     let tasks = backup.snapshot.tasks.iter();
     let latest = tasks
-        .filter(|t| !matches!(t.state.as_str(), "done" | "failed"))
+        .filter(|t| t.state != "done")
         .map(|t| (t.version + 1) / 1000)
         .fold(backup.taken_at, i64::max);
     (latest > now).then(|| latest - now)
