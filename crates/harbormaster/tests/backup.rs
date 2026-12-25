@@ -185,7 +185,7 @@ fn a_known_file_is_read() {
 #[test]
 fn a_board_is_written_as_the_known_file() {
     let header = format!(
-        r#"{{"backup":{{"format":1,"schema":4,"made_by":"{}","taken_at":1767000500}}}}"#,
+        r#"{{"backup":{{"format":1,"schema":5,"made_by":"{}","taken_at":1767000500}}}}"#,
         env!("CARGO_PKG_VERSION")
     );
     let mut lines = rows_of(WITH_LINKS);
@@ -466,12 +466,12 @@ fn only_format_1_is_read() {
 }
 
 #[test]
-fn only_schemas_2_to_4_are_read() {
+fn only_schemas_2_to_5_are_read() {
     for (found, says) in [
-        (i64::MIN, "knows 2 to 4"),
-        (1, "knows 2 to 4"),
-        (5, "knows 2 to 4; use a newer one"),
-        (i64::MAX, "knows 2 to 4; use a newer one"),
+        (i64::MIN, "knows 2 to 5"),
+        (1, "knows 2 to 5"),
+        (6, "knows 2 to 5; use a newer one"),
+        (i64::MAX, "knows 2 to 5; use a newer one"),
     ] {
         // A newer header may have a field that this version does not know.
         let header = format!(
@@ -608,4 +608,12 @@ fn a_column_that_can_be_empty_may_be_missing() {
         assert_eq!(board.snapshot.notes, [Note::new("n", 1, "a", "k", "b")]);
         assert!(board.snapshot.links.is_empty());
     }
+}
+
+/// An older build refuses the file by its schema number.
+#[test]
+fn a_cancelled_task_goes_through_a_backup() {
+    let mut board = board_with_links();
+    board.tasks[1].state = "cancelled".into();
+    assert_eq!(read(written(&board).as_bytes()).unwrap().snapshot, board);
 }

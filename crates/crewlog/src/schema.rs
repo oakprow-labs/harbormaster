@@ -253,7 +253,7 @@ mod tests {
                     assert_eq!(old_columns(&s).await, before, "after {done}");
 
                     s.migrate().await.unwrap();
-                    assert_eq!(s.schema_number().await.unwrap(), 4, "after {done}");
+                    assert_eq!(s.schema_number().await.unwrap(), 5, "after {done}");
                     assert_eq!(old_columns(&s).await, before, "after {done}");
                     let t = s.get_task("old").await.unwrap().unwrap();
                     assert_eq!((t.created_at, t.updated_at), (None, None));
@@ -266,14 +266,15 @@ mod tests {
         }
     }
 
-    /// `0.2.0-alpha.2` knows the first two steps, and a build with the limits the first three.
+    /// `0.2.0-alpha.2` knows the first two steps, a build with the limits the first three and
+    /// one with the links the first four.
     #[tokio::test]
-    async fn a_database_with_links_is_refused_by_the_builds_before_them() {
+    async fn a_newer_database_is_refused_by_the_builds_before_it() {
         let refused = |known: usize, result: Result<(), Error>| match result {
             Err(Error::Unsupported(said)) => assert_eq!(
                 said,
                 format!(
-                    "this database has schema 4; this harbormaster knows up to {known}; \
+                    "this database has schema 5; this harbormaster knows up to {known}; \
                      use a newer one"
                 )
             ),
@@ -283,7 +284,7 @@ mod tests {
             let file = TursoFile::new("links", mvcc);
             let s = file.store().await;
             s.migrate().await.unwrap();
-            for known in [2, 3] {
+            for known in [2, 3, 4] {
                 refused(known, s.upgrade(&STEPS[..known]).await);
             }
         }
@@ -292,7 +293,7 @@ mod tests {
         };
         let s = pg.store().await;
         s.migrate().await.unwrap();
-        for known in [2, 3] {
+        for known in [2, 3, 4] {
             refused(known, s.upgrade(&pg_store::STEPS[..known]).await);
         }
         pg.drop_schema().await;
@@ -339,10 +340,17 @@ mod tests {
         program.wait().unwrap();
     }
 
-    /// From the number and the rows that `0.2.0-alpha.2` leaves, and from number 3.
+    /// From the number and the rows that `0.2.0-alpha.2` leaves, and from numbers 3 and 4.
     #[tokio::test]
-    async fn a_turso_upgrade_to_the_links_survives_kill_9_after_each_statement() {
-        for (mvcc, from) in [(false, 2), (true, 2), (false, 3), (true, 3)] {
+    async fn a_turso_upgrade_survives_kill_9_after_each_statement() {
+        for (mvcc, from) in [
+            (false, 2),
+            (true, 2),
+            (false, 3),
+            (true, 3),
+            (false, 4),
+            (true, 4),
+        ] {
             for done in 0.. {
                 let file = TursoFile::new("killed", mvcc);
                 let s = file.store().await;
@@ -355,7 +363,7 @@ mod tests {
                 let statements = s.upgrade_plan(&STEPS).await.unwrap().len();
                 drop(s);
                 if done > statements {
-                    assert_eq!(statements, 7 - from);
+                    assert_eq!(statements, 8 - from);
                     break;
                 }
 
@@ -367,14 +375,14 @@ mod tests {
                 kill(program);
 
                 let s = file.store().await;
-                let number = if done == statements { 4 } else { from };
+                let number = if done == statements { 5 } else { from };
                 let found = s.schema_number().await.unwrap();
                 assert_eq!(found, i64::try_from(number).unwrap(), "after {done}");
                 assert_eq!(old_columns(&s).await, before, "after {done}");
                 s.migrate().await.unwrap();
-                assert_eq!(s.schema_number().await.unwrap(), 4, "after {done}");
+                assert_eq!(s.schema_number().await.unwrap(), 5, "after {done}");
                 assert_eq!(old_columns(&s).await, before, "after {done}");
-                for table in ["repo_limits", "task_blockers"] {
+                for table in ["repo_limits", "task_blockers", "task_ends"] {
                     let sql = format!("SELECT 1 FROM {table}");
                     let rows = s.rows(&sql, vec![], |_| Ok(())).await.unwrap();
                     assert!(rows.is_empty(), "{table} after {done}");
@@ -579,26 +587,38 @@ mod tests {
     const KILLED_SCHEMA: &str = "CREWLOG_KILLED_SCHEMA";
     const PG_LIMITS: &str = pg_store::STEPS[2][0];
     const PG_LINKS: &str = pg_store::STEPS[3][0];
+    const PG_ENDS: &str = pg_store::STEPS[4][0];
     const WAIT: &str = "SELECT pg_sleep(1)";
-    /// The upgrade from number 2, which waits before, between and after its two statements.
-    const WAITING: [[Step; 4]; 3] = [
+    /// The upgrade from number 2, which waits before, between and after its three
+    /// statements.
+    const WAITING: [[Step; 5]; 4] = [
         [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             &[WAIT, PG_LIMITS],
             pg_store::STEPS[3],
+            pg_store::STEPS[4],
         ],
         [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
             &[WAIT, PG_LINKS],
+            pg_store::STEPS[4],
         ],
         [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
-            &[PG_LINKS, WAIT],
+            pg_store::STEPS[3],
+            &[WAIT, PG_ENDS],
+        ],
+        [
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            pg_store::STEPS[3],
+            &[PG_ENDS, WAIT],
         ],
     ];
 
@@ -616,9 +636,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_postgres_upgrade_to_the_links_survives_kill_9_around_each_statement() {
+    async fn a_postgres_upgrade_survives_kill_9_around_each_statement() {
         for at in 0..WAITING.len() {
-            assert_eq!(pg_store::STEPS[2..].concat().len(), 2);
+            assert_eq!(pg_store::STEPS[2..].concat().len(), 3);
             let Some(pg) = Pg::new("killed").await else {
                 return;
             };
@@ -643,11 +663,11 @@ mod tests {
 
             assert_eq!(pg.number().await, 2, "at {at}");
             let tables = "SELECT count(*) FROM pg_tables
-                WHERE schemaname = $1 AND tablename IN ('repo_limits', 'task_blockers')";
+                WHERE schemaname = $1 AND tablename IN ('repo_limits', 'task_blockers', 'task_ends')";
             pg.wait_for(tables, 0).await;
             s.migrate().await.unwrap();
-            assert_eq!(pg.number().await, 4, "at {at}");
-            pg.wait_for(tables, 2).await;
+            assert_eq!(pg.number().await, 5, "at {at}");
+            pg.wait_for(tables, 3).await;
             let t = s.get_task("t").await.unwrap().unwrap();
             assert_eq!((t.title.as_str(), t.created_at), ("x", Some(5)), "at {at}");
             pg.drop_schema().await;
@@ -686,11 +706,12 @@ mod tests {
     /// A claim in a repo with a limit uses both tables, `tasks` first.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_postgres_upgrade_and_claims_under_a_limit_do_not_deadlock() {
-        const LIMITS_FIRST: [Step; 5] = [
+        const LIMITS_FIRST: [Step; 6] = [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
             pg_store::STEPS[3],
+            pg_store::STEPS[4],
             &[
                 "ALTER TABLE repo_limits ADD COLUMN extra TEXT",
                 "ALTER TABLE tasks ADD COLUMN extra TEXT",
@@ -744,11 +765,12 @@ mod tests {
     /// claim.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_postgres_upgrade_and_tasks_with_links_do_not_deadlock() {
-        const LINKS_FIRST: [Step; 5] = [
+        const LINKS_FIRST: [Step; 6] = [
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
             pg_store::STEPS[3],
+            pg_store::STEPS[4],
             &[
                 "ALTER TABLE task_blockers ADD COLUMN extra TEXT",
                 "ALTER TABLE tasks ADD COLUMN extra TEXT",

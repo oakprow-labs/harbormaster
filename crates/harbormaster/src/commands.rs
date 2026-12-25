@@ -476,7 +476,7 @@ mod tests {
             (1999, Some(2)),
         ] {
             let version = NOW * 1000 + after;
-            for state in ["open", "claimed"] {
+            for state in ["open", "claimed", "cancelled"] {
                 assert_eq!(ahead(5, state, version), seconds, "{state} {after}");
             }
             for state in ["done", "failed"] {
