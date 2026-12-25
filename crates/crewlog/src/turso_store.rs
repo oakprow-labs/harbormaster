@@ -1087,15 +1087,19 @@ mod tests {
     }
 
     #[test]
-    fn lists_and_counts_do_not_wait_for_searches() {
+    fn searches_and_lists_do_not_wait_for_each_other() {
         within_a_minute(async || {
-            for (_folder, s) in stores("lists").await {
-                let _searches = begin((0..100).map(|_| endless(&s, &s.searches))).await;
+            for (_folder, s) in stores("kinds").await {
+                let searches = begin((0..100).map(|_| endless(&s, &s.searches))).await;
                 until_one_reads(&s).await;
-
                 assert!(s.count_notes().await.unwrap() > 1);
                 assert!(s.list_tasks(None).await.unwrap().is_empty());
                 assert!(s.list_notes("t").await.unwrap().is_empty());
+                drop(searches);
+
+                let _lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
+                assert!(!s.search_notes("b").await.unwrap().is_empty());
+                assert!(!s.snapshot().await.unwrap().notes.is_empty());
             }
         });
     }
