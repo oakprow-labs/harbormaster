@@ -268,7 +268,7 @@ fn why_refused(t: &Task) -> String {
 
 /// Why a task that was to be assigned at version `expected` was not.
 fn why_not_assigned(t: &Task, expected: i64) -> String {
-    let finished = !matches!(t.state.as_str(), "open" | "claimed");
+    let finished = !matches!(t.state.as_str(), "open" | "claimed" | "waiting");
     if finished || t.version == expected {
         return why_refused(t);
     }
