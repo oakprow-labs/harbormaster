@@ -16,7 +16,7 @@ use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task};
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
 /// After how many of Turso's instructions a read looks again whether its caller has gone.
-/// A row takes about 15.
+/// A row takes 5 to 20.
 const LOOK_EVERY: u64 = 256;
 
 const SCHEMA: [&str; 2] = [
@@ -417,7 +417,11 @@ impl TursoStore {
         }));
         let out = answered.await;
         drop(caller);
-        out.unwrap_or_else(|_| Err(turso::Error::Error("the database panicked in a read".into())))
+        out.unwrap_or_else(|_| {
+            Err(turso::Error::Error(
+                "the database panicked in a read".into(),
+            ))
+        })
     }
 
     pub(crate) async fn schema_number(&self) -> Result<i64, Error> {
