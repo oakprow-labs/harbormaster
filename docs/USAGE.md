@@ -43,7 +43,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"cancel_task","id":"t1","expected_version":0}  -> {"cancelled":true}   (nobody is to do it; an open task, or a claim that has ended, at its current version, which rises by one)
 {"op":"reopen_task","id":"t1","expected_version":1}  -> {"reopened":true}   (a `failed` or `cancelled` task, at its current version, which rises by one; a `done` one stays done)
 {"op":"set_repo_limit","repo":"web","limit":2}  -> {"ok":true}   (at most 2 of its tasks claimed at once; 0 pauses the repo, null is no limit)
-{"op":"list_repos"}  -> {"repos":[{"claimed":1,"limit":2,"repo":"web"}]}   (every repo that has a limit or a task that is not finished; `limit` is null for none)
+{"op":"list_repos"}  -> {"repos":[{"claimed":1,"limit":2,"repo":"web"}]}   (every repo that has a limit or a task that is not `done`, `failed` or `cancelled`; `limit` is null for none)
 ```
 One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
@@ -58,7 +58,7 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
-| `waiting` | a claim, a takeover | The task waits for others that are not `done` yet ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)); the error names them with their states, at most five. Pick another task and come back later. If one of them is `failed` or `missing`, that does not help: someone has to [take its link away](#a-task-that-waits-for-others) first. |
+| `waiting` | a claim, a takeover | The task waits for others that are not `done` yet ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)); the error names them with their states, at most five. Pick another task and come back later. If one of them is `failed`, `cancelled` or `missing`, that does not help: someone has to [reopen it](#cancel-and-reopen) and get it done, or [take its link away](#a-task-that-waits-for-others). |
 | `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none: the repo opens again when its limit is raised or taken away. |
 | `no_such_task` | `insert_note_on_task`, a `create_task` with `blocked_by` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. Of several blockers it is the first that is not there. |
 | `has_links` | a new task | Someone deleted a task with this `id` by hand, and links to or from it are left. Use a new `id`, or [take away](#a-task-that-waits-for-others) the links that the error names, at most five at a time, and send again. |
@@ -77,7 +77,7 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 - A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The older requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 - No request changes these fields later, except the assignee, and `blocked_by`, from which a link can be taken away. Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
 - **Look for a `hint` in the answer.** `web` and `Web` are two repos, and a limit for one does not count for the other. If the task's repo has no limit and no other unfinished task, but other repos have, the task is made and the answer asks about the name: `{"created":true,"hint":"is Web spelled right? It has no limit and no other unfinished task. The repos that have either: org/api, web"}`. It names at most 20 repos. Show the text to whoever made the task ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)).
-- The first task of a new repo gets the hint too; then it is right as it is. If the name is wrong, claim the task, make it again with the right `repo` and another `id`, and finish the wrong one as `failed`. An answer with `created` false has no hint, and neither has any from `0.2.0-alpha.2` or older.
+- The first task of a new repo gets the hint too; then it is right as it is. If the name is wrong, claim the task, make it again with the right `repo` and another `id`, and [cancel](#cancel-and-reopen) the wrong one. An answer with `created` false has no hint, and neither has any from `0.2.0-alpha.2` or older.
 - `get_task` shows the brief. `list_tasks` and the reply to a claim do not.
 - `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief or `blocked_by` with `insert_task` instead: the server answers `ok` and drops it.
 
@@ -106,13 +106,28 @@ In Rust it is `assign_task`, in the client and in `crewlog`. For an MCP session 
 - `get_task` and `list_tasks` show on every task what it waits for, in byte order of the ids: `"blocked_by":[{"id":"t1","state":"done"},{"id":"t2","state":"open"}]`. A blocker can be `waiting` itself, and it is `missing` if someone deleted it by hand. The list is `[]` for a task that waits for none.
 - `list_tasks` with the state `open` leaves out the tasks that wait, and with `waiting` it gives only them. When the last blocker is `done`, the task is `open`, at the version it had. Nobody is told, so ask for the open tasks again.
 - A claim or takeover gets `{"error":"t3 is waiting for t2 (open)","code":"waiting"}`, and nothing changes. The error names at most five blockers. A claim that could not win anyway, for example at an old version, is still `{"claimed":false}`.
-- A blocker that is `failed` or `missing` holds the task up until its link is taken away with `remove_blocker`: `id` is the task that waits, `blocker` the one it waits for. That works in every state of the two tasks and changes nothing else, not even the version. `{"removed":false}` means that there was no such link.
+- A blocker that is `failed` or `cancelled` holds the task up until it is [reopened](#cancel-and-reopen) and done, or its link is taken away. A `missing` one only the second way. `remove_blocker` takes a link away: `id` is the task that waits, `blocker` the one it waits for. That works in every state of the two tasks and changes nothing else, not even the version. `{"removed":false}` means that there was no such link.
 - Sending the `create_task` again does not bring a link back.
 - Anyone can take any link away, and nothing records who did.
 - `0.2.0-alpha.2` and older have no links. They answer `unknown field` or `unknown variant` to these requests, and make no task.
 - To an older client, `waiting` is a state it does not know. Its list of open tasks leaves such a task out, and a claim by id gets the error above. `harbormaster-mcp` `0.2.0-alpha.2` reads the task first, says only `t3 is already waiting` and sends no claim.
 
 In Rust they are `blocked_by` in `NewTask` and `remove_blocker`, in the client and in `crewlog`. For an MCP session they are `blocked_by` in `task_create` and the tool `task_unblock`.
+
+### Cancel and reopen
+A task that nobody is to do can be ended without a claim, and a task that failed can be tried again ([ADR 0068](adr/0068-a-task-can-be-cancelled.md)).
+
+- `cancel_task` ends a task as `cancelled`. It works on an open task, also one that waits, is for someone else or is in a paused repo, and on a claim whose lease has ended. A live claim is refused, and so is a claim without a lease, which never ends.
+- `reopen_task` makes a `failed` or `cancelled` task `open` again (`waiting`, if a blocker of it is not `done`). Its links, brief, assignee and notes stay. A `done` task stays done, because tasks behind it may already be running.
+- Both leave the task without an owner. `expected_version` is the version you read, and the version rises by one each time, so a claim or a write at the one from before is refused.
+- `{"cancelled":false}` or `{"reopened":false}` means that nothing changed: the version is another one, the task is not in a state for this, or it does not exist. `get_task` shows which.
+- Tasks that wait for a cancelled or failed task go on waiting. Once it is reopened and `done`, they follow, with their links as they were.
+- The board records who failed a task and when, and when a cancelled one was cancelled, before it reopens it. Only a [backup](#back-up) has these records; no request reads them.
+- Anyone who reaches the server can cancel and reopen any such task, and nothing records who did.
+- `list_tasks` with the state `cancelled` gives the cancelled tasks. A claim of one is `{"claimed":false}`.
+- `0.2.0-alpha.2` and older do not have the two requests. They answer `unknown variant` and change nothing. To an older client, `cancelled` is a state it does not know.
+
+In Rust they are `cancel_task` and `reopen_task`, in the client and in `crewlog`. For an MCP session they are the tools `task_cancel` and `task_reopen`.
 
 ### A limit on the claims of a repo
 A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)). Without one, nothing changes.
@@ -166,7 +181,7 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
 
-A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released, assigned or finished, and not by a renewal: on a claimed task it says since when it has been held, on a finished one when it ended.
+A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released, assigned, finished, cancelled or reopened, and not by a renewal: on a claimed task it says since when it has been held, on a finished or cancelled one when it ended.
 
 The server sets `received_at`, `created_at` and `updated_at` from its own clock, in Unix seconds. No request can set them. They are null for what was stored before the server kept them; an older task gets an `updated_at` at its next change. An older client ignores the fields it does not know (ADR 0062).
 
@@ -209,14 +224,14 @@ harbormaster restore board-2026-12-23.backup turso:///var/lib/harbormaster/new.d
 ```
 - `backup` asks the running server, so nothing has to stop. The file is one moment of the whole board, the same for Turso and Postgres, and only its owner can read it. An existing file is not overwritten.
 - `restore` needs an empty database that no server is using. It checks the whole file first and puts back everything or nothing. The same file can go into Turso or Postgres.
-- A restore ends the use of every claim from before it. The limit: a second restore of the same file may not end the claims made after the first, so stop every session before it ([ADR 0063](adr/0063-backup-file.md)). A task that is not finished gets a new, much higher `version`, so a session that still works on an old claim is refused; it has to read the task again. All other fields come back as they were.
+- A restore ends the use of every claim from before it. The limit: a second restore of the same file may not end the claims made after the first, so stop every session before it ([ADR 0063](adr/0063-backup-file.md)). A task that is not `done` gets a new, much higher `version`, so a session that still works on an old claim is refused; it has to read the task again. All other fields come back as they were.
 - Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line.
 
 Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says how to check a backup, restore and move a board, and how to copy the files of a stopped server.
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Fourteen tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Sixteen tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
@@ -226,7 +241,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **`task_create`** needs a `title` and `created_by`, and takes a `brief`, `repo`, `assignee`, `blocked_by` (a list of task ids) and `id` (see [Creating a task](#creating-a-task)). It answers `{"id":"t1","created":true}`, with the `hint` of the server if there is one: the `repo` may be misspelled. If a call got no answer and you gave an `id`, repeat it with the same arguments: `created` is false if the task was there already. With a server that is too old for `create_task`, or for `blocked_by`, it makes no task and says to upgrade the server.
 
-**`task_list`** can filter by `state` (`open`, `waiting`, `claimed`, `done` or `failed`; a server without links has no `waiting` task), by `repo` (the exact name) and by `for`, a name. `for: "pc/alice"` finds the tasks for `pc` and for `pc/alice`, but not those for `pc2`, for `pc/bob` or for nobody.
+**`task_list`** can filter by `state` (`open`, `waiting`, `claimed`, `done`, `failed` or `cancelled`; a server without links has no `waiting` task, and one without cancelling no `cancelled` one), by `repo` (the exact name) and by `for`, a name. `for: "pc/alice"` finds the tasks for `pc` and for `pc/alice`, but not those for `pc2`, for `pc/bob` or for nobody.
 
 **Tasks that wait** ([for others](#a-task-that-waits-for-others)). `task_get` and `task_list` show `blocked_by` on every task, as the server gives it; the list is empty from a server without links. `task_claim` of a waiting task passes on the server's refusal, for example `server: t3 is waiting for t2 (failed)`.
 
@@ -240,7 +255,9 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **`task_assign`** changes [whom a task is for](#a-task-for-someone). It needs all three arguments: the task's `id`, the new `assignee` (a machine, one session, or null for anyone) and `expected_version`, the `version` that `task_get` or `task_list` shows. It answers `{"assigned":true,"version":2,"assignee":"box"}`: the new version, and whom the task is for now. For anyone that is null; `"null"` in quotes is a name like any other. If nothing changed, the error says why: who holds the task and until when, that it is finished, or that its version is another one by now. With a server that is too old for it, nothing changes and it says to upgrade the server.
 
-`task_create`, `task_list`, `task_notes`, `note_add`, `task_assign` and `task_unblock` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. Leave an optional argument out, or send null; an empty string is an error.
+**`task_cancel` and `task_reopen`** [end a task that nobody is to do, or open a failed or cancelled one again](#cancel-and-reopen). Both take the task's `id` and `expected_version`, the `version` that `task_get` or `task_list` shows. They answer `{"cancelled":true,"version":2}` or `{"reopened":true,"version":3}`, with the new version. If nothing changed, the error says why. With a server that is too old for them, nothing changes and it says to upgrade the server.
+
+`task_create`, `task_list`, `task_notes`, `note_add`, `task_assign`, `task_unblock`, `task_cancel` and `task_reopen` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. Leave an optional argument out, or send null; an empty string is an error.
 
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 

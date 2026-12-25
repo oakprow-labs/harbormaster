@@ -119,9 +119,9 @@ This key can read the page and cannot change the board. The line goes to the `tu
 | Open | nobody holds it |
 | Failed | every failed task |
 | Done | 50 done tasks by id, not the newest 50 |
-| Other | shown only if a task is in a state that the page does not know |
+| Other | shown only if a task is in a state that the page does not know. Today these are `waiting` and `cancelled`; the row shows the word |
 
-A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, and how often it was changed: claimed, taken over, released or assigned.
+A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, and how often it was changed: claimed, taken over, released, assigned, cancelled or reopened.
 
 ### Badges
 
@@ -129,7 +129,7 @@ A task is in one section. Its row has the title, the id, the badges, the state, 
 |---|---|---|
 | claim ended ... ago | The holder neither finished nor renewed in time. It may still be working, but it can no longer finish the task with that claim. | Ask a session that the task is [for](USAGE.md#a-task-for-someone) to claim it (`task_claim`); that takes the task over. For long work, claim for longer or renew. |
 | claim without an end | A version up to `0.1.0-alpha.1` stored the claim. It never ends by itself. | "Free a stuck claim" in [RUNBOOK.md](RUNBOOK.md), section 4. |
-| passed around: changed ... times | 10 times or more. A claim, a takeover, a release and an assignment count as one each, a renewal and the end of the task as none. While somebody holds the task, it stays in Working. | Read its notes (`task_notes`), and search the others for its id or title (`note_search`): it may be too big or unclear, or its sessions may crash. |
+| passed around: changed ... times | 10 times or more. A claim, a takeover, a release, an assignment, a cancel and a reopen count as one each, a renewal, a finish and a failure as none. While somebody holds the task, it stays in Working. | Read its notes (`task_notes`), and search the others for its id or title (`note_search`): it may be too big or unclear, or its sessions may crash. |
 
 No badge does not mean that all is well:
 

@@ -39,3 +39,21 @@ The only way to end a task was to claim it and finish it. A task can be waiting,
 - A record stays if its task is deleted by hand.
 
 Revisit: if a task with a live claim must be stopped at once, `cancel_task` could also take a claim at its version; the holder's next call would then be false.
+
+Edit (2026-12-25): cancelling and reopening in the server, the client library, the MCP tools and the skill.
+- **Requests** `cancel_task {id, expected_version}` answering `{"cancelled": bool}`, and `reopen_task` with the same fields answering `{"reopened": bool}`. A field that the server does not know is a bad request ([ADR 0076](0076-create-task-refuses-unknown-fields.md)).
+- **Client library:** `cancel_task` and `reopen_task`.
+- **MCP:** the tools `task_cancel` and `task_reopen`, which answer with the new version and, on `false`, read the task to say why, as `task_assign` does. `task_list` can filter by `cancelled`.
+- **Dashboard:** no new section. A cancelled task is listed under Other with its state, like a waiting one.
+
+Older versions, tried with programs built from `0.2.0-alpha.2` and from this change, on Turso and Postgres:
+
+| Client | Server | What happens |
+|---|---|---|
+| `harbormaster-mcp`, `0.2.0-alpha.2` | this one | `task_list` shows the state `cancelled` but cannot filter by it. `task_claim` says `c1 is already cancelled`. A reopened task is claimed as usual. |
+| this one | `0.2.0-alpha.2` | `task_cancel` and `task_reopen` say that the server is too old, and nothing changes. A list of `cancelled` tasks is empty. |
+
+Rejected for the requests:
+- One request that sets any state: it would have to say for each pair of states whether it is allowed.
+- A cancel or reopen without `expected_version`: a sender that had not seen the last change could end or reopen work by mistake.
+- A section of its own on the dashboard: the page's rules for its sections can change later and break nobody.

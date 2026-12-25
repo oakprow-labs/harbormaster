@@ -128,7 +128,7 @@ pub struct Task {
     /// it, or if the server does not.
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned or finished. A renewal is not a change. `None` as for `created_at`, until
+    /// assigned, finished, cancelled or reopened. A renewal is not a change. `None` as for `created_at`, until
     /// the task next changes.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Client::list_tasks`] leaves it out.
