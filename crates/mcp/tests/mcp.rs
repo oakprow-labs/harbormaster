@@ -121,7 +121,8 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "task_list",
             "task_notes",
             "task_release",
-            "task_renew"
+            "task_renew",
+            "task_unblock"
         ]
     );
     for t in tools {
@@ -153,7 +154,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 14);
 }
 
 #[tokio::test]
@@ -1161,4 +1162,66 @@ async fn an_unreachable_server_is_a_tool_error_not_a_crash() {
         json!({}),
         "the MCP server itself keeps answering"
     );
+}
+
+#[tokio::test]
+async fn a_task_waits_for_its_blocker_and_a_failed_one_until_it_is_unblocked() {
+    let mut m = McpServer::connect(start_server().await).await.unwrap();
+    for (id, blocked_by) in [
+        ("t1", json!([])),
+        ("t2", json!([])),
+        ("t3", json!(["t1", "t2"])),
+    ] {
+        let args = json!({"id":id,"title":"x","created_by":"pc/lead","blocked_by":blocked_by});
+        let made = call(&mut m, tool("task_create", args)).await;
+        assert!(!is_error(&made), "{made}");
+    }
+    let listed = async |m: &mut McpServer, state: &str| {
+        let r = call(m, tool("task_list", json!({"state": state}))).await;
+        let tasks = text(&r)["tasks"].as_array().unwrap().clone();
+        tasks
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&mut m, "open").await, ["t1", "t2"]);
+    assert_eq!(listed(&mut m, "waiting").await, ["t3"]);
+
+    let claim = |id: &str| tool("task_claim", json!({"id":id,"owner":"pc/a"}));
+    let refused = call(&mut m, claim("t3")).await;
+    assert!(is_error(&refused), "{refused}");
+    assert_eq!(
+        text(&refused),
+        "server: t3 is waiting for t1 (open), t2 (open)"
+    );
+
+    for (id, end) in [("t1", "task_done"), ("t2", "task_fail")] {
+        assert!(!is_error(&call(&mut m, claim(id)).await));
+        let args = json!({"id":id,"owner":"pc/a","version":1});
+        assert!(!is_error(&call(&mut m, tool(end, args)).await));
+    }
+    let task = text(&call(&mut m, tool("task_get", json!({"id":"t3"}))).await);
+    assert_eq!(task["state"], "waiting");
+    assert_eq!(
+        task["blocked_by"],
+        json!([{"id":"t1","state":"done"},{"id":"t2","state":"failed"}])
+    );
+    let refused = call(&mut m, claim("t3")).await;
+    assert_eq!(text(&refused), "server: t3 is waiting for t2 (failed)");
+
+    let assign = json!({"id":"t3","assignee":"pc","expected_version":5});
+    let stale = call(&mut m, tool("task_assign", assign)).await;
+    assert_eq!(
+        text(&stale),
+        "t3 is at version 0 now, not 5; read it again with task_get"
+    );
+
+    let unblock = tool("task_unblock", json!({"id":"t3","blocker":"t2"}));
+    let r = call(&mut m, unblock.clone()).await;
+    assert_eq!(text(&r), json!({"removed":true}));
+    let again = call(&mut m, unblock).await;
+    assert_eq!(text(&again), json!({"removed":false}));
+    assert_eq!(listed(&mut m, "waiting").await, [""; 0]);
+    let won = call(&mut m, claim("t3")).await;
+    assert_eq!(text(&won)["claimed"], true, "{won}");
 }

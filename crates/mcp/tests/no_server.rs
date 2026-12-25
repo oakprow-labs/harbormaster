@@ -197,6 +197,7 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
             json!({"id": "t1", "assignee": "box", "expected_version": 1}),
             true,
         ),
+        ("task_unblock", json!({"id": "t1", "blocker": "t0"}), true),
     ];
     for (name, args, writes) in cases {
         let (addr, _) = scripted(vec![vec![FROZEN.into()]]).await;
@@ -357,7 +358,7 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
 
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
     let tools: Value = serde_json::from_str(&ask(list).await).unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 14);
 
     let create = request("task_create", &json!({"title": "x", "created_by": "pc/a"}));
     let said = outcome(&ask(create.clone()).await).unwrap_err();
