@@ -100,7 +100,7 @@ In Rust it is `assign_task`, in the client and in `crewlog`. For an MCP session 
 ### A task that waits for others
 `blocked_by` in `create_task` names the tasks that must be `done` before anyone can claim the new one ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)). Until then its state is `waiting`.
 
-- Name up to 100 tasks, each once. All of them must exist already, or it is `no_such_task` and nothing is made. No link can be added later.
+- Name up to 100 tasks, each once. More than 100, an id twice or the id of the new task itself is refused as `invalid`. All of them must exist already, or it is `no_such_task` and nothing is made. No link can be added later.
 - `get_task` and `list_tasks` show on every task what it waits for, in byte order of the ids: `"blocked_by":[{"id":"t1","state":"done"},{"id":"t2","state":"open"}]`. A blocker can be `waiting` itself, and it is `missing` if someone deleted it by hand. The list is `[]` for a task that waits for none.
 - `list_tasks` with the state `open` leaves out the tasks that wait, and with `waiting` it gives only them. When the last blocker is `done`, the task is `open`, at the version it had. Nobody is told, so ask for the open tasks again.
 - A claim or takeover gets `{"error":"t3 is waiting for t2 (open)","code":"waiting"}`, and nothing changes. The error names at most five blockers. A claim that could not win anyway, for example at an old version, is still `{"claimed":false}`.
