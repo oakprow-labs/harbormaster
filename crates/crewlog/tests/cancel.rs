@@ -259,10 +259,7 @@ async fn a_cancelled_task_is_listed_as_cancelled_and_its_repo_has_no_work_from_i
         cancel(&s, "v", name).await;
         let mut docs = full("w");
         docs.repo = Some("docs".into());
-        assert!(
-            !s.create_task(&docs, 502).await.unwrap().new_repo,
-            "{name}"
-        );
+        assert!(!s.create_task(&docs, 502).await.unwrap().new_repo, "{name}");
     }
 }
 
