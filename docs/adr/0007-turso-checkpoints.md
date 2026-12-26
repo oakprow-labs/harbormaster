@@ -12,3 +12,5 @@ ADR 0002 (point 4) requires regular TRUNCATE checkpoints because the plain WAL g
 
 ## Consequences
 tokio's `rt` feature joins `time` as a normal dependency. Revisit: if a failed checkpoint must be reported, return errors through a callback or a channel instead of ignoring them.
+
+Edit (2026-12-26): a checkpoint now takes its turn alone before each attempt. On plain WAL it waits up to 5 seconds per attempt for the writes in progress; in MVCC mode it only tries. The wait has a limit, which is not a timeout around the checkpoint itself: a checkpoint that has started is never cut off.
