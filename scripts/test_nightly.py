@@ -353,8 +353,14 @@ class Report(Case):
 
     def add_issue(self, number, body=f"{MARK}\nx", user="github-actions[bot]", **more):
         self.state["issues"].append(
-            {"number": number, "state": "open", "body": body, "user": {"login": user},
-             "comments": [], **more}
+            {
+                "number": number,
+                "state": "open",
+                "body": body,
+                "user": {"login": user},
+                "comments": [],
+                **more,
+            }
         )
 
     def test_a_scheduled_night_with_every_shard_read_notes_the_commit(self):
