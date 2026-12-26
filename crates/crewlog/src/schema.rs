@@ -60,7 +60,7 @@ mod tests {
 
     use super::{Step, missing};
     use crate::turso_store::STEPS;
-    use crate::{Error, NewTask, Note, PgStore, Store, TursoStore, pg_store};
+    use crate::{Error, NewTask, Note, PgStore, Store, Task, TursoStore, pg_store};
 
     const TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY, version BIGINT NOT NULL)";
@@ -266,36 +266,47 @@ mod tests {
         }
     }
 
-    /// `0.2.0-alpha.2` knows the first two steps, and a build with the limits the first three.
-    #[tokio::test]
-    async fn a_database_with_links_is_refused_by_the_builds_before_them() {
+    /// A database at `number` is refused by each build that knows only `older` steps.
+    async fn refused_by_the_builds_that_know(name: &str, number: usize, older: &[usize]) {
         let refused = |known: usize, result: Result<(), Error>| match result {
             Err(Error::Unsupported(said)) => assert_eq!(
                 said,
                 format!(
-                    "this database has schema 4; this harbormaster knows up to {known}; \
+                    "this database has schema {number}; this harbormaster knows up to {known}; \
                      use a newer one"
                 )
             ),
             other => panic!("{other:?}"),
         };
         for mvcc in [false, true] {
-            let file = TursoFile::new("links", mvcc);
+            let file = TursoFile::new(name, mvcc);
             let s = file.store().await;
-            s.migrate().await.unwrap();
-            for known in [2, 3] {
+            s.upgrade(&STEPS[..number]).await.unwrap();
+            for &known in older {
                 refused(known, s.upgrade(&STEPS[..known]).await);
             }
         }
-        let Some(pg) = Pg::new("links").await else {
+        let Some(pg) = Pg::new(name).await else {
             return;
         };
         let s = pg.store().await;
-        s.migrate().await.unwrap();
-        for known in [2, 3] {
+        s.upgrade(&pg_store::STEPS[..number]).await.unwrap();
+        for &known in older {
             refused(known, s.upgrade(&pg_store::STEPS[..known]).await);
         }
         pg.drop_schema().await;
+    }
+
+    /// `0.2.0-alpha.2` knows the first two steps.
+    #[tokio::test]
+    async fn a_database_with_limits_is_refused_by_the_build_before_them() {
+        refused_by_the_builds_that_know("limits", 3, &[2]).await;
+    }
+
+    /// `0.2.0-alpha.2` knows the first two steps, and a build with the limits the first three.
+    #[tokio::test]
+    async fn a_database_with_links_is_refused_by_the_builds_before_them() {
+        refused_by_the_builds_that_know("links", 4, &[2, 3]).await;
     }
 
     /// Tells a program that is to be killed which file to upgrade and how far.
@@ -308,12 +319,13 @@ mod tests {
         let Ok(told) = std::env::var(KILLED_FILE) else {
             return;
         };
-        let [done, mvcc, dir] = told.splitn(3, ' ').collect::<Vec<_>>()[..] else {
+        let [done, mvcc, to, dir] = told.splitn(4, ' ').collect::<Vec<_>>()[..] else {
             panic!("{told}");
         };
         let file = TursoFile(dir.into(), mvcc == "true");
         let s = file.store().await;
-        let plan = s.upgrade_plan(&STEPS).await.unwrap();
+        let steps = &STEPS[..to.parse().unwrap()];
+        let plan = s.upgrade_plan(steps).await.unwrap();
         for sql in &plan[..done.parse().unwrap()] {
             s.run(sql, vec![]).await.unwrap();
         }
@@ -339,46 +351,73 @@ mod tests {
         program.wait().unwrap();
     }
 
+    const LIMIT_ROWS: &str = "SELECT repo, max_claims FROM repo_limits";
+    const LINK_ROWS: &str = "SELECT task, blocker FROM task_blockers";
+
+    /// Kills an upgrade from `from` to `to` after each of its `statements` and completes
+    /// it. The rows that were there stay, and the new tables are empty.
+    async fn killed_after_each_statement(
+        mvcc: bool,
+        from: usize,
+        to: usize,
+        statements: usize,
+        new_tables: &[&str],
+    ) {
+        let number = |steps: usize| i64::try_from(steps).unwrap();
+        for done in 0.. {
+            let file = TursoFile::new("killed", mvcc);
+            let s = file.store().await;
+            s.upgrade(&STEPS[..from]).await.unwrap();
+            s.run(CLAIMED, vec![]).await.unwrap();
+            s.insert_note(&Note::new("n", 1, "ann", "k", "x"), 6)
+                .await
+                .unwrap();
+            let before = old_columns(&s).await;
+            let planned = s.upgrade_plan(&STEPS[..to]).await.unwrap().len();
+            drop(s);
+            if done > planned {
+                assert_eq!(planned, statements);
+                break;
+            }
+
+            let told = format!("{done} {mvcc} {to} {}", file.0.display());
+            let mut program = start("the_turso_upgrade_that_is_killed", KILLED_FILE, &told);
+            let lines = BufReader::new(program.stdout.take().unwrap()).lines();
+            let ran = lines.map_while(Result::ok).find(|l| l.starts_with("ran "));
+            assert_eq!(ran, Some(format!("ran {done}")));
+            kill(program);
+
+            let s = file.store().await;
+            let left = if done == planned { to } else { from };
+            let found = s.schema_number().await.unwrap();
+            assert_eq!(found, number(left), "after {done}");
+            assert_eq!(old_columns(&s).await, before, "after {done}");
+            s.upgrade(&STEPS[..to]).await.unwrap();
+            let found = s.schema_number().await.unwrap();
+            assert_eq!(found, number(to), "after {done}");
+            assert_eq!(old_columns(&s).await, before, "after {done}");
+            for sql in new_tables {
+                let rows = s.rows(sql, vec![], |_| Ok(())).await.unwrap();
+                assert!(rows.is_empty(), "{sql} after {done}");
+            }
+        }
+    }
+
+    /// From the number and the rows that `0.2.0-alpha.2` leaves to number 3.
+    #[tokio::test]
+    async fn a_turso_upgrade_to_the_limits_survives_kill_9_after_each_statement() {
+        for mvcc in [false, true] {
+            killed_after_each_statement(mvcc, 2, 3, 4, &[LIMIT_ROWS]).await;
+        }
+    }
+
     /// From the number and the rows that `0.2.0-alpha.2` leaves, and from number 3.
     #[tokio::test]
     async fn a_turso_upgrade_to_the_links_survives_kill_9_after_each_statement() {
-        for (mvcc, from) in [(false, 2), (true, 2), (false, 3), (true, 3)] {
-            for done in 0.. {
-                let file = TursoFile::new("killed", mvcc);
-                let s = file.store().await;
-                s.upgrade(&STEPS[..from]).await.unwrap();
-                s.run(CLAIMED, vec![]).await.unwrap();
-                s.insert_note(&Note::new("n", 1, "ann", "k", "x"), 6)
-                    .await
-                    .unwrap();
-                let before = old_columns(&s).await;
-                let statements = s.upgrade_plan(&STEPS).await.unwrap().len();
-                drop(s);
-                if done > statements {
-                    assert_eq!(statements, 7 - from);
-                    break;
-                }
-
-                let told = format!("{done} {mvcc} {}", file.0.display());
-                let mut program = start("the_turso_upgrade_that_is_killed", KILLED_FILE, &told);
-                let lines = BufReader::new(program.stdout.take().unwrap()).lines();
-                let ran = lines.map_while(Result::ok).find(|l| l.starts_with("ran "));
-                assert_eq!(ran, Some(format!("ran {done}")));
-                kill(program);
-
-                let s = file.store().await;
-                let number = if done == statements { 4 } else { from };
-                let found = s.schema_number().await.unwrap();
-                assert_eq!(found, i64::try_from(number).unwrap(), "after {done}");
-                assert_eq!(old_columns(&s).await, before, "after {done}");
-                s.migrate().await.unwrap();
-                assert_eq!(s.schema_number().await.unwrap(), 4, "after {done}");
-                assert_eq!(old_columns(&s).await, before, "after {done}");
-                for table in ["repo_limits", "task_blockers"] {
-                    let sql = format!("SELECT 1 FROM {table}");
-                    let rows = s.rows(&sql, vec![], |_| Ok(())).await.unwrap();
-                    assert!(rows.is_empty(), "{table} after {done}");
-                }
+        for mvcc in [false, true] {
+            for (from, statements) in [(2, 5), (3, 4)] {
+                let new_tables = [LIMIT_ROWS, LINK_ROWS];
+                killed_after_each_statement(mvcc, from, 4, statements, &new_tables).await;
             }
         }
     }
@@ -475,6 +514,20 @@ mod tests {
         async fn forget_number(&self) {
             let sql = format!("DROP TABLE {}.schema_version", self.schema);
             self.sql(sql).await;
+        }
+
+        /// Every column of a task, read from the row itself: `get_task` needs all the tables.
+        async fn task_row(&self, id: &str) -> String {
+            let mut raw = PgConnection::connect(&self.url).await.unwrap();
+            let sql = format!(
+                "SELECT row_to_json(t)::text FROM {}.tasks t WHERE id = $1",
+                self.schema
+            );
+            sqlx::query_scalar(AssertSqlSafe(sql))
+                .bind(id)
+                .fetch_one(&mut raw)
+                .await
+                .unwrap()
         }
 
         /// Asks `sql`, which counts something in the schema `$1`, until it gives `wanted`.
@@ -580,21 +633,25 @@ mod tests {
     const PG_LIMITS: &str = pg_store::STEPS[2][0];
     const PG_LINKS: &str = pg_store::STEPS[3][0];
     const WAIT: &str = "SELECT pg_sleep(1)";
-    /// The upgrade from number 2, which waits before, between and after its two statements.
-    const WAITING: [[Step; 4]; 3] = [
-        [
+    /// Upgrades from number 2 which wait at one place. The first two go to number 3 and
+    /// wait before or after its one statement. The others go to number 4 and wait before,
+    /// between or after the two statements.
+    const WAITING: [&[Step]; 5] = [
+        &[pg_store::STEPS[0], pg_store::STEPS[1], &[WAIT, PG_LIMITS]],
+        &[pg_store::STEPS[0], pg_store::STEPS[1], &[PG_LIMITS, WAIT]],
+        &[
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             &[WAIT, PG_LIMITS],
             pg_store::STEPS[3],
         ],
-        [
+        &[
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
             &[WAIT, PG_LINKS],
         ],
-        [
+        &[
             pg_store::STEPS[0],
             pg_store::STEPS[1],
             pg_store::STEPS[2],
@@ -611,46 +668,68 @@ mod tests {
         let (at, schema) = told.split_once(' ').unwrap();
         let url = std::env::var("HARBORMASTER_TEST_PG_URL").unwrap();
         let s = PgStore::open_in_schema(&url, schema).await.unwrap();
-        let steps = &WAITING[at.parse::<usize>().unwrap()];
+        let steps = WAITING[at.parse::<usize>().unwrap()];
         s.upgrade(steps).await.unwrap();
+    }
+
+    /// Kills the upgrade `WAITING[at]` while it waits and completes it. The task that was
+    /// there stays as it was.
+    async fn killed_while_it_waits(at: usize) {
+        let Some(pg) = Pg::new("killed").await else {
+            return;
+        };
+        let to = WAITING[at].len();
+        let s = pg.store().await;
+        s.upgrade(&pg_store::STEPS[..2]).await.unwrap();
+        // `insert_task` reads the links, which this database does not have yet.
+        pg.sql(format!(
+            "INSERT INTO {}.tasks (id, title, state, version, created_at, updated_at)
+             VALUES ('t', 'x', 'open', 0, 5, 5)",
+            pg.schema
+        ))
+        .await;
+        let before = pg.task_row("t").await;
+
+        let told = format!("{at} {}", pg.schema);
+        let program = start("the_postgres_upgrade_that_is_killed", KILLED_SCHEMA, &told);
+        let holder = "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+            WHERE l.locktype = 'advisory' AND l.granted
+            AND l.objid = (SELECT oid FROM pg_namespace WHERE nspname = $1)";
+        pg.wait_for(&format!("{holder} AND a.wait_event = 'PgSleep'"), 1)
+            .await;
+        kill(program);
+        pg.wait_for(holder, 0).await;
+
+        assert_eq!(pg.number().await, 2, "at {at}");
+        let tables = "SELECT count(*) FROM pg_tables
+            WHERE schemaname = $1 AND tablename IN ('repo_limits', 'task_blockers')";
+        pg.wait_for(tables, 0).await;
+        s.upgrade(&pg_store::STEPS[..to]).await.unwrap();
+        let to = i64::try_from(to).unwrap();
+        assert_eq!(pg.number().await, to, "at {at}");
+        pg.wait_for(tables, to - 2).await;
+        assert_eq!(pg.task_row("t").await, before, "at {at}");
+        if to == 4 {
+            let mut task = Task::new("t", "x");
+            (task.created_at, task.updated_at) = (Some(5), Some(5));
+            assert_eq!(s.get_task("t").await.unwrap(), Some(task), "at {at}");
+        }
+        pg.drop_schema().await;
+    }
+
+    #[tokio::test]
+    async fn a_postgres_upgrade_to_the_limits_survives_kill_9_around_its_statement() {
+        for at in 0..2 {
+            assert_eq!(pg_store::STEPS[2].len(), 1);
+            killed_while_it_waits(at).await;
+        }
     }
 
     #[tokio::test]
     async fn a_postgres_upgrade_to_the_links_survives_kill_9_around_each_statement() {
-        for at in 0..WAITING.len() {
+        for at in 2..WAITING.len() {
             assert_eq!(pg_store::STEPS[2..].concat().len(), 2);
-            let Some(pg) = Pg::new("killed").await else {
-                return;
-            };
-            let s = pg.store().await;
-            s.upgrade(&pg_store::STEPS[..2]).await.unwrap();
-            pg.sql(format!(
-                "INSERT INTO {}.tasks (id, title, state, version, created_at)
-                 VALUES ('t', 'x', 'open', 0, 5)",
-                pg.schema
-            ))
-            .await;
-
-            let told = format!("{at} {}", pg.schema);
-            let program = start("the_postgres_upgrade_that_is_killed", KILLED_SCHEMA, &told);
-            let holder = "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-                WHERE l.locktype = 'advisory' AND l.granted
-                AND l.objid = (SELECT oid FROM pg_namespace WHERE nspname = $1)";
-            pg.wait_for(&format!("{holder} AND a.wait_event = 'PgSleep'"), 1)
-                .await;
-            kill(program);
-            pg.wait_for(holder, 0).await;
-
-            assert_eq!(pg.number().await, 2, "at {at}");
-            let tables = "SELECT count(*) FROM pg_tables
-                WHERE schemaname = $1 AND tablename IN ('repo_limits', 'task_blockers')";
-            pg.wait_for(tables, 0).await;
-            s.migrate().await.unwrap();
-            assert_eq!(pg.number().await, 4, "at {at}");
-            pg.wait_for(tables, 2).await;
-            let t = s.get_task("t").await.unwrap().unwrap();
-            assert_eq!((t.title.as_str(), t.created_at), ("x", Some(5)), "at {at}");
-            pg.drop_schema().await;
+            killed_while_it_waits(at).await;
         }
     }
 

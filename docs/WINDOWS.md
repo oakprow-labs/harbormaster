@@ -39,7 +39,7 @@ Go on only if the status is `Valid` and the signer is Microsoft Corporation:
 ```
 
 - This opens the installer with three parts chosen: the C++ compiler, "C++ Clang Compiler for Windows" and the Windows SDK. **The Clang part is easy to miss and the server needs it:** `aegis`, a library that Turso uses, is built with `clang-cl` only ([ADR 0077](adr/0077-stop-while-starting-and-windows-tools.md)). `harbormaster-mcp` alone does not need it.
-- The licence is Microsoft's, and we have not checked it for your use. The [rustup book](https://rust-lang.github.io/rustup/installation/windows-msvc.html) says that Build Tools needs a Visual Studio licence you already have, and that Visual Studio Community is free for individuals, academic and open source use, "but not for other uses, such as in proprietary enterprise software". harbormaster is not under an open source licence, so ask Microsoft or your organisation which edition is right for you. Community has the same three parts.
+- The licence is Microsoft's, and we have not checked it for your use. The [rustup book](https://rust-lang.github.io/rustup/installation/windows-msvc.html) says that Build Tools needs a Visual Studio licence you already have, and that Visual Studio Community is free for individuals, academic and open source use, "but not for other uses, such as in proprietary enterprise software". Ask Microsoft or your organisation which edition is right for you. Community has the same three parts.
 
 ### 2. Rust, 1.95 or newer
 ```powershell

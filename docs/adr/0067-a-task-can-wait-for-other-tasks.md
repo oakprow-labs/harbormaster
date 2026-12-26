@@ -1,6 +1,6 @@
 # 0067. A task can wait for other tasks
 
-Status: proposed, 2026-12-24. Updates ADR 0043, 0063 and 0071.
+Status: proposed, 2026-12-24. Updates ADR 0043 and 0063.
 
 ## Context
 - Whoever splits work into tasks has to hold back the later ones by hand and watch for the earlier ones to finish.
@@ -36,7 +36,7 @@ THEN 'waiting' ELSE tasks.state END
 
 Steps 1 to 3 belong together. Until the third, `waiting` is only shown, and a claim of such a task still wins.
 
-**Schema number 4** ([ADR 0059](0059-schema-number.md)) creates the table. The statement is safe to repeat, so an upgrade that was cut off on Turso is completed at the next start. On Postgres every statement that uses both tables takes `tasks` first, as an upgrade does, so the two cannot deadlock.
+**Schema number 4** ([ADR 0059](0059-schema-number.md)) creates the table. The statement is safe to repeat, so an upgrade that was cut off on Turso is completed at the next start. On a database that has not been upgraded, `get_task` and `list_tasks` fail with "no such table: task_blockers"; the server upgrades before it serves. On Postgres every statement that uses both tables takes `tasks` first, as an upgrade does, so the two cannot deadlock.
 
 **Snapshot, restore and the backup file** carry the links ([ADR 0063](0063-backup-file.md)):
 - A `Snapshot` has them as rows, in `links`. Its tasks are as they are stored: `open` and not `waiting`, with an empty `blocked_by`. `restore` refuses a task that is not, as `invalid`, because it would lose what only a reader sees.
@@ -74,6 +74,8 @@ What older versions do after the upgrade:
 | no links | 112 ms | 165 ms | 38 ms |
 | a link on every task | 555 ms | 646 ms | 47 ms |
 
+- A list of the `waiting` tasks alone is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (measured in another run than the table: unoptimised build, median of five, the same machine).
+
 - `get_task` gives one row for each blocker, each with the brief. A brief of 32,000 bytes with 100 blockers took 9 to 20 ms on Turso and 2 to 4 on Postgres.
 
 Known limits:
@@ -92,18 +94,17 @@ Revisit:
 
 Edit (2026-12-24): step 2, how links are made and taken away.
 
-`NewTask` has `blocked_by`, the ids of the blockers. The task and its links are written in one transaction, or not at all. A creation without blockers is still one statement. What is checked, in this order:
-
+Edit (2026-12-24): `NewTask` has `blocked_by`, the ids of the blockers. The task and its links are written in one transaction, or not at all. A creation without blockers is still one statement. What is checked, in this order:
 1. **The request alone**, as `invalid`: more than 100 blockers, one of them twice, the task's own id, or U+0000.
 2. **The id has a task.** The answer is `created: false` or `already_exists`, as in [ADR 0071](0071-create-a-task-with-its-brief.md), and nothing changes. The blockers are not compared, because a link may have been taken away since.
 3. **The id is still in a link**, because someone deleted a task by hand. The new code word is `has_links`: `t1 is in links that a deleted task left: b waits for t1, t1 waits for a; remove them first`. At most five links are named. Without this, the new task would wait for others or hold them up because of links that nobody gave it. `insert_task` refuses such an id too.
 4. **A blocker does not exist.** The code is `no_such_task`, and the text names the first one that is missing.
 
-`Store::remove_blocker(id, blocker) -> bool` takes one link away, whatever state the two tasks are in. `false` means that there was no such link. The task does not change: its version and `updated_at` stay, as they do when a blocker is done.
+Edit (2026-12-24): `Store::remove_blocker(id, blocker) -> bool` takes one link away, whatever state the two tasks are in. `false` means that there was no such link. The task does not change: its version and `updated_at` stay, as they do when a blocker is done.
 
-On Postgres the transaction has the two time limits of a claim ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). A creation that waits 5 seconds for a lock gives `Busy` and has written nothing, and a program that stops in the middle of one loses its connection after 3 seconds.
+Edit (2026-12-24): On Postgres the transaction has the two time limits of a claim ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). A creation that waits 5 seconds for a lock gives `Busy` and has written nothing, and a program that stops in the middle of one loses its connection after 3 seconds.
 
-Whoever has their own `Store` in Rust must add `remove_blocker`.
+Edit (2026-12-24): Whoever has their own `Store` in Rust must add `remove_blocker`.
 
 Edit (2026-12-24): rejected for step 2:
 - Writing the links after the task: a program that is killed in between leaves a task that looks ready.
@@ -114,7 +115,6 @@ Edit (2026-12-24): rejected for step 2:
 - A higher version after `remove_blocker`: a claim by someone who read the task just before would fail for no reason.
 
 Edit (2026-12-24): what step 2 costs. A creation with a brief of 32,000 bytes on a board of 10,000 tasks (unoptimised build, median of 30, a small shared machine):
-
 | Blockers | Turso | MVCC | Postgres |
 |---|---|---|---|
 | none | 12 ms | 24 ms | 0.5 ms |
@@ -122,9 +122,9 @@ Edit (2026-12-24): what step 2 costs. A creation with a brief of 32,000 bytes on
 | 10 | 16 ms | 26 ms | 0.7 ms |
 | 100 | 30 ms | 74 ms | 1.7 ms |
 
-Every creation looks for its id in all links, as there is no index on `blocker`. With 10,000 links that adds 5 ms on Turso, 13 with MVCC and 0.5 on Postgres.
+Edit (2026-12-24): Every creation looks for its id in all links, as there is no index on `blocker`. With 10,000 links that adds 5 ms on Turso, 13 with MVCC and 0.5 on Postgres.
 
-Known limits of step 2:
+Edit (2026-12-24): Known limits of step 2:
 - On a Postgres database whose default isolation level is `SERIALIZABLE`, creations without blockers by two stores without `hold()` can fail with "could not serialize access", as ADR 0066 says for tasks in a repo. Nothing is written, and asking again is safe.
 - A Rust caller that called `hold()` and drops the future of a creation halfway can lose its lock until its next write, as with a claim. The server drops none.
 
