@@ -1,6 +1,6 @@
 # Plan to 0.1.0
 
-Replaced on 2026-12-22 by the release order in [ADR 0054](adr/0054-release-order.md); kept as a record of the work done. The current checklist is [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md).
+Replaced on 2026-12-22 by the release order in [ADR 0054](adr/0054-release-order.md); kept as a record of the work done. The checklist after it was [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md).
 
 Each item is one PR on its own `aws/` branch, tests first, merged by squash when CI is green. Tick the box in the PR that does the work.
 

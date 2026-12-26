@@ -10,33 +10,50 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 
 ## [Unreleased]
 
-As of 2026-12-23.
+## [0.2.0-alpha.2] - 2026-12-26
 
-### Added
-
-- The database has a schema number, in a new table `schema_version`. The first start adds it and keeps every note and task. From this version on, a server that is older than its database changes nothing in it and exits 1. ([#79], [ADR 0059](docs/adr/0059-schema-number.md))
-- The server records when it got each note, and when a task was made and last changed. A note written under a claim keeps its task. Replies, `harbormaster-client` and `harbormaster-mcp` show this; for older rows these are null. Tasks also get `repo`, `assignee`, `created_by` and `brief`, which nothing writes yet. This is schema number 2. ([#81], [ADR 0062](docs/adr/0062-times-and-task-columns.md))
-- One server per Postgres database: a second server on the same tables waits 10 seconds, then exits 1. In Rust: `Db::hold`, `PgStore::hold` and `Error::NotHeld`. ([#76], [ADR 0058](docs/adr/0058-one-server-per-postgres-database.md))
-- An error reply can carry a `code`. The one code so far is `invalid`: the text or id can never be stored, so do not send it again. In Rust: `Error::Refused`, in `crewlog` and in the client. ([#73], [ADR 0060](docs/adr/0060-refusal-codes-and-portable-text.md))
-- `harbormaster-client` can limit the size of a reply: `Client::set_reply_limit`. A longer reply gives `Error::ReplyTooLarge`. ([#74], [ADR 0064](docs/adr/0064-client-reply-limit.md))
-- A guide for [running the server on Windows](docs/WINDOWS.md), with what to install (building the server there needs Clang), and an optional CI check that runs the tests there, with Turso only. ([#72], [#85])
-- A guide for [reaching the board from another machine through an SSH tunnel](docs/TUNNEL.md), with a trial script. ([#80])
-- `harbormaster-dashboard`, a program that is not on crates.io: it serves a view-only web page of the tasks, on a loopback address only. The [guide](docs/DASHBOARD.md) says how to run it and read it from another machine. ([#75], [#86], [#87], [#88], [#89], [#90], [ADR 0079](docs/adr/0079-dashboard-page.md))
+[Release notes](docs/release-0.2.0-alpha.2.md), with the upgrade steps, the known limits and what was not tested.
 
 ### Changed
 
 - **Before you upgrade, stop every older server and make a backup.** `0.1.0-alpha.1` and `0.2.0-alpha.1` know neither the schema number nor the Postgres lock: they still open an upgraded database and write to it, without a warning. ([#76], [#79], [#81])
-- **Breaking, Rust:** `insert_note` and `insert_task` take the time as a last argument, in `Store`, `Db`, `TursoStore`, `PgStore` and `WriterQueue`. Your own `Store` implementation has to change. ([#81])
+- **Breaking, `harbormaster-mcp`:** `task_create` needs `created_by`. That name and the `owner` of `task_claim` must be `machine/session`, for example `pc/alice`; `alice` alone is refused. ([#101])
+- **Breaking, `harbormaster-mcp`:** `task_create`, `task_list` and `note_add` refuse an argument they do not know. Before, they ignored it. ([#101], [#104])
+- **Breaking:** a task that has a brief is refused to a client that does not say that it shows the brief. `harbormaster-mcp` up to `0.2.0-alpha.1` is such a client. It still gets tasks without a brief. ([#100], [ADR 0078](docs/adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md))
 - **Breaking:** both backends refuse the character U+0000 in text to be stored, and new note and task ids over 1,024 bytes. Turso accepted both before. Rows already stored are not touched. ([#73])
-- On Postgres, the server exits 1 if a write finds the database unreachable for 10 to 15 seconds; before, it stayed up. Run it under a supervisor, and do not put a pooler in transaction mode in between. ([#76])
-- `migrate` does nothing on a current database, so it no longer makes a table again that was dropped by hand. On Postgres an upgrade is one transaction, and reads and writes wait while it runs. ([#79])
+- **Breaking, Postgres:** one server per database. A second server on the same tables waits 10 seconds, then exits 1. In Rust: `Db::hold`, `PgStore::hold` and `Error::NotHeld`. ([#76], [ADR 0058](docs/adr/0058-one-server-per-postgres-database.md))
+- **Breaking, Postgres:** the server exits 1 if a write finds the database unreachable for 10 to 15 seconds; before, it stayed up. Run it under a supervisor, and do not put a pooler in transaction mode in between. ([#76])
+- **Breaking, Rust:** `insert_note` and `insert_task` take the time as a last argument, in `Store`, `Db`, `TursoStore`, `PgStore` and `WriterQueue`. ([#81])
+- **Breaking, Rust:** your own `Store` implementation needs five new methods: `create_task`, `insert_note_on_task`, `list_notes`, `snapshot` and `restore`. ([#96], [#98], [#102])
 - **Breaking, Windows only:** `turso:///C:/...` and `sqlite:///C:/...` are refused. Write the path straight after the two slashes: `turso://C:\...`. ([#72])
+- If you use the [Claude Code skill](skills/harbormaster/SKILL.md), copy it again, but only after the new `harbormaster-mcp` is installed. With the old skill, sessions use names that are now refused. ([#101], [#104])
+- With `?mvcc` only: making a new database needs a file system with hard links, which exFAT and FAT32 do not have. If the database file is missing but its `-wal` or `.db-log` file still holds data, the server refuses to make a new one. ([#97])
+- `migrate` does nothing on a current database, so it no longer makes a table again that was dropped by hand. On Postgres an upgrade is one transaction, and reads and writes wait while it runs. ([#79])
+- `harbormaster-mcp`: a session whose claim came second is told to pick another open task at random, not to try again. An id that is on no task gives `there is no task t9`; before, `no task t9`. ([#100], [#107])
+
+### Added
+
+- **Tasks with instructions.** The new request `create_task` makes a task with a `brief` of up to 32,768 bytes, a `repo`, an `assignee` and the name of its maker. Sending it again is safe. The MCP tool `task_create` takes all of these, and `task_claim` hands the title, repo and brief to whoever claims the task. The assignee is only a label: anyone can claim the task. ([#98], [#99], [#100], [#101], [ADR 0071](docs/adr/0071-create-a-task-with-its-brief.md))
+- The MCP tool `task_list` can filter by `repo` and by who a task is `for`. ([#101], [ADR 0080](docs/adr/0080-briefs-names-and-filters-in-the-mcp-tools.md))
+- **Notes on a task.** Anyone can put a note on a task, for example a correction to its brief, and list the notes on it: `insert_note_on_task` and `list_notes`, in MCP `note_add` with `about` and the new tool `task_notes`. The reply to `task_claim` says if an earlier claim had run out (`taken_over`) and how many `notes` are on the task. ([#102], [#103], [#104], [ADR 0081](docs/adr/0081-notes-by-task.md))
+- **Backup and restore.** `harbormaster backup` writes the whole board of a running server to one file, the same for Turso and Postgres. `harbormaster restore` puts it in an empty database, all of it or nothing. A restore raises the `version` of every unfinished task, so that claims from before it no longer count. ([#96], [ADR 0063](docs/adr/0063-backup-file.md))
+- The database has a schema number, now 2, in a new table `schema_version`. The first start upgrades an older database and keeps every note and task. From this version on, a server that is older than its database changes nothing in it and exits 1. ([#79], [#81], [ADR 0059](docs/adr/0059-schema-number.md))
+- The server records when it got each note, and when a task was made and last changed. A note written under a claim keeps its task. Replies, `harbormaster-client` and `harbormaster-mcp` show this; for older rows these are null. ([#81], [ADR 0062](docs/adr/0062-times-and-task-columns.md))
+- An error reply can carry a `code`, a word for programs: `invalid`, `already_exists`, `brief_not_shown` or `no_such_task`. Sending the same request again will not help. [USAGE](docs/USAGE.md#refusals) says what each one means. In Rust: `Error::Refused`, in `crewlog` and in the client. ([#73], [#98], [#100], [#102], [ADR 0060](docs/adr/0060-refusal-codes-and-portable-text.md))
+- `harbormaster-client` has the new requests (`create_task`, `insert_note_on_task`, `list_notes`), and `show_briefs`, which a program that claims tasks with a brief must call after each `connect`. ([#99], [#100], [#103])
+- `harbormaster-client` can limit the size of a reply: `Client::set_reply_limit`. A longer reply gives `Error::ReplyTooLarge`. ([#74], [ADR 0064](docs/adr/0064-client-reply-limit.md))
+- `harbormaster-dashboard`, a program that is not on crates.io: it serves a view-only web page of the tasks, on a loopback address only. The [guide](docs/DASHBOARD.md) says how to run it and read it from another machine. ([#75], [#86], [#87], [#88], [#89], [#90], [ADR 0079](docs/adr/0079-dashboard-page.md))
+- A guide for [running the server on Windows](docs/WINDOWS.md), with what to install (building the server there needs Clang), and an optional CI check that runs the tests there, with Turso only. ([#72], [#85])
+- A guide for [reaching the board from another machine through an SSH tunnel](docs/TUNNEL.md), with a trial script. ([#80])
 
 ### Fixed
 
+- **A new `?mvcc` database now survives a first start that is cut off.** If the server was stopped or killed while it made the file, the file could be damaged and never open again. Now the next start makes it again. A file that an older version left damaged stays so: the error names the files to delete, and they hold no notes or tasks. Found in [#85], fixed in [#97]. ([ADR 0084](docs/adr/0084-new-mvcc-database-under-another-name.md))
+- A stop while the database is being opened, locked or upgraded now ends the server with exit 0; before, the signal killed it. The next start finishes what was cut off. ([#85], [ADR 0077](docs/adr/0077-stop-while-starting-and-windows-tools.md))
+- A server that stops by itself, for example because another one has the database, first sends the replies in progress, for at most 5 seconds. Before, a client whose write was refused could see only a closed connection. ([#95])
 - On Windows, the server stops cleanly also on Ctrl+Break and on a Ctrl+C sent right after it starts, and ignores a second key press while it stops. ([#72], [ADR 0061](docs/adr/0061-windows.md))
-- A stop while the database is being opened, locked or upgraded now ends the server with exit 0; before, the signal killed it. A new `?mvcc` database can still be damaged if its first start is cut off; [USAGE](docs/USAGE.md) says what to do. ([#85], [ADR 0077](docs/adr/0077-stop-while-starting-and-windows-tools.md))
 - A Turso database that cannot be opened is named in the error: `cannot open <path>: ...`. ([#85])
+- **On Turso, one long read no longer holds up most other requests.** Before, a search of a big board, a long list or a backup did so until it ended. `crewlog` now runs such reads on threads of its own. On a machine with few processors that is searched without a pause, scheduled checkpoints now fail more often, and the log file grows until one succeeds. If a search or a backup is still running 10 seconds after a stop signal, the server stops then, and can exit 1 with the log files left for the next start. Nothing is lost. ([#108], [ADR 0089](docs/adr/0089-long-reads-on-their-own-threads.md))
 
 ## [0.2.0-alpha.1] - 2026-12-22
 
@@ -91,7 +108,8 @@ The first release, an experiment for people to try. It has no notes file; its [r
 - A licence: Apache License 2.0 with Anti-Hypocrite Exclusion. ([#23])
 - The four crates on crates.io. ([#33])
 
-[Unreleased]: https://github.com/oakprow-labs/harbormaster/compare/v0.2.0-alpha.1...gpullela/dev
+[Unreleased]: https://github.com/oakprow-labs/harbormaster/compare/v0.2.0-alpha.2...gpullela/dev
+[0.2.0-alpha.2]: https://github.com/oakprow-labs/harbormaster/compare/v0.2.0-alpha.1...v0.2.0-alpha.2
 [0.2.0-alpha.1]: https://github.com/oakprow-labs/harbormaster/compare/v0.1.0-alpha.1...v0.2.0-alpha.1
 [0.1.0-alpha.1]: https://github.com/oakprow-labs/harbormaster/releases/tag/v0.1.0-alpha.1
 
@@ -147,3 +165,15 @@ The first release, an experiment for people to try. It has no notes file; its [r
 [#88]: https://github.com/oakprow-labs/harbormaster/pull/88
 [#89]: https://github.com/oakprow-labs/harbormaster/pull/89
 [#90]: https://github.com/oakprow-labs/harbormaster/pull/90
+[#95]: https://github.com/oakprow-labs/harbormaster/pull/95
+[#96]: https://github.com/oakprow-labs/harbormaster/pull/96
+[#97]: https://github.com/oakprow-labs/harbormaster/pull/97
+[#98]: https://github.com/oakprow-labs/harbormaster/pull/98
+[#99]: https://github.com/oakprow-labs/harbormaster/pull/99
+[#100]: https://github.com/oakprow-labs/harbormaster/pull/100
+[#101]: https://github.com/oakprow-labs/harbormaster/pull/101
+[#102]: https://github.com/oakprow-labs/harbormaster/pull/102
+[#103]: https://github.com/oakprow-labs/harbormaster/pull/103
+[#104]: https://github.com/oakprow-labs/harbormaster/pull/104
+[#107]: https://github.com/oakprow-labs/harbormaster/pull/107
+[#108]: https://github.com/oakprow-labs/harbormaster/pull/108

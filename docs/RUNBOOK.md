@@ -23,7 +23,7 @@ Install from a commit of this repository that you have chosen, on the hub and on
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster harbormaster-mcp
 ```
 
-`--locked` builds the dependency versions that were tested. The released crates work too (`cargo install --locked harbormaster@0.2.0-alpha.1 harbormaster-mcp@0.2.0-alpha.1`). `0.1.0-alpha.1` is too old for this page: it listens on loopback only.
+`--locked` builds the dependency versions that were tested. The released crates work too (`cargo install --locked harbormaster@0.2.0-alpha.2 harbormaster-mcp@0.2.0-alpha.2`). Older ones are too old for this page: `0.2.0-alpha.1` has no `harbormaster backup`, and `0.1.0-alpha.1` listens on loopback only.
 
 On the hub, put the server where the unit below expects it:
 
@@ -78,7 +78,7 @@ WantedBy=multi-user.target
 
 The server exits if the mesh address does not exist yet. `Restart=on-failure` with `StartLimitIntervalSec=0` makes systemd keep trying until it does.
 
-Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 to 15 seconds, and systemd starts it again. The exit can take up to 5 seconds longer, while the last replies are sent (ADR 0032). Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one. Run one server per database with the released `0.2.0-alpha.1` and `0.1.0-alpha.1` too: they do not take this lock, so nothing stops a second one, and the exit and pooler notes above do not apply to them.
+Run one server per database. A second one stops after 10 seconds with "another harbormaster server is using this database" (ADR 0058). The server also exits when a write finds Postgres unreachable for 10 to 15 seconds, and systemd starts it again. The exit can take up to 5 seconds longer, while the last replies are sent (ADR 0032). Connect to Postgres directly, not through a pooler in transaction mode: the lock does not work through one. Run one server per database with `0.2.0-alpha.1` and `0.1.0-alpha.1` too: they do not take this lock, so nothing stops a second one, and the exit and pooler notes above do not apply to them.
 
 ```sh
 sudo systemctl daemon-reload
@@ -135,7 +135,7 @@ printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' |
 ## 5. Backups
 harbormaster keeps no state outside its database. Keep backups on a second disk or another machine: a backup on the same disk as the database is lost with it. Whoever can read a backup can read every note and brief.
 
-`harbormaster backup` and `harbormaster restore` work the same on Turso and Postgres ([ADR 0063](adr/0063-backup-file.md)). They are newer than `0.2.0-alpha.1`: with that version, or if you prefer the database's own tools, use "Postgres dumps" and "Turso files" below.
+`harbormaster backup` and `harbormaster restore` work the same on Turso and Postgres ([ADR 0063](adr/0063-backup-file.md)). They came with `0.2.0-alpha.2`: with an older version, or if you prefer the database's own tools, use "Postgres dumps" and "Turso files" below.
 
 ### Back up
 The server keeps running. The address is the one it listens on:
@@ -275,7 +275,7 @@ Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` 
 Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names, make them owned by `harbormaster` again (`sudo chown harbormaster:harbormaster /var/lib/harbormaster/crew.db*`) and start it. The server cannot open a file it may not write.
 
 ## 6. Upgrades
-Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
+Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.2.md) list what breaks. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
@@ -288,7 +288,7 @@ No version up to `0.2.0-alpha.1` checks the number or takes the lock of ADR 0058
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ### Upgrading from `0.1.0-alpha.1`
-The [release notes](release-0.2.0-alpha.1.md) list what breaks. Upgrade the server, the clients and every `harbormaster-mcp` together, restart `harbormaster-mcp` after the server, and never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. Stop every `0.1.0-alpha.1` server on the database first. Like `0.2.0-alpha.1`, it does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
+Two release notes list what breaks: those of [`0.2.0-alpha.1`](release-0.2.0-alpha.1.md) and those of [`0.2.0-alpha.2`](release-0.2.0-alpha.2.md). Upgrade the server, the clients and every `harbormaster-mcp` together, restart `harbormaster-mcp` after the server, and never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. Stop every `0.1.0-alpha.1` server on the database first. Like `0.2.0-alpha.1`, it does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
 
 For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
 

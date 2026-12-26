@@ -7,18 +7,18 @@ A local coordination board for agent swarms: agents on one machine share notes a
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
-[Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.1.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Releasing](docs/RELEASING.md) · [Decisions (ADRs)](docs/adr/)
+[Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.2.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Releasing](docs/RELEASING.md) · [Decisions (ADRs)](docs/adr/)
 
 </div>
 
 > [!WARNING]
-> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. The crates on crates.io are alphas; try them on your own machine, not with data you cannot lose. Before upgrading harbormaster or turso, stop the server cleanly and back up: copy the database with its `-wal` file and its `.db-log` file (the database path with its extension replaced, so `crew.db` gives `crew.db-log`), those that exist. From `0.2.0-alpha.1` the server checkpoints when stopped with Ctrl-C or `kill` and exits 0; `0.1.0-alpha.1` does not, so always copy all of them with it.
+> **Alpha: not ready for production.** The API and wire format may change without notice. While it depends on the pre-release turso `0.9.0-pre.10`, the database file format is not guaranteed across turso releases, so a file written today may not open after an upgrade. The crates on crates.io are alphas; try them on your own machine, not with data you cannot lose. Before upgrading harbormaster or turso, stop the server cleanly and back up: copy the database with its `-wal` file and its `.db-log` file (the database path with its extension replaced, so `crew.db` gives `crew.db-log`), those that exist. From `0.2.0-alpha.1` the server checkpoints when stopped with Ctrl-C or `kill`, and exits 0 if that worked; `0.1.0-alpha.1` does not, so always copy all of them with it. From `0.2.0-alpha.2` you can also use `harbormaster backup`, which saves the whole board while the server runs.
 
 ## What it is
 
 Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept current whenever the pin moves; harbormaster and crewlog keep their own version numbers, not turso's ([ADR 0017](docs/adr/0017-turso-0-9-policy.md)).
 
-- **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Two tables: append-only `notes` and `tasks` that one owner claims by version. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
+- **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Two tables hold the board: append-only `notes`, and `tasks` that one owner claims by version. A third, `schema_version`, holds one number. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
 - **`harbormaster`** (binary): the ready-to-run daemon; any agent, in any language, can talk to it. A minimal server that sends every write through one writer queue and answers newline-delimited JSON on a loopback TCP port.
 
 ## Install
@@ -26,13 +26,13 @@ Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept curren
 harbormaster is an early alpha for people to try; see the warning above. It needs Rust 1.95 or newer. Pre-release versions are only picked when you name them, so give the version:
 
 ```
-cargo install harbormaster --version 0.2.0-alpha.1       # the server (binary: harbormaster)
-cargo install harbormaster-mcp --version 0.2.0-alpha.1   # the MCP server for agents (binary: harbormaster-mcp)
-cargo add crewlog@0.2.0-alpha.1                          # the storage library, in your own Rust code
-cargo add harbormaster-client@0.2.0-alpha.1              # a small async client for the server
+cargo install harbormaster --version 0.2.0-alpha.2       # the server (binary: harbormaster)
+cargo install harbormaster-mcp --version 0.2.0-alpha.2   # the MCP server for agents (binary: harbormaster-mcp)
+cargo add crewlog@0.2.0-alpha.2                          # the storage library, in your own Rust code
+cargo add harbormaster-client@0.2.0-alpha.2              # a small async client for the server
 ```
 
-Coming from `0.1.0-alpha.1`, read the [release notes](docs/release-0.2.0-alpha.1.md) first: things break, and every program that uses a database must be upgraded together.
+Coming from `0.2.0-alpha.1` or `0.1.0-alpha.1`, read the [release notes](docs/release-0.2.0-alpha.2.md) first: things break, every program that uses a database must be upgraded together, and no older version may open the database afterwards.
 
 Start the server on loopback and point an MCP client (Claude Code, for example) at it:
 
@@ -45,13 +45,13 @@ The second line is the MCP client's configuration, not a shell command. [docs/US
 
 ## Status
 
-Early alpha (`0.2.0-alpha.1`, [release notes](docs/release-0.2.0-alpha.1.md)). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). Next is `0.2.0-alpha.2`, with no date yet ([ADR 0054](docs/adr/0054-release-order.md)); how to run harbormaster is in [docs/USAGE.md](docs/USAGE.md), which says at the top which version it describes.
+Early alpha (`0.2.0-alpha.2`, [release notes](docs/release-0.2.0-alpha.2.md)). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). Next is `0.2.0-alpha.3`, with no date yet: a limit on workers per repository, an addressee on a task, and links between tasks ([ADR 0054](docs/adr/0054-release-order.md)). How to run harbormaster is in [docs/USAGE.md](docs/USAGE.md), which says at the top which version it describes.
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
 </p>
 
-**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it. The 0.2.0 milestone covers both alphas; its missing tiles are the features of `0.2.0-alpha.2`.
+**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it. The 0.2.0 milestone covers all of its alphas; its missing tiles are the features of `0.2.0-alpha.3`.
 
 <p align="center">
   <a href="docs/PROGRESS.md">
@@ -77,19 +77,19 @@ States, as in rcad-kernel: verified (a test checks it against a reference indepe
 
 ## Roadmap
 
-The order is `0.2.0-alpha.1`, `0.2.0-alpha.2`, a second machine running the same build locally, `0.3.0`, and later `1.0.0-alpha` when the formats are ready to be locked ([ADR 0054](docs/adr/0054-release-order.md)). The checklist for `0.2.0-alpha.1` is [docs/plan-0.2.0-alpha.1.md](docs/plan-0.2.0-alpha.1.md) and the milestones are in [docs/roadmap.md](docs/roadmap.md): ✅ done, 🚧 in progress, 🔜 planned.
+The order is `0.2.0-alpha.1`, `0.2.0-alpha.2`, `0.2.0-alpha.3`, `0.3.0` (before it, a second machine runs the same build locally), and later `1.0.0-alpha` when the formats are ready to be locked ([ADR 0054](docs/adr/0054-release-order.md)). The checklist for `0.2.0-alpha.1` is [docs/plan-0.2.0-alpha.1.md](docs/plan-0.2.0-alpha.1.md) and the milestones are in [docs/roadmap.md](docs/roadmap.md): ✅ done, 🚧 in progress, 🔜 planned.
 
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.2.0 (alphas)<br/>Store, Turso, Postgres, MVCC, claim leases with a default end ✅<br/>alpha.1 release ✅"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
+        c1["0.2.0 (alphas)<br/>Store, Turso, Postgres, MVCC, claim leases with a default end ✅<br/>alpha.1 and alpha.2 releases ✅<br/>alpha.2: snapshot and restore, notes on a task, schema number ✅"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
         c7 --> c9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.2.0 (alphas)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 release ✅<br/>alpha.2: backup command, task briefs, Windows check ✅<br/>alpha.2: worker limit, task addressees, task links 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
+        h1["0.2.0 (alphas)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 and alpha.2 releases ✅<br/>alpha.2: backup command, task briefs, notes on a task, Windows check ✅<br/>alpha.3: worker limit, task addressees, task links 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
         h3 --> h4["0.4.0<br/>rest of authentication 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>public-network listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
@@ -100,7 +100,7 @@ flowchart LR
     class c1,h1 current
 ```
 
-What `0.2.0-alpha.1` adds to `0.1.0-alpha.1` is in its [release notes](docs/release-0.2.0-alpha.1.md). The milestones marked tentative are guesses. The 0.2.0 boxes are highlighted.
+What each alpha adds is in its release notes: [`0.2.0-alpha.2`](docs/release-0.2.0-alpha.2.md), [`0.2.0-alpha.1`](docs/release-0.2.0-alpha.1.md). The milestones marked tentative are guesses. The 0.2.0 boxes are highlighted.
 
 ## Working on it
 

@@ -8,7 +8,7 @@ Status: draft, 2026-12-22. Every decision made while building goes in `docs/adr/
 - Correct under concurrency and crashes: no task is claimed twice, no note is lost.
 
 ## Non-goals for 0.2.0
-Authentication, clustering, a web UI that changes the board, power-loss testing. A view-only page is being built (Dashboard, below).
+Authentication, clustering, a web UI that changes the board, power-loss testing. There is a view-only page (Dashboard, below).
 
 ## Components
 - `crewlog` (library): the `Store` trait and two backends, `TursoStore` and `PgStore`.
@@ -118,4 +118,4 @@ The planned milestones, by crate, are in [roadmap.md](roadmap.md). Open: a C ABI
 fmt, clippy `-D warnings`, tests written first, CI green, signed commits, GP co-author on every commit, gpullela reviewer on every PR, advisor review before a release.
 
 ## Versioning
-The first release was `0.1.0-alpha.1` ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)); the current one is `0.2.0-alpha.1` ([release notes](release-0.2.0-alpha.1.md)). Next are `0.2.0-alpha.2` and `0.3.0`; `1.0.0-alpha` comes when the formats are ready to be locked ([ADR 0054](adr/0054-release-order.md)).
+The first release was `0.1.0-alpha.1` ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)); the current one is `0.2.0-alpha.2` ([release notes](release-0.2.0-alpha.2.md)). Next are `0.2.0-alpha.3` and `0.3.0`; `1.0.0-alpha` comes when the formats are ready to be locked ([ADR 0054](adr/0054-release-order.md)).
