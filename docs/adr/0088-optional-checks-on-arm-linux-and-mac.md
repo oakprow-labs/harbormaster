@@ -20,13 +20,14 @@ CI ran on x86-64 Linux and, as an option, on Windows ([ADR 0061](0061-windows.md
 Nothing here was run on Arm or on a Mac. We read our code and tests, the locked dependencies, and Turso `0.9.0-pre.10`.
 
 We found no certain fault, so no code changed:
-- Linux on Arm uses the same 316 packages as x86-64 Linux. Those that use instructions not every Arm CPU has check for them when they run, and mark that code for the compiler.
+- Linux on Arm uses the same 315 packages as x86-64 Linux. Those that use instructions not every Arm CPU has check for them when they run, and mark that code for the compiler.
 - Our code has no `unsafe`, no byte-order or page-size code, and no Unix socket paths. The tests that need `/dev/full`, a file lease or a file name that is not UTF-8 are already limited to Linux.
 - Clippy passes on the three crates that have Linux-only code when that code is left out, as it is on a Mac (tried on x86-64 Linux).
 - Turso uses plain system calls here, not io_uring, and the same file lock on every Unix. Its own CI [tests on x86-64 Linux, a Mac and Windows](https://github.com/tursodatabase/turso/blob/v0.9.0-pre.10/.github/workflows/rust.yml), not on Linux on Arm.
 
 What may still fail, and only a run can tell:
 - **On a Mac:** tests that count on how Linux handles a client that does not read, a full queue of new connections, or loopback traffic while the clock stands still; and the one with 100 clients, which needs about 210 open files where a Mac often allows 256.
+- **Full-disk tests on a Mac:** `sh` there counts `ulimit -f` in blocks of 1024 bytes, not 512, so their file size limit is twice as large. They still pass on x86-64 Linux with the limit counted that way.
 - **On Linux on Arm:** we know of nothing in particular. An [open report](https://github.com/tursodatabase/turso/issues/9763) says that Turso opens no database file there. Its address starts with `file:`, and harbormaster cannot open such an address on x86-64 either, so the cause is probably the address.
 
 ## Limit: a power cut on a Mac
