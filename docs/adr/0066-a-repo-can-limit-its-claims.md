@@ -131,6 +131,7 @@ Edit (2026-12-26): rejected for the hint of a new task:
 Edit (2026-12-26): limits of the hint of a new task:
 - The first task of a new repo gets it, and so does the next one in a repo without a limit whose tasks are all finished. It is a question and no error.
 - A repeated create makes nothing and gets no hint. If the connection broke before the first answer, nobody sees it.
+- On Turso the list for a hint is read on the threads of the lists and counts ([ADR 0089](0089-long-reads-on-their-own-threads.md)). A create that gets a hint can wait there behind long lists. The writer does not wait for it.
 - Two tasks that are made at one moment by two Postgres stores without `hold()` do not see each other, so both can get it.
 - A create in a repo now reads `tasks` until it finds another unfinished task of that repo, as there is no index. With 10,000 finished tasks and that one behind them all, it took 3.9 ms at the median and not 3.5 on Turso, 5.7 and not 5.0 with MVCC, and 0.9 to 1.4 and not 0.4 on Postgres (100 creates each, in two runs on a small shared machine).
 - Because of that read, two creates at one moment can fail on a Postgres database whose default isolation level is `SERIALIZABLE`, if two stores without `hold()` make them: "could not serialize access". Nothing is written, and asking again is safe. A server has one writer, so its creates do not fail this way.
