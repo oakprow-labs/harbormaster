@@ -2,7 +2,7 @@
 
 **Alpha. Not for production use.** It is meant for everyday use on one machine. The API, the wire format and the file format may still change, and will not be locked before `1.0.0-alpha` ([ADR 0054](adr/0054-release-order.md)). The server listens only on the same machine unless mesh use is turned on (`HARBORMASTER_ALLOW` with a private address). Mesh use is experimental and has no authentication. Built on turso `0.9.0-pre.10`, like both earlier alphas.
 
-Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, each pinned to the exact same version of the others. The licence is the same as for `0.2.0-alpha.1`. The [changelog](../CHANGELOG.md) lists every change with its pull request.
+Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, each pinned to the exact same version of the others. `harbormaster-client` is licensed under `Apache-2.0` and everything else under `AGPL-3.0-only` ([licence](../README.md#licence)). The [changelog](../CHANGELOG.md) lists every change with its pull request.
 
 ## New since 0.2.0-alpha.1
 - **Tasks with instructions.** A task can carry a brief, its full instructions, with a repository, an assignee and the name of its maker. Whoever claims the task gets the brief with the claim. `task_list` can show only the tasks of one repository or those meant for you.
@@ -17,6 +17,7 @@ Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, ea
 - **Fixed:** on Turso, one search of a big board, one long list or one backup held up most other requests until it ended. Now they are answered while it runs ([ADR 0089](adr/0089-long-reads-on-their-own-threads.md)).
 
 ## What breaks
+- **Licence.** `AGPL-3.0-only`: if you share harbormaster, or a program that includes it, you must offer the source of that whole work under the AGPL, and if you change it and let people use your version over a network, you must offer them its source. `Apache-2.0` (`harbormaster-client`): you may use it in closed products; copies keep the licence and notices, and changed files say that they were changed.
 - **No older version may open the database after the upgrade.** See [below](#why-no-older-version-may-open-the-database-afterwards).
 - **Names in MCP.** `task_claim` and `task_create` take only names of the form `machine/session`, for example `pc/alice`. `task_create` now needs `created_by`.
 - **MCP arguments.** `task_create`, `task_list` and `note_add` refuse an argument they do not know. Before, they ignored it.
@@ -54,7 +55,7 @@ Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, ea
 ## Upgrade from 0.1.0-alpha.1
 You do not need `0.2.0-alpha.1` in between. The steps are the same, with these additions:
 
-1. Read [what broke in 0.2.0-alpha.1](release-0.2.0-alpha.1.md#what-breaks) first. It all applies to you as well, and that includes the [licence](release-0.2.0-alpha.1.md#licence).
+1. Read [what broke in 0.2.0-alpha.1](release-0.2.0-alpha.1.md#what-breaks) first. It all applies to you as well, except the licence: for this version, see the licence line under [What breaks](#what-breaks).
 2. In step 2, always copy all of the Turso files. `0.1.0-alpha.1` does not empty its logs when it stops, so the newest notes may be only in them.
 3. After step 4, look for claims that never end. `0.1.0-alpha.1` could store such a claim, the upgrade does not change it, and nobody can take the task over. List the claimed tasks:
 
