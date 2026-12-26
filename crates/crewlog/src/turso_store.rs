@@ -104,7 +104,9 @@ impl Drop for CheckpointTask {
 /// however slow the disk is: a write waits for it, and in MVCC mode a read does too.
 /// A checkpoint runs on a thread of the store's own, so it waits for its turn, works and
 /// gives the turn back whether or not its future is polled. Dropping the future stops it
-/// as soon as the disk allows.
+/// as soon as the disk allows. A store makes one checkpoint at a time, and the next waits
+/// for it. If the system gives no thread, a checkpoint runs on the thread that polls it
+/// and holds that thread up.
 pub struct TursoStore {
     db: Database,
     conn: Connection,
@@ -113,7 +115,9 @@ pub struct TursoStore {
     /// For lists and counts, which must not wait for searches. Most are short, but
     /// `list_notes` goes through every note, since there is no index on `notes.task`.
     lists: Arc<Readers>,
-    /// For checkpoints, which must wait for no read.
+    /// For checkpoints, which must wait for no read. They run one at a time, so that
+    /// one which only tries for its turn is not refused by another, as at a stop, when
+    /// the scheduled one has been dropped but is still at work.
     checkpoints: Arc<Readers>,
     /// A checkpoint takes it alone. Each attempt of a write shares it, and in MVCC mode
     /// each attempt of a read too, since there a checkpoint refuses every new transaction.
@@ -269,7 +273,7 @@ impl TursoStore {
             conn,
             searches: Readers::new(),
             lists: Readers::new(),
-            checkpoints: Readers::new(),
+            checkpoints: Readers::one_at_a_time(),
             turns: Arc::default(),
             mvcc: AtomicBool::new(mode.iter().any(|m| m == "mvcc")),
             wait_for_writes: WAIT_FOR_WRITES,
@@ -465,7 +469,8 @@ impl TursoStore {
     /// gives way first, so that a loop of checkpoints holds up no other task. On plain WAL
     /// it waits for the writes of this store that are in progress, at most 5 seconds at
     /// each of its 8 attempts, so about 40 seconds in all before it fails with
-    /// [`Error::Busy`]. In MVCC mode it fails with that if reads or writes of this store are
+    /// [`Error::Busy`]. It also waits for a checkpoint of this store that is at work, for
+    /// as long as that takes. In MVCC mode it fails with that if reads or writes of this store are
     /// at work at every attempt.
     pub async fn checkpoint(&self) -> Result<(), Error> {
         tokio::task::yield_now().await;

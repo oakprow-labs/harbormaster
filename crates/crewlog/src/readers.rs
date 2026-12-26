@@ -42,6 +42,11 @@ impl Readers {
         Self::with(most_at_once(processors), spawn)
     }
 
+    /// Jobs run one after the other, in the order they came.
+    pub(crate) fn one_at_a_time() -> Arc<Self> {
+        Self::with(1, spawn)
+    }
+
     fn with(most: usize, spawn: fn(Job) -> io::Result<()>) -> Arc<Self> {
         Arc::new(Self {
             most,
