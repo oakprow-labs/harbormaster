@@ -60,7 +60,7 @@ mod tests {
 
     use super::{Step, missing};
     use crate::turso_store::STEPS;
-    use crate::{Error, NewTask, Note, PgStore, Store, TursoStore, pg_store};
+    use crate::{Error, NewTask, Note, PgStore, Store, Task, TursoStore, pg_store};
 
     const TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY, version BIGINT NOT NULL)";
@@ -703,6 +703,11 @@ mod tests {
         assert_eq!(pg.number().await, to, "at {at}");
         pg.wait_for(tables, to - 2).await;
         assert_eq!(pg.task_row("t").await, before, "at {at}");
+        if to == 4 {
+            let mut task = Task::new("t", "x");
+            (task.created_at, task.updated_at) = (Some(5), Some(5));
+            assert_eq!(s.get_task("t").await.unwrap(), Some(task), "at {at}");
+        }
         pg.drop_schema().await;
     }
 
