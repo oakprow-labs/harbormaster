@@ -24,3 +24,5 @@ Status: accepted, 2026-12-22.
 - Input that Turso accepted is now an error, including a retry of an insert that an older version took.
 - Older clients read only `error`, so they show the text as before.
 - Revisit: the id limit can be raised up to what a Postgres index holds, which breaks nobody.
+
+Edit (2026-12-24): a code can also mean "not now". `repo_full` ([ADR 0066](0066-a-repo-can-limit-its-claims.md)) passes when a lease ends, and its text says when that is. So "asking again will not cure it" is now "asking again at once will not help; the text says what has to change".

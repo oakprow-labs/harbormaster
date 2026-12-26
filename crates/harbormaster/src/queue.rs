@@ -16,6 +16,7 @@ enum Job {
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
     Assign(String, Option<String>, i64, i64, Reply<bool>),
+    RepoLimit(String, Option<i64>, Reply<()>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
     #[cfg(test)]
@@ -80,6 +81,9 @@ impl WriterQueue {
                     }
                     Job::Assign(id, to, v, now, r) => {
                         answer(r, worker.assign_task(&id, to.as_deref(), v, now).await)
+                    }
+                    Job::RepoLimit(repo, limit, r) => {
+                        answer(r, worker.set_repo_limit(&repo, limit).await)
                     }
                     Job::FencedNote(n, task, owner, v, now, r) => answer(
                         r,
@@ -241,6 +245,11 @@ impl WriterQueue {
             )
         })
         .await
+    }
+
+    pub async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
+        self.submit(|r| Job::RepoLimit(repo.to_owned(), limit, r))
+            .await
     }
 
     pub async fn insert_note_fenced(

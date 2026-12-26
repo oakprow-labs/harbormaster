@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use crewlog::{Error, Note, PgStore, Store};
+use crewlog::{Error, NewTask, Note, PgStore, Snapshot, Store};
 use sqlx::postgres::PgConnection;
 use sqlx::{AssertSqlSafe, Connection};
 
@@ -69,6 +69,18 @@ impl Schema {
         .fetch_optional(&mut raw)
         .await
         .unwrap()
+    }
+
+    /// What the holder is doing, as Postgres shows it: `idle` is outside a transaction.
+    async fn holder_state(&self) -> Option<(i32, String)> {
+        let pid = self.holder().await?;
+        let mut raw = PgConnection::connect(&self.url).await.unwrap();
+        let state = sqlx::query_scalar("SELECT state FROM pg_stat_activity WHERE pid = $1")
+            .bind(pid)
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+        Some((pid, state))
     }
 
     async fn cut(&self, pid: i32) {
@@ -203,6 +215,32 @@ async fn a_write_after_an_upgrade_may_wait_longer_than_ten_seconds() {
     written.unwrap();
 }
 
+/// The upgrade's 10 second limit on locks ends with it, and the 5 seconds of a claim with
+/// the claim.
+#[tokio::test]
+async fn a_write_after_an_upgrade_and_a_claim_may_wait_longer_than_ten_seconds() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    s.insert_task("t", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("t", "ann", 0, 0, 30).await.unwrap());
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut busy = raw.begin().await.unwrap();
+    let lock = format!("LOCK TABLE {}.notes IN SHARE MODE", schema.name);
+    sqlx::query(AssertSqlSafe(lock))
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+
+    let note = Note::new("n", 1, "ann", "k", "x");
+    let (written, ()) = tokio::join!(s.insert_note(&note, 0), async {
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        busy.rollback().await.unwrap();
+    });
+    written.unwrap();
+}
+
 #[tokio::test]
 async fn a_waiting_holder_gets_the_lock_when_the_first_one_goes() {
     let Some(schema) = Schema::new().await else {
@@ -317,4 +355,101 @@ async fn a_refused_statement_keeps_the_lock() {
     ));
     s.insert_task("u", "x", 0).await.unwrap();
     assert_eq!(schema.holder().await, before);
+}
+
+/// Postgres ends a connection that stands still in the middle of a claim. That must not
+/// happen after one.
+#[tokio::test]
+async fn a_claim_that_wins_nothing_keeps_the_lock() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    let before = schema.holder().await;
+    let won = s.claim_task_leased("no such task", "ann", 0, 100, 30).await;
+    assert!(!won.unwrap());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(schema.holder().await, before);
+}
+
+/// A database can have an `idle_in_transaction_session_timeout` of its own. It ends the
+/// holder's connection too, if a transaction that failed stays open until the next write.
+#[tokio::test]
+async fn a_claim_or_takeover_that_fails_keeps_the_lock() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    let mut open = NewTask::new("open", "x", "lead");
+    open.repo = Some("web".into());
+    s.create_task(&open, 0).await.unwrap();
+    s.set_repo_limit("web", Some(1)).await.unwrap();
+    s.insert_task("late", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("late", "ann", 0, 0, 30).await.unwrap());
+    let idle = schema.holder().await.map(|pid| (pid, "idle".to_owned()));
+
+    // A claim of `open` waits for the limit of its repo, and a takeover of `late` for the task.
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut hung = raw.begin().await.unwrap();
+    for rows in ["repo_limits", "tasks WHERE id = 'late'"] {
+        let lock = format!("SELECT 1 FROM {}.{rows} FOR UPDATE", schema.name);
+        sqlx::query(AssertSqlSafe(lock))
+            .execute(&mut *hung)
+            .await
+            .unwrap();
+    }
+    for (id, takeover, busy) in [
+        ("a\0b", false, false),
+        ("a\0b", true, false),
+        ("open", false, true),
+        ("late", true, true),
+    ] {
+        let failed = if takeover {
+            s.reclaim_expired(id, "bob", 1, 100, 30).await
+        } else {
+            s.claim_task_leased(id, "bob", 0, 100, 30).await
+        };
+        match failed {
+            Err(Error::Busy { attempts: 1 }) if busy => {}
+            Err(Error::Backend(_)) if !busy => {}
+            other => panic!("{id:?}: {other:?}"),
+        }
+        assert_eq!(schema.holder_state().await, idle, "{id:?}, {takeover}");
+    }
+    hung.rollback().await.unwrap();
+    assert!(
+        s.claim_task_leased("open", "bob", 0, 100, 30)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_or_a_restore_that_fails_keeps_the_lock() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.store().await;
+    s.hold().await.unwrap();
+    let idle = schema.holder().await.map(|pid| (pid, "idle".to_owned()));
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut run = async |sql: String| {
+        let sql = sqlx::query(AssertSqlSafe(sql));
+        sql.execute(&mut raw).await.unwrap();
+    };
+
+    // The upgrade adds this column.
+    let name = &schema.name;
+    run(format!("CREATE TABLE {name}.tasks (id TEXT, repo TEXT)")).await;
+    let failed = s.migrate().await;
+    assert!(matches!(failed, Err(Error::Backend(_))), "{failed:?}");
+    assert_eq!(schema.holder_state().await, idle);
+    run(format!("DROP TABLE {name}.tasks")).await;
+
+    let mut board = Snapshot::default();
+    board.notes.push(note("a\0b"));
+    let failed = s.restore(&board, 0).await;
+    assert!(matches!(failed, Err(Error::Refused { .. })), "{failed:?}");
+    assert_eq!(schema.holder_state().await, idle);
+    s.restore(&Snapshot::default(), 0).await.unwrap();
 }

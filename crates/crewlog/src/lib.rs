@@ -38,7 +38,7 @@ mod turso_store;
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
-pub use store::{Created, Error, NewTask, Note, RepoLimit, Snapshot, Store, Task};
+pub use store::{Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
@@ -164,6 +164,14 @@ pub(crate) fn check_assignee(assignee: Option<&str>) -> Result<(), Error> {
     assignee.map_or(Ok(()), |name| check_name("assignee", name))
 }
 
+pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Error> {
+    check_name("repo", repo)?;
+    match limit {
+        Some(limit) if limit < 0 => Err(invalid(format!("`limit` must be 0 or more, not {limit}"))),
+        _ => Ok(()),
+    }
+}
+
 /// The answer to a create that wrote nothing because `stored` has the id. The fields
 /// compared never change, so it does not matter when `stored` was read.
 pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Created, Error> {
@@ -245,44 +253,63 @@ fn is_for(assignee: &str, owner: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// The answer to a claim that changed nothing, from the task as it was read afterwards.
-pub(crate) fn lost_claim(
-    stored: Option<Task>,
-    owner: &str,
-    expected_version: i64,
-) -> Result<bool, Error> {
-    let open = |t: &Task| t.state == "open" && t.version == expected_version;
-    lost(stored.filter(open), owner)
+/// `stored` if it is a task that a claim at `expected_version` could have had.
+pub(crate) fn claimable(stored: Option<Task>, expected_version: i64) -> Option<Task> {
+    stored.filter(|t| t.state == "open" && t.version == expected_version)
 }
 
-/// The answer to a takeover that changed nothing, as in [`lost_claim`].
-pub(crate) fn lost_takeover(
-    stored: Option<Task>,
-    owner: &str,
-    version: i64,
-    now: i64,
-) -> Result<bool, Error> {
-    let ended = |t: &Task| {
+/// `stored` if it is a task that a takeover at `version` could have had.
+pub(crate) fn lapsed(stored: Option<Task>, version: i64, now: i64) -> Option<Task> {
+    stored.filter(|t| {
         t.state == "claimed" && t.version == version && t.lease_until.is_some_and(|end| end <= now)
-    };
-    lost(stored.filter(ended), owner)
+    })
 }
 
-/// `free` is the task if it can be had at the version the caller named.
-fn lost(free: Option<Task>, owner: &str) -> Result<bool, Error> {
-    let Some(task) = free else { return Ok(false) };
-    match task.assignee.filter(|assignee| !is_for(assignee, owner)) {
-        None => Ok(false),
-        Some(assignee) => Err(Error::Refused {
+/// Refuses `task` to an `owner` whom it is not for.
+pub(crate) fn check_is_for(task: &Task, owner: &str) -> Result<(), Error> {
+    match &task.assignee {
+        Some(assignee) if !is_for(assignee, owner) => Err(Error::Refused {
             code: "not_for_you".into(),
             message: format!(
                 "{} is for {}, not {}",
                 shown(&task.id),
-                shown(&assignee),
+                shown(assignee),
                 shown(owner)
             ),
         }),
+        _ => Ok(()),
     }
+}
+
+/// The claims of a repo that count against its limit.
+pub(crate) struct Claims {
+    pub(crate) limit: Option<i64>,
+    pub(crate) claimed: i64,
+    /// `None` if no claim has an end.
+    pub(crate) next_end: Option<i64>,
+}
+
+/// Refuses a claim in a repo that is paused or has no place left.
+pub(crate) fn check_room(repo: &str, claims: &Claims) -> Result<(), Error> {
+    let message = match claims.limit {
+        Some(0) => format!("{} is paused: its limit is 0", shown(repo)),
+        Some(limit) if claims.claimed >= limit => {
+            let claimed = claims.claimed;
+            let full = format!(
+                "{} is full: {claimed} claimed, the limit is {limit}",
+                shown(repo)
+            );
+            match claims.next_end {
+                Some(end) => format!("{full}; the next lease ends at {end}"),
+                None => full,
+            }
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::Refused {
+        code: "repo_full".into(),
+        message,
+    })
 }
 
 pub(crate) fn check_outcome(outcome: &str) -> Result<(), Error> {

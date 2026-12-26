@@ -21,9 +21,10 @@ pub enum Error {
     Io(std::io::Error),
     /// The server answered `{"error": ...}` with no `code`; the connection stays usable.
     Server(String),
-    /// The server answered `{"error": ..., "code": ...}`: asking again will not
-    /// help. `code` is a word such as `invalid`, and a newer server may send words
-    /// this client does not know. The connection stays usable.
+    /// The server answered `{"error": ..., "code": ...}`: asking again at once will not
+    /// help, and the text says what has to change. `code` is a word such as `invalid`,
+    /// and a newer server may send words this client does not know. The connection stays
+    /// usable.
     Refused { code: String, message: String },
     /// The reply was not the JSON the operation expects.
     Protocol(String),

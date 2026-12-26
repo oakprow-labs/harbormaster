@@ -1,6 +1,7 @@
 //! Creates, claims, renewals, reclaims, releases, reassignments and notes that hit one task at
 //! the same moment over separate connections: several stores on one Turso file (plain WAL and
-//! MVCC), or the connection pool of one Postgres store.
+//! MVCC), or the connection pool of one Postgres store. Also claims of several tasks of one
+//! repo that has a limit.
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
 const ROUNDS: usize = 25;
 
 /// Owner or assignee and version, then `now` and `ttl` where the call takes them.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Op {
     ClaimLeased(&'static str, i64, i64, i64),
     Renew(&'static str, i64, i64, i64),
@@ -21,7 +22,7 @@ enum Op {
 }
 
 /// Asks again while the database is busy: a busy error writes nothing. A task that is for
-/// someone else counts as lost.
+/// someone else, or in a full repo, counts as lost.
 async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
     loop {
         let done = match op {
@@ -33,7 +34,9 @@ async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
         };
         match done {
             Err(Error::Busy { .. }) => {}
-            Err(Error::Refused { code, .. }) if code == "not_for_you" => return false,
+            Err(Error::Refused { code, .. }) if code == "not_for_you" || code == "repo_full" => {
+                return false;
+            }
             done => return done.unwrap(),
         }
     }
@@ -45,12 +48,20 @@ async fn race<S: Store + Send + Sync + 'static>(
     id: &str,
     ops: [Op; OWNERS.len()],
 ) -> Vec<bool> {
+    race_each(stores, ops.map(|op| (id.to_owned(), op))).await
+}
+
+/// `race` with a task for each op.
+async fn race_each<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+    ops: [(String, Op); OWNERS.len()],
+) -> Vec<bool> {
     let start = Arc::new(Barrier::new(ops.len()));
     let running: Vec<_> = ops
         .into_iter()
         .zip(stores)
-        .map(|(op, s)| {
-            let (start, s, id) = (Arc::clone(&start), Arc::clone(s), id.to_owned());
+        .map(|((id, op), s)| {
+            let (start, s) = (Arc::clone(&start), Arc::clone(s));
             tokio::spawn(async move {
                 start.wait().await;
                 run(&*s, &id, op).await
@@ -349,6 +360,128 @@ async fn notes_against_the_creation_of_their_task<S: Store + Send + Sync + 'stat
     }
 }
 
+async fn insert_in<S: Store>(s: &S, id: &str, repo: &str) {
+    let mut new = NewTask::new(id, "contested", "ann");
+    new.repo = Some(repo.into());
+    assert_eq!(create(s, &new).await, Some(true));
+}
+
+/// Six ask for six tasks of one repo at once, half of them open and half with a claim that
+/// has ended. There is room for `round % 4` of them.
+async fn claims_and_takeovers_under_one_limit<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let (repo, room) = (format!("web{round}"), round % 4);
+        let mut ops = Vec::new();
+        for (i, who) in OWNERS.into_iter().enumerate() {
+            let id = format!("{repo}-{i}");
+            insert_in(&*stores[0], &id, &repo).await;
+            ops.push(if i % 2 == 0 {
+                (id, Op::ClaimLeased(who, 0, 130, 30))
+            } else {
+                assert!(run(&*stores[0], &id, Op::ClaimLeased("ann", 0, 100, 30)).await);
+                (id, Op::Reclaim(who, 1, 130, 30))
+            });
+        }
+        let limit = i64::try_from(room).unwrap();
+        stores[0].set_repo_limit(&repo, Some(limit)).await.unwrap();
+        let won = race_each(stores, ops.try_into().unwrap()).await;
+        assert_eq!(wins(&won), room, "{repo}: {won:?}");
+        let listed = stores[0].list_repos(130).await.unwrap();
+        let listed = listed.iter().find(|r| r.repo == repo).unwrap();
+        assert_eq!(
+            (listed.limit, listed.claimed),
+            (Some(limit), limit),
+            "{repo}"
+        );
+    }
+}
+
+/// Asks until the task is there. Nobody else wants it, so it is won or its repo is full.
+async fn claim_new<S: Store>(s: &S, id: &str) -> bool {
+    loop {
+        match s.claim_task_leased(id, "ann", 0, 100, 30).await {
+            Ok(true) => return true,
+            Ok(false) | Err(Error::Busy { .. }) => tokio::task::yield_now().await,
+            Err(Error::Refused { code, .. }) if code == "repo_full" => return false,
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// Three make a task each in a repo with room for one claim, and three claim them at that
+/// very moment.
+async fn claims_of_tasks_that_are_being_made<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let repo = format!("web{round}");
+        stores[0].set_repo_limit(&repo, Some(1)).await.unwrap();
+        let start = Arc::new(Barrier::new(stores.len()));
+        let running: Vec<_> = (0..stores.len())
+            .map(|i| {
+                let (start, s, repo) = (Arc::clone(&start), Arc::clone(&stores[i]), repo.clone());
+                tokio::spawn(async move {
+                    let id = format!("{repo}-{}", i / 2);
+                    start.wait().await;
+                    if i % 2 == 0 {
+                        insert_in(&*s, &id, &repo).await;
+                        return false;
+                    }
+                    claim_new(&*s, &id).await
+                })
+            })
+            .collect();
+        let mut won = Vec::new();
+        for r in running {
+            won.push(r.await.unwrap());
+        }
+        assert_eq!(wins(&won), 1, "{repo}: {won:?}");
+    }
+}
+
+/// Numbers that look random and are the same in every run.
+struct Rolls(u64);
+
+impl Rolls {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(self.0 >> 33).unwrap() % n
+    }
+}
+
+/// In every round six calls that nobody chose hit five tasks of one repo with room for two,
+/// all at one second. Between the rounds some leases end.
+async fn random_calls_under_one_limit<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for i in 0..5 {
+        insert_in(&*stores[0], &format!("t{i}"), "web").await;
+    }
+    stores[0].set_repo_limit("web", Some(2)).await.unwrap();
+    let (mut rolls, mut now, mut full) = (Rolls(7), 100, 0);
+    for round in 0..4 * ROUNDS {
+        now += 1;
+        let tasks = stores[0].list_tasks(None).await.unwrap();
+        let ops = OWNERS.map(|who| {
+            let t = &tasks[rolls.below(tasks.len())];
+            let holder = OWNERS.iter().find(|o| t.owner.as_deref() == Some(**o));
+            let (holder, v) = (holder.copied().unwrap_or(who), t.version);
+            let ttl = i64::try_from(rolls.below(5)).unwrap();
+            let op = match (t.state.as_str(), rolls.below(4)) {
+                ("open", _) => Op::ClaimLeased(who, v, now, ttl),
+                (_, 0) => Op::Renew(holder, v, now, ttl),
+                (_, 1) => Op::Release(holder, v, now),
+                _ => Op::Reclaim(who, v, now, ttl),
+            };
+            (t.id.clone(), op)
+        });
+        let won = race_each(stores, ops).await;
+        let claimed = stores[0].list_repos(now).await.unwrap()[0].claimed;
+        assert!(claimed <= 2, "round {round}: {claimed} claimed, {won:?}");
+        full += usize::from(claimed == 2);
+    }
+    assert!(full > ROUNDS, "the repo was full only {full} times");
+}
+
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -384,8 +517,8 @@ async fn turso(tag: &str, mvcc: bool) -> (Scratch, Vec<Arc<TursoStore>>) {
     (file, stores)
 }
 
-/// A fresh schema, with the skip rule of `pg_store.rs`.
-async fn postgres(tag: &str) -> Option<Vec<Arc<PgStore>>> {
+/// The URL and the name of a schema, with the skip rule of `pg_store.rs`.
+fn url_and_schema(tag: &str) -> Option<(String, String)> {
     let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
         assert!(
             std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
@@ -394,10 +527,39 @@ async fn postgres(tag: &str) -> Option<Vec<Arc<PgStore>>> {
         eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
         return None;
     };
-    let schema = format!("race_{}_{tag}", std::process::id());
+    Some((url, format!("race_{}_{tag}", std::process::id())))
+}
+
+async fn postgres(tag: &str) -> Option<Vec<Arc<PgStore>>> {
+    let (url, schema) = url_and_schema(tag)?;
     let s = Arc::new(PgStore::open_in_schema(&url, &schema).await.unwrap());
     s.migrate().await.unwrap();
     Some(vec![s; OWNERS.len()])
+}
+
+/// Two stores as two servers would have them, one that holds its database and one that does
+/// not. A database can have a stricter isolation level than Postgres has by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_postgres_stores_keep_one_limit() {
+    for level in ["read committed", "repeatable read", "serializable"] {
+        let tag = format!("two_{}", level.replace(' ', "_"));
+        let Some((url, schema)) = url_and_schema(&tag) else {
+            return;
+        };
+        let holder = PgStore::open_in_schema(&url, &schema).await.unwrap();
+        holder.hold().await.unwrap();
+        holder.migrate().await.unwrap();
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let level = level.replace(' ', "%5C%20");
+        let options =
+            format!("-csearch_path%3D{schema}%20-cdefault_transaction_isolation%3D{level}");
+        let other = PgStore::open(&format!("{url}{sep}options={options}")).await;
+        let (holder, other) = (Arc::new(holder), Arc::new(other.unwrap()));
+        let stores = std::array::from_fn::<_, { OWNERS.len() }, _>(|i| {
+            Arc::clone(if i < 2 { &holder } else { &other })
+        });
+        claims_and_takeovers_under_one_limit(&stores).await;
+    }
 }
 
 macro_rules! on_every_backend {
@@ -436,4 +598,7 @@ on_every_backend!(
     a_release_against_renewals,
     many_creators,
     notes_against_the_creation_of_their_task,
+    claims_and_takeovers_under_one_limit,
+    claims_of_tasks_that_are_being_made,
+    random_calls_under_one_limit,
 );

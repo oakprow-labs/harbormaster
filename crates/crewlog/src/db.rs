@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{
-    CheckpointTask, Created, Error, NewTask, Note, PgStore, Snapshot, Store, Task, TursoStore,
+    CheckpointTask, Created, Error, NewTask, Note, PgStore, Repo, Snapshot, Store, Task, TursoStore,
 };
 
 /// A store opened from a URL; see [`connect`].
@@ -250,6 +250,18 @@ impl Store for Db {
         }
     }
 
+    async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.set_repo_limit(repo, limit).await,
+            Db::Postgres(s) => s.set_repo_limit(repo, limit).await,
+        }
+    }
+    async fn list_repos(&self, now: i64) -> Result<Vec<Repo>, Error> {
+        match self {
+            Db::Turso(s) => s.list_repos(now).await,
+            Db::Postgres(s) => s.list_repos(now).await,
+        }
+    }
     async fn insert_note_fenced(
         &self,
         note: &Note,

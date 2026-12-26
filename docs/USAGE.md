@@ -43,14 +43,15 @@ One request answers with many lines: `{"op":"backup"}` sends the whole board as 
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open`, `expected_version` is its current version and the task is [for the `owner`](#a-task-for-someone); read the task first, then claim with its version.
 
 ### Refusals
-Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. In Rust it is `Error::Refused`; an MCP session gets only the text. Nothing was stored or changed, and the connection stays open. These are all the codes; treat one you do not know as a plain error.
+Some errors also have a `code`, a word for programs. For those, asking again at once will not help; the text says what has to change. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. In Rust it is `Error::Refused`; an MCP session gets only the text. Nothing was stored or changed, and the connection stays open. These are all the codes; treat one you do not know as a plain error.
 
 | Code | Comes from | What to do |
 |---|---|---|
-| `invalid` | a new note or task, a claim, a takeover | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. |
+| `invalid` | a new note or task, a claim, a takeover, in `crewlog` also `set_repo_limit` | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. |
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
+| `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none. |
 | `no_such_task` | `insert_note_on_task` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
@@ -80,6 +81,16 @@ A task with an `assignee` can be claimed and taken over only by whom it is for (
 - Whoever holds a claim can renew, finish and release it as before.
 - No request changes the assignee yet. In Rust, `crewlog` has `assign_task`.
 - In `0.2.0-alpha.2` the assignee was only a label, and anyone could claim the task.
+
+### A limit on the claims of a repo
+A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)). Without one, nothing changes.
+
+- A claim counts until its lease ends, or until it is released or finished. A task without a `repo` never counts.
+- One claim or takeover too many gets `{"error":"web is full: 2 claimed, the limit is 2; the next lease ends at 1766275500","code":"repo_full"}`, and nothing changes. The time is in Unix seconds. The place can be free earlier, if a holder finishes, or later, if it renews.
+- This is the last thing that is checked. A claim that could not win anyway is still `{"claimed":false}`, and a task for someone else is still `not_for_you`.
+- A limit of 0 pauses the repo: `web is paused: its limit is 0`.
+- A holder can always renew, finish and release. A lower limit ends no claim; it only keeps new ones out until enough have ended.
+- No request sets a limit yet. In Rust, `crewlog` has `set_repo_limit` and `list_repos`. A backup and a restore keep the limits.
 
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
