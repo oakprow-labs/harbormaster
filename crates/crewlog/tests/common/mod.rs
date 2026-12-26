@@ -1,4 +1,4 @@
-use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, NewTask, Note, Store};
+use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, NewTask, Note, Snapshot, Store, Task};
 
 pub fn note(id: &str, ts: i64, body: &str) -> Note {
     Note::new(id, ts, "tester", "observation", body)
@@ -181,6 +181,8 @@ pub async fn a_stored_claim_with_no_lease_is_freed_only_by_its_owner<S: Store>(s
         assert!(!s.renew_lease(id, "ann", 1, late, 30).await.unwrap());
         assert!(!s.release_task(id, "bob", 1, late).await.unwrap());
         assert!(!s.finish_task(id, "bob", 1, late, "done").await.unwrap());
+        assert!(!s.assign_task(id, Some("bob"), 1, late).await.unwrap());
+        assert!(!s.assign_task(id, None, 1, late).await.unwrap());
     }
     assert_eq!(s.list_tasks(None).await.unwrap(), stored);
 
@@ -757,20 +759,22 @@ pub async fn a_created_task_keeps_every_field_and_lists_without_its_brief<S: Sto
     let all = [listed, s.get_task("t2").await.unwrap().unwrap()];
     assert_eq!(s.list_tasks(None).await.unwrap(), all);
     assert_eq!(s.list_tasks(Some("open")).await.unwrap(), all);
-    assert!(s.claim_task_leased("t1", "bob", 0, 300, 30).await.unwrap());
+    let claim = s.claim_task_leased("t1", "pc/bob", 0, 300, 30).await;
+    assert!(claim.unwrap());
 }
 
 /// Also once the task was claimed, released and finished, and for another assignee.
 pub async fn repeating_a_create_changes_nothing<S: Store>(s: &S) {
     let mut new = new_task("t1");
     create(s, &new, 100).await;
+    let ann = "pc/ann";
     for step in ["created", "claimed", "released", "finished"] {
         let done = match step {
-            "claimed" => s.claim_task_leased("t1", "ann", 0, 110, 30).await,
-            "released" => s.release_task("t1", "ann", 1, 120).await,
+            "claimed" => s.claim_task_leased("t1", ann, 0, 110, 30).await,
+            "released" => s.release_task("t1", ann, 1, 120).await,
             "finished" => {
-                assert!(s.claim_task_leased("t1", "ann", 2, 130, 30).await.unwrap());
-                s.finish_task("t1", "ann", 3, 140, "done").await
+                assert!(s.claim_task_leased("t1", ann, 2, 130, 30).await.unwrap());
+                s.finish_task("t1", ann, 3, 140, "done").await
             }
             _ => Ok(true),
         };
@@ -1045,4 +1049,354 @@ pub async fn after_a_takeover_the_new_holder_lists_what_the_crashed_one_wrote<S:
     let found = s.list_notes("t1").await.unwrap();
     let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
     assert_eq!(ids, ["begun", "correction"]);
+}
+
+/// The name a task is for, the name that asks for it, and whether it may have it.
+const ADDRESSEES: [(&str, &str, bool); 30] = [
+    ("pc", "pc", true),
+    ("pc", "pc/alice", true),
+    ("pc", "pc/alice/tests", true),
+    ("pc", "pc/", true),
+    ("pc", "", false),
+    ("pc", "/", false),
+    ("pc", "p", false),
+    ("pc", "pc2", false),
+    ("pc", "pc2/alice", false),
+    ("pc", "pc-2", false),
+    ("pc", "pc alice", false),
+    ("pc", " pc", false),
+    ("pc", "/pc", false),
+    ("pc", "PC", false),
+    ("pc", "PC/alice", false),
+    ("pc", "box/w3", false),
+    ("pc", "box/pc", false),
+    ("pc", "box/pc/alice", false),
+    ("pc/alice", "pc/alice", true),
+    ("pc/alice", "pc/alice/tests", true),
+    ("pc/alice", "pc", false),
+    ("pc/alice", "pc/", false),
+    ("pc/alice", "pc/bob", false),
+    ("pc/alice", "pc/alice2", false),
+    ("p%", "pc/alice", false),
+    ("p_", "pc", false),
+    ("zoë", "zoë/日本", true),
+    ("zoë", "zoe/w", false),
+    ("🦀", "🦀/w", true),
+    ("🦀", "🦀🦀/w", false),
+];
+
+/// An open task for `assignee`, made at 0.
+async fn addressed<S: Store>(s: &S, id: &str, assignee: Option<&str>) {
+    let mut new = NewTask::new(id, "x", "lead");
+    new.assignee = assignee.map(Into::into);
+    create(s, &new, 0).await;
+}
+
+/// An open task, and one whose claim has just ended.
+pub async fn a_task_goes_only_to_whom_it_is_for<S: Store>(s: &S) {
+    for (i, (assignee, owner, theirs)) in ADDRESSEES.into_iter().enumerate() {
+        let (open, lapsed) = (format!("open-{i}"), format!("lapsed-{i}"));
+        addressed(s, &open, Some(assignee)).await;
+        addressed(s, &lapsed, Some(assignee)).await;
+        let claim = s.claim_task_leased(&lapsed, assignee, 0, 100, 30).await;
+        assert!(claim.unwrap(), "{assignee}");
+
+        for (id, version) in [(&open, 0), (&lapsed, 1)] {
+            let before = s.get_task(id).await.unwrap().unwrap();
+            let got = match version {
+                0 => s.claim_task_leased(id, owner, 0, 130, 30).await,
+                _ => s.reclaim_expired(id, owner, 1, 130, 30).await,
+            };
+            let mut after = before.clone();
+            if theirs {
+                assert!(got.unwrap(), "{id}: {assignee}, {owner}");
+                after.state = "claimed".into();
+                after.owner = Some(owner.into());
+                after.version = version + 1;
+                after.lease_until = Some(160);
+                after.updated_at = Some(130);
+            } else {
+                assert_refused(got, "not_for_you", &format!("{id} is for {assignee}, not "));
+            }
+            let stored = s.get_task(id).await.unwrap();
+            assert_eq!(stored, Some(after), "{id}: {assignee}, {owner}");
+        }
+    }
+}
+
+pub async fn a_task_for_nobody_goes_to_anyone<S: Store>(s: &S) {
+    for (i, owner) in ["", "/", "pc", "box/w3"].into_iter().enumerate() {
+        let id = format!("t{i}");
+        addressed(s, &id, None).await;
+        assert!(s.claim_task_leased(&id, owner, 0, 100, 30).await.unwrap());
+        assert!(s.reclaim_expired(&id, owner, 1, 130, 30).await.unwrap());
+    }
+}
+
+/// Until its lease ends, a task is out of reach for everybody alike.
+pub async fn a_task_whose_claim_ends_still_waits_for_whom_it_is_for<S: Store>(s: &S) {
+    for (now, ended) in [(129, false), (130, true), (131, true)] {
+        let id = format!("t{now}");
+        addressed(s, &id, Some("pc")).await;
+        let claim = s.claim_task_leased(&id, "pc/alice", 0, 100, 30).await;
+        assert!(claim.unwrap());
+        let held = s.get_task(&id).await.unwrap();
+
+        let other = s.reclaim_expired(&id, "box/w3", 1, now, 30).await;
+        if ended {
+            assert_refused(other, "not_for_you", "is for pc, not box/w3");
+        } else {
+            assert!(!other.unwrap(), "at {now}");
+        }
+        assert_eq!(s.get_task(&id).await.unwrap(), held, "at {now}");
+        let theirs = s.reclaim_expired(&id, "pc/bob", 1, now, 30).await;
+        assert_eq!(theirs.unwrap(), ended, "at {now}");
+    }
+}
+
+pub async fn a_task_given_back_is_still_for_the_same_name<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    let claim = s.claim_task_leased("t1", "pc/alice", 0, 100, 30).await;
+    assert!(claim.unwrap());
+    assert!(s.release_task("t1", "pc/alice", 1, 110).await.unwrap());
+    let other = s.claim_task_leased("t1", "box/w3", 2, 120, 30).await;
+    assert_refused(other, "not_for_you", "t1 is for pc, not box/w3");
+    let theirs = s.claim_task_leased("t1", "pc/bob", 2, 120, 30).await;
+    assert!(theirs.unwrap());
+}
+
+/// Up to `0.2.0-alpha.2` anyone could claim a task, so a board can have such claims.
+pub async fn a_holder_that_the_task_is_not_for_can_go_on_until_its_claim_ends<S: Store>(s: &S) {
+    let mut board = Snapshot::default();
+    for id in ["done", "given back", "lapsed"] {
+        let mut t = Task::new(id, "x");
+        t.state = "claimed".into();
+        t.owner = Some("box/w3".into());
+        t.assignee = Some("pc".into());
+        t.lease_until = Some(130);
+        board.tasks.push(t);
+    }
+    s.restore(&board, 0).await.unwrap();
+    let w3 = "box/w3";
+    for id in ["done", "given back", "lapsed"] {
+        assert!(s.renew_lease(id, w3, 1, 129, 30).await.unwrap(), "{id}");
+        let n = note(id, 1, "x");
+        let written = s.insert_note_fenced(&n, id, w3, 1, 158).await;
+        assert!(written.unwrap(), "{id}");
+    }
+    assert!(s.finish_task("done", w3, 1, 158, "done").await.unwrap());
+    assert!(s.release_task("given back", w3, 1, 158).await.unwrap());
+    let again = s.reclaim_expired("lapsed", w3, 1, 159, 30).await;
+    assert_refused(again, "not_for_you", "lapsed is for pc, not box/w3");
+    let theirs = s.reclaim_expired("lapsed", "pc/ann", 1, 159, 30).await;
+    assert!(theirs.unwrap());
+}
+
+/// `false` says that the task is not there to be had at this version, whoever asks.
+pub async fn a_claim_that_nobody_could_win_is_false_and_not_a_refusal<S: Store>(s: &S) {
+    for id in ["open", "held", "lapsed", "done"] {
+        addressed(s, id, Some("pc")).await;
+    }
+    for (id, ttl) in [("held", 900), ("lapsed", 30), ("done", 900)] {
+        assert!(s.claim_task_leased(id, "pc", 0, 100, ttl).await.unwrap());
+    }
+    assert!(s.finish_task("done", "pc", 1, 110, "done").await.unwrap());
+    let before = s.list_tasks(None).await.unwrap();
+
+    for who in ["pc", "box/w3"] {
+        for (id, version) in [
+            ("open", -1),
+            ("open", 1),
+            ("held", 1),
+            ("lapsed", 1),
+            ("done", 1),
+            ("missing", 0),
+        ] {
+            let got = s.claim_task_leased(id, who, version, 130, 30).await;
+            assert!(!got.unwrap(), "{who} claims {id} at {version}");
+        }
+        for (id, version) in [
+            ("open", 0),
+            ("held", 1),
+            ("lapsed", 0),
+            ("lapsed", 2),
+            ("done", 1),
+            ("missing", 0),
+        ] {
+            let got = s.reclaim_expired(id, who, version, 130, 30).await;
+            assert!(!got.unwrap(), "{who} takes over {id} at {version}");
+        }
+    }
+    assert_eq!(s.list_tasks(None).await.unwrap(), before);
+}
+
+/// A name can be as long as a request, so it is shown as an id is (ADR 0081).
+pub async fn a_refusal_shows_an_odd_or_long_name_in_quotes_or_cut<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc/alice")).await;
+    addressed(s, "the task", Some("pc")).await;
+    let long = "w".repeat(5_000);
+    for (id, owner, says) in [
+        ("t1", "box/w3", "t1 is for pc/alice, not box/w3".to_owned()),
+        ("t1", "", "t1 is for pc/alice, not \"\"".to_owned()),
+        (
+            "the task",
+            "a b\n",
+            r#""the task" is for pc, not "a b\n""#.to_owned(),
+        ),
+        (
+            "t1",
+            &long,
+            format!("t1 is for pc/alice, not {}... (5000 bytes)", &long[..100]),
+        ),
+    ] {
+        match s.claim_task_leased(id, owner, 0, 100, 30).await {
+            Err(Error::Refused { message, .. }) => assert_eq!(message, says),
+            other => panic!("{owner:?}: {other:?}"),
+        }
+    }
+}
+
+/// Whatever the task was assigned to before, and also to the same name again.
+pub async fn assigning_an_open_task_changes_whom_it_is_for<S: Store>(s: &S) {
+    create(s, &new_task("t1"), 10).await;
+    let mut expected = s.get_task("t1").await.unwrap().unwrap();
+    let steps = [Some("box/w3"), Some("box/w3"), None, None, Some("pc")];
+    for (version, assignee) in (0..).zip(steps) {
+        let now = 100 + version;
+        let assigned = s.assign_task("t1", assignee, version, now).await;
+        assert!(assigned.unwrap(), "{assignee:?}");
+        expected.assignee = assignee.map(Into::into);
+        expected.version = version + 1;
+        expected.updated_at = Some(now);
+        let stored = s.get_task("t1").await.unwrap();
+        assert_eq!(stored.as_ref(), Some(&expected));
+    }
+    let again = s.create_task(&new_task("t1"), 999).await.unwrap();
+    assert!(!again.created, "the maker may ask again");
+    assert_eq!(s.get_task("t1").await.unwrap(), Some(expected));
+}
+
+/// Alice and the box have both read the task before it is assigned again.
+pub async fn a_claim_at_the_version_from_before_a_reassignment_is_refused<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    assert!(s.assign_task("t1", Some("box"), 0, 100).await.unwrap());
+    let assigned = s.get_task("t1").await.unwrap();
+    for who in ["pc/alice", "box/w3"] {
+        let late = s.claim_task_leased("t1", who, 0, 101, 30).await;
+        assert!(!late.unwrap(), "{who}");
+    }
+    let hers = s.claim_task_leased("t1", "pc/alice", 1, 101, 30).await;
+    assert_refused(hers, "not_for_you", "t1 is for box, not pc/alice");
+    assert_eq!(s.get_task("t1").await.unwrap(), assigned);
+    let theirs = s.claim_task_leased("t1", "box/w3", 1, 101, 30).await;
+    assert!(theirs.unwrap());
+
+    addressed(s, "t2", Some("pc")).await;
+    assert!(s.assign_task("t2", None, 0, 100).await.unwrap());
+    for (version, wins) in [(0, false), (1, true)] {
+        let claim = s.claim_task_leased("t2", "lab/x", version, 101, 30).await;
+        assert_eq!(claim.unwrap(), wins, "at version {version}");
+    }
+}
+
+/// The claim ends at 130.
+pub async fn a_claim_can_be_reassigned_from_the_second_it_ends<S: Store>(s: &S) {
+    for (now, ended) in [(129, false), (130, true), (131, true)] {
+        let id = format!("t{now}");
+        addressed(s, &id, Some("pc")).await;
+        let claim = s.claim_task_leased(&id, "pc/alice", 0, 100, 30).await;
+        assert!(claim.unwrap());
+        let mut expected = s.get_task(&id).await.unwrap().unwrap();
+        let assigned = s.assign_task(&id, Some("box"), 1, now).await;
+        assert_eq!(assigned.unwrap(), ended, "at {now}");
+        if ended {
+            expected.state = "open".into();
+            expected.owner = None;
+            expected.version = 2;
+            expected.lease_until = None;
+            expected.assignee = Some("box".into());
+            expected.updated_at = Some(now);
+        }
+        let stored = s.get_task(&id).await.unwrap();
+        assert_eq!(stored, Some(expected), "at {now}");
+    }
+}
+
+/// Her clock may be behind, so her calls carry a time at which her claim was live.
+pub async fn a_reassignment_fences_the_old_holder<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    let alice = "pc/alice";
+    assert!(s.claim_task_leased("t1", alice, 0, 100, 30).await.unwrap());
+    assert!(s.assign_task("t1", Some("pc"), 1, 130).await.unwrap());
+    let refuse = async || {
+        let before = s.get_task("t1").await.unwrap();
+        let late = note("late", 1, "x");
+        for late in [
+            s.renew_lease("t1", alice, 1, 120, 30).await,
+            s.release_task("t1", alice, 1, 120).await,
+            s.finish_task("t1", alice, 1, 120, "done").await,
+            s.insert_note_fenced(&late, "t1", alice, 1, 120).await,
+            s.reclaim_expired("t1", alice, 1, 140, 30).await,
+        ] {
+            assert!(!late.unwrap());
+        }
+        assert_eq!(s.get_task("t1").await.unwrap(), before);
+    };
+    refuse().await;
+    assert!(s.claim_task_leased("t1", alice, 2, 110, 30).await.unwrap());
+    refuse().await;
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+}
+
+pub async fn a_reassignment_that_does_not_fit_changes_nothing<S: Store>(s: &S) {
+    for id in ["open", "held", "lapsed", "done", "failed"] {
+        addressed(s, id, Some("pc")).await;
+    }
+    for (id, ttl) in [("held", 900), ("lapsed", 30), ("done", 30), ("failed", 30)] {
+        assert!(s.claim_task_leased(id, "pc", 0, 100, ttl).await.unwrap());
+    }
+    for id in ["done", "failed"] {
+        assert!(s.finish_task(id, "pc", 1, 110, id).await.unwrap());
+    }
+    let before = s.list_tasks(None).await.unwrap();
+    for (id, version) in [
+        ("open", -1),
+        ("open", 1),
+        ("held", 1),
+        ("lapsed", 0),
+        ("lapsed", 2),
+        ("done", 1),
+        ("failed", 1),
+        ("missing", 0),
+    ] {
+        for assignee in [Some("box"), Some("pc"), None] {
+            let got = s.assign_task(id, assignee, version, 200).await;
+            assert!(!got.unwrap(), "{id} at {version} to {assignee:?}");
+        }
+    }
+    assert_eq!(s.list_tasks(None).await.unwrap(), before);
+}
+
+/// The rule is that of a new task. It counts bytes: `é` has two.
+pub async fn a_new_assignee_that_is_no_name_is_refused_and_changes_nothing<S: Store>(s: &S) {
+    addressed(s, "t1", Some("pc")).await;
+    let longest = "é".repeat(100);
+    let too_long = format!("{longest}a");
+    assert_eq!((longest.len(), too_long.len()), (200, 201));
+    let before = s.get_task("t1").await.unwrap();
+    for bad in [
+        "a\0b", "\0", "", "a b", "a\n", "/", "/a", "a/", "a//b", &too_long,
+    ] {
+        for (id, version) in [("t1", 0), ("t1", 1), ("missing", 0)] {
+            let got = s.assign_task(id, Some(bad), version, 100).await;
+            assert_invalid(got, "`assignee`");
+        }
+    }
+    assert_eq!(s.get_task("t1").await.unwrap(), before);
+    for (version, good) in (0..).zip([longest.as_str(), "a", "a/b/c"]) {
+        let got = s.assign_task("t1", Some(good), version, 100).await;
+        assert!(got.unwrap(), "{good}");
+        let stored = s.get_task("t1").await.unwrap().unwrap();
+        assert_eq!(stored.assignee.as_deref(), Some(good));
+    }
 }

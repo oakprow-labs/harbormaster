@@ -15,6 +15,7 @@ enum Job {
     Reclaim(String, String, i64, i64, i64, Reply<bool>),
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
+    Assign(String, Option<String>, i64, i64, Reply<bool>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
     #[cfg(test)]
@@ -76,6 +77,9 @@ impl WriterQueue {
                     }
                     Job::Release(id, owner, v, now, r) => {
                         answer(r, worker.release_task(&id, &owner, v, now).await)
+                    }
+                    Job::Assign(id, to, v, now, r) => {
+                        answer(r, worker.assign_task(&id, to.as_deref(), v, now).await)
                     }
                     Job::FencedNote(n, task, owner, v, now, r) => answer(
                         r,
@@ -218,6 +222,25 @@ impl WriterQueue {
     ) -> Result<bool, Error> {
         self.submit(|r| Job::Release(id.to_owned(), owner.to_owned(), version, now, r))
             .await
+    }
+
+    pub async fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| {
+            Job::Assign(
+                id.to_owned(),
+                assignee.map(str::to_owned),
+                expected_version,
+                now,
+                r,
+            )
+        })
+        .await
     }
 
     pub async fn insert_note_fenced(

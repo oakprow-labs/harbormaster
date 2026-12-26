@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crewlog::{Error, Note, PgStore, SCHEMA_NUMBER, Snapshot, Store, Task};
+use crewlog::{Error, NewTask, Note, PgStore, SCHEMA_NUMBER, Snapshot, Store, Task};
 
 mod place;
 
@@ -169,6 +169,59 @@ async fn a_claim_from_before_the_restore_no_longer_counts() {
             let got = s.reclaim_expired("held", "bob", version, now, 50).await;
             assert_eq!(got.unwrap(), taken, "{} at {now}", to.name());
         }
+    }
+}
+
+/// The board has a task for `box`, which was for `pc` first, and one that `pc` holds.
+#[tokio::test]
+async fn a_task_is_still_for_the_same_name_after_a_restore() {
+    for (from, to) in Place::all("for").iter().zip(Place::all("for_again")) {
+        let s = from.store().await;
+        for id in ["open", "held"] {
+            let mut new = NewTask::new(id, "work", "lead");
+            new.assignee = text("pc");
+            s.create_task(&new, 10).await.unwrap();
+        }
+        let claim = s.claim_task_leased("held", "pc/ann", 0, 100, 50).await;
+        assert!(claim.unwrap());
+        assert!(s.assign_task("open", Some("box"), 0, 100).await.unwrap());
+        let board = s.snapshot().await.unwrap();
+
+        let s = to.store().await;
+        s.restore(&board, 110).await.unwrap();
+        let name = to.name();
+        let restored = s.snapshot().await.unwrap();
+        let mut expected = board.clone();
+        for t in &mut expected.tasks {
+            t.version = 110_000;
+        }
+        assert_eq!(restored, expected, "{name}");
+
+        for (id, version) in [("open", 1), ("held", 1), ("held", 110_000)] {
+            let late = s.assign_task(id, Some("lab"), version, 149).await;
+            assert!(!late.unwrap(), "{name}: {id} at {version}");
+        }
+        for refused in [
+            s.claim_task_leased("open", "pc/ann", 110_000, 150, 50)
+                .await,
+            s.reclaim_expired("held", "box/w3", 110_000, 150, 50).await,
+        ] {
+            assert!(
+                matches!(&refused, Err(Error::Refused { code, .. }) if code == "not_for_you"),
+                "{name}: {refused:?}"
+            );
+        }
+        assert_eq!(s.snapshot().await.unwrap(), restored, "{name}");
+
+        let claim = s
+            .claim_task_leased("open", "box/w3", 110_000, 150, 50)
+            .await;
+        assert!(claim.unwrap(), "{name}");
+        assert!(s.assign_task("held", None, 110_000, 150).await.unwrap());
+        let claim = s
+            .claim_task_leased("held", "box/w3", 110_001, 150, 50)
+            .await;
+        assert!(claim.unwrap(), "{name}");
     }
 }
 

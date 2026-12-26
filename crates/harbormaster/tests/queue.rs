@@ -105,3 +105,31 @@ async fn a_refused_note_on_a_task_does_not_stop_the_queue() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].received_at, Some(7));
 }
+
+#[tokio::test]
+async fn a_refused_claim_or_assignment_does_not_stop_the_queue() {
+    let q = queue().await;
+    let mut new = NewTask::new("t1", "x", "lead");
+    new.assignee = Some("pc".into());
+    q.create_task(&new, 0).await.unwrap();
+    for (refused, word) in [
+        (
+            q.claim_task_leased("t1", "box/w3", 0, 5, 30).await,
+            "not_for_you",
+        ),
+        (q.assign_task("t1", Some("a b"), 0, 6).await, "invalid"),
+    ] {
+        let err = refused.unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { code, .. } if code == word),
+            "{err:?}"
+        );
+    }
+    assert!(q.assign_task("t1", Some("box"), 0, 7).await.unwrap());
+    assert!(!q.assign_task("t1", None, 0, 8).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.assignee.as_deref(), t.version), (Some("box"), 1));
+    assert_eq!(t.updated_at, Some(7));
+    let claim = q.claim_task_leased("t1", "box/w3", 1, 9, 30).await;
+    assert!(claim.unwrap());
+}

@@ -56,6 +56,10 @@ const NOTE: &str = "id, ts, author, kind, body, task, received_at";
 const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
      created_by, created_at, updated_at";
 
+/// Whether the task is for the owner, who is bound twice, as in `crate::is_for`.
+const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?
+     OR substr(?, 1, length(assignee) + 1) = assignee || '/')";
+
 const IN_USE: &str = "another harbormaster server is using this database";
 
 /// First half of the advisory lock's key, "HARB" in ASCII. It must never change:
@@ -554,19 +558,26 @@ impl Store for PgStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
-                 lease_until = ?, updated_at = ? WHERE id = ? AND version = ?
-                 AND state = 'open'",
+                &format!(
+                    "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
+                     lease_until = ?, updated_at = ? WHERE id = ? AND version = ?
+                     AND state = 'open' AND {FOR_OWNER}"
+                ),
                 |q| {
                     q.bind(owner)
                         .bind(until)
                         .bind(now)
                         .bind(id)
                         .bind(expected_version)
+                        .bind(owner)
+                        .bind(owner)
                 },
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        crate::lost_claim(self.get_task(id).await?, owner, expected_version)
     }
 
     async fn renew_lease(
@@ -601,10 +612,12 @@ impl Store for PgStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
-                 updated_at = ?
-                 WHERE id = ? AND version = ? AND state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?",
+                &format!(
+                    "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
+                     updated_at = ?
+                     WHERE id = ? AND version = ? AND state = 'claimed'
+                     AND lease_until IS NOT NULL AND lease_until <= ? AND {FOR_OWNER}"
+                ),
                 |q| {
                     q.bind(owner)
                         .bind(until)
@@ -612,10 +625,15 @@ impl Store for PgStore {
                         .bind(id)
                         .bind(version)
                         .bind(now)
+                        .bind(owner)
+                        .bind(owner)
                 },
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        crate::lost_takeover(self.get_task(id).await?, owner, version, now)
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
@@ -708,6 +726,32 @@ impl Store for PgStore {
                  WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
                  AND (lease_until IS NULL OR lease_until > ?)",
                 |q| q.bind(now).bind(id).bind(owner).bind(version).bind(now),
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        crate::check_assignee(assignee)?;
+        let changed = self
+            .run(
+                "UPDATE tasks SET assignee = ?, state = 'open', owner = NULL,
+                 version = version + 1, lease_until = NULL, updated_at = ?
+                 WHERE id = ? AND version = ? AND (state = 'open' OR (state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?))",
+                |q| {
+                    q.bind(assignee)
+                        .bind(now)
+                        .bind(id)
+                        .bind(expected_version)
+                        .bind(now)
+                },
             )
             .await?;
         Ok(changed == 1)
