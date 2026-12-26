@@ -30,7 +30,7 @@ os.execv(sys.argv[2], sys.argv[2:])
 /// the signal, sends the signal, and lets it go on. Exits with the server's exit code.
 #[cfg(target_os = "linux")]
 const WHILE_INSTALLING: &str = r#"
-import ctypes, os, platform, signal, struct, sys
+import ctypes, os, platform, signal, struct, sys, time
 TRACEME, DETACH, SYSCALL, SETOPTIONS, GET_SYSCALL_INFO = 0, 17, 24, 0x4200, 0x420E
 MARK_SYSCALLS, KILL_WITH_TRACER = 1, 0x100000
 PR_SET_PDEATHSIG = 1
@@ -76,6 +76,8 @@ while True:
     call, which, action = struct.unpack_from("=3Q", info.raw, 24)
     installing = entry and call == RT_SIGACTION and which == number and action != 0
 os.kill(pid, number)
+# This thread is still held. If any other takes the signal, let it do so now.
+time.sleep(0.3)
 ptrace(DETACH, pid)
 _, status = os.waitpid(pid, 0)
 sys.exit(os.waitstatus_to_exitcode(status) & 0xFF)
