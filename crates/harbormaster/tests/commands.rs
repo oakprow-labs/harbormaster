@@ -963,6 +963,30 @@ fn a_restore_into_memory_leaves_nothing_behind() {
 }
 
 #[test]
+fn backup_and_restore_say_how_many_repo_limits_they_wrote() {
+    let dir = Dir::new("counted");
+    for (limits, says) in [
+        (0, "3 tasks and 3 notes"),
+        (1, "3 tasks and 3 notes, and 1 repo limit"),
+        (2, "3 tasks and 3 notes, and 2 repo limits"),
+    ] {
+        let mut board = large_board(3);
+        let repos = ["api", "web"].into_iter().take(limits);
+        board.repo_limits = repos.map(|repo| RepoLimit::new(repo, 1)).collect();
+        let start = dir.file(&format!("start{limits}"));
+        write(&start, &board);
+        let db = Database::new("turso").unwrap();
+        let (told, _) = tells(&["restore", &start, &db.url]);
+        assert_eq!(told, format!("restored {says}\n"));
+
+        let server = Server::start(&db.url);
+        let file = dir.file(&format!("board{limits}"));
+        let (told, _) = tells(&["backup", &server.addr, &file]);
+        assert_eq!(told, format!("backed up {says} to {file}\n"));
+    }
+}
+
+#[test]
 fn a_wrong_command_line_exits_2_and_does_nothing() {
     let dir = Dir::new("usage");
     let file = dir.file("board");
