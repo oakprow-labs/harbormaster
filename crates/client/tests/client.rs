@@ -343,8 +343,8 @@ async fn a_task_with_a_brief_goes_only_to_a_program_that_shows_briefs() {
     let mut c = start().await;
     c.create_task(&with_brief()).await.unwrap();
     let open = c.get_task("t1").await.unwrap();
-    let claim = c.claim_task_leased("t1", "ann", 0, 0).await;
-    let takeover = c.reclaim_expired("t1", "bob", 1, 60).await;
+    let claim = c.claim_task_leased("t1", "pc/ann", 0, 0).await;
+    let takeover = c.reclaim_expired("t1", "pc/bob", 1, 60).await;
     for refused in [claim, takeover] {
         let err = refused.unwrap_err();
         assert!(
@@ -360,6 +360,6 @@ async fn a_task_with_a_brief_goes_only_to_a_program_that_shows_briefs() {
     assert_eq!(c.get_task("t1").await.unwrap(), open);
 
     c.show_briefs();
-    assert!(c.claim_task_leased("t1", "ann", 0, 0).await.unwrap());
-    assert!(c.reclaim_expired("t1", "bob", 1, 60).await.unwrap());
+    assert!(c.claim_task_leased("t1", "pc/ann", 0, 0).await.unwrap());
+    assert!(c.reclaim_expired("t1", "pc/bob", 1, 60).await.unwrap());
 }

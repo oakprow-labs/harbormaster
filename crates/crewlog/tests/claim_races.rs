@@ -1,5 +1,5 @@
-//! Creates, claims, renewals, reclaims, releases and notes that hit one task at the same moment
-//! over separate connections: several stores on one Turso file (plain WAL and
+//! Creates, claims, renewals, reclaims, releases, reassignments and notes that hit one task at
+//! the same moment over separate connections: several stores on one Turso file (plain WAL and
 //! MVCC), or the connection pool of one Postgres store.
 
 use std::sync::Arc;
@@ -10,16 +10,18 @@ use tokio::sync::Barrier;
 const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
 const ROUNDS: usize = 25;
 
-/// Owner and version, then `now` and `ttl` where the call takes them.
+/// Owner or assignee and version, then `now` and `ttl` where the call takes them.
 #[derive(Clone, Copy)]
 enum Op {
     ClaimLeased(&'static str, i64, i64, i64),
     Renew(&'static str, i64, i64, i64),
     Reclaim(&'static str, i64, i64, i64),
     Release(&'static str, i64, i64),
+    Assign(Option<&'static str>, i64, i64),
 }
 
-/// Asks again while the database is busy: a busy error writes nothing.
+/// Asks again while the database is busy: a busy error writes nothing. A task that is for
+/// someone else counts as lost.
 async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
     loop {
         let done = match op {
@@ -27,9 +29,12 @@ async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
             Op::Renew(who, v, now, ttl) => s.renew_lease(id, who, v, now, ttl).await,
             Op::Reclaim(who, v, now, ttl) => s.reclaim_expired(id, who, v, now, ttl).await,
             Op::Release(who, v, now) => s.release_task(id, who, v, now).await,
+            Op::Assign(to, v, now) => s.assign_task(id, to, v, now).await,
         };
-        if !matches!(done, Err(Error::Busy { .. })) {
-            return done.unwrap();
+        match done {
+            Err(Error::Busy { .. }) => {}
+            Err(Error::Refused { code, .. }) if code == "not_for_you" => return false,
+            done => return done.unwrap(),
         }
     }
 }
@@ -89,6 +94,106 @@ async fn many_claimers<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
             "{id} was held"
         );
         assert_eq!(the_task(stores, &id).await, t);
+    }
+}
+
+async fn insert_for<S: Store>(s: &S, id: &str, assignee: &str) {
+    let mut new = NewTask::new(id, "contested", "ann");
+    new.assignee = Some(assignee.into());
+    assert_eq!(create(s, &new).await, Some(true));
+}
+
+/// Six ask for the open task, and then for its claim that has ended. The task is for one of
+/// them, who gets it however late it is.
+async fn one_addressee_among_others<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    const OTHERS: [&str; OWNERS.len()] = ["box/w3", "pc2", "PC/ann", "p", "pc2/ann", "box/pc"];
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        insert_for(&*stores[0], &id, "pc").await;
+        for (version, who) in [(0, "pc/ann"), (1, "pc/bob")] {
+            let mut ops = OTHERS.map(|other| match version {
+                0 => Op::ClaimLeased(other, 0, 100, 30),
+                _ => Op::Reclaim(other, 1, 130, 30),
+            });
+            let theirs = round % ops.len();
+            ops[theirs] = match version {
+                0 => Op::ClaimLeased(who, 0, 100, 30),
+                _ => Op::Reclaim(who, 1, 130, 30),
+            };
+            let won = race(stores, &id, ops).await;
+            assert!(won[theirs] && wins(&won) == 1, "{id}: {won:?}");
+            let t = the_task(stores, &id).await;
+            assert_eq!((t.owner.as_deref(), t.version), (Some(who), version + 1));
+        }
+    }
+}
+
+/// Two assign the open task while four claim it. Only one of the first four can win: the
+/// version rises either way, so a claim at the old one never gets the task under its new
+/// name.
+async fn reassignments_against_claims<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        insert_for(&*stores[0], &id, "pc").await;
+        let ops = [
+            Op::Assign(Some("box"), 0, 100),
+            Op::Assign(None, 0, 100),
+            Op::ClaimLeased("pc/ann", 0, 100, 30),
+            Op::ClaimLeased("pc/bob", 0, 100, 30),
+            Op::ClaimLeased("box/w3", 0, 100, 30),
+            Op::ClaimLeased("lab/x", 0, 100, 30),
+        ];
+        let won = race(stores, &id, ops).await;
+        assert_eq!(wins(&won), 1, "{id}: {won:?}");
+        let expected = match won.iter().position(|w| *w).unwrap() {
+            0 => ("open", None, Some("box")),
+            1 => ("open", None, None),
+            2 => ("claimed", Some("pc/ann"), Some("pc")),
+            3 => ("claimed", Some("pc/bob"), Some("pc")),
+            _ => panic!("{id} went to someone it is not for: {won:?}"),
+        };
+        let t = the_task(stores, &id).await;
+        let state = (t.state.as_str(), t.owner.as_deref(), t.assignee.as_deref());
+        assert_eq!((state, t.version), (expected, 1), "{id}: {won:?}");
+    }
+}
+
+/// The holder renews in the last second it may, while two take over and two assign the
+/// task in the second the lease ends.
+async fn reassignments_against_a_renewal_and_takeovers<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        insert_for(&*stores[0], &id, "pc").await;
+        assert!(run(&*stores[0], &id, Op::ClaimLeased("pc/ann", 0, 100, 30)).await);
+        let ops = [
+            Op::Assign(Some("box"), 1, 130),
+            Op::Assign(None, 1, 130),
+            Op::Renew("pc/ann", 1, 129, 500),
+            Op::Reclaim("pc/bob", 1, 130, 30),
+            Op::Reclaim("box/w3", 1, 130, 30),
+            Op::Reclaim("lab/x", 1, 130, 30),
+        ];
+        let won = race(stores, &id, ops).await;
+        assert_eq!(wins(&won), 1, "{id}: {won:?}");
+        let expected = match won.iter().position(|w| *w).unwrap() {
+            0 => (None, Some("box"), 2, None),
+            1 => (None, None, 2, None),
+            2 => (Some("pc/ann"), Some("pc"), 1, Some(629)),
+            3 => (Some("pc/bob"), Some("pc"), 2, Some(160)),
+            _ => panic!("{id} went to someone it is not for: {won:?}"),
+        };
+        let t = the_task(stores, &id).await;
+        let state = if t.owner.is_some() { "claimed" } else { "open" };
+        assert_eq!(t.state, state, "{id}: {won:?}");
+        let stored = (
+            t.owner.as_deref(),
+            t.assignee.as_deref(),
+            t.version,
+            t.lease_until,
+        );
+        assert_eq!(stored, expected, "{id}: {won:?}");
     }
 }
 
@@ -324,6 +429,9 @@ macro_rules! on_every_backend {
 
 on_every_backend!(
     many_claimers,
+    one_addressee_among_others,
+    reassignments_against_claims,
+    reassignments_against_a_renewal_and_takeovers,
     a_renewal_against_takeovers,
     a_release_against_renewals,
     many_creators,
