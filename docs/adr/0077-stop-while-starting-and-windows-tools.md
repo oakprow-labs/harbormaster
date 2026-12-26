@@ -37,3 +37,5 @@ Status: proposed, 2026-12-23. Adds to ADR 0046 and ADR 0061.
 Revisit: when `?mvcc` databases are created safely, when someone has followed the page on a PC, or when Turso no longer needs `clang-cl`.
 
 Edit (2026-12-23): the first limit is closed by [ADR 0084](0084-new-mvcc-database-under-another-name.md). A new `?mvcc` database is made under another name and gets its own when it is complete, so the next start finishes what a stop or a kill cut off there too. It can still happen on an empty file made beforehand, and a file that an older version left damaged stays damaged; the error then says which files to delete.
+
+Edit (2026-12-26): the server now holds SIGINT and SIGTERM back from just before it starts its threads until both are registered. Before, one that arrived while they were being registered could be lost, and the server ran on until it got a second. A signal in that time now ends the server with exit 0. The limit about a key pressed "in its first moments" is left only for the moment before that, where the signal still kills the program. Windows is unchanged.

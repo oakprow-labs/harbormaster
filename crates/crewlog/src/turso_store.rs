@@ -1,10 +1,11 @@
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::sync::oneshot;
+use tokio::sync::{RwLock, RwLockReadGuard, oneshot};
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Database, Row, Value};
 
@@ -18,6 +19,8 @@ const FIRST_BACKOFF: Duration = Duration::from_millis(5);
 /// After how many of Turso's instructions a read looks again whether its caller has gone.
 /// A row takes 5 to 20.
 const LOOK_EVERY: u64 = 256;
+/// How long one attempt of a checkpoint on plain WAL waits for the writes before it.
+const WAIT_FOR_WRITES: Duration = Duration::from_secs(5);
 
 const SCHEMA: [&str; 2] = [
     "CREATE TABLE IF NOT EXISTS notes (
@@ -103,8 +106,20 @@ impl Drop for CheckpointTask {
 /// it holds up no other task, on any runtime or none. At most half as many searches and
 /// snapshots run at once as there are processors, but at least two, and the others wait
 /// their turn. The same goes for lists and counts, apart from the searches. Dropping the
-/// future stops the read soon. Reads by id, writes and checkpoints run where they are
-/// polled (ADR 0089).
+/// future stops the read soon.
+///
+/// Reads by id and writes run where they are polled, so a slow one holds up
+/// its thread. Each gives way once before it begins, so a loop of them does not stop the
+/// caller's timers and other tasks. No write gives way after its commit: one that is
+/// dropped at that first pause stored nothing, `restore` and `migrate` too (ADR 0089).
+///
+/// A checkpoint and the other work of one store take turns, so it refuses none of it,
+/// however slow the disk is: a write waits for it, and in MVCC mode a read does too.
+/// A checkpoint runs on a thread of the store's own, so it waits for its turn, works and
+/// gives the turn back whether or not its future is polled. Dropping the future ends a
+/// wait for a turn, but a checkpoint that Turso has begun usually runs to its end. A store
+/// makes one checkpoint at a time, and the next waits for it. If the system gives no
+/// thread, a checkpoint runs on the thread that polls it and holds that thread up.
 pub struct TursoStore {
     db: Database,
     conn: Connection,
@@ -113,6 +128,17 @@ pub struct TursoStore {
     /// For lists and counts, which must not wait for searches. Most are short, but
     /// `list_notes` goes through every note, since there is no index on `notes.task`.
     lists: Arc<Readers>,
+    /// For checkpoints, which must wait for no read. They run one at a time, so that
+    /// one which only tries for its turn is not refused by another, as at a stop, when
+    /// the scheduled one has been dropped but is still at work.
+    checkpoints: Arc<Readers>,
+    /// A checkpoint takes it alone. Each attempt of a write shares it, and in MVCC mode
+    /// each attempt of a read too, since there a checkpoint refuses every new transaction.
+    /// Nothing takes it twice, and nothing keeps it through a pause between attempts.
+    turns: Arc<RwLock<()>>,
+    mvcc: AtomicBool,
+    /// [`WAIT_FOR_WRITES`], but for tests.
+    wait_for_writes: Duration,
 }
 
 fn is_retryable(err: &turso::Error) -> bool {
@@ -125,6 +151,32 @@ fn backend(e: turso::Error) -> Error {
 
 fn cannot_open(path: &str, e: &turso::Error) -> Error {
     Error::Backend(format!("cannot open {path}: {e}"))
+}
+
+async fn truncate(db: Database) -> Result<(), turso::Error> {
+    let conn = db.connect()?;
+    let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+    if let Some(row) = rows.next().await?
+        && matches!(row.get_value(0)?, Value::Integer(1))
+    {
+        return Err(turso::Error::Busy("checkpoint blocked".into()));
+    }
+    while rows.next().await?.is_some() {}
+    Ok(())
+}
+
+/// Runs `work` for as long as somebody waits for `answer`.
+async fn unless_gone<T, A>(
+    answer: &mut oneshot::Sender<A>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut gone = std::pin::pin!(answer.closed());
+    let mut work = std::pin::pin!(work);
+    std::future::poll_fn(|cx| match gone.as_mut().poll(cx) {
+        Poll::Ready(()) => Poll::Ready(None),
+        Poll::Pending => work.as_mut().poll(cx).map(Some),
+    })
+    .await
 }
 
 /// Turso panics on some damaged files. Here that is an error about the file.
@@ -242,13 +294,25 @@ impl TursoStore {
     }
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
-        let db = turso::Builder::new_local(path).build().await?;
+        Self::from_builder(turso::Builder::new_local(path)).await
+    }
+
+    async fn from_builder(builder: turso::Builder) -> Result<Self, turso::Error> {
+        let db = builder.build().await?;
         let conn = db.connect()?;
+        let mode = fetch(&conn, "PRAGMA journal_mode", vec![], |r| {
+            text(r.get_value(0)?)
+        })
+        .await?;
         Ok(Self {
             db,
             conn,
             searches: Readers::new(),
             lists: Readers::new(),
+            checkpoints: Readers::one_at_a_time(),
+            turns: Arc::default(),
+            mvcc: AtomicBool::new(mode.iter().any(|m| m == "mvcc")),
+            wait_for_writes: WAIT_FOR_WRITES,
         })
     }
 
@@ -304,6 +368,7 @@ impl TursoStore {
         let got = self
             .pragma(&format!("PRAGMA journal_mode = '{mode}'"))
             .await?;
+        self.mvcc.store(got == "mvcc", Ordering::Relaxed);
         if got == mode {
             Ok(())
         } else {
@@ -346,20 +411,106 @@ impl TursoStore {
         unreachable!("the loop returns on its last attempt")
     }
 
-    /// Folds the WAL into the database file and truncates it (ADR 0002, point 4).
-    pub async fn checkpoint(&self) -> Result<(), Error> {
-        self.retrying(|| async {
-            let conn = self.db.connect()?;
-            let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
-            if let Some(row) = rows.next().await?
-                && matches!(row.get_value(0)?, Value::Integer(1))
-            {
-                return Err(turso::Error::Busy("checkpoint blocked".into()));
+    fn is_mvcc(&self) -> bool {
+        self.mvcc.load(Ordering::Relaxed)
+    }
+
+    /// [`retrying`](Self::retrying) for a read that runs where it is polled. In MVCC mode
+    /// each attempt waits for a checkpoint to end.
+    async fn reading<T, F, Fut>(&self, mut op: F) -> Result<T, Error>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, turso::Error>>,
+    {
+        self.retrying(|| {
+            let attempt = op();
+            async {
+                let _turn = self.read_turn().await;
+                attempt.await
             }
-            while rows.next().await?.is_some() {}
-            Ok(())
         })
         .await
+    }
+
+    async fn read_turn(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        if self.is_mvcc() {
+            Some(self.turns.read().await)
+        } else {
+            None
+        }
+    }
+
+    /// One attempt of a checkpoint, with its turn, on a thread of the store's own. A
+    /// future of the caller's that waited for the turn could be given it and then not be
+    /// polled, while its task waits for a write that needs it, for ever.
+    ///
+    /// On plain WAL it waits for the writes in progress, and those that come meanwhile
+    /// wait behind it. The wait has a limit, since a write future that has its turn can be
+    /// left unpolled too. In MVCC mode it only tries, since a search or a backup holds a
+    /// turn for as long as it takes, and everybody would wait behind a waiting checkpoint.
+    async fn checkpoint_attempt(&self) -> Result<(), turso::Error> {
+        let (mut answer, answered) = oneshot::channel();
+        let db = self.db.clone();
+        let turns = Arc::clone(&self.turns);
+        let wait = (!self.is_mvcc()).then_some(self.wait_for_writes);
+        self.checkpoints.run(Box::new(move || {
+            let turn = match (turns.try_write(), wait) {
+                (Ok(turn), _) => Some(turn),
+                (Err(_), Some(wait)) => {
+                    let deadline = Instant::now() + wait;
+                    readers::block_until(deadline, unless_gone(&mut answer, turns.write()))
+                        .flatten()
+                }
+                (Err(_), None) => None,
+            };
+            let out = match turn {
+                Some(_) => readers::block_on(unless_gone(&mut answer, truncate(db))),
+                None => Some(Err(turso::Error::Busy("the checkpoint got no turn".into()))),
+            };
+            // The turn is given back before the answer is.
+            drop(turn);
+            if let Some(out) = out {
+                drop(answer.send(out));
+            }
+        }));
+        answered.await.unwrap_or_else(|_| {
+            Err(turso::Error::Error(
+                "the database panicked in a checkpoint".into(),
+            ))
+        })
+    }
+
+    /// [`retrying`](Self::retrying) for a write. It gives way first, before it takes a
+    /// connection or a lock and before anything is stored: Turso does a whole write, its
+    /// flush to the disk too, in one poll, so a loop of writes would never give way. It
+    /// never gives way after the commit, where a caller who drops it would not learn
+    /// that it was stored (ADR 0089).
+    async fn writing<T, F, Fut>(&self, mut op: F) -> Result<T, Error>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, turso::Error>>,
+    {
+        tokio::task::yield_now().await;
+        self.retrying(|| {
+            let attempt = op();
+            async {
+                let _turn = self.turns.read().await;
+                attempt.await
+            }
+        })
+        .await
+    }
+
+    /// Folds the WAL into the database file and truncates it (ADR 0002, point 4). It
+    /// gives way first, so that a loop of checkpoints holds up no other task. On plain WAL
+    /// it waits for the writes of this store that are in progress, at most 5 seconds at
+    /// each of its 8 attempts, so about 40 seconds in all before it fails with
+    /// [`Error::Busy`]. It also waits for a checkpoint of this store that is at work, for
+    /// as long as that takes. In MVCC mode it fails with that if reads or writes of this store are
+    /// at work at every attempt.
+    pub async fn checkpoint(&self) -> Result<(), Error> {
+        tokio::task::yield_now().await;
+        self.retrying(|| self.checkpoint_attempt()).await
     }
 
     /// Checkpoints every `interval` until the returned handle is dropped or
@@ -411,7 +562,7 @@ impl TursoStore {
         params: Vec<Value>,
         read: fn(&Row) -> Result<T, turso::Error>,
     ) -> Result<Vec<T>, Error> {
-        self.retrying(|| async {
+        self.reading(|| async {
             let conn = self.db.connect()?;
             fetch(&conn, sql, params.clone(), read).await
         })
@@ -437,6 +588,30 @@ impl TursoStore {
             crate::check_room(repo, &claims)?;
         }
         Ok(false)
+    }
+
+    /// [`Store::get_note`] without giving way, for a write that reads after it has run.
+    async fn note_by_id(&self, id: &str) -> Result<Option<Note>, Error> {
+        let rows = self
+            .look_up(
+                &format!("SELECT {NOTE} FROM notes WHERE id = ?1"),
+                vec![s(id)],
+                note,
+            )
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// [`Store::get_task`] without giving way, for a write that reads after it has run.
+    async fn task_by_id(&self, id: &str) -> Result<Option<Task>, Error> {
+        let rows = self
+            .look_up(
+                &format!("SELECT {TASK}, brief FROM tasks WHERE id = ?1"),
+                vec![s(id)],
+                task,
+            )
+            .await?;
+        Ok(rows.into_iter().next())
     }
 
     /// Reads a list or a count, which can grow with the board, so not on the caller's thread.
@@ -480,6 +655,12 @@ impl TursoStore {
         let caller = Arc::new(());
         let waits = Arc::downgrade(&caller);
         let db = self.db.clone();
+        // Taken here and not on the reader's thread, which may be the caller's own. The
+        // read gives it back, also if its caller has gone.
+        let turn = match self.is_mvcc() {
+            true => Some(Arc::clone(&self.turns).read_owned().await),
+            false => None,
+        };
         readers.run(Box::new(move || {
             let gone = move || waits.strong_count() == 0;
             if gone() {
@@ -487,6 +668,7 @@ impl TursoStore {
             }
             // The connection and the database are let go before the answer is given.
             let out = readers::block_on(async move {
+                let _turn = turn;
                 let conn = db.connect()?;
                 conn.set_progress_handler(LOOK_EVERY, Some(gone))?;
                 read(conn).await
@@ -503,7 +685,7 @@ impl TursoStore {
     }
 
     pub(crate) async fn schema_number(&self) -> Result<i64, Error> {
-        self.retrying(|| async { schema_number(&self.db.connect()?).await })
+        self.reading(|| async { schema_number(&self.db.connect()?).await })
             .await
     }
 
@@ -560,7 +742,7 @@ impl TursoStore {
     }
 
     pub(crate) async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {
-        self.retrying(|| self.conn.execute(sql, params.clone()))
+        self.writing(|| self.conn.execute(sql, params.clone()))
             .await
     }
 }
@@ -716,14 +898,8 @@ impl Store for TursoStore {
     }
 
     async fn get_note(&self, id: &str) -> Result<Option<Note>, Error> {
-        let rows = self
-            .look_up(
-                &format!("SELECT {NOTE} FROM notes WHERE id = ?1"),
-                vec![s(id)],
-                note,
-            )
-            .await?;
-        Ok(rows.into_iter().next())
+        tokio::task::yield_now().await;
+        self.note_by_id(id).await
     }
 
     async fn count_notes(&self) -> Result<i64, Error> {
@@ -776,18 +952,12 @@ impl Store for TursoStore {
         if changed == 1 {
             return Ok(Created { created: true });
         }
-        crate::already_there(new, self.get_task(&new.id).await?)
+        crate::already_there(new, self.task_by_id(&new.id).await?)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
-        let rows = self
-            .look_up(
-                &format!("SELECT {TASK}, brief FROM tasks WHERE id = ?1"),
-                vec![s(id)],
-                task,
-            )
-            .await?;
-        Ok(rows.into_iter().next())
+        tokio::task::yield_now().await;
+        self.task_by_id(id).await
     }
 
     async fn claim_task_leased(
@@ -819,7 +989,7 @@ impl Store for TursoStore {
         if changed == 1 {
             return Ok(true);
         }
-        let free = crate::claimable(self.get_task(id).await?, expected_version);
+        let free = crate::claimable(self.task_by_id(id).await?, expected_version);
         self.lost(free, owner, now).await
     }
 
@@ -880,7 +1050,7 @@ impl Store for TursoStore {
         if changed == 1 {
             return Ok(true);
         }
-        let free = crate::lapsed(self.get_task(id).await?, version, now);
+        let free = crate::lapsed(self.task_by_id(id).await?, version, now);
         self.lost(free, owner, now).await
     }
 
@@ -922,11 +1092,11 @@ impl Store for TursoStore {
 
     async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
         // Before `migrate`, so that a database with rows is not upgraded either.
-        self.retrying(|| async { check_empty(&self.db.connect()?).await })
+        self.reading(|| async { check_empty(&self.db.connect()?).await })
             .await??;
         self.migrate().await?;
         let board = board.restored(now);
-        self.retrying(|| async {
+        self.writing(|| async {
             let mut conn = self.db.connect()?;
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1079,7 +1249,7 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        Ok(changed == 1 || self.get_note(&n.id).await?.is_some())
+        Ok(changed == 1 || self.note_by_id(&n.id).await?.is_some())
     }
 
     async fn insert_note_on_task(&self, n: &Note, task_id: &str, now: i64) -> Result<(), Error> {
@@ -1102,7 +1272,7 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        if changed == 1 || self.get_note(&n.id).await?.is_some() {
+        if changed == 1 || self.note_by_id(&n.id).await?.is_some() {
             return Ok(());
         }
         Err(crate::no_such_task(task_id))
@@ -1117,6 +1287,9 @@ impl Store for TursoStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod turns_tests;
 
 #[cfg(test)]
 mod tests {
