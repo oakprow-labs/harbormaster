@@ -28,6 +28,12 @@ fn frontmatter(text: &str) -> &str {
 }
 
 #[test]
+fn the_frontmatter_states_the_licence_of_a_copied_file() {
+    let fm = frontmatter(SKILL);
+    assert!(fm.lines().any(|l| l == "license: AGPL-3.0-only"), "{fm}");
+}
+
+#[test]
 fn the_frontmatter_names_the_skill_and_says_when_to_use_it() {
     let fm = frontmatter(SKILL);
     assert!(fm.lines().any(|l| l == "name: harbormaster"), "{fm}");
