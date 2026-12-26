@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
@@ -441,6 +442,32 @@ async fn a_waiting_checkpoint_that_is_dropped_holds_up_no_write() {
     // The write is still at work, and new ones no longer wait behind the checkpoint.
     until(|| s.turns.try_read().is_ok()).await;
     held.finish();
+}
+
+/// Another store's write holds the file, so this one's is refused and pauses before it
+/// tries again. A checkpoint must be able to take its turn then.
+#[tokio::test]
+async fn a_write_keeps_no_turn_through_a_retry_pause() {
+    let board = Board::new("retry-pause", false).await;
+    let s = &board.store;
+    let path = board.folder.join("crew.db").display().to_string();
+    let other = TursoStore::open(&path).await.unwrap();
+    other.conn.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+
+    let attempts = AtomicU32::new(0);
+    let mut write = pin!(s.writing(|| async {
+        let out = s.conn.execute("DELETE FROM notes", ()).await;
+        attempts.fetch_add(1, Ordering::Relaxed);
+        out
+    }));
+    // Once an attempt has ended and the call has not, it is in a pause.
+    while attempts.load(Ordering::Relaxed) == 0 {
+        assert!(poll_once(write.as_mut()).await.is_pending());
+    }
+    assert!(s.turns.try_write().is_ok(), "the turn was kept");
+
+    other.conn.execute("COMMIT", ()).await.unwrap();
+    assert_eq!(write.await.unwrap(), 1);
 }
 
 /// As at a stop: the scheduled checkpoint is dropped while it works, and the last one
