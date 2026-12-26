@@ -1,6 +1,6 @@
 # 0067. A task can wait for other tasks
 
-Status: proposed, 2026-12-24. Updates ADR 0043, 0063 and 0071.
+Status: proposed, 2026-12-24. Updates ADR 0043 and 0063.
 
 ## Context
 - Whoever splits work into tasks has to hold back the later ones by hand and watch for the earlier ones to finish.
@@ -73,6 +73,8 @@ What older versions do after the upgrade:
 | before | 43 ms | 61 ms | 17 ms |
 | no links | 112 ms | 165 ms | 38 ms |
 | a link on every task | 555 ms | 646 ms | 47 ms |
+
+- A list of the `waiting` tasks alone is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (measured in another run than the table: unoptimised build, median of five, the same machine).
 
 - `get_task` gives one row for each blocker, each with the brief. A brief of 32,000 bytes with 100 blockers took 9 to 20 ms on Turso and 2 to 4 on Postgres.
 
