@@ -259,9 +259,7 @@ class Report(Case):
         line = "test crates/crewlog/src/lib.rs - Store (line 4) ... FAILED\n"
         self.artifact("suite-19.0", PASS_LOG + line)
         self.report(suite="failure")
-        self.assertIn(
-            "suite-19.0: crates/crewlog/src/lib.rs - Store (line 4)", self.comments()[0]
-        )
+        self.assertIn("suite-19.0: crates/crewlog/src/lib.rs - Store (line 4)", self.comments()[0])
 
     def test_green_night_without_an_issue_writes_nothing(self):
         done = self.report()

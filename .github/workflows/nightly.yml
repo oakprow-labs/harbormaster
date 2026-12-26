@@ -123,8 +123,9 @@ jobs:
 
   # nextest's own --stress-duration runs the selected tests again and again,
   # finishes every round even after a failure and ends red if any test failed.
-  # On a 4-core Linux box a round took 38 s on Turso and 65 s with Postgres, so
-  # 30 minutes are about 45 and 27 rounds; the report gives the real counts.
+  # On a 4-core Linux box a round took about 43 s on Turso, and with Postgres
+  # 65 s before the store tests were added, so expect about 40 rounds on Turso
+  # and 20 or more with Postgres; the report gives the real counts.
   repeat-pg:
     needs: prepare
     name: repeat (postgres ${{ matrix.postgres }})
@@ -221,9 +222,11 @@ jobs:
           path: ${{ env.LEG }}.log
           overwrite: true
 
-  # cargo-mutants (MIT) in four shards, each stopped after 75 minutes. A change
-  # of 100 mutants should fit; after a large merge the report says how many did
-  # not.
+  # cargo-mutants (MIT) in four shards, each stopped after 75 minutes. Each
+  # mutant runs the whole workspace (about 200 s here when all pass), two at a
+  # time, up to its first failure. About 80 mutants should fit even if all
+  # survive, more when most are caught; after a large merge the report says how
+  # many did not.
   mutants:
     needs: prepare
     name: mutants (${{ matrix.shard }}/4)

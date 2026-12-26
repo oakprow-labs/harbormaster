@@ -5,6 +5,9 @@ crewlog::two_writers
 crewlog::gives_way
 crewlog::long_reads
 crewlog::hold_pg
+crewlog::mvcc
+crewlog::pg_store
+crewlog::turso_store
 crewlog::new_mvcc
 crewlog::restore
 crewlog::schema_version

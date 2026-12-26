@@ -19,6 +19,8 @@ from pathlib import Path
 MARK = "<!-- nightly-issue -->"
 STATUS = "<!-- nightly-status -->"
 BOT = "github-actions[bot]"
+# GitHub takes at most 65,536 characters in a comment.
+LIMIT = 60000
 # Each result file and the job that writes it.
 LEGS = {
     "suite-18.7": "suite",
@@ -143,10 +145,14 @@ def mutants(shard):
             "true",
             "--jobs",
             "2",
-            "--timeout-multiplier",
-            "3",
-            "--minimum-test-timeout",
-            "60",
+            # A fixed limit: cargo-mutants times its baseline on the mutated
+            # packages only, but each mutant runs the whole workspace (about
+            # 200 s), two of them at once.
+            "--timeout",
+            "900",
+            "--cargo-test-arg=--fail-fast",
+            # A crate with no tests of its own would fail the baseline.
+            "--cargo-test-arg=--no-tests=pass",
         ],
         start_new_session=True,
     )
@@ -266,8 +272,6 @@ def compose(results, needs, headline):
     text.append("")
     if results.failed:
         text += ["Failing tests:", *fenced(list(results.failed)[:50])]
-        for name, block in [item for item in results.failed.items() if item[1]][:8]:
-            text += [f"Output of {clean(name)}:", *fenced(block)]
     elif any(job["result"] == "failure" for job in needs.values()):
         text += ["No failing test is named in the results; see the run.", ""]
     if results.survivors:
@@ -280,8 +284,15 @@ def compose(results, needs, headline):
         ]
         if len(results.survivors) > 60:
             text += [f"And {len(results.survivors) - 60} more in the run.", ""]
-    text += [f"- {clean(note)}" for note in results.notes]
-    return "\n".join(text)[:60000]
+    if results.notes:
+        text += [*(f"- {clean(note)}" for note in results.notes), ""]
+    # The outputs come last and only whole ones, so the limit cuts off nothing else.
+    body = "\n".join(text)
+    for name, block in [item for item in results.failed.items() if item[1]][:8]:
+        output = "\n".join([f"Output of {clean(name)}:", *fenced(block)])
+        if len(body) + len(output) < LIMIT:
+            body += f"\n{output}"
+    return body
 
 
 def find_issue():
