@@ -6,7 +6,7 @@ How a version of `crewlog`, `harbormaster`, `harbormaster-client` and `harbormas
 2. **Dry run.** Once that commit is on `main` and CI is green on it, run the `Release` workflow by hand on `main`. It packages and builds every crate and uploads nothing. The tag does the same again (step 5); this early run finds a fault while there is no tag yet.
 3. **Breaking changes.** Run the `Semver` workflow by hand on `main` and read the result (below). Do it before the tag, while the version can still change.
 4. **Tag.** GP pushes the tag `vX.Y.Z` on that commit. It starts `Release` and `Semver`.
-5. **Approve.** `Release` does the dry run again on the tag. Only if it passes does it wait for GP's approval of the `crates-io` environment; if it fails, nothing can be published from that run. It does not wait for `Semver`, so wait for that run to end and read it before approving. After the approval `Release` publishes the four crates in order.
+5. **Approve.** `Release` does the dry run again on the tag. Only if it passes does it wait for GP's approval of the `crates-io` environment; until it passes, nothing can be published from that run. It does not wait for `Semver`, so wait for that run to end and read it before approving. After the approval `Release` publishes the four crates in order. If that stops half way, look on crates.io before anything else: cargo refuses to publish the workspace once one of its crates has that version, although the dry run only warns, so running it again does not finish the job.
 
 The checks around the tag are in [ADR 0029](adr/0029-release-workflow.md) and [ADR 0036](adr/0036-publish-on-the-crates-io-environment.md).
 
