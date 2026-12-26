@@ -127,12 +127,13 @@ The release 0.2.0-alpha.3 does not wait for it. The reader can be built before t
 - [ ] **IMPORT-1. Read a plan file.**
   A reader for the format of this file: ID, title, text, done or not, and what each item depends on.
   It never guesses: a line it cannot read, a repeated or unknown ID and a circle are reported with the line.
+  It can be built now and is merged after REL-1.
   Done when tests read good and broken files, and it reads this file without a problem.
   _Depends on: nothing._
 
 - [ ] **IMPORT-2. Put a plan on the board.**
   A client command that reads a plan from standard input and makes a task for each open item, with links
-  for what it depends on and is not ticked. On a second run, changed text becomes one note on the task.
+  to the items it depends on that are not ticked. On a second run, changed text becomes one note on the task.
   A new dependency, and an item that is ticked while its task is open, are reported and change nothing.
   Done when a test imports a plan twice and only the items that are ready can be claimed.
   _Depends on: IMPORT-1, REL-1._
