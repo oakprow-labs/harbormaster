@@ -121,15 +121,15 @@ This key can read the page and cannot change the board. The line goes to the `tu
 | Done | 50 done tasks by id, not the newest 50 |
 | Other | shown only if a task is in a state that the page does not know |
 
-A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, and how often it was claimed or released.
+A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, and how often it was changed: claimed, taken over, released or assigned.
 
 ### Badges
 
 | Badge | What it means | What to do |
 |---|---|---|
-| claim ended ... ago | The holder neither finished nor renewed in time. It may still be working, but it can no longer finish the task with that claim. | Ask a session to claim the task (`task_claim`); it takes the task over. For long work, claim for longer or renew. |
+| claim ended ... ago | The holder neither finished nor renewed in time. It may still be working, but it can no longer finish the task with that claim. | Ask a session that the task is [for](USAGE.md#a-task-for-someone) to claim it (`task_claim`); that takes the task over. For long work, claim for longer or renew. |
 | claim without an end | A version up to `0.1.0-alpha.1` stored the claim. It never ends by itself. | "Free a stuck claim" in [RUNBOOK.md](RUNBOOK.md), section 4. |
-| passed around: claimed or released ... times | 10 times or more. A claim and its release count as two, a takeover as one. While somebody holds the task, it stays in Working. | Read its notes (`task_notes`), and search the others for its id or title (`note_search`): it may be too big or unclear, or its sessions may crash. |
+| passed around: changed ... times | 10 times or more. A claim, a takeover, a release and an assignment count as one each, a renewal and the end of the task as none. While somebody holds the task, it stays in Working. | Read its notes (`task_notes`), and search the others for its id or title (`note_search`): it may be too big or unclear, or its sessions may crash. |
 
 No badge does not mean that all is well:
 
@@ -137,7 +137,7 @@ No badge does not mean that all is well:
 - **A holder that has gone quiet is not found.** A crashed session looks healthy until its claim ends: after 15 minutes, or up to 8 hours if it asked for that.
 - **A task that has been open for days is not found**, because the page does not read yet when a task last changed. `task_get` and `task_list` show it (`updated_at`, in Unix seconds).
 - **Notes are not shown.** Ask a session to read a task's notes (`task_notes`) or to search them all (`note_search`).
-- **After a restore, a task that is passed around is not found** if it was unfinished in the backup. "Times claimed or released" is "not known" for such a task, also after new claims ([ADR 0063](adr/0063-backup-file.md)).
+- **After a restore, a task that is passed around is not found** if it was unfinished in the backup. "Times changed" is "not known" for such a task, also after new claims ([ADR 0063](adr/0063-backup-file.md)).
 
 ### How fresh it is
 The page loads again every 30 seconds and shows a copy that is at most 5 seconds old, so a change shows after about 35 seconds at the latest. Times are UTC, by the clock of the machine that runs the dashboard.

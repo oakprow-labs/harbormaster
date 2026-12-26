@@ -37,6 +37,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
+{"op":"assign_task","id":"t1","assignee":"box","expected_version":0}  -> {"assigned":true}   (null for anyone; an open task, or a claim that has ended, at its current version, which rises by one)
 ```
 One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
@@ -47,7 +48,7 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 
 | Code | Comes from | What to do |
 |---|---|---|
-| `invalid` | a new note or task, a claim, a takeover, in `crewlog` also `set_repo_limit` | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. |
+| `invalid` | a new note or task, a claim, a takeover, an assignment, in `crewlog` also `set_repo_limit` | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
@@ -55,7 +56,7 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 | `no_such_task` | `insert_note_on_task` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
-Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
+Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, the `assignee` of `assign_task`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
 
@@ -66,7 +67,7 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 - Sending the same request again is safe, so do that if the connection broke before the reply. `{"created":false}` means that a task with this `id` and the same `title`, `brief`, `repo` and `created_by` was there already, and nothing changed. The assignee is not compared. If one of the four differs, the answer is an error with the code `already_exists`.
 - A brief is 1 to 32,768 bytes of UTF-8. The three names are 1 to 200 bytes, with no spaces or control characters, and with text on both sides of every `/`. Anything else is refused as `invalid`, never cut to fit ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)).
 - A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The older requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
-- No request changes these fields later. Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
+- No request changes these fields later, except the assignee (see [A task for someone](#a-task-for-someone)). Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
 - `get_task` shows the brief. `list_tasks` and the reply to a claim do not.
 - `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief with `insert_task` instead: the server answers `ok` and drops it.
 
@@ -79,8 +80,14 @@ A task with an `assignee` can be claimed and taken over only by whom it is for (
 - Anyone else gets `{"error":"t1 is for pc/alice, not box/w3","code":"not_for_you"}`, and nothing changes. A claim that could not win anyway, for example at an old version, is still `{"claimed":false}`.
 - It stays so when the claim ends or is given back. A task for one session waits until that name comes back, so name the machine if any of its sessions will do.
 - Whoever holds a claim can renew, finish and release it as before.
-- No request changes the assignee yet. In Rust, `crewlog` has `assign_task`.
+- `assign_task` changes whom a task is for. `assignee` is a name by the rules of [Creating a task](#creating-a-task), or null for anyone. If it is missing, or the request has a field that the server does not know, it is a bad request and nothing changes.
+- It works on an open task, and on a claim whose lease has ended. Such a claim it also gives back, so the task is open. `expected_version` is the version you read. The version rises by one each time, so a claim, a finish or a note under the version from before is refused.
+- `{"assigned":false}` means that nothing changed: the version is another one, somebody holds the task, it is finished, or it does not exist. `get_task` shows which. A live claim cannot be assigned; its holder can release it first.
+- Anyone can assign any task, and nothing records who did.
+- `0.2.0-alpha.2` and older do not have `assign_task`. They answer `unknown variant` and change nothing.
 - In `0.2.0-alpha.2` the assignee was only a label, and anyone could claim the task.
+
+In Rust it is `assign_task`, in the client and in `crewlog`.
 
 ### A limit on the claims of a repo
 A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)). Without one, nothing changes.
@@ -116,7 +123,7 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
 
-A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released or finished, and not by a renewal: on a claimed task it says since when it has been held, on a finished one when it ended.
+A task has `created_at` and `updated_at`. `updated_at` is set when the task is made, claimed, taken over, released, assigned or finished, and not by a renewal: on a claimed task it says since when it has been held, on a finished one when it ended.
 
 The server sets `received_at`, `created_at` and `updated_at` from its own clock, in Unix seconds. No request can set them. They are null for what was stored before the server kept them; an older task gets an `updated_at` at its next change. An older client ignores the fields it does not know (ADR 0062).
 
@@ -127,7 +134,7 @@ A claim ignores a field it does not know, so one with a misspelled `ttl` gets 90
 
 A granted claim, renewal or reclaim replies with `lease_until`, the second at which the claim ends (Unix seconds, server clock); a refused one has no `lease_until`. `get_task` shows it too. It is null when nobody holds the task, and for a claim that `0.1.0-alpha.1` stored without a lease.
 
-For longer work, send a longer `ttl` or call `renew_lease` before the end. From `lease_until` on, your `finish_task`, `release_task`, `renew_lease` and fenced notes are refused, and anyone the task is for may take it over with `reclaim_expired`. If you are late and nobody has, reclaim it yourself (the version rises by one), then finish. A held task changes hands only that way, or through a new claim after `release_task`.
+For longer work, send a longer `ttl` or call `renew_lease` before the end. From `lease_until` on, your `finish_task`, `release_task`, `renew_lease` and fenced notes are refused, and anyone the task is for may take it over with `reclaim_expired`. If you are late and nobody has, reclaim it yourself (the version rises by one), then finish. A held task changes hands only that way, or through a new claim after `release_task` or `assign_task`.
 
 ### Coming from `0.1.0-alpha.1`
 - There, `claim_task` held a task for ever. A program that still sends it without a `ttl` now holds the task for 900 seconds. After that another session may take the task over, a `finish_task` gets `{"finished":false}`, and the old Rust client is not told.

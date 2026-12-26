@@ -842,6 +842,7 @@ impl Store for PgStore {
     }
 
     async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
+        crate::check_board(board)?;
         let board = board.restored(now);
         if self.holding.load(Ordering::SeqCst) {
             let mut holder = self.holder.lock().await;

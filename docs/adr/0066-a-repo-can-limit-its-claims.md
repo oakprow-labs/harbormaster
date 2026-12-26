@@ -92,3 +92,5 @@ Sources: PostgreSQL, [transaction isolation](https://www.postgresql.org/docs/18/
 Revisit:
 - An index on `tasks`, if claims in a repo with a limit become slow. It is a new schema number and breaks nobody.
 - Counting machines or workers, once something proves who is calling.
+
+Edit (2026-12-26): a limit below 0 is refused in the board that `Store::restore` is given, too, not only in a file.

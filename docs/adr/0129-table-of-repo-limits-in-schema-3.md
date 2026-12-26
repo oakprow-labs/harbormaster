@@ -28,3 +28,5 @@ The author's own alternatives:
 - `Store::restore` does not check the limits of a `Snapshot` made in Rust. Only the reader of backup files refuses one below 0.
 
 Revisit: the names `RepoLimit` and `Snapshot::repo_limits` can change freely until the first release that has them; after it, a change breaks callers.
+
+Edit (2026-12-26): `Store::restore` now refuses a limit below 0 in a `Snapshot` made in Rust too ([ADR 0066](0066-a-repo-can-limit-its-claims.md)).

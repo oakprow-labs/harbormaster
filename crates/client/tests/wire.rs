@@ -340,6 +340,34 @@ async fn a_server_without_create_task_is_an_error_and_nothing_else_is_sent() {
     finish(c, server);
 }
 
+/// `assignee` is always sent: the server refuses a request without it.
+#[tokio::test]
+async fn a_task_is_assigned_as_documented_and_no_name_is_sent_as_null() {
+    let to_box = r#"{"op":"assign_task","id":"t1","assignee":"box","expected_version":0}"#;
+    let to_anyone = r#"{"op":"assign_task","id":"t1","assignee":null,"expected_version":1}"#;
+    let (mut c, server) = scripted(vec![
+        documented(to_box, r#"{"assigned":true}"#),
+        (to_anyone, r#"{"assigned":false}"#),
+        (to_anyone, r#"{"ok":true}"#),
+        (
+            to_anyone,
+            r#"{"error":"bad request: unknown variant `assign_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+        ),
+    ])
+    .await;
+    assert!(c.assign_task("t1", Some("box"), 0).await.unwrap());
+    assert!(!c.assign_task("t1", None, 1).await.unwrap());
+    let got = c.assign_task("t1", None, 1).await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    let too_old = c.assign_task("t1", None, 1).await;
+    assert!(
+        matches!(&too_old, Err(Error::Server(m)) if m.contains("unknown variant `assign_task`")),
+        "{too_old:?}"
+    );
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 /// The other tests here answer as a server from before these fields.
 #[tokio::test]
 async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() {

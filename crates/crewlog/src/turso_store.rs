@@ -1091,6 +1091,7 @@ impl Store for TursoStore {
     }
 
     async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
+        crate::check_board(board)?;
         // Before `migrate`, so that a database with rows is not upgraded either.
         self.reading(|| async { check_empty(&self.db.connect()?).await })
             .await??;
