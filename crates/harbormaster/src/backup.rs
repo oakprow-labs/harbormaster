@@ -5,13 +5,15 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, Read};
 use std::iter;
 
-use crewlog::{Note, SCHEMA_NUMBER, Snapshot, Task};
+use crewlog::{Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Task};
 use serde::{Deserialize, Serialize};
 
 /// The number in the first line. A file with another number is refused.
 const FORMAT: i64 = 1;
 /// The schema number from which there are backups (ADR 0062).
 const FIRST_SCHEMA: i64 = 2;
+/// The schema number from which a board has limits (ADR 0066).
+const LIMITS_SCHEMA: i64 = 3;
 /// The highest version of a task in a file: 2^53, as far as every reader of JSON counts
 /// exactly. Above the highest number the databases know there is no next claim. A restore
 /// makes a version of `taken_at` in milliseconds, so that has a limit too.
@@ -26,6 +28,7 @@ enum Line {
     Backup(Header),
     Task(TaskRow),
     Note(NoteRow),
+    RepoLimit(RepoLimitRow),
     End(End),
 }
 
@@ -72,9 +75,19 @@ struct NoteRow {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RepoLimitRow {
+    repo: String,
+    max_claims: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct End {
     tasks: usize,
     notes: usize,
+    /// Files with schema 2 do not have it: there were no limits.
+    #[serde(default)]
+    repo_limits: usize,
     checksum: String,
 }
 
@@ -137,6 +150,21 @@ impl From<NoteRow> for Note {
     }
 }
 
+impl From<&RepoLimit> for RepoLimitRow {
+    fn from(l: &RepoLimit) -> Self {
+        Self {
+            repo: l.repo.clone(),
+            max_claims: l.max_claims,
+        }
+    }
+}
+
+impl From<RepoLimitRow> for RepoLimit {
+    fn from(row: RepoLimitRow) -> Self {
+        Self::new(row.repo, row.max_claims)
+    }
+}
+
 /// 64-bit FNV-1a. It finds damage; it does not stop someone who wants to deceive.
 struct Checksum(u64);
 
@@ -167,7 +195,9 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
     });
     let tasks = snapshot.tasks.iter().map(|t| Line::Task(t.into()));
     let notes = snapshot.notes.iter().map(|n| Line::Note(n.into()));
-    let mut before_end = iter::once(header).chain(tasks).chain(notes);
+    let limits = snapshot.repo_limits.iter();
+    let limits = limits.map(|l| Line::RepoLimit(l.into()));
+    let mut before_end = iter::once(header).chain(tasks).chain(notes).chain(limits);
     let mut sum = Checksum::new();
     let mut ended = false;
     iter::from_fn(move || {
@@ -179,6 +209,7 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
                 Line::End(End {
                     tasks: snapshot.tasks.len(),
                     notes: snapshot.notes.len(),
+                    repo_limits: snapshot.repo_limits.len(),
                     checksum: sum.hex(),
                 })
             }
@@ -228,6 +259,8 @@ pub enum Error {
         stated: (usize, usize),
         found: (usize, usize),
     },
+    /// The last line gives another number of limits than the file has.
+    RepoLimitCount { stated: usize, found: usize },
     /// The contents were changed after the file was written.
     Checksum,
     /// Something follows the last line of the backup.
@@ -266,6 +299,10 @@ impl std::fmt::Display for Error {
                 f,
                 "the backup should have {} tasks and {} notes, but has {} and {}",
                 stated.0, stated.1, found.0, found.1
+            ),
+            Self::RepoLimitCount { stated, found } => write!(
+                f,
+                "the backup should have {stated} repo limits, but has {found}"
             ),
             Self::Checksum => {
                 f.write_str("the backup is damaged: its contents do not match its checksum")
@@ -377,6 +414,7 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let mut snapshot = Snapshot::default();
     let mut task_ids = HashSet::new();
     let mut note_ids = HashSet::new();
+    let mut limited = HashSet::new();
     let mut sum = Checksum::new();
     let mut number = 1;
     let end = loop {
@@ -411,6 +449,27 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                 }
                 snapshot.notes.push(row.into());
             }
+            Line::RepoLimit(_) if header.schema < LIMITS_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `repo_limit`", header.schema),
+                });
+            }
+            Line::RepoLimit(row) if row.max_claims < 0 => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("`max_claims` must be 0 or more, not {}", row.max_claims),
+                });
+            }
+            Line::RepoLimit(row) => {
+                if !limited.insert(row.repo.clone()) {
+                    return Err(Error::BadLine {
+                        line: number,
+                        reason: format!("a second limit for the repo {:?}", row.repo),
+                    });
+                }
+                snapshot.repo_limits.push(row.into());
+            }
             Line::End(end) => break end,
         }
     };
@@ -419,6 +478,10 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let found = (snapshot.tasks.len(), snapshot.notes.len());
     if stated != found {
         return Err(Error::Count { stated, found });
+    }
+    let (stated, found) = (end.repo_limits, snapshot.repo_limits.len());
+    if stated != found {
+        return Err(Error::RepoLimitCount { stated, found });
     }
     if end.checksum != sum.hex() {
         return Err(Error::Checksum);

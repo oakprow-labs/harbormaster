@@ -12,7 +12,7 @@ use turso::{Connection, Database, Row, Value};
 use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
-use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task};
+use crate::{Created, Error, NewTask, Note, RepoLimit, Snapshot, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
@@ -55,6 +55,10 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         "ALTER TABLE notes ADD COLUMN task TEXT",
         "ALTER TABLE notes ADD COLUMN received_at INTEGER",
     ],
+    &["CREATE TABLE IF NOT EXISTS repo_limits (
+        repo TEXT PRIMARY KEY,
+        max_claims INTEGER NOT NULL
+    )"],
 ];
 
 /// The columns `note` reads.
@@ -252,6 +256,13 @@ fn task(row: &Row) -> Result<Task, turso::Error> {
         created_at: nullable(row.get_value(9)?, int)?,
         updated_at: nullable(row.get_value(10)?, int)?,
         brief: nullable(row.get_value(11)?, text)?,
+    })
+}
+
+fn repo_limit(row: &Row) -> Result<RepoLimit, turso::Error> {
+    Ok(RepoLimit {
+        repo: text(row.get_value(0)?)?,
+        max_claims: int(row.get_value(1)?)?,
     })
 }
 
@@ -735,15 +746,18 @@ async fn count(conn: &Connection, table: &str) -> Result<i64, turso::Error> {
 
 async fn check_empty(conn: &Connection) -> Result<Result<(), Error>, turso::Error> {
     let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
-    Ok(crate::check_empty(tasks, notes))
+    let limits = count(conn, "repo_limits").await?;
+    Ok(crate::check_empty(tasks, notes, limits))
 }
 
 async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
     let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
     let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id");
+    let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo";
     Ok(Snapshot {
         tasks: fetch(conn, &tasks, vec![], task).await?,
         notes: fetch(conn, &notes, vec![], note).await?,
+        repo_limits: fetch(conn, limits, vec![], repo_limit).await?,
     })
 }
 
@@ -782,6 +796,12 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
             text_or_null(&n.task),
             int_or_null(n.received_at),
         ];
+        insert.execute(row).await?;
+    }
+    let sql = "INSERT INTO repo_limits (repo, max_claims) VALUES (?1, ?2)";
+    let mut insert = conn.prepare(sql).await?;
+    for l in &board.repo_limits {
+        let row = vec![s(&l.repo), Value::Integer(l.max_claims)];
         insert.execute(row).await?;
     }
     Ok(())

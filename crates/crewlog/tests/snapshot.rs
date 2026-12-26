@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crewlog::{Db, Error, Note, Snapshot, Store};
+use crewlog::{Db, Error, Note, SCHEMA_NUMBER, Snapshot, Store};
 
 mod place;
 
@@ -117,6 +117,7 @@ async fn a_snapshot_leaves_out_no_column_of_any_table() {
         let forget = [
             "DELETE FROM tasks",
             "DELETE FROM notes",
+            "DELETE FROM repo_limits",
             "ALTER TABLE tasks ADD COLUMN forgotten TEXT",
             "ALTER TABLE notes ADD COLUMN lost BIGINT",
             "CREATE TABLE extra (id TEXT PRIMARY KEY)",
@@ -219,7 +220,10 @@ async fn a_snapshot_in_memory_blocks_no_checkpoint() {
 async fn a_database_from_a_newer_or_an_older_version_gives_no_snapshot() {
     for place in Place::all("other") {
         let s = place.store().await;
-        for (number, says) in [(3, "use a newer one"), (1, "has not been upgraded")] {
+        for (number, says) in [
+            (SCHEMA_NUMBER + 1, "use a newer one"),
+            (SCHEMA_NUMBER - 1, "has not been upgraded"),
+        ] {
             let sql = format!("UPDATE schema_version SET version = {number}");
             place.sql(&[sql]).await;
             let result = s.snapshot().await;

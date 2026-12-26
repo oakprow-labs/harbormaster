@@ -7,7 +7,9 @@ use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
-use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task, numbered_placeholders};
+use crate::{
+    Created, Error, NewTask, Note, RepoLimit, Snapshot, Store, Task, numbered_placeholders,
+};
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
 /// note takes its own, so an upgrade and a writer cannot deadlock.
@@ -31,7 +33,7 @@ const SCHEMA: [&str; 4] = [
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
 
-const STEPS: [Step; SCHEMA_NUMBER as usize] = [
+pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
     &["CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY,
         version BIGINT NOT NULL
@@ -48,6 +50,10 @@ const STEPS: [Step; SCHEMA_NUMBER as usize] = [
            ADD COLUMN task TEXT,
            ADD COLUMN received_at BIGINT",
     ],
+    &["CREATE TABLE IF NOT EXISTS repo_limits (
+        repo TEXT PRIMARY KEY,
+        max_claims BIGINT NOT NULL
+    )"],
 ];
 
 /// The columns `note` reads.
@@ -117,6 +123,13 @@ fn task(row: &PgRow) -> Result<Task, sqlx::Error> {
         created_at: row.try_get(9)?,
         updated_at: row.try_get(10)?,
         brief: row.try_get(11)?,
+    })
+}
+
+fn repo_limit(row: &PgRow) -> Result<RepoLimit, sqlx::Error> {
+    Ok(RepoLimit {
+        repo: row.try_get(0)?,
+        max_claims: row.try_get(1)?,
     })
 }
 
@@ -352,7 +365,8 @@ async fn count(conn: &mut PgConnection, table: &str) -> Result<i64, Error> {
 }
 
 async fn check_empty(conn: &mut PgConnection) -> Result<(), Error> {
-    crate::check_empty(count(conn, "tasks").await?, count(conn, "notes").await?)
+    let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
+    crate::check_empty(tasks, notes, count(conn, "repo_limits").await?)
 }
 
 async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
@@ -377,13 +391,16 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
         .map_err(backend)?;
     let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\"");
     let notes = sqlx::query(AssertSqlSafe(notes))
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await
         .map_err(backend)?;
+    let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo COLLATE \"C\"";
+    let limits = sqlx::query(limits).fetch_all(conn).await.map_err(backend)?;
     let read = || {
         Ok(Snapshot {
             tasks: tasks.iter().map(task).collect::<Result<_, _>>()?,
             notes: notes.iter().map(note).collect::<Result<_, _>>()?,
+            repo_limits: limits.iter().map(repo_limit).collect::<Result<_, _>>()?,
         })
     };
     read().map_err(backend)
@@ -425,6 +442,14 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
             .execute(&mut *conn)
             .await
             .map_err(|e| refused_row("note", &n.id, &e))?;
+    }
+    for l in &board.repo_limits {
+        sqlx::query("INSERT INTO repo_limits (repo, max_claims) VALUES ($1, $2)")
+            .bind(&l.repo)
+            .bind(l.max_claims)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| refused_row("repo limit", &l.repo, &e))?;
     }
     Ok(())
 }

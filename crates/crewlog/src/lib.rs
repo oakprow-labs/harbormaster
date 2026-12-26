@@ -38,7 +38,7 @@ mod turso_store;
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
-pub use store::{Created, Error, NewTask, Note, Snapshot, Store, Task};
+pub use store::{Created, Error, NewTask, Note, RepoLimit, Snapshot, Store, Task};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
@@ -189,18 +189,18 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
 }
 
 /// Refuses to restore into a database that has rows.
-pub(crate) fn check_empty(tasks: i64, notes: i64) -> Result<(), Error> {
-    if (tasks, notes) == (0, 0) {
+pub(crate) fn check_empty(tasks: i64, notes: i64, limits: i64) -> Result<(), Error> {
+    if (tasks, notes, limits) == (0, 0, 0) {
         return Ok(());
     }
     let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let mut has = format!("{} and {}", count(tasks, "task"), count(notes, "note"));
+    if limits > 0 {
+        has += &format!(", and {}", count(limits, "repo limit"));
+    }
     Err(Error::Refused {
         code: "not_empty".into(),
-        message: format!(
-            "the database is not empty: it has {} and {}",
-            count(tasks, "task"),
-            count(notes, "note")
-        ),
+        message: format!("the database is not empty: it has {has}"),
     })
 }
 
