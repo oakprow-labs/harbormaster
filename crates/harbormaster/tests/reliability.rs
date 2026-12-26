@@ -200,10 +200,13 @@ fn check_notes(addr: &str, acked: &BTreeSet<String>, sent: &BTreeSet<String>) {
 
 type Ids = Arc<Mutex<BTreeSet<String>>>;
 
-fn is_done(reply: &Value) -> bool {
-    ["ok", "assigned", "claimed"]
-        .iter()
-        .any(|key| reply[key] == true)
+fn is_done(request: &Value, reply: &Value) -> bool {
+    let key = match request["op"].as_str() {
+        Some("assign_task") => "assigned",
+        Some("claim_task") => "claimed",
+        _ => "ok",
+    };
+    reply[key] == true
 }
 
 /// A client that writes until a call fails.
@@ -238,7 +241,7 @@ impl Writer {
             loop {
                 let (id, request) = next();
                 match c.ask(&request) {
-                    Ok(r) if is_done(&r) => acks.lock().unwrap().insert(id),
+                    Ok(r) if is_done(&request, &r) => acks.lock().unwrap().insert(id),
                     Ok(refusal) => return std::io::Error::other(refusal.to_string()),
                     Err(e) => return e,
                 };
