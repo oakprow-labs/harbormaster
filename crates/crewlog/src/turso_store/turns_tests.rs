@@ -140,6 +140,11 @@ impl Board {
     }
 
     async fn empty(test: &str, mvcc: bool) -> Self {
+        Self::waiting(test, mvcc, WAIT_FOR_WRITES).await
+    }
+
+    /// A board whose checkpoints wait this long for writes on plain WAL.
+    async fn waiting(test: &str, mvcc: bool, wait_for_writes: Duration) -> Self {
         let name = format!("crewlog-turns-{test}-{mvcc}-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -153,7 +158,9 @@ impl Board {
             trap: Arc::clone(&trap),
         };
         let builder = turso::Builder::new_local(&path).with_io_impl(Arc::new(io));
-        let store = Arc::new(TursoStore::from_builder(builder).await.unwrap());
+        let mut store = TursoStore::from_builder(builder).await.unwrap();
+        store.wait_for_writes = wait_for_writes;
+        let store = Arc::new(store);
         store.migrate().await.unwrap();
         Self {
             folder,
@@ -381,11 +388,12 @@ async fn a_checkpoint_that_is_not_polled_stops_no_write() {
     checkpoint.await.unwrap();
 }
 
-/// As in a `select!` whose other branch writes: the first write was given its turn after a
-/// checkpoint and is not polled until the second one has returned.
-#[tokio::test(start_paused = true)]
-async fn a_write_that_is_not_polled_does_not_stop_other_writes_and_checkpoints_for_ever() {
-    let board = Board::new("unpolled", false).await;
+/// The other way round: a write was given its turn after a checkpoint and is not polled
+/// until a second write has returned. Here the checkpoint gives up, so that the second
+/// write can go.
+#[tokio::test]
+async fn a_checkpoint_gives_up_on_a_write_that_has_its_turn_and_is_not_polled() {
+    let board = Board::waiting("unpolled-write", false, Duration::from_millis(50)).await;
     let s = &board.store;
     let held = board.hold_checkpoint();
     let first = Note::new("first", 0, "bob", "k", "body");
@@ -398,7 +406,7 @@ async fn a_write_that_is_not_polled_does_not_stop_other_writes_and_checkpoints_f
 
     let second = Note::new("second", 0, "bob", "k", "body");
     let others = async { tokio::join!(s.checkpoint(), s.insert_note(&second, 1)) };
-    let others = timeout(Duration::from_secs(600), others).await;
+    let others = timeout(Duration::from_secs(60), others).await;
     let (checkpoint, written) = others.expect("stopped for ever");
     assert!(
         matches!(checkpoint, Err(Error::Busy { .. })),
@@ -406,4 +414,23 @@ async fn a_write_that_is_not_polled_does_not_stop_other_writes_and_checkpoints_f
     );
     written.unwrap();
     write.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_waiting_checkpoint_that_is_dropped_holds_up_no_write() {
+    let board = Board::waiting("dropped-checkpoint", false, Duration::from_secs(600)).await;
+    let s = &board.store;
+    let held = board.hold("crew.db-wal", async |s| {
+        s.insert_task("slow", "work", 1).await
+    });
+    {
+        let mut checkpoint = pin!(s.checkpoint());
+        for _ in 0..2 {
+            assert!(poll_once(checkpoint.as_mut()).await.is_pending());
+        }
+        until(|| s.turns.try_read().is_err()).await;
+    }
+    // The write is still at work, and new ones no longer wait behind the checkpoint.
+    until(|| s.turns.try_read().is_ok()).await;
+    held.finish();
 }
