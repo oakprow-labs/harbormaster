@@ -37,7 +37,10 @@ FAILED = re.compile(
     r"(?:\s+\[[^\]]*\])?(?:\s+\([^)]*\))?\s+(\S+) (\S+)\s*$"
 )
 DOCTEST = re.compile(r"^test (\S+\.rs - .*) \.\.\. FAILED$")
-BLOCK_END = re.compile(r"^(?:─{4}| Stress test| +Summary |error: |\s+[A-Z][A-Z+ -]+\s+\[)")
+# A test's own output is indented too, so match nextest's lines exactly.
+BLOCK_END = re.compile(
+    r"^(?:─{4}| Stress test | {5}Summary \[|error: |\s+[A-Z][A-Z+ -]+\s+\[[ >]*[\d.]+s\])"
+)
 ITERATION = re.compile(r"Stress test \[[^\]]*\] iteration (\d+)")
 ZERO_WIDTH = "\u200b"
 
@@ -92,7 +95,7 @@ def last_mutated(sha):
 def base(sha):
     try:
         found = last_mutated(sha)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as error:
         print(f"::warning::could not ask for earlier runs: {error}")
         found = None
     why = "the head of the last scheduled run that mutated"
@@ -188,6 +191,7 @@ class Results:
         self.repeats = {}
         self.survivors = []
         self.notes = []
+        self.mutated = set()
         for leg, job in LEGS.items():
             if needs.get(job, {}).get("result", "skipped") == "skipped":
                 continue
@@ -208,6 +212,8 @@ class Results:
         if not status.startswith("status "):
             self.notes.append(f"could not read the result of {leg}")
             return
+        if not status.startswith("status error "):
+            self.mutated.add(leg)
         if status.startswith("status capped "):
             self.notes.append(f"{leg} stopped at its time cap after {status[14:]} mutants")
         if status.startswith("status error "):
@@ -339,6 +345,14 @@ def publish(body, red_or_survivors, folder):
         api("-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=open")
 
 
+def note_mutated(results, needs):
+    """The next run's base: only once every shard's survivors have been read."""
+    scheduled = os.environ["GITHUB_EVENT_NAME"] == "schedule"
+    shards = {leg for leg, job in LEGS.items() if job == "mutants"}
+    if scheduled and needs["mutants"]["result"] == "success" and results.mutated == shards:
+        Path("mutated.txt").write_text(f"{needs['prepare']['outputs']['sha']}\n", encoding="utf-8")
+
+
 def report():
     needs = json.loads(os.environ["NEEDS"])
     with tempfile.TemporaryDirectory() as temp:
@@ -370,14 +384,21 @@ def report():
         body = compose(results, needs, headline)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             summary.write(body + "\n")
-        something = bool(red or results.survivors)
+        # A run by hand that was only cancelled is no news for the issue.
+        something = bool(
+            results.survivors
+            or any(job["result"] == "failure" for job in red)
+            or (red and os.environ["GITHUB_EVENT_NAME"] == "schedule")
+        )
         try:
             publish(body, something, folder)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as error:
             detail = getattr(error, "stderr", "") or error
             level = "error" if something else "warning"
             print(f"::{level}::could not write to the Nightly CI issue: {detail}")
-            return 1 if something else 0
+            if something:
+                return 1
+        note_mutated(results, needs)
     return 0
 
 

@@ -13,10 +13,16 @@ name: Nightly
 # and on the run's summary page. Nothing has to be set up by hand, and nothing
 # here writes to the repository's contents. Not a required check.
 #
-# The base for the mutants: a scheduled run whose mutant shards all finished
-# leaves an artifact named after the commit it tested; the next run asks the API
-# for the newest one that is in the tested history. Without one (the first night,
-# or after 90 days) it is the commit of 24 hours ago. A tag would need write
+# The repeated test files are listed in scripts/repeat-tests.txt and
+# scripts/repeat-tests-windows.txt of the tested commit, so that a file renamed
+# on gpullela/dev does not turn the night red until the next release.
+#
+# The base for the mutants: a scheduled run whose report read a result from every
+# mutant shard leaves an artifact named after the commit it tested; the next run
+# asks the API for the newest one that is in the tested history. A shard that
+# stopped at its time cap counts: the mutants it did not try are dropped, and the
+# run's summary says how many it tried. Without an artifact (the first night, or
+# after 90 days) the base is the commit of 24 hours ago. A tag would need write
 # access to the contents, and "since the last run" skips no night that failed.
 #
 # GitHub runs a schedule, and offers "Run workflow", only for a workflow file
@@ -38,22 +44,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
-  # Whole test files, so that a new test in one of them is repeated too.
-  REPEAT_FILTER: >-
-    binary_id(=crewlog::busy) + binary_id(=crewlog::checkpoint) +
-    binary_id(=crewlog::claim_races) + binary_id(=crewlog::two_writers) +
-    binary_id(=crewlog::gives_way) + binary_id(=crewlog::long_reads) +
-    binary_id(=crewlog::hold_pg) + binary_id(=crewlog::new_mvcc) +
-    binary_id(=crewlog::schema_version) + binary_id(=harbormaster::reliability) +
-    binary_id(=harbormaster::commands) + binary_id(=harbormaster::new_mvcc) +
-    binary_id(=harbormaster::long_reads) +
-    binary_id(=harbormaster::read_while_write) +
-    binary_id(=harbormaster::stop_at_start) + binary_id(=harbormaster::binary) +
-    binary_id(=harbormaster::queue)
-  # The ones that have failed on Windows now and then, and their neighbours.
-  WINDOWS_FILTER: >-
-    binary_id(=harbormaster::reliability) + binary_id(=crewlog::busy) +
-    binary_id(=crewlog::checkpoint) + binary_id(=crewlog::claim_races)
 
 jobs:
   prepare:
@@ -125,6 +115,7 @@ jobs:
         working-directory: scripts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: nightly-leg-${{ env.LEG }}
           path: ${{ env.LEG }}.log
@@ -172,11 +163,14 @@ jobs:
         timeout-minutes: 55
         run: |
           set -o pipefail
+          # Whole test files, so that a new test in one of them is repeated too.
+          filter=$(tr -d '\r' < scripts/repeat-tests.txt | sed 's/.*/binary_id(=&)/' | paste -sd+ -)
           cargo nextest run -p crewlog -p harbormaster --release --profile ci --color never \
-            --retries 0 --status-level fail -E "$REPEAT_FILTER" --stress-duration 30m \
+            --retries 0 --status-level fail -E "$filter" --stress-duration 30m \
             2>&1 | tee "$LEG.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: nightly-leg-${{ env.LEG }}
           path: ${{ env.LEG }}.log
@@ -194,8 +188,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { leg: turso, os: ubuntu-latest, release: --release, filter: REPEAT_FILTER }
-          - { leg: windows, os: windows-latest, release: "", filter: WINDOWS_FILTER }
+          - { leg: turso, os: ubuntu-latest, release: --release, list: repeat-tests.txt }
+          - { leg: windows, os: windows-latest, release: "", list: repeat-tests-windows.txt }
     env:
       LEG: repeat-${{ matrix.leg }}
     steps:
@@ -212,14 +206,16 @@ jobs:
         shell: bash
         env:
           RELEASE: ${{ matrix.release }}
-          FILTER: ${{ matrix.filter }}
+          LIST: scripts/${{ matrix.list }}
         run: |
           set -o pipefail
+          filter=$(tr -d '\r' < "$LIST" | sed 's/.*/binary_id(=&)/' | paste -sd+ -)
           cargo nextest run -p crewlog -p harbormaster $RELEASE --profile ci --color never \
-            --retries 0 --status-level fail -E "${!FILTER}" --stress-duration 30m \
+            --retries 0 --status-level fail -E "$filter" --stress-duration 30m \
             2>&1 | tee "$LEG.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: nightly-leg-${{ env.LEG }}
           path: ${{ env.LEG }}.log
@@ -277,6 +273,7 @@ jobs:
         run: python3 .nightly/scripts/nightly.py mutants "$SHARD/4"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: nightly-leg-mutants-${{ matrix.shard }}
           path: mutants-${{ matrix.shard }}.txt
@@ -295,22 +292,19 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # The next run's base for the mutants: see the top of this file.
-      - name: Note the mutated commit
-        if: github.event_name == 'schedule' && needs.mutants.result == 'success'
-        env:
-          SHA: ${{ needs.prepare.outputs.sha }}
-        run: echo "$SHA" > mutated.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'schedule' && needs.mutants.result == 'success'
-        with:
-          name: nightly-mutated-${{ needs.prepare.outputs.sha }}
-          path: mutated.txt
-          retention-days: 90
-          overwrite: true
       - name: Report on the Nightly CI issue
         env:
           GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 scripts/nightly.py report
+      # The next run's base for the mutants: see the top of this file. The script
+      # writes the file only when the base may move.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: nightly-mutated-${{ needs.prepare.outputs.sha }}
+          path: mutated.txt
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
