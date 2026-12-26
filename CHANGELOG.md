@@ -51,6 +51,7 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 
 - **A new `?mvcc` database now survives a first start that is cut off.** If the server was stopped or killed while it made the file, the file could be damaged and never open again. Now the next start makes it again. A file that an older version left damaged stays so: the error names the files to delete, and they hold no notes or tasks. Found in [#85], fixed in [#97]. ([ADR 0084](docs/adr/0084-new-mvcc-database-under-another-name.md))
 - A stop while the database is being opened, locked or upgraded now ends the server with exit 0; before, the signal killed it. The next start finishes what was cut off. ([#85], [ADR 0077](docs/adr/0077-stop-while-starting-and-windows-tools.md))
+- **A stop signal in the first moments of the server's start is no longer lost.** If SIGTERM or SIGINT came just while the server began to listen for it, the server started anyway and ran until a second signal. This happened in earlier versions too. We saw no data loss. ([#119], [ADR 0119](docs/adr/0119-hold-stop-signals-back-while-starting.md))
 - A server that stops by itself, for example because another one has the database, first sends the replies in progress, for at most 5 seconds. Before, a client whose write was refused could see only a closed connection. ([#95])
 - On Windows, the server stops cleanly also on Ctrl+Break and on a Ctrl+C sent right after it starts, and ignores a second key press while it stops. ([#72], [ADR 0061](docs/adr/0061-windows.md))
 - A Turso database that cannot be opened is named in the error: `cannot open <path>: ...`. ([#85])
@@ -179,3 +180,4 @@ The first release, an experiment for people to try. It has no notes file; its [r
 [#107]: https://github.com/oakprow-labs/harbormaster/pull/107
 [#108]: https://github.com/oakprow-labs/harbormaster/pull/108
 [#110]: https://github.com/oakprow-labs/harbormaster/pull/110
+[#119]: https://github.com/oakprow-labs/harbormaster/pull/119
