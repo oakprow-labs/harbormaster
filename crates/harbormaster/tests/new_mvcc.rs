@@ -1,13 +1,18 @@
 //! A server that is cut off while it makes a new MVCC database leaves nothing behind
 //! that the next start cannot use (ADR 0084).
 
-use std::io::{BufRead, BufReader, Write};
+mod hang;
+
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 const CUTS: u32 = 60;
+/// A stop takes milliseconds, and at most about 10 seconds while a client is busy.
+const LIMIT: Duration = Duration::from_secs(60);
 
 struct Folder(PathBuf);
 
@@ -41,7 +46,11 @@ impl Folder {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        Server(child)
+        Server {
+            child,
+            said: String::new(),
+            which: "a server".to_owned(),
+        }
     }
 
     fn files(&self) -> Vec<(String, u64)> {
@@ -68,28 +77,79 @@ impl Drop for Folder {
     }
 }
 
-struct Server(Child);
+struct Server {
+    child: Child,
+    said: String,
+    /// Which start of the test this is, for the message when it hangs.
+    which: String,
+}
 
 impl Server {
+    /// Does something that waits for the server. When that takes longer than `LIMIT`, the
+    /// server is killed, which ends the wait, and the test fails with what it was doing.
+    fn in_time<T>(&mut self, what: &str, wait: impl FnOnce(&mut Self) -> T) -> T {
+        let id = self.child.id();
+        let (done, waiting) = channel::<()>();
+        let watch = std::thread::spawn(move || {
+            let late = waiting.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout);
+            late.then(|| {
+                let threads = hang::report(id);
+                kill_by_id(id);
+                threads
+            })
+        });
+        let result = wait(self);
+        drop(done);
+        if let Some(threads) = watch.join().unwrap() {
+            let stderr = self.child.stderr.as_mut().unwrap();
+            let _ = stderr.read_to_string(&mut self.said);
+            panic!(
+                "{}: {what} took longer than {LIMIT:?}. It said: {:?}\n{threads}",
+                self.which, self.said
+            );
+        }
+        result
+    }
+
     /// All it says until it listens or exits.
     fn says(&mut self) -> String {
-        let mut stderr = BufReader::new(self.0.stderr.as_mut().unwrap());
-        let mut said = String::new();
-        while !said.contains("listening") && stderr.read_line(&mut said).unwrap() > 0 {}
-        said
+        self.in_time("the start", |server| {
+            let mut stderr = BufReader::new(server.child.stderr.as_mut().unwrap());
+            let said = &mut server.said;
+            while !said.contains("listening") && stderr.read_line(said).unwrap() > 0 {}
+        });
+        self.said.clone()
+    }
+
+    fn exit(&mut self) -> ExitStatus {
+        self.in_time("the exit", |server| server.child.wait().unwrap())
     }
 
     fn kill(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     #[cfg(unix)]
     fn stop(&mut self) {
-        let id = self.0.id().to_string();
+        let id = self.child.id().to_string();
         assert!(Command::new("kill").arg(&id).status().unwrap().success());
-        self.0.wait().unwrap();
+        self.exit();
     }
+
+    fn insert_a_note(&mut self) -> String {
+        let addr = self.said.trim().rsplit(' ').next().unwrap().to_owned();
+        let reply = self.in_time("the reply to a note", |_| insert_a_note(&addr));
+        reply.unwrap()
+    }
+}
+
+fn kill_by_id(id: u32) {
+    let id = id.to_string();
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-KILL", &id]).status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/F", "/PID", &id]).status();
 }
 
 impl Drop for Server {
@@ -98,14 +158,13 @@ impl Drop for Server {
     }
 }
 
-fn insert_a_note(said: &str) -> String {
-    let addr = said.trim().rsplit(' ').next().unwrap();
-    let mut stream = TcpStream::connect(addr).unwrap();
+fn insert_a_note(addr: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(addr)?;
     let note = r#"{"op":"insert_note","id":"n","ts":1,"author":"a","kind":"k","body":"b"}"#;
-    writeln!(stream, "{note}").unwrap();
+    writeln!(stream, "{note}")?;
     let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).unwrap();
-    reply.trim().to_owned()
+    BufReader::new(stream).read_line(&mut reply)?;
+    Ok(reply.trim().to_owned())
 }
 
 /// How long a first start takes here, until the server listens.
@@ -132,6 +191,7 @@ fn cut_off_first_starts(tag: &str, new: fn(&str) -> Folder, cut: fn(&mut Server)
         let folder = new(tag);
         let after = takes * i / CUTS;
         let mut server = folder.start();
+        server.which = format!("cut {i} of {CUTS}, {after:?} into a start that takes {takes:?}");
         std::thread::sleep(after);
         cut(&mut server);
         let left = folder.files();
@@ -140,12 +200,13 @@ fn cut_off_first_starts(tag: &str, new: fn(&str) -> Folder, cut: fn(&mut Server)
         }
 
         let mut again = folder.start();
+        again.which = format!("the start after {}", server.which);
         let said = again.says();
         assert!(
             said.contains("listening"),
             "cut off {after:?} into a start that takes {takes:?}, with {left:?}: {said}"
         );
-        assert_eq!(insert_a_note(&said), r#"{"ok":true}"#);
+        assert_eq!(again.insert_a_note(), r#"{"ok":true}"#);
         assert!(!folder.has("crew.db.unfinished.db"));
     }
     assert!(while_it_was_made > 0, "no cut came while the file was made");
@@ -189,7 +250,7 @@ fn a_file_damaged_by_a_kill_is_kept_and_the_error_says_what_to_do() {
                 break;
             }
             assert!(said.contains("holds no notes or tasks. Delete "), "{said}");
-            assert_eq!(again.0.wait().unwrap().code(), Some(1));
+            assert_eq!(again.exit().code(), Some(1));
             assert!(folder.has("crew.db"));
         }
     }
@@ -205,8 +266,8 @@ fn assert_that_one_of_two_serves(folder: &Folder) {
     }
     assert!(said[0].contains("listening"), "{said:?}");
     assert!(said[1].contains("locked by another process"), "{said:?}");
-    assert_eq!(servers[1].0.wait().unwrap().code(), Some(1));
-    assert_eq!(insert_a_note(&said[0]), r#"{"ok":true}"#);
+    assert_eq!(servers[1].exit().code(), Some(1));
+    assert_eq!(servers[0].insert_a_note(), r#"{"ok":true}"#);
 }
 
 #[test]
