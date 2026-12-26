@@ -169,14 +169,21 @@ impl Board {
         }
     }
 
+    /// Stops the next flush of the file `ending`. The first end says that it is there,
+    /// and the second lets it go.
+    fn trap_flush(&self, ending: &'static str) -> (Receiver<()>, Sender<()>) {
+        let (there, caught) = channel();
+        let (go, gone) = channel();
+        *self.trap.lock().unwrap() = Some((ending, there, gone));
+        (caught, go)
+    }
+
     /// Makes `call` and returns once it is stopped in its flush of the file `ending`.
     fn hold<F>(&self, ending: &'static str, call: F) -> Held
     where
         F: AsyncFnOnce(Arc<TursoStore>) -> Result<(), Error> + Send + 'static,
     {
-        let (there, caught) = channel();
-        let (go, gone) = channel();
-        *self.trap.lock().unwrap() = Some((ending, there, gone));
+        let (caught, go) = self.trap_flush(ending);
         let store = Arc::clone(&self.store);
         let call = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -334,6 +341,7 @@ async fn a_long_read_in_mvcc_mode_makes_no_write_wait_for_a_checkpoint() {
     }));
     assert!(timeout(Duration::ZERO, &mut read).await.is_err());
     first.recv().unwrap();
+    assert!(s.turns.try_write().is_err(), "the read gave its turn away");
 
     let checkpoint = tokio::spawn({
         let s = Arc::clone(s);
@@ -433,4 +441,42 @@ async fn a_waiting_checkpoint_that_is_dropped_holds_up_no_write() {
     // The write is still at work, and new ones no longer wait behind the checkpoint.
     until(|| s.turns.try_read().is_ok()).await;
     held.finish();
+}
+
+/// As at a stop: the scheduled checkpoint is dropped while it works, and the last one
+/// is made at once.
+#[tokio::test]
+async fn a_checkpoint_waits_for_one_that_was_dropped_at_work() {
+    for mvcc in [false, true] {
+        let board = Board::new("dropped-at-work", mvcc).await;
+        let s = &board.store;
+        let (caught, go) = board.trap_flush("crew.db");
+        {
+            let mut first = pin!(s.checkpoint());
+            for _ in 0..2 {
+                assert!(poll_once(first.as_mut()).await.is_pending());
+            }
+            caught
+                .recv_timeout(Duration::from_secs(60))
+                .expect("no flush of that file");
+        }
+        let mut last = pin!(s.checkpoint());
+        if let Ok(answer) = timeout(HELD, &mut last).await {
+            panic!("mvcc {mvcc}: answered during the first: {answer:?}");
+        }
+        go.send(()).unwrap();
+        last.await.unwrap();
+    }
+}
+
+/// An empty file that is there gets its mode in place, after the store has read it.
+#[tokio::test]
+async fn a_store_that_switched_an_empty_file_to_mvcc_knows_its_mode() {
+    let board = Board::empty("in-place", false).await;
+    let path = board.folder.join("empty.db");
+    std::fs::write(&path, "").unwrap();
+    let store = TursoStore::open_mvcc(&path.display().to_string())
+        .await
+        .unwrap();
+    assert!(store.is_mvcc());
 }
