@@ -111,7 +111,7 @@ async fn no_tool_name_is_invented() {
 }
 
 #[tokio::test]
-async fn a_wrong_tool_name_is_seen_in_every_spelling() {
+async fn a_wrong_tool_name_is_seen_with_or_without_a_prefix() {
     for wrong in [
         "`claim_task`",
         "claim_task",
@@ -210,6 +210,18 @@ fn blocks<'a>(page: &'a str, language: &str) -> Vec<&'a str> {
         .skip(1)
         .map(|rest| rest.split("```").next().expect("the block closes"))
         .collect()
+}
+
+#[test]
+fn the_page_says_what_has_been_tried_and_where_the_skill_goes() {
+    let page = clients_page();
+    for part in [
+        "**Only Claude Code has been used with harbormaster**, by its authors. \
+         **Nobody has connected the other seven yet.**",
+        "- `.agents/skills/harbormaster/` for the other seven.",
+    ] {
+        assert!(page.contains(part), "missing {part}");
+    }
 }
 
 #[test]
