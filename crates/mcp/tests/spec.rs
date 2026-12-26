@@ -1212,3 +1212,17 @@ fn only_that_name_is_let_through() {
         }
     }
 }
+
+#[test]
+fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
+    for tool in ["note_add", "task_create", "task_list", "task_notes"] {
+        let mut mcp = Mcp::start(&[]);
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":tool,"arguments":{"wait_for_previous":true,"z":1}}});
+        let reply = mcp.ask(&call.to_string());
+        mcp.finish();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("unknown argument `z`"), "{tool}: {text}");
+        assert!(!text.contains("wait_for_previous"), "{tool}: {text}");
+    }
+}
