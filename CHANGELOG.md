@@ -17,6 +17,7 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 ### Changed
 
 - **Before you upgrade, stop every older server and make a backup.** `0.1.0-alpha.1` and `0.2.0-alpha.1` know neither the schema number nor the Postgres lock: they still open an upgraded database and write to it, without a warning. ([#76], [#79], [#81])
+- **Breaking, licence:** open source: `harbormaster-client` under [Apache License 2.0](crates/client/LICENSE), everything else under [GNU AGPL, version 3 only](LICENSE). Earlier versions keep their licences. ([#110], [ADR 0110](docs/adr/0110-agpl-3-0-only-client-apache-2-0.md))
 - **Breaking, `harbormaster-mcp`:** `task_create` needs `created_by`. That name and the `owner` of `task_claim` must be `machine/session`, for example `pc/alice`; `alice` alone is refused. ([#101])
 - **Breaking, `harbormaster-mcp`:** `task_create`, `task_list` and `note_add` refuse an argument they do not know. Before, they ignored it. ([#101], [#104])
 - **Breaking:** a task that has a brief is refused to a client that does not say that it shows the brief. `harbormaster-mcp` up to `0.2.0-alpha.1` is such a client. It still gets tasks without a brief. ([#100], [ADR 0078](docs/adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md))
@@ -71,7 +72,7 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 
 ### Changed
 
-- **Breaking, licence:** source available, under your choice of [PolyForm Small Business 1.0.0](LICENSE-SMALL-BUSINESS.md) or [PolyForm Noncommercial 1.0.0](LICENSE-NONCOMMERCIAL.md). `0.1.0-alpha.1` stays under [its own licence](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE). ([#69])
+- **Breaking, licence:** source available, under your choice of [PolyForm Small Business 1.0.0](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/LICENSE-SMALL-BUSINESS.md) or [PolyForm Noncommercial 1.0.0](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/LICENSE-NONCOMMERCIAL.md). `0.1.0-alpha.1` stays under [its own licence](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE). ([#69])
 - **Breaking:** every claim has an end: 900 seconds if you name no length, 8 hours at most. Before, `claim_task` without a `ttl` held a task for ever. ([#70])
 - **Breaking:** only an open task can be claimed. ([#48], [#65])
 - **Breaking:** renewing and taking over need the claim's `version`. A `0.1.0-alpha.1` client or `harbormaster-mcp` can do neither. ([#65])
@@ -177,3 +178,4 @@ The first release, an experiment for people to try. It has no notes file; its [r
 [#104]: https://github.com/oakprow-labs/harbormaster/pull/104
 [#107]: https://github.com/oakprow-labs/harbormaster/pull/107
 [#108]: https://github.com/oakprow-labs/harbormaster/pull/108
+[#110]: https://github.com/oakprow-labs/harbormaster/pull/110
