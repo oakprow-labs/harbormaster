@@ -36,7 +36,7 @@ THEN 'waiting' ELSE tasks.state END
 
 Steps 1 to 3 belong together. Until the third, `waiting` is only shown, and a claim of such a task still wins.
 
-**Schema number 4** ([ADR 0059](0059-schema-number.md)) creates the table. The statement is safe to repeat, so an upgrade that was cut off on Turso is completed at the next start. On Postgres every statement that uses both tables takes `tasks` first, as an upgrade does, so the two cannot deadlock.
+**Schema number 4** ([ADR 0059](0059-schema-number.md)) creates the table. The statement is safe to repeat, so an upgrade that was cut off on Turso is completed at the next start. On a database that has not been upgraded, `get_task` and `list_tasks` fail with "no such table: task_blockers"; the server upgrades before it serves. On Postgres every statement that uses both tables takes `tasks` first, as an upgrade does, so the two cannot deadlock.
 
 **Snapshot, restore and the backup file** carry the links ([ADR 0063](0063-backup-file.md)):
 - A `Snapshot` has them as rows, in `links`. Its tasks are as they are stored: `open` and not `waiting`, with an empty `blocked_by`. `restore` refuses a task that is not, as `invalid`, because it would lose what only a reader sees.
