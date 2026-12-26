@@ -38,4 +38,4 @@ Tests: `crates/mcp/tests/spec.rs`. Every optional argument is sent as null and c
 
 Revisit: if another program is found to add an argument of its own, add its name beside this one, in one place in `crates/mcp/src/lib.rs`. Taking a name out again would break the calls of the program that sends it.
 
-Edit (2026-12-26): with `task_assign` ([ADR 0131](0131-assigning-a-task-over-the-wire.md)) there are thirteen tools. It also refuses an argument it does not know and lets `wait_for_previous` through, and the tests in `crates/mcp/tests/spec.rs` call it with the other twelve. Its `assignee` is required, and null there means anyone.
+Edit (2026-12-26): with `task_assign` ([ADR 0PRNUM](0PRNUM-task-assign-tool-for-agents.md)) there are thirteen tools. It also refuses an argument it does not know and lets `wait_for_previous` through, and the tests in `crates/mcp/tests/spec.rs` call it with the other twelve. Its `assignee` is required, and null there means anyone.
