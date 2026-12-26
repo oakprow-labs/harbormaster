@@ -44,7 +44,9 @@ if any(word in " ".join(args) for word in state["garbled"]):
     print("<html>")
     sys.exit(0)
 if args[:2] == ["run", "download"]:
-    shutil.copytree(state["artifacts"], args[args.index("-D") + 1], dirs_exist_ok=True)
+    into = Path(args[args.index("-D") + 1])
+    for leg in Path(state["artifacts"]).glob(args[args.index("-p") + 1]):
+        shutil.copytree(leg, into / leg.name)
     done()
 
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
@@ -637,6 +639,16 @@ class Mutants(Case):
     def asked(self):
         self.mutants("diff\n")
         return json.loads((self.dir / "args.json").read_text())
+
+    def test_its_own_shard_of_the_change_runs_against_the_whole_workspace(self):
+        args = self.asked()
+        for flag, value in [
+            ("--shard", "1/4"),
+            ("--in-diff", "changes.diff"),
+            ("--test-workspace", "true"),
+        ]:
+            self.assertEqual(args[args.index(flag) + 1], value)
+        self.assertEqual((self.dir / "changes.diff").read_text(), "diff\n")
 
     def test_each_mutant_has_time_for_the_whole_workspace_twice_over(self):
         # cargo-mutants times its baseline on the mutated package alone, but each
