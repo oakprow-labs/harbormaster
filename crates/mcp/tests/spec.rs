@@ -635,6 +635,23 @@ fn task_tools_send_the_documented_lines() {
         )],
         &Says::Json(&format!(r#"{{"tasks":[{LISTED}]}}"#)),
     );
+    // A server without links leaves `blocked_by` out.
+    let without_links = |task: &str| task.replace(r#","blocked_by":[]"#, "");
+    check_call(
+        "task_get",
+        r#"{"id":"t1"}"#,
+        &[(get, &format!(r#"{{"task":{}}}"#, without_links(TASK)))],
+        &Says::Json(TASK),
+    );
+    check_call(
+        "task_list",
+        r#"{"state":"open"}"#,
+        &[(
+            r#"{"op":"list_tasks","state":"open"}"#,
+            &format!(r#"{{"tasks":[{}]}}"#, without_links(LISTED)),
+        )],
+        &Says::Json(&format!(r#"{{"tasks":[{LISTED}]}}"#)),
+    );
     let renew = r#"{"op":"renew_lease","id":"t1","owner":"ann","version":3,"ttl":300}"#;
     let args = r#"{"id":"t1","owner":"ann","version":3,"ttl_seconds":300}"#;
     check_call(
@@ -842,6 +859,8 @@ fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
         format!(r#"{{"tasks":[{}]}}"#, rows.join(","))
     };
     let all = tasks(&rows.map(|(id, ..)| id));
+    // A server without links leaves `blocked_by` out.
+    let without_links = all.replace(r#","blocked_by":[]"#, "");
     let list = r#"{"op":"list_tasks"}"#;
     let open = r#"{"op":"list_tasks","state":"open"}"#;
     for (args, sent, ids) in [
@@ -862,7 +881,14 @@ fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
             &["t1", "t2"],
         ),
     ] {
-        check_call("task_list", args, &[(sent, &all)], &Says::Json(&tasks(ids)));
+        for reply in [&all, &without_links] {
+            check_call(
+                "task_list",
+                args,
+                &[(sent, reply)],
+                &Says::Json(&tasks(ids)),
+            );
+        }
     }
 }
 
