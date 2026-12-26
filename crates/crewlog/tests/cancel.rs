@@ -272,7 +272,7 @@ async fn columns(place: &Place) -> Vec<(String, String, bool)> {
 
 /// Number 5 changes no table: it keeps a build that does not know `cancelled` out.
 #[tokio::test]
-async fn an_upgrade_from_number_4_keeps_every_row_and_table() {
+async fn an_upgrade_from_the_links_keeps_every_row_and_table() {
     for place in Place::all("number_4") {
         let s = place.unmigrated().await;
         place.sql(&NUMBER_4.map(str::to_owned)).await;

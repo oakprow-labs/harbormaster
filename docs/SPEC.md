@@ -38,7 +38,7 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for t
 | `title` | TEXT, not null | |
 | `state` | TEXT, not null | `open`, `claimed`, then `done` or `failed` ([ADR 0043](adr/0043-task-lifecycle.md)), or `cancelled` without being finished ([ADR 0068](adr/0068-a-task-can-be-cancelled.md)); a reader sees an open task that waits for another one as `waiting`, which is not stored ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)) |
 | `owner` | TEXT | NULL until claimed |
-| `version` | integer, not null | starts at 0, +1 on each claim, reclaim, release and assignment; a restore raises it further ([ADR 0063](adr/0063-backup-file.md)) |
+| `version` | integer, not null | starts at 0, +1 on each claim, reclaim, release, assignment and cancellation; a restore raises it further ([ADR 0063](adr/0063-backup-file.md)) |
 | `lease_until` | integer | unix seconds at which the claim ends; NULL when nobody holds the task, and for a claim stored without a lease by `0.1.0-alpha.1` or older ([ADR 0019](adr/0019-claim-leases.md)) |
 | `repo` | TEXT, 2 | what the task is about; `create_task` writes it, the next two and `brief`, and a restore copies them |
 | `assignee` | TEXT, 2 | who the task is for: `pc` is for `pc` and every `pc/...`; NULL is anyone ([ADR 0065](adr/0065-a-task-for-someone-is-kept-for-them.md)) |
