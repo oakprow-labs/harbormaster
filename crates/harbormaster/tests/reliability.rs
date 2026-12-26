@@ -5,6 +5,8 @@
 //! hangs or is dropped while the server runs is a failure too.
 //! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash test into a soak run.
 
+mod hang;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
@@ -676,7 +678,8 @@ fn exit_code(server: &mut Server) -> Option<i32> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("the server did not exit");
+    let threads = hang::report(server.child.id());
+    panic!("the server did not exit\n{threads}");
 }
 
 #[test]
