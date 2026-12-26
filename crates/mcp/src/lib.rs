@@ -49,6 +49,9 @@ const READ_ONLY_TOOLS: [&str; 5] = [
     "task_list",
     "task_notes",
 ];
+/// An argument that Gemini CLI adds to every tool it shows its model, and sends on when the
+/// model sets it. It is about the order of that program's own calls (ADR 0086).
+const CLIENT_ARG: &str = "wait_for_previous";
 const DEFAULT_TTL: i64 = 900;
 /// The longest name the server takes, in bytes.
 const MAX_NAME_BYTES: usize = 200;
@@ -164,9 +167,10 @@ fn session_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
 
 /// Refuses an argument the tool does not have. A misspelled `brief` would otherwise be
 /// lost, a misspelled filter would show every task, and a note with a misspelled `about`
-/// would be on no task.
+/// would be on no task. `CLIENT_ARG` alone is let through.
 fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
-    match args.keys().find(|k| !known.contains(&k.as_str())) {
+    let fits = |k: &str| k == CLIENT_ARG || known.contains(&k);
+    match args.keys().find(|k| !fits(k)) {
         None => Ok(()),
         Some(k) => Err(format!(
             "unknown argument `{k}`; the arguments are {}",
@@ -183,7 +187,7 @@ fn is_for(assignee: &str, name: &str) -> bool {
 
 fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, String> {
     match args.get("ttl_seconds") {
-        None => default.ok_or_else(|| "`ttl_seconds` is required".to_owned()),
+        None | Some(Value::Null) => default.ok_or_else(|| "`ttl_seconds` is required".to_owned()),
         Some(v) => v
             .as_i64()
             .filter(|t| *t >= 0)
