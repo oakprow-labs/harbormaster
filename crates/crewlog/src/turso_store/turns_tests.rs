@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -131,6 +132,14 @@ impl Held {
 impl Board {
     /// A board with the open task `t` and the note `n`.
     async fn new(test: &str, mvcc: bool) -> Self {
+        let board = Self::empty(test, mvcc).await;
+        board.store.insert_task("t", "work", 0).await.unwrap();
+        let note = Note::new("n", 0, "ann", "k", "body");
+        board.store.insert_note(&note, 0).await.unwrap();
+        board
+    }
+
+    async fn empty(test: &str, mvcc: bool) -> Self {
         let name = format!("crewlog-turns-{test}-{mvcc}-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -146,9 +155,6 @@ impl Board {
         let builder = turso::Builder::new_local(&path).with_io_impl(Arc::new(io));
         let store = Arc::new(TursoStore::from_builder(builder).await.unwrap());
         store.migrate().await.unwrap();
-        store.insert_task("t", "work", 0).await.unwrap();
-        let note = Note::new("n", 0, "ann", "k", "body");
-        store.insert_note(&note, 0).await.unwrap();
         Self {
             folder,
             store,
@@ -221,6 +227,20 @@ async fn a_long_checkpoint_refuses_no_write_or_claim_on_plain_wal() {
 #[tokio::test]
 async fn a_long_checkpoint_refuses_no_write_or_claim_in_mvcc_mode() {
     writes_and_claim_wait_for_a_checkpoint(true).await;
+}
+
+#[tokio::test]
+async fn a_long_checkpoint_refuses_no_restore() {
+    for mvcc in [false, true] {
+        let source = Board::new("restore-from", mvcc).await;
+        let saved = source.store.snapshot().await.unwrap();
+        let board = Board::empty("restore-into", mvcc).await;
+        let s = &board.store;
+        let held = board.hold_checkpoint();
+        let calls = pin!(s.restore(&saved, 1));
+        answered_after(held, calls).await.unwrap();
+        assert!(s.get_task("t").await.unwrap().is_some(), "mvcc {mvcc}");
+    }
 }
 
 #[tokio::test]
@@ -322,4 +342,31 @@ async fn a_long_read_in_mvcc_mode_makes_no_write_wait_for_a_checkpoint() {
     let failed = timeout(Duration::from_secs(30), checkpoint).await;
     let failed = failed.expect("the checkpoint waited").unwrap();
     assert!(matches!(failed, Err(Error::Busy { .. })), "{failed:?}");
+}
+
+/// As in a `select!` whose other branch writes: the first write was given its turn after a
+/// checkpoint and is not polled until the second one has returned.
+#[tokio::test(start_paused = true)]
+async fn a_write_that_is_not_polled_does_not_stop_other_writes_and_checkpoints_for_ever() {
+    let board = Board::new("unpolled", false).await;
+    let s = &board.store;
+    let held = board.hold_checkpoint();
+    let first = Note::new("first", 0, "bob", "k", "body");
+    let mut write = pin!(s.insert_note(&first, 1));
+    for _ in 0..2 {
+        let polled = std::future::poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx)));
+        assert!(polled.await.is_pending());
+    }
+    held.finish();
+
+    let second = Note::new("second", 0, "bob", "k", "body");
+    let others = async { tokio::join!(s.checkpoint(), s.insert_note(&second, 1)) };
+    let others = timeout(Duration::from_secs(600), others).await;
+    let (checkpoint, written) = others.expect("stopped for ever");
+    assert!(
+        matches!(checkpoint, Err(Error::Busy { .. })),
+        "{checkpoint:?}"
+    );
+    written.unwrap();
+    write.await.unwrap();
 }
