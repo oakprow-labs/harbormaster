@@ -191,6 +191,77 @@ fn legacy_clients_get_the_handshake_of_their_revision() {
     }
 }
 
+/// What a client of any revision needs from the reply to `tools/list`.
+fn check_tools(list: &Value) {
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "task_list"), "{list}");
+    for tool in tools {
+        assert!(tool["name"].is_string(), "{tool}");
+        assert!(tool["description"].is_string(), "{tool}");
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        assert!(tool["inputSchema"]["properties"].is_object(), "{tool}");
+    }
+}
+
+/// One client from start to end, with the messages of the pages Lifecycle, Tools and
+/// Progress of the oldest revision this server answers
+/// (<https://modelcontextprotocol.io/specification/2024-11-05>, read 2026-12-24).
+#[test]
+fn a_client_on_the_oldest_revision_opens_lists_the_tools_and_calls_one() {
+    let mut mcp = Mcp::start(&[r#"{"tasks":[]}"#]);
+    let opened = mcp.ask(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{"roots":{"listChanged":true},"sampling":{}},"clientInfo":{"name":"ExampleClient","version":"1.0.0"}}}"#,
+    );
+    assert_eq!(opened["id"], 1);
+    assert_eq!(opened["result"]["protocolVersion"], "2024-11-05");
+    assert!(opened["result"]["capabilities"]["tools"].is_object());
+    mcp.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    assert_eq!(list["id"], 2, "the notification got no reply");
+    check_tools(&list);
+
+    assert_eq!(
+        mcp.ask(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"progressToken":"abc123"},"name":"task_list","arguments":{"state":"open"}}}"#
+        ),
+        json!({"jsonrpc":"2.0","id":3,"result":{
+            "content":[{"type":"text","text":r#"{"tasks":[]}"#}],"isError":false}})
+    );
+    assert_eq!(mcp.finish(), [json!({"op":"list_tasks","state":"open"})]);
+}
+
+/// The same on the newest revision, whose client sends no `initialize` and describes itself
+/// in every request. A client that also speaks older ones asks `server/discover` first
+/// (<https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio#backward-compatibility>,
+/// read 2026-12-24).
+#[test]
+fn a_client_on_the_newest_revision_opens_lists_the_tools_and_calls_one() {
+    let mut mcp = Mcp::start(&[r#"{"tasks":[]}"#]);
+    let found = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":"discover-1","method":"server/discover","params":{{{META}}}}}"#
+    ));
+    assert_eq!(found["id"], "discover-1");
+    assert_eq!(found["result"]["supportedVersions"], json!(["2026-07-28"]));
+    assert!(found["result"]["capabilities"]["tools"].is_object());
+
+    let list = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{META}}}}}"#
+    ));
+    assert_eq!(list["id"], 1);
+    check_tools(&list);
+
+    let meta = META.replacen('{', r#"{"progressToken":"abc123","#, 1);
+    assert_eq!(
+        mcp.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{{meta},"name":"task_list","arguments":{{"state":"open"}}}}}}"#
+        )),
+        json!({"jsonrpc":"2.0","id":2,"result":{"resultType":"complete",
+            "content":[{"type":"text","text":r#"{"tasks":[]}"#}],"isError":false}})
+    );
+    assert_eq!(mcp.finish(), [json!({"op":"list_tasks","state":"open"})]);
+}
+
 /// "Implementations MUST support receiving JSON-RPC batches" (2025-03-26, Base Protocol).
 #[test]
 fn a_batch_gets_one_array_of_replies() {
@@ -999,5 +1070,159 @@ fn a_missing_name_is_named_with_an_example_of_a_right_one() {
             &[],
             &Says::Error(&format!("{starts} {FORM}")),
         );
+    }
+}
+
+/// A good call of each tool with only what it needs, and the server's replies to it.
+const CALLS: [(&str, &str, &[&str]); 12] = {
+    const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
+    const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
+    const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
+    const HELD: &str = r#"{"id":"t1","owner":"pc/a","version":1}"#;
+    [
+        (
+            "note_add",
+            r#"{"author":"pc/a","kind":"k","body":"b"}"#,
+            &[r#"{"ok":true}"#],
+        ),
+        ("note_get", r#"{"id":"n1"}"#, &[NOTE]),
+        ("note_search", r#"{"keyword":"b"}"#, &[NOTES]),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a"}"#,
+            &[r#"{"created":true}"#],
+        ),
+        (
+            "task_claim",
+            r#"{"id":"t1","owner":"pc/a"}"#,
+            &[TASK, r#"{"claimed":true,"lease_until":1}"#, NOTES],
+        ),
+        (
+            "task_renew",
+            r#"{"id":"t1","owner":"pc/a","version":1,"ttl_seconds":300}"#,
+            &[r#"{"extended":true,"lease_until":1}"#],
+        ),
+        ("task_get", r#"{"id":"t1"}"#, &[TASK]),
+        ("task_list", "{}", &[r#"{"tasks":[]}"#]),
+        ("task_notes", r#"{"id":"t1"}"#, &[NOTES]),
+        ("task_done", HELD, &[r#"{"finished":true}"#]),
+        ("task_fail", HELD, &[r#"{"finished":true}"#]),
+        ("task_release", HELD, &[r#"{"released":true}"#]),
+    ]
+};
+
+/// The requests that a call which must succeed sends to the server. An id or a time that
+/// the MCP server makes up is taken out, so that two calls can be compared.
+fn sent(tool: &str, arguments: &Value, replies: &[&str]) -> Vec<Value> {
+    let mut mcp = Mcp::start(replies);
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":tool,"arguments":arguments}});
+    let reply = mcp.ask(&call.to_string());
+    assert_eq!(reply["result"]["isError"], false, "{call}: {reply}");
+    let mut seen = mcp.finish();
+    assert_eq!(seen.len(), replies.len(), "{call}: {seen:?}");
+    for request in &mut seen {
+        if ["insert_note", "create_task"].contains(&request["op"].as_str().unwrap()) {
+            request["id"] = json!("made up");
+            request["ts"] = json!("made up");
+        }
+    }
+    seen
+}
+
+/// Which arguments are optional is read from the server's own list, so a new one is covered.
+#[test]
+fn null_for_an_optional_argument_is_the_same_as_leaving_it_out() {
+    let mut mcp = Mcp::start(&[]);
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    mcp.finish();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), CALLS.len());
+    for (tool, (name, needed, replies)) in tools.iter().zip(CALLS) {
+        assert_eq!(tool["name"], name);
+        let mut arguments: Value = serde_json::from_str(needed).unwrap();
+        let left_out = sent(name, &arguments, replies);
+        let schema = &tool["inputSchema"];
+        for key in schema["properties"].as_object().unwrap().keys() {
+            if !schema["required"].as_array().unwrap().contains(&json!(key)) {
+                arguments[key] = Value::Null;
+            }
+        }
+        assert_eq!(sent(name, &arguments, replies), left_out, "{arguments}");
+    }
+}
+
+#[test]
+fn a_null_ttl_is_the_default_for_a_claim_and_missing_for_a_renewal() {
+    let (_, _, replies) = CALLS[4];
+    for (ttl, asked) in [("null", 900), ("0", 0), ("1", 1)] {
+        let arguments = format!(r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#);
+        let arguments = serde_json::from_str(&arguments).unwrap();
+        assert_eq!(sent("task_claim", &arguments, replies)[1]["ttl"], asked);
+    }
+    for ttl in [r#""""#, r#""900""#, "false", "1.5", "-1"] {
+        check_call(
+            "task_claim",
+            &format!(r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#),
+            &[],
+            &Says::Error("`ttl_seconds` must be an integer >= 0"),
+        );
+    }
+    check_call(
+        "task_renew",
+        r#"{"id":"t1","owner":"pc/a","version":1,"ttl_seconds":null}"#,
+        &[],
+        &Says::Error("`ttl_seconds` is required"),
+    );
+}
+
+/// Gemini CLI adds `wait_for_previous`, true or false, to every tool (ADR 0086).
+#[test]
+fn the_argument_that_one_client_adds_to_every_tool_changes_nothing() {
+    for (tool, needed, replies) in CALLS {
+        let mut arguments: Value = serde_json::from_str(needed).unwrap();
+        let without = sent(tool, &arguments, replies);
+        for wait in [true, false] {
+            arguments["wait_for_previous"] = json!(wait);
+            assert_eq!(sent(tool, &arguments, replies), without, "{arguments}");
+        }
+    }
+}
+
+#[test]
+fn only_that_name_is_let_through() {
+    for (tool, known) in [
+        ("note_add", "author, kind, body, about, task, version"),
+        (
+            "task_create",
+            "title, created_by, brief, repo, assignee, id",
+        ),
+        ("task_list", "state, repo, for"),
+        ("task_notes", "id"),
+    ] {
+        for (arguments, unknown) in [
+            (r#"{"wait_for_previous":true,"breif":"x"}"#, "breif"),
+            (r#"{"wait_for_previous":true,"z":1}"#, "z"),
+            (r#"{"wait_for_previou":true}"#, "wait_for_previou"),
+            (r#"{"wait_for_previous_":true}"#, "wait_for_previous_"),
+            (r#"{"Wait_for_previous":true}"#, "Wait_for_previous"),
+        ] {
+            let says = format!("unknown argument `{unknown}`; the arguments are {known}");
+            check_call(tool, arguments, &[], &Says::Error(&says));
+        }
+    }
+}
+
+#[test]
+fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
+    for tool in ["note_add", "task_create", "task_list", "task_notes"] {
+        let mut mcp = Mcp::start(&[]);
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":tool,"arguments":{"wait_for_previous":true,"z":1}}});
+        let reply = mcp.ask(&call.to_string());
+        mcp.finish();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("unknown argument `z`"), "{tool}: {text}");
+        assert!(!text.contains("wait_for_previous"), "{tool}: {text}");
     }
 }

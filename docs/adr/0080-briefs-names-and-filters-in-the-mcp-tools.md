@@ -42,3 +42,5 @@ Status: proposed, 2026-12-23.
 Tests: `mcp/tests/spec.rs`, `mcp/tests/mcp.rs` and `mcp/tests/skill.rs`.
 
 Revisit: filter in the server if long lists become slow, with a new request, because of older servers. The other tools can refuse unknown arguments later, when a break is due anyway.
+
+Edit (2026-12-24): the tools that refuse unknown arguments now ignore one, `wait_for_previous`, because Gemini CLI adds it to every tool ([ADR 0086](0086-null-and-an-argument-a-client-adds.md)).
