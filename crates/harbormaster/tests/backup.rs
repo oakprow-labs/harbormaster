@@ -423,7 +423,7 @@ fn only_format_1_is_read() {
 }
 
 #[test]
-fn only_schemas_2_and_3_are_read() {
+fn a_schema_too_old_or_too_new_is_refused() {
     for (found, says) in [
         (i64::MIN, "knows 2 to 3"),
         (1, "knows 2 to 3"),
