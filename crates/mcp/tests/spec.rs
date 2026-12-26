@@ -374,6 +374,13 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
     ]
     .map(|(name, args, required)| (name, args.to_owned(), required));
     assert_eq!(schemas, expected);
+
+    let tools = result["tools"].as_array().unwrap();
+    let list = tools.iter().find(|t| t["name"] == "task_list").unwrap();
+    assert_eq!(
+        list["inputSchema"]["properties"]["state"]["enum"],
+        json!(["open", "waiting", "claimed", "done", "failed"])
+    );
     mcp.finish();
 }
 
@@ -774,6 +781,10 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
     for (stored, why) in [
         (task("open", "null", 5, "null"), changed),
         (task("waiting", "null", 5, "null"), changed),
+        (
+            task("waiting", "null", 4, "null"),
+            "t1 was given back a moment ago; try again",
+        ),
         (task("claimed", ann, 5, "4102444800"), changed),
         (
             task("claimed", ann, 4, "4102444800"),
@@ -931,6 +942,7 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
                 "held by cat until 4102444801".into(),
             ),
             (task("open", "null", "null"), "try again".into()),
+            (task("waiting", "null", "null"), "try again".into()),
             (task("done", r#""bob""#, "null"), "already done".into()),
         ] {
             check_call(
