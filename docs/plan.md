@@ -1,0 +1,247 @@
+# Plan
+
+The current list of work, one item per step. People pick from it, and a later import command turns it into board tasks. The [roadmap](roadmap.md) keeps the order of the releases and the reasons; this file keeps the steps. The order comes from [ADR 0054](adr/0054-release-order.md). The older [plan to 0.2.0-alpha.1](plan-0.2.0-alpha.1.md) and [plan to 0.1.0](plan-0.1.0.md) stay as records.
+
+**Picking the next item.** Take the first item, from the top, that is not ticked, has every item it depends on ticked, and that nobody is working on already (look at the open pull requests and the branches). An item that starts with "Decide" ends in a written decision, which the owner accepts where it is the owner's to make.
+
+**Ticking.** The pull request that finishes an item ticks its box. Ticking needs no one's OK. Adding, removing or rewording an item needs the owner's OK.
+
+**IDs.** An ID is an area word, a dash and a number, such as `LINK-3`. A new item takes the next number never used in its area. An ID is not changed or used again. A new area gets a new word of two or more letters.
+
+## 0.2.0-alpha.3
+
+No date. The rest of the one-machine features, then the runs and the release.
+
+### A limit on workers per repository
+
+- [x] **LIMIT-1. Keep a limit for each repository.**
+  The store keeps how many tasks of a repository may be claimed at once, and backup files carry it.
+  Done in #129 ([ADR 0129](adr/0129-table-of-repo-limits-in-schema-3.md)).
+  _Depends on: nothing._
+
+- [x] **LIMIT-2. Refuse a claim over the limit.**
+  A claim or takeover in a full repository is refused as `repo_full`, also when many arrive at once.
+  Done in #130 ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)).
+  _Depends on: LIMIT-1._
+
+- [ ] **LIMIT-3. Set and list the limits.**
+  The server gets requests to set a limit and to list repositories, and the program gets the commands
+  `set-repo-limit` and `list-repos`. The skill says not to change a limit.
+  Done when tests run both commands against a real server on Turso, MVCC and Postgres.
+  _Depends on: LIMIT-2._
+
+- [ ] **LIMIT-4. Hint at a repository name that may be a mistake.**
+  Proposed. When a new task names a repository that is new beside others, the reply says so, in the
+  client library and the MCP tool too. The task is still made.
+  Done when tests show the hint for a new name and none for a known one.
+  _Depends on: LIMIT-3._
+
+### A task for someone
+
+- [x] **ASSIGN-1. Keep a task for the one it is addressed to.**
+  A claim by anyone else is refused as `not_for_you`, and the store can change whom a task is for.
+  Done in #120 ([ADR 0065](adr/0065-a-task-for-someone-is-kept-for-them.md)).
+  _Depends on: nothing._
+
+- [ ] **ASSIGN-2. Assign a task over the wire.**
+  The request `assign_task` in the server and the client library.
+  Done when tests show that it works on an open task and on an ended claim, and changes nothing otherwise.
+  _Depends on: ASSIGN-1._
+
+- [ ] **ASSIGN-3. Assign a task from an agent.**
+  An MCP tool that assigns a task, and the skill says when to use it.
+  Done when tests run the tool against a server and the skill names it.
+  _Depends on: ASSIGN-2._
+
+### Links between tasks
+
+A task can wait for other tasks. The design is proposed and not yet accepted.
+
+- [ ] **LINK-1. Keep which tasks a task waits for.**
+  A new table in both databases. An open task that waits is reported as `waiting`, and snapshots and
+  backup files carry the links.
+  Done when an older database upgrades with every row kept and links survive a backup and restore.
+  _Depends on: LIMIT-1._
+
+- [ ] **LINK-2. Make and remove links in the store.**
+  A new task can name its blockers, which must exist, so no circle can form. A link can be removed.
+  Done when tests cover each refusal, and a task and its links are written together or not at all.
+  _Depends on: LINK-1._
+
+- [ ] **LINK-3. Refuse to claim a task that waits.**
+  A claim or takeover is refused as `waiting` until every blocker is `done`.
+  Done when tests cover each state of a blocker, and claims that race with a blocker that ends.
+  _Depends on: LINK-2._
+
+- [ ] **LINK-4. Links over the wire.**
+  The server and the client library make a task with blockers, remove a link and show the blockers.
+  Done when tests show both, and what an older server or client does.
+  _Depends on: LINK-3._
+
+- [ ] **LINK-5. Links for agents.**
+  The MCP tools make, show and remove links, and the skill says how to order tasks.
+  Done when a test runs a task with two blockers through the tools against a real server.
+  _Depends on: LINK-4._
+
+### Runs and release
+
+- [ ] **RUN-1. Decide which runs come before 0.2.0-alpha.3.**
+  Not decided: no page names a run for this release. The
+  [0.2.0-alpha.2 notes](release-0.2.0-alpha.2.md#runs-before-the-release) say what their runs did not
+  show, among it more than 12 hours, one server process for more than 4 hours, and bigger boards.
+  Done when the owner has said which runs, if any, and what passes.
+  _Depends on: nothing._
+
+- [ ] **RUN-2. Do the runs before 0.2.0-alpha.3.**
+  Run what RUN-1 chose, on a build with all the features of this release. Fix what fails and run it again.
+  Done when every chosen run has passed and its result is written for the release notes.
+  _Depends on: RUN-1, LIMIT-4, ASSIGN-3, LINK-5._
+
+- [ ] **REL-1. Release 0.2.0-alpha.3.**
+  Versions, exact pins, changelog, release notes with what an upgrade changes, and the progress page,
+  as in [RELEASING.md](RELEASING.md). The owner pushes the tag and approves the publish.
+  It does not wait for the ready-made programs or for importing a plan.
+  Done when the four crates are on crates.io at this version.
+  _Depends on: RUN-2, LIMIT-4, ASSIGN-3, LINK-5._
+
+## Importing a plan
+
+After 0.2.0-alpha.3. That release does not wait for it.
+
+- [ ] **IMPORT-1. Read a plan file.**
+  A reader for the format of this file: ID, title, text, done or not, and what each item depends on.
+  It refuses a repeated or unknown ID and a circle, and says where.
+  Done when tests read this file and each kind of broken file.
+  _Depends on: REL-1._
+
+- [ ] **IMPORT-2. Put a plan on the board.**
+  A client command that makes a board task for each item, with links for what it depends on.
+  Not decided: the command's name, how ticked items are treated, and what a second run does.
+  Done when a test imports a plan into a server and only the items that are ready can be claimed.
+  _Depends on: IMPORT-1, LINK-4._
+
+## Ready-made programs on the GitHub release
+
+A change to a CI workflow needs the owner's OK.
+
+- [ ] **BIN-1. Programs for Linux x86-64.**
+  The GitHub release carries built programs. Which programs, and how they are built, is decided here.
+  They go with 0.2.0-alpha.3 if ready; the release does not wait.
+  Done when a program downloaded from a release starts and serves on a machine without Rust.
+  _Depends on: nothing._
+
+- [ ] **BIN-2. Programs for Linux on Arm.**
+  The same for Arm, by 0.3.0.
+  Done when a downloaded program starts and serves on Linux on Arm.
+  _Depends on: BIN-1._
+
+- [ ] **BIN-3. Programs for Windows.**
+  The same for Windows, by 0.3.0. [ADR 0061](adr/0061-windows.md) left ready-made `.exe` files out;
+  this item takes them up.
+  Done when a downloaded program starts and serves on Windows.
+  _Depends on: BIN-1._
+
+- [ ] **BIN-4. Decide on signing for Mac programs.**
+  Not decided. The owner decides whether and how Mac programs are signed.
+  Done when the answer is written down.
+  _Depends on: nothing._
+
+- [ ] **BIN-5. Programs for Mac.**
+  The same for Mac, signed or not as BIN-4 says.
+  Done when a downloaded program starts and serves on a Mac.
+  _Depends on: BIN-1, BIN-4._
+
+## A second machine
+
+The same build runs on a second machine, on Windows, with its own data, before anything connects.
+
+- [ ] **BOX-1. Decide whether the second machine waits for 0.2.0-alpha.3.**
+  Not decided ([roadmap](roadmap.md#release-order)).
+  Done when the owner has answered.
+  _Depends on: nothing._
+
+- [ ] **BOX-2. Run harbormaster on a second machine.**
+  Follow [WINDOWS.md](WINDOWS.md) on a Windows PC, with its own data.
+  Done when a session there claims and finishes a task, and what went wrong is fixed or written down.
+  _Depends on: BOX-1._
+
+## 0.3.0
+
+One server for the organisation on a cloud machine, a second machine connecting to it, and agents on both sharing one task list. No date.
+
+- [ ] **SRV-1. Decide the token for each machine.**
+  Proposed in [ADR 0016](adr/0016-authentication-proposal.md): one static token per machine, kept hashed
+  and compared in constant time. Not accepted yet.
+  Done when the owner has accepted a design, with what it changes on the wire.
+  _Depends on: nothing._
+
+- [ ] **SRV-2. A token for each machine.**
+  The server, the client library and the MCP server use the token that SRV-1 chose.
+  Done when tests show that a caller without a valid token changes and reads nothing.
+  _Depends on: SRV-1._
+
+- [ ] **SRV-3. One server that two machines share.**
+  Deploy on a cloud machine from [RUNBOOK.md](RUNBOOK.md), with Postgres, over a private mesh with a
+  peer allowlist, and connect the second machine.
+  Done when agents on both claim from one task list, and the runbook matches what was done.
+  _Depends on: SRV-2, BOX-2._
+
+- [ ] **REL-2. Release 0.3.0.**
+  As in [RELEASING.md](RELEASING.md). The ready-made programs for Linux on Arm and Windows are on it.
+  Done when the crates and the programs are published.
+  _Depends on: REL-1, SRV-3, BIN-2, BIN-3._
+
+- [ ] **ORG-1. Design the separation of organisations.**
+  Postgres row-level security keyed on the organisation, as a design only
+  ([rollout](rollout.md), written in phase 2).
+  Done when the design is written down.
+  _Depends on: nothing._
+
+## Later
+
+These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector search, a C ABI, public-network listening, the API freeze) have no items yet: they stay in [roadmap.md](roadmap.md), where they are tentative.
+
+- [ ] **AUTH-1. Decide the rest of authentication, for 0.4.0.**
+  Proposed in [ADR 0016](adr/0016-authentication-proposal.md): checking tokens from an outside issuer.
+  What each caller may do is not decided.
+  Done when a design is accepted and its steps are added here.
+  _Depends on: SRV-2._
+
+- [ ] **GRAPH-1. Claim the next task that is ready.**
+  Proposed ([GRAPH.md](GRAPH.md), part of phase G1), with no release. It gets its own ADR first.
+  Done when many workers that ask at once each get a different task that waits for nothing.
+  _Depends on: LINK-3._
+
+- [ ] **GRAPH-2. Decide the rest of the graph layer and several organisations.**
+  Proposed, not scheduled: phases G2 to G5 of [GRAPH.md](GRAPH.md) and phase 3 of the
+  [rollout](rollout.md). The scope is decided when one organisation uses several machines.
+  Done when the owner has set the scope and its steps are added here.
+  _Depends on: REL-2, ORG-1._
+
+- [ ] **STABLE-1. Decide what 1.0.0-alpha locks.**
+  It comes when the formats are ready to be locked. Not decided: which formats and rules, and where it
+  falls against the 0.4.0 to 0.9.0 milestones.
+  Done when the owner has decided.
+  _Depends on: nothing._
+
+## No release set
+
+- [ ] **MCP-1. Try the MCP server with Claude Code and one other harness.**
+  The [roadmap](roadmap.md) says it still needs this.
+  Done when a session of each has claimed and finished a task, and the result is written down.
+  _Depends on: nothing._
+
+- [ ] **DASH-1. Show the last notes on the dashboard.**
+  Each task on the page shows what was last written on it.
+  Done when page tests cover a task with notes and one without.
+  _Depends on: nothing._
+
+- [ ] **DASH-2. Decide how the dashboard shows who needs attention.**
+  Tasks that wait for a person, and holders who went quiet. Not decided: how the board knows either.
+  Done when a design is accepted and its steps are added here.
+  _Depends on: nothing._
+
+- [ ] **DASH-3. Check the dashboard in a real browser.**
+  Its pages have only been fetched and compared as text.
+  Done when the pages have been looked at in a browser and what was wrong is fixed or written down.
+  _Depends on: nothing._
