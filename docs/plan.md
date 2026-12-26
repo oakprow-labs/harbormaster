@@ -83,51 +83,68 @@ A task can wait for other tasks. The design is proposed and not yet accepted.
   Done when a test runs a task with two blockers through the tools against a real server.
   _Depends on: LINK-4._
 
+### Cancel and reopen a task
+
+The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds up everything that waits for it.
+
+- [ ] **CANCEL-1. Cancel a task in the store.**
+  A new final state `cancelled`, for a task that nobody holds. Tasks that wait for it go on waiting.
+  Done when tests cover open, waiting, addressed and expired tasks, and a live claim is refused.
+  _Depends on: LINK-3._
+
+- [ ] **CANCEL-2. Reopen a failed or cancelled task in the store.**
+  The task is open again with its links, brief and notes, and how it ended is kept, also in backup files.
+  A task that is `done` stays done.
+  Done when the old holder cannot finish a reopened task, and the record survives a backup and restore.
+  _Depends on: CANCEL-1._
+
+- [ ] **CANCEL-3. Cancel and reopen over the wire and for agents.**
+  The server, the client library, the MCP tools and the skill.
+  Done when a test reopens the failed first task of a chain and the rest follows, its links unchanged.
+  _Depends on: CANCEL-2, LINK-5._
+
 ### Runs and release
 
-- [ ] **RUN-1. Decide which runs come before 0.2.0-alpha.3.**
-  Not decided: no page names a run for this release. The
-  [0.2.0-alpha.2 notes](release-0.2.0-alpha.2.md#runs-before-the-release) say what their runs did not
-  show, among it more than 12 hours, one server process for more than 4 hours, and bigger boards.
-  Done when the owner has said which runs, if any, and what passes.
-  _Depends on: nothing._
-
-- [ ] **RUN-2. Do the runs before 0.2.0-alpha.3.**
-  Run what RUN-1 chose, on a build with all the features of this release. Fix what fails and run it again.
-  Done when every chosen run has passed and its result is written for the release notes.
-  _Depends on: RUN-1, LIMIT-4, ASSIGN-3, LINK-5._
+- [ ] **RUN-1. Do the runs before 0.2.0-alpha.3.**
+  On a build with all the features of this release: a 12-hour load run on every database, as for
+  0.2.0-alpha.2, three days of one server without a restart, and a run with a much bigger board. The
+  [0.2.0-alpha.2 notes](release-0.2.0-alpha.2.md#runs-before-the-release) say what its runs did not show.
+  What fails is fixed and run again.
+  Done when each has passed and its result is written for the release notes.
+  _Depends on: LIMIT-4, ASSIGN-3, CANCEL-3._
 
 - [ ] **REL-1. Release 0.2.0-alpha.3.**
   Versions, exact pins, changelog, release notes with what an upgrade changes, and the progress page,
   as in [RELEASING.md](RELEASING.md). The owner pushes the tag and approves the publish.
   It does not wait for the ready-made programs or for importing a plan.
   Done when the four crates are on crates.io at this version.
-  _Depends on: RUN-2, LIMIT-4, ASSIGN-3, LINK-5._
+  _Depends on: RUN-1._
 
 ## Importing a plan
 
-After 0.2.0-alpha.3. That release does not wait for it.
+The release 0.2.0-alpha.3 does not wait for it. The reader can be built before that release, but both steps are merged after it.
 
 - [ ] **IMPORT-1. Read a plan file.**
   A reader for the format of this file: ID, title, text, done or not, and what each item depends on.
-  It refuses a repeated or unknown ID and a circle, and says where.
-  Done when tests read this file and each kind of broken file.
-  _Depends on: REL-1._
+  It never guesses: a line it cannot read, a repeated or unknown ID and a circle are reported with the line.
+  Done when tests read good and broken files, and it reads this file without a problem.
+  _Depends on: nothing._
 
 - [ ] **IMPORT-2. Put a plan on the board.**
-  A client command that makes a board task for each item, with links for what it depends on.
-  Not decided: the command's name, how ticked items are treated, and what a second run does.
-  Done when a test imports a plan into a server and only the items that are ready can be claimed.
-  _Depends on: IMPORT-1, LINK-4._
+  A client command that reads a plan from standard input and makes a task for each open item, with links
+  for what it depends on and is not ticked. On a second run, changed text becomes one note on the task.
+  A new dependency, and an item that is ticked while its task is open, are reported and change nothing.
+  Done when a test imports a plan twice and only the items that are ready can be claimed.
+  _Depends on: IMPORT-1, REL-1._
 
 ## Ready-made programs on the GitHub release
 
 A change to a CI workflow needs the owner's OK.
 
 - [ ] **BIN-1. Programs for Linux x86-64.**
-  The GitHub release carries built programs. Which programs, and how they are built, is decided here.
+  The GitHub release carries `harbormaster` and `harbormaster-mcp`, with checksums and licence texts.
   They go with 0.2.0-alpha.3 if ready; the release does not wait.
-  Done when a program downloaded from a release starts and serves on a machine without Rust.
+  Done when programs downloaded from a release start and serve on a machine without Rust.
   _Depends on: nothing._
 
 - [ ] **BIN-2. Programs for Linux on Arm.**
@@ -142,7 +159,7 @@ A change to a CI workflow needs the owner's OK.
   _Depends on: BIN-1._
 
 - [ ] **BIN-4. Decide on signing for Mac programs.**
-  Not decided. The owner decides whether and how Mac programs are signed.
+  No Mac programs until then. The owner decides whether and how they are signed.
   Done when the answer is written down.
   _Depends on: nothing._
 
@@ -162,7 +179,7 @@ The same build runs on a second machine, on Windows, with its own data, before a
 
 - [ ] **BOX-2. Run harbormaster on a second machine.**
   Follow [WINDOWS.md](WINDOWS.md) on a Windows PC, with its own data.
-  Done when a session there claims and finishes a task, and what went wrong is fixed or written down.
+  Done when it was used there for a full working day, and what went wrong is fixed or written down.
   _Depends on: BOX-1._
 
 ## 0.3.0
@@ -170,8 +187,9 @@ The same build runs on a second machine, on Windows, with its own data, before a
 One server for the organisation on a cloud machine, a second machine connecting to it, and agents on both sharing one task list. No date.
 
 - [ ] **SRV-1. Decide the token for each machine.**
-  Proposed in [ADR 0016](adr/0016-authentication-proposal.md): one static token per machine, kept hashed
-  and compared in constant time. Not accepted yet.
+  One token per machine is decided ([ADR 0054](adr/0054-release-order.md)). How it works is proposed in
+  [ADR 0016](adr/0016-authentication-proposal.md) and not accepted yet: static, kept hashed, compared in
+  constant time.
   Done when the owner has accepted a design, with what it changes on the wire.
   _Depends on: nothing._
 
