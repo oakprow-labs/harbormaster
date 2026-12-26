@@ -26,6 +26,7 @@ jobs:
   # no protection, as soon as a job that names it runs.
   guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
