@@ -1,0 +1,325 @@
+//! Checkpoints and other work take turns. Each test stops a flush to the disk that Turso
+//! makes while it holds a lock, and lets it go when the test says so, so the lock is held
+//! for as long as needed however fast the disk is.
+
+use std::path::PathBuf;
+use std::pin::{Pin, pin};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use tokio::time::timeout;
+use turso::core::io::FileSyncType;
+use turso::core::{
+    Buffer, Clock, Completion, File, IO, MonotonicInstant, OpenFlags, PlatformIO, Result,
+    WallClockInstant,
+};
+
+use super::*;
+
+/// Longer than the 635 ms that the 8 attempts wait.
+const HELD: Duration = Duration::from_millis(1200);
+
+/// The next flush of a file whose name ends like this says that it is there and waits.
+type Trap = Mutex<Option<(&'static str, Sender<()>, Receiver<()>)>>;
+
+struct SlowFile {
+    name: String,
+    file: Arc<dyn File>,
+    trap: Arc<Trap>,
+}
+
+impl File for SlowFile {
+    fn lock_file(&self, exclusive: bool) -> Result<()> {
+        self.file.lock_file(exclusive)
+    }
+    fn unlock_file(&self) -> Result<()> {
+        self.file.unlock_file()
+    }
+    fn pread(&self, pos: u64, c: Completion) -> Result<Completion> {
+        self.file.pread(pos, c)
+    }
+    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> Result<Completion> {
+        self.file.pwrite(pos, buffer, c)
+    }
+    fn pwritev(&self, pos: u64, buffers: Vec<Arc<Buffer>>, c: Completion) -> Result<Completion> {
+        self.file.pwritev(pos, buffers, c)
+    }
+    fn sync(&self, c: Completion, sync_type: FileSyncType) -> Result<Completion> {
+        let caught = self
+            .trap
+            .lock()
+            .unwrap()
+            .take_if(|(ending, ..)| self.name.ends_with(*ending));
+        if let Some((_, there, go)) = caught {
+            there.send(()).unwrap();
+            // An error means that the test has ended.
+            let _ = go.recv();
+        }
+        self.file.sync(c, sync_type)
+    }
+    fn size(&self) -> Result<u64> {
+        self.file.size()
+    }
+    fn truncate(&self, len: u64, c: Completion) -> Result<Completion> {
+        self.file.truncate(len, c)
+    }
+}
+
+struct SlowIo {
+    io: PlatformIO,
+    trap: Arc<Trap>,
+}
+
+impl Clock for SlowIo {
+    fn current_time_monotonic(&self) -> MonotonicInstant {
+        self.io.current_time_monotonic()
+    }
+    fn current_time_wall_clock(&self) -> WallClockInstant {
+        self.io.current_time_wall_clock()
+    }
+}
+
+impl IO for SlowIo {
+    fn open_file(&self, path: &str, flags: OpenFlags, direct: bool) -> Result<Arc<dyn File>> {
+        Ok(Arc::new(SlowFile {
+            name: path.to_owned(),
+            file: self.io.open_file(path, flags, direct)?,
+            trap: Arc::clone(&self.trap),
+        }))
+    }
+    fn remove_file(&self, path: &str) -> Result<()> {
+        self.io.remove_file(path)
+    }
+    fn step(&self) -> Result<()> {
+        self.io.step()
+    }
+    fn cancel(&self, c: &[Completion]) -> Result<()> {
+        self.io.cancel(c)
+    }
+    fn drain_completions(&self, c: &[Completion]) -> Result<()> {
+        self.io.drain_completions(c)
+    }
+}
+
+struct Board {
+    folder: PathBuf,
+    store: Arc<TursoStore>,
+    trap: Arc<Trap>,
+}
+
+impl Drop for Board {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// A call that is stopped in a flush, on a thread of its own.
+struct Held {
+    go: Sender<()>,
+    call: JoinHandle<Result<(), Error>>,
+}
+
+impl Held {
+    fn finish(self) {
+        self.go.send(()).unwrap();
+        self.call.join().unwrap().unwrap();
+    }
+}
+
+impl Board {
+    /// A board with the open task `t` and the note `n`.
+    async fn new(test: &str, mvcc: bool) -> Self {
+        let name = format!("crewlog-turns-{test}-{mvcc}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("crew.db").display().to_string();
+        if mvcc {
+            drop(TursoStore::open_mvcc(&path).await.unwrap());
+        }
+        let trap = Arc::new(Trap::default());
+        let io = SlowIo {
+            io: PlatformIO::new().unwrap(),
+            trap: Arc::clone(&trap),
+        };
+        let builder = turso::Builder::new_local(&path).with_io_impl(Arc::new(io));
+        let store = Arc::new(TursoStore::from_builder(builder).await.unwrap());
+        store.migrate().await.unwrap();
+        store.insert_task("t", "work", 0).await.unwrap();
+        let note = Note::new("n", 0, "ann", "k", "body");
+        store.insert_note(&note, 0).await.unwrap();
+        Self {
+            folder,
+            store,
+            trap,
+        }
+    }
+
+    /// Makes `call` and returns once it is stopped in its flush of the file `ending`.
+    fn hold<F>(&self, ending: &'static str, call: F) -> Held
+    where
+        F: AsyncFnOnce(Arc<TursoStore>) -> Result<(), Error> + Send + 'static,
+    {
+        let (there, caught) = channel();
+        let (go, gone) = channel();
+        *self.trap.lock().unwrap() = Some((ending, there, gone));
+        let store = Arc::clone(&self.store);
+        let call = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(call(store))
+        });
+        caught
+            .recv_timeout(Duration::from_secs(60))
+            .expect("no flush of that file");
+        Held { go, call }
+    }
+
+    /// A checkpoint that holds its locks, stopped as it flushes the database file.
+    fn hold_checkpoint(&self) -> Held {
+        self.hold("crew.db", async |s| s.checkpoint().await)
+    }
+}
+
+/// Waits for `calls`, which must not be answered while `held` is, and then lets go.
+async fn answered_after<F: Future>(held: Held, mut calls: Pin<&mut F>) -> F::Output
+where
+    F::Output: std::fmt::Debug,
+{
+    if let Ok(answer) = timeout(HELD, &mut calls).await {
+        panic!("answered while the lock was held: {answer:?}");
+    }
+    held.finish();
+    calls.await
+}
+
+async fn writes_and_claim_wait_for_a_checkpoint(mvcc: bool) {
+    let board = Board::new("writes", mvcc).await;
+    let s = &board.store;
+    let held = board.hold_checkpoint();
+    let later = Note::new("later", 0, "bob", "k", "body");
+    let calls = pin!(async {
+        tokio::join!(
+            s.insert_note(&later, 1),
+            s.claim_task_leased("t", "bob", 0, 1, 10)
+        )
+    });
+    let (note, claim) = answered_after(held, calls).await;
+    note.unwrap();
+    assert!(claim.unwrap());
+    s.checkpoint().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_long_checkpoint_refuses_no_write_or_claim_on_plain_wal() {
+    writes_and_claim_wait_for_a_checkpoint(false).await;
+}
+
+#[tokio::test]
+async fn a_long_checkpoint_refuses_no_write_or_claim_in_mvcc_mode() {
+    writes_and_claim_wait_for_a_checkpoint(true).await;
+}
+
+#[tokio::test]
+async fn a_long_checkpoint_refuses_no_read_in_mvcc_mode() {
+    let board = Board::new("reads", true).await;
+    let s = &board.store;
+    let held = board.hold_checkpoint();
+    let calls = pin!(async {
+        tokio::join!(
+            s.get_task("t"),
+            s.get_note("n"),
+            s.count_notes(),
+            s.list_tasks(None),
+            s.search_notes("body"),
+            s.snapshot(),
+        )
+    });
+    let (task, note, count, tasks, found, snapshot) = answered_after(held, calls).await;
+    assert!(task.unwrap().is_some());
+    assert!(note.unwrap().is_some());
+    assert_eq!(count.unwrap(), 1);
+    assert_eq!(tasks.unwrap().len(), 1);
+    assert_eq!(found.unwrap().len(), 1);
+    assert_eq!(snapshot.unwrap().tasks.len(), 1);
+}
+
+#[tokio::test]
+async fn a_long_checkpoint_holds_up_no_read_on_plain_wal() {
+    let board = Board::new("plain-reads", false).await;
+    let s = &board.store;
+    let held = board.hold_checkpoint();
+    let read = timeout(Duration::from_secs(60), s.get_task("t")).await;
+    assert!(read.unwrap().unwrap().is_some());
+    assert_eq!(s.count_notes().await.unwrap(), 1);
+    held.finish();
+}
+
+#[tokio::test]
+async fn a_waiting_write_that_is_dropped_stores_nothing_and_blocks_nobody() {
+    for mvcc in [false, true] {
+        let board = Board::new("dropped", mvcc).await;
+        let s = &board.store;
+        let held = board.hold_checkpoint();
+        let dropped = Note::new("dropped", 0, "bob", "k", "body");
+        let waited = timeout(HELD, s.insert_note(&dropped, 1)).await;
+        assert!(waited.is_err(), "mvcc {mvcc}: {waited:?}");
+        held.finish();
+        assert!(s.get_note("dropped").await.unwrap().is_none());
+        s.insert_note(&Note::new("next", 0, "bob", "k", "body"), 1)
+            .await
+            .unwrap();
+        s.checkpoint().await.unwrap();
+    }
+}
+
+/// On plain WAL only writes hold a checkpoint up for sure, and it waits for them.
+#[tokio::test]
+async fn a_checkpoint_on_plain_wal_waits_for_a_long_write() {
+    let board = Board::new("long-write", false).await;
+    let s = &board.store;
+    let held = board.hold("crew.db-wal", async |s| {
+        s.insert_task("slow", "work", 1).await
+    });
+    let calls = pin!(s.checkpoint());
+    answered_after(held, calls).await.unwrap();
+    assert!(s.get_task("slow").await.unwrap().is_some());
+}
+
+/// A search, and a backup, can take far longer than a checkpoint.
+#[tokio::test]
+async fn a_long_read_in_mvcc_mode_makes_no_write_wait_for_a_checkpoint() {
+    const ENDLESS: &str = "WITH RECURSIVE n (i, first) AS (
+        SELECT COUNT(*), 1 FROM notes UNION ALL SELECT i + 1, 0 FROM n
+    ) SELECT i FROM n WHERE first = 1";
+
+    let board = Board::new("long-read", true).await;
+    let s = &board.store;
+    let (begun, first) = channel();
+    let mut read = pin!(s.aside(&s.searches, async move |conn| {
+        let mut rows = conn.query(ENDLESS, ()).await?;
+        rows.next().await?;
+        let _ = begun.send(());
+        rows.next().await
+    }));
+    assert!(timeout(Duration::ZERO, &mut read).await.is_err());
+    first.recv().unwrap();
+
+    let checkpoint = tokio::spawn({
+        let s = Arc::clone(s);
+        async move { s.checkpoint().await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for i in 0..5 {
+        let note = Note::new(format!("during{i}"), 0, "bob", "k", "body");
+        let written = timeout(Duration::from_secs(30), s.insert_note(&note, 1)).await;
+        written.expect("the write waited").unwrap();
+    }
+    // The read is still at work, so the checkpoint fails as it did before.
+    let failed = timeout(Duration::from_secs(30), checkpoint).await;
+    let failed = failed.expect("the checkpoint waited").unwrap();
+    assert!(matches!(failed, Err(Error::Busy { .. })), "{failed:?}");
+}

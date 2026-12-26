@@ -210,7 +210,11 @@ impl TursoStore {
     }
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
-        let db = turso::Builder::new_local(path).build().await?;
+        Self::from_builder(turso::Builder::new_local(path)).await
+    }
+
+    async fn from_builder(builder: turso::Builder) -> Result<Self, turso::Error> {
+        let db = builder.build().await?;
         let conn = db.connect()?;
         Ok(Self {
             db,
@@ -1012,6 +1016,9 @@ impl Store for TursoStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod turns_tests;
 
 #[cfg(test)]
 mod tests {
