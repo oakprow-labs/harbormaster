@@ -17,7 +17,7 @@ On one Linux machine (OpenSSH 9.6p1, harbormaster built from commit `621eb90`), 
 
 The script has changed since those runs: it names its sessions `trial/a` and `trial/b` and sends `created_by`, as `harbormaster-mcp` now requires ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). With that change it has been run only by `scripts/test_tunnel_trial.py`, on one machine, not through `ssh`.
 
-**Not run: anything on Windows.** No PowerShell command here, `tunnel.ps1`, the scheduled task, a Windows build of `harbormaster-mcp` or the trial script on Windows. Also not run: a system `sshd`, `sudo`, a separate `tunnel` user with a `nologin` shell, two machines, a real sleep, and Claude Code sessions (the script drives `harbormaster-mcp` itself). The test `sshd` needed `StrictModes no` and `UsePAM no`; leave your server's settings for both as they are. Refusal of a *local* Unix-socket forward is not proven: an `sshd` without root refused it whatever its settings.
+**Not run: anything on Windows.** No PowerShell command here, `tunnel.ps1`, the scheduled task, a Windows build of `harbormaster-mcp` or the trial script on Windows. Also not run: a system `sshd`, `sudo`, a separate `tunnel` user with a `nologin` shell, two machines, a real sleep, and sessions of Claude Code or any other MCP client (the script drives `harbormaster-mcp` itself). The test `sshd` needed `StrictModes no` and `UsePAM no`; leave your server's settings for both as they are. Refusal of a *local* Unix-socket forward is not proven: an `sshd` without root refused it whatever its settings.
 
 ## 1. Server side
 You need a server set up as in [RUNBOOK.md](RUNBOOK.md) sections 1 and 2, but listening on loopback: `HARBORMASTER_ADDR=127.0.0.1:7878`, and `HARBORMASTER_ALLOW` either unset or including `127.0.0.1/32`. The trial uses a second server on port 7879, so the real one can wait until section 4. No port other than SSH's is opened on the machine.
@@ -145,14 +145,14 @@ To find the tunnel's `ssh` process, and only that one:
 Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" | Where-Object CommandLine -like '*harbormaster_tunnel*'
 ```
 
-### `.mcp.json`
-In the project's `.mcp.json`. For the trial the port is 7879:
+### The MCP client
+For Claude Code, in the project's `.mcp.json`; for other programs, see [CLIENTS.md](CLIENTS.md). For the trial the port is 7879:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7879"]}}}
 ```
 
-Copy `skills/harbormaster/SKILL.md` to `.claude\skills\harbormaster\`. Restart Claude Code after changing `.mcp.json`.
+Copy `skills/harbormaster/SKILL.md` to `.claude\skills\harbormaster\`, or to `.agents\skills\harbormaster\` for other programs. Restart the program after changing its file.
 
 ### Where the commands are documented
 - OpenSSH: [`ssh`](https://man.openbsd.org/ssh.1), [its `-o` options](https://man.openbsd.org/ssh_config.5), [`ssh-keygen`](https://man.openbsd.org/ssh-keygen.1); Microsoft on [installing it](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse) and on [keys and `ssh-agent`](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement).
@@ -196,7 +196,7 @@ A step that says "the cut did not take" tried nothing: the call was answered, so
 
 A claim that reaches the board while its answer is lost is the awkward case: nobody holds its `version`, and it waits for its lease. A cut link rarely lands there, because `task_claim` reads the task first. `scripts/test_tunnel_trial.py` forces it.
 
-Then once with real sessions, because the script is not Claude Code: open two, ask the first to create a task titled `trial by hand`, claim it for 120 seconds as `pc/session-a` and write a handoff note; close its window; ask the second to claim the task as `pc/session-b`. It should be refused, with the holder's name and the time, and succeed after that time.
+Then once with real sessions, because the script is not an agent: open two, ask the first to create a task titled `trial by hand`, claim it for 120 seconds as `pc/session-a` and write a handoff note; close its window; ask the second to claim the task as `pc/session-b`. It should be refused, with the holder's name and the time, and succeed after that time.
 
 Afterwards stop the tunnel and the trial server, and delete `~/tunnel-trial` on the server.
 
@@ -208,7 +208,7 @@ Only after section 3 passed on the PC.
 2. In `authorized_keys`, change the PC's line to `permitopen="127.0.0.1:7878"`. It applies to new connections, so stop the trial's tunnel.
 3. If the PC has a board of its own: two boards cannot be merged. List its open tasks (`task_list`), create them again on the server's board by hand, stop the PC's server and keep its database file.
 4. Start `tunnel.ps1` without `-Port` (or register the scheduled task).
-5. Change `.mcp.json` to `127.0.0.1:7878` and restart Claude Code.
+5. Change the port in `.mcp.json`, or in your program's own file, to 7878 and restart the program.
 6. Ask a session to list tasks: it should show the server's tasks.
 
 To see the board in a browser as well, the PC's key needs a second `permitopen`: [DASHBOARD.md](DASHBOARD.md), section 3.
@@ -216,7 +216,7 @@ To see the board in a browser as well, the PC's key needs a second `permitopen`:
 ### Go back
 1. Finish or release every claim the PC's sessions hold.
 2. Create whatever is still open on the other board by hand. Tasks and notes stay on the server.
-3. Put the old `.mcp.json` entry back (or remove it) and restart Claude Code.
+3. Put the old entry back in `.mcp.json`, or in your program's own file (or remove it), and restart the program.
 4. On the PC: `Stop-ScheduledTask harbormaster-tunnel; Unregister-ScheduledTask harbormaster-tunnel -Confirm:$false`, then end the tunnel's `ssh.exe` (found as in section 2).
 5. To shut the PC out, remove its line from `authorized_keys`, then `sudo pkill -u tunnel`, which ends the open connections of every PC.
 
