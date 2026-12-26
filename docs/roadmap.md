@@ -2,6 +2,8 @@
 
 Status: draft, 2026-12-22. harbormaster is a local coordination board for agent swarms, not long-term memory. What is planned, by crate. The release order was set by GP on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)); the checklist for `0.2.0-alpha.1` was [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md). Every feature not yet built, up to 1.0.0, is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. The current release is `0.2.0-alpha.2` ([release notes](release-0.2.0-alpha.2.md)); the first was `0.1.0-alpha.1` ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). No release still to come has a date, and nothing here is a promise. Each item that changes the data model, the wire format or the public API gets its own ADR first.
 
+The steps still to do, one item each, are in [plan.md](plan.md).
+
 ## Release order
 
 | Step | What | Date |
