@@ -1,6 +1,7 @@
 ---
 name: harbormaster
 description: Coordinate with other agents through the harbormaster board. Use when work can be split between agents, when you should claim a task before starting it, or when a decision or handoff should outlive your session.
+license: AGPL-3.0-only
 ---
 
 # harbormaster

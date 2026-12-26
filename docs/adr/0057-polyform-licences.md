@@ -26,3 +26,5 @@ harbormaster was under the Apache License 2.0 with Anti-Hypocrite Exclusion (ADR
 - `CONTRIBUTING.md` gains no inbound terms: outside pull requests are still closed. The inbound clause that came with the Apache text is gone.
 
 Revisit: if GP wants to offer other terms, or before outside contributions open (they need inbound terms first); change the licence files, `NOTICE`, the workspace `license` field, `deny.toml` and the README in a new ADR. A later change does not reach copies already received, so only later commits and releases can change.
+
+Edit (2026-12-26): The two PolyForm licences were replaced. `harbormaster-client` is now under `Apache-2.0` and the rest of the repository under `AGPL-3.0-only`; the decision file of the pull request that made the change has the details. What was released or committed before that change stays under the licences it carried.

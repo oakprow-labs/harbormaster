@@ -13,3 +13,5 @@ In plain WAL mode, turso answers `PRAGMA wal_checkpoint(TRUNCATE)` with a result
 - Failing at once without retries: a short writer lock is normal and the retry covers it.
 
 Revisit: if a later turso returns an error for a blocked checkpoint, the row check becomes dead code and can be removed (one `if` in `checkpoint()`).
+
+Edit (2026-12-26): writes of the same store no longer block a checkpoint on plain WAL; it waits for them. The blocked row and `Error::Busy { attempts: 8 }` remain for a long read, for another program or store on the file, and for a checkpoint that waits 5 seconds in each attempt. In MVCC mode work of the same store can still make it fail.
