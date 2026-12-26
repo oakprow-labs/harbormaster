@@ -131,3 +131,5 @@ Edit (2026-12-24): Known limits of step 2:
 Edit (2026-12-24): tests for step 2: `crewlog/tests/links.rs` (every refusal, 99, 100 and 101 blockers, 360 random calls on each database, a call that is given up after each of its steps), `links_crash.rs` (`kill -9` during creations), `claim_races.rs` (creators of one task with different blockers, a chain and a circle whose tasks are all made at one moment, two Postgres stores at three isolation levels), `hold_pg.rs` (a creation that fails keeps the lock), `crewlog/src/schema.rs` (no deadlock with an upgrade) and `harbormaster/tests/commands.rs` (a board with links moves between any two databases).
 
 Revisit: an index on `blocker`, if boards keep tens of thousands of links. It is a new schema number and breaks nobody.
+
+Edit (2026-12-26): "no such table: task_blockers" are Turso's words; Postgres says that the relation does not exist. From step 2 on, `insert_task` and `create_task` read the links too, so on a database that has not been upgraded they fail in the same way.
