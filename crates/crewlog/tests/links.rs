@@ -348,6 +348,31 @@ async fn a_task_that_waits_and_has_other_reasons_gives_the_first_one() {
     }
 }
 
+/// Why a claim was lost is worked out from the task, and that must know the new word too.
+#[tokio::test]
+async fn a_waiting_task_that_is_not_for_the_caller_or_in_a_full_repo_says_so() {
+    for (place, s) in boards("lost").await {
+        put(&place, &[("b", "open")], &[]).await;
+        for id in ["for-pc", "in-web"] {
+            let mut new = NewTask::new(id, "x", "lead");
+            new.repo = Some("web".into());
+            new.assignee = (id == "for-pc").then(|| "pc".into());
+            assert!(s.create_task(&new, 0).await.unwrap().created);
+            put(&place, &[], &[(id, "b")]).await;
+        }
+        s.set_repo_limit("web", Some(0)).await.unwrap();
+        for (id, word) in [("for-pc", "not_for_you"), ("in-web", "waiting")] {
+            assert_eq!(get(&s, id).await.1, "waiting");
+            let lost = s.claim_task_leased(id, "ann", 0, 5, 30).await;
+            assert!(
+                matches!(&lost, Err(Error::Refused { code, .. }) if code == word),
+                "{}: {lost:?}",
+                place.name()
+            );
+        }
+    }
+}
+
 /// A claim that is there is never ended, or kept from its holder, because of a blocker.
 #[tokio::test]
 async fn whoever_holds_a_task_that_waits_can_go_on_with_it() {
