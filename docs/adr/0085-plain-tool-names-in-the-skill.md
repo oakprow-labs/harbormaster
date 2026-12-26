@@ -45,7 +45,7 @@ Claude Code reads [`.claude/skills/`](https://code.claude.com/docs/en/skills) an
 ## Consequences
 - In Claude Code the model now has to match `task_claim` to `mcp__harbormaster__task_claim`. No agent has worked with the new text yet, in any program.
 - A skill copied earlier keeps working in Claude Code. The new one needs no newer `harbormaster-mcp`: the tools are the same.
-- The skill has 40 lines and is a little shorter (it had 38 lines and 4,484 bytes).
+- The skill has 41 lines and 4,425 bytes (before: 39 lines and 4,507 bytes).
 - The programs change often, so a name or a setting may be out of date soon. The links point at the versions we read, except those to the pages of Claude Code and Codex, which name none.
 
 Tests: `crates/mcp/tests/skill.rs`. Those that asked for Claude Code's names now ask for the plain ones. A plain name has no prefix to find it by, so the check for invented names now looks at every word with an underscore and every word alone in backticks, in the skill and in the lines for `AGENTS.md`. It compares them with the server's own list of tools and arguments. New tests check that the prefix is explained once, and that the examples and the lines in CLIENTS.md fit our tools. Nothing parses the TOML and YAML examples, so their lines are compared as text.
