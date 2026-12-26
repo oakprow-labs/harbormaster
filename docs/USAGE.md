@@ -1,6 +1,6 @@
 # Using harbormaster ourselves (draft)
 
-Status: draft, 2026-12-24. This describes the code after `0.2.0-alpha.2`, which is not released yet. For the current release, read [the page of `0.2.0-alpha.2`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/USAGE.md) and its [release notes](release-0.2.0-alpha.2.md).
+Status: draft, 2026-12-24. This describes the unreleased code that comes after `0.2.0-alpha.2`. For the current release, read [the page of `0.2.0-alpha.2`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/USAGE.md) and its [release notes](release-0.2.0-alpha.2.md).
 
 ## Run the server
 ```
