@@ -31,6 +31,7 @@ mod db;
 mod links;
 mod new_mvcc;
 mod pg_store;
+mod readers;
 mod schema;
 mod store;
 mod turso_store;

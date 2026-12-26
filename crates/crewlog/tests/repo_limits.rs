@@ -44,9 +44,9 @@ async fn an_upgrade_from_alpha_2_adds_two_empty_tables_and_keeps_every_row() {
         let before = columns(&place).await;
         let n1 = s.get_note("n1").await.unwrap().unwrap();
 
-        for _ in 0..2 {
-            s.migrate().await.unwrap();
-        }
+        s.migrate().await.unwrap();
+        drop(s);
+        let s = place.store().await;
 
         let name = place.name();
         assert_eq!(SCHEMA_NUMBER, 4);
@@ -432,6 +432,17 @@ async fn a_new_task_says_if_its_repo_is_new_beside_others() {
         assert!(makes_new_repo(&s, Some("docs"), "t7").await);
         assert!(claim(&s, "t7", 5).await.unwrap());
         assert!(!makes_new_repo(&s, Some("docs"), "t8").await, "a claim");
+    }
+}
+
+/// A claimed task is unfinished too, and it is all that the board has.
+#[tokio::test]
+async fn a_repo_whose_only_task_is_claimed_is_another_repo() {
+    for (place, s) in boards("claimed_only").await {
+        create(&s, Some("web"), &["t1"]).await;
+        assert!(claim(&s, "t1", 5).await.unwrap());
+        let hinted = makes_new_repo(&s, Some("Web"), "t2").await;
+        assert!(hinted, "{}", place.name());
     }
 }
 
