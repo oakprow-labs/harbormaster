@@ -196,7 +196,6 @@ Edit (2026-12-24): step 4 without the MCP tools: links in the server and the cli
 - In the client library, `NewTask` and `Task` have `blocked_by`, and there are a type `Blocker` and a method `remove_blocker`. The client sends `blocked_by` only if it names a task, so it can still make a task without blockers on an older server.
 
 Edit (2026-12-24): older versions, tried with programs built from `0.2.0-alpha.2` and from this change:
-
 | Client | Server | What happens |
 |---|---|---|
 | library, `0.2.0-alpha.2` | this one | Its list of `open` tasks has none that waits. A claim by id is refused as `waiting`, with the text that names the blockers. It ignores `blocked_by`. |
