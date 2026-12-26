@@ -118,6 +118,19 @@ contract!(
     a_repeated_note_on_a_task_changes_nothing,
     a_tasks_notes_are_listed_oldest_first_and_no_others,
     after_a_takeover_the_new_holder_lists_what_the_crashed_one_wrote,
+    a_task_goes_only_to_whom_it_is_for,
+    a_task_for_nobody_goes_to_anyone,
+    a_task_whose_claim_ends_still_waits_for_whom_it_is_for,
+    a_task_given_back_is_still_for_the_same_name,
+    a_holder_that_the_task_is_not_for_can_go_on_until_its_claim_ends,
+    a_claim_that_nobody_could_win_is_false_and_not_a_refusal,
+    a_refusal_shows_an_odd_or_long_name_in_quotes_or_cut,
+    assigning_an_open_task_changes_whom_it_is_for,
+    a_claim_at_the_version_from_before_a_reassignment_is_refused,
+    a_claim_can_be_reassigned_from_the_second_it_ends,
+    a_reassignment_fences_the_old_holder,
+    a_reassignment_that_does_not_fit_changes_nothing,
+    a_new_assignee_that_is_no_name_is_refused_and_changes_nothing,
 );
 
 #[tokio::test]

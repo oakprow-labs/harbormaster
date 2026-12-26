@@ -1226,6 +1226,36 @@ async fn a_client_that_shows_briefs_gets_a_task_with_one() {
     );
 }
 
+#[tokio::test]
+async fn a_task_for_someone_else_is_refused_with_the_name_it_is_for() {
+    let mut c = start().await;
+    for id in ["open", "lapsed"] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"lead",
+            "assignee":"pc/alice"});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    let claim = json!({"op":"claim_task","id":"lapsed","owner":"pc/alice","expected_version":0,
+        "ttl":0});
+    assert_eq!(c.ask(claim).await["claimed"], true);
+    let before = contents(&mut c).await;
+
+    let claim = json!({"op":"claim_task","id":"open","expected_version":0});
+    let leased = json!({"op":"claim_task_leased","id":"open","expected_version":0,"ttl":60});
+    let takeover = json!({"op":"reclaim_expired","id":"lapsed","version":1,"ttl":60});
+    for mut request in [claim, leased.clone(), takeover.clone()] {
+        request["owner"] = "box/w3".into();
+        let id = request["id"].as_str().unwrap();
+        let refused = json!({"error": format!("{id} is for pc/alice, not box/w3"),
+            "code": "not_for_you"});
+        assert_eq!(c.ask(request.clone()).await, refused, "{request}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+    for (mut request, granted) in [(leased, "claimed"), (takeover, "reclaimed")] {
+        request["owner"] = "pc/alice".into();
+        assert_eq!(c.ask(request).await[granted], true);
+    }
+}
+
 /// Renewing, finishing and releasing hand nothing out.
 #[tokio::test]
 async fn a_holder_that_does_not_show_briefs_can_still_renew_and_end_its_claim() {

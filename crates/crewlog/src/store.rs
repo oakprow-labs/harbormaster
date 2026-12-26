@@ -49,22 +49,22 @@ pub struct Task {
     /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
     pub state: String,
     pub owner: Option<String>,
-    /// Starts at 0 and only rises: by one on each claim, takeover and release, and by
-    /// more in a restore (ADR 0063).
+    /// Starts at 0 and only rises: by one on each claim, takeover, release and
+    /// assignment, and by more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
     pub lease_until: Option<i64>,
     pub repo: Option<String>,
-    /// Who the task is meant for.
+    /// Who the task is for: `pc` is for `pc` and every `pc/...`. `None` is anyone.
     pub assignee: Option<String>,
     pub created_by: Option<String>,
     /// Unix seconds at which the task was made. `None` if that was before the column
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
-    /// Unix seconds at which the task was last made, claimed, taken over, released or
-    /// finished. A renewal is not a change. `None` if nothing happened to the task since
-    /// before the column existed.
+    /// Unix seconds at which the task was last made, claimed, taken over, released,
+    /// assigned or finished. A renewal is not a change. `None` if nothing happened to the
+    /// task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
@@ -101,7 +101,8 @@ pub struct NewTask {
     /// What to do, in full.
     pub brief: Option<String>,
     pub repo: Option<String>,
-    /// Who the task is meant for. It is a label: anyone can claim the task.
+    /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`.
+    /// Only they can claim it or take it over. `None` is anyone.
     pub assignee: Option<String>,
 }
 
@@ -259,6 +260,10 @@ pub trait Store {
     /// not keep the task (ADR 0056); [`DEFAULT_LEASE_SECS`](crate::DEFAULT_LEASE_SECS) is
     /// the usual length. A `ttl` over [`MAX_LEASE_SECS`](crate::MAX_LEASE_SECS) is
     /// `Error::Config`, here and in `renew_lease` and `reclaim_expired`.
+    ///
+    /// A task that has an assignee goes only to that name and to names that begin with it
+    /// and a `/`. For any other `owner` it is `Error::Refused` with the code `not_for_you`
+    /// if the claim could have won otherwise, here and in `reclaim_expired` (ADR 0065).
     fn claim_task_leased(
         &self,
         id: &str,
@@ -326,6 +331,24 @@ pub trait Store {
         id: &str,
         owner: &str,
         version: i64,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Makes the task one for `assignee`, or for anyone with `None`. It works on an open
+    /// task, and on a claim whose lease has ended (`now >= lease_until`), which it also
+    /// gives back: the task is `open` and unowned. The version rises by one each time, so
+    /// a claim at the version from before is refused (ADR 0065).
+    ///
+    /// `expected_version` is the version the caller read. False means that nothing
+    /// changed: the version is another one, the claim is live or has no lease, or the task
+    /// is finished or does not exist. Anyone may assign a task.
+    ///
+    /// An `assignee` that `create_task` would refuse is `Error::Refused` with the code
+    /// `invalid`.
+    fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
         now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
     /// Appends `note` only while `owner` holds a live claim on `task_id` at `version`
