@@ -38,9 +38,9 @@ async fn an_upgrade_from_alpha_2_adds_an_empty_table_and_keeps_every_row() {
         let t1 = s.get_task("t1").await.unwrap().unwrap();
         let n1 = s.get_note("n1").await.unwrap().unwrap();
 
-        for _ in 0..2 {
-            s.migrate().await.unwrap();
-        }
+        s.migrate().await.unwrap();
+        drop(s);
+        let s = place.store().await;
 
         let name = place.name();
         assert_eq!(SCHEMA_NUMBER, 3);
