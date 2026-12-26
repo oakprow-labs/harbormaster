@@ -344,6 +344,43 @@ async fn a_long_read_in_mvcc_mode_makes_no_write_wait_for_a_checkpoint() {
     assert!(matches!(failed, Err(Error::Busy { .. })), "{failed:?}");
 }
 
+async fn poll_once<F: Future>(mut call: Pin<&mut F>) -> Poll<F::Output> {
+    std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await
+}
+
+async fn until(mut true_now: impl FnMut() -> bool) {
+    let wait = async {
+        while !true_now() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("never true");
+}
+
+/// As in a `select!` whose other branch writes: the checkpoint waits for its turn and is
+/// not polled until the write has returned.
+#[tokio::test]
+async fn a_checkpoint_that_is_not_polled_stops_no_write() {
+    let board = Board::new("unpolled-checkpoint", false).await;
+    let s = &board.store;
+    let held = board.hold("crew.db-wal", async |s| {
+        s.insert_task("slow", "work", 1).await
+    });
+    let mut checkpoint = pin!(s.checkpoint());
+    for _ in 0..2 {
+        assert!(poll_once(checkpoint.as_mut()).await.is_pending());
+    }
+    until(|| s.turns.try_read().is_err()).await;
+    held.finish();
+
+    let note = Note::new("own", 0, "bob", "k", "body");
+    let written = timeout(Duration::from_secs(30), s.insert_note(&note, 1)).await;
+    written.expect("stopped by the checkpoint").unwrap();
+    checkpoint.await.unwrap();
+}
+
 /// As in a `select!` whose other branch writes: the first write was given its turn after a
 /// checkpoint and is not polled until the second one has returned.
 #[tokio::test(start_paused = true)]
