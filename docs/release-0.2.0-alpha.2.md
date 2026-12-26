@@ -105,6 +105,8 @@ Nothing stops them, so remove the old programs from every machine, or restore th
 ## Runs before the release
 The upgrades from both alphas and a 12-hour load run, on December 25, 2026. Both used a debug build of commit `e3b90fcb` on one Linux machine with 8 processors, which was doing other work too. Both passed.
 
+One fix to the server came after both runs: a stop signal in the first moments of its start could be lost ([#119](https://github.com/oakprow-labs/harbormaster/pull/119)). It was tested on its own, with about 176,000 stops during the start on Linux, and none was lost. The runs were not repeated with it.
+
 ### Upgrades
 548 checks, none failed. `0.1.0-alpha.1` and `0.2.0-alpha.1` each filled a database on Turso, Turso with `?mvcc` and Postgres, and was stopped once cleanly and once by kill -9: 12 upgrades of about 430 notes and 61 tasks each. In all 12 the new server was also killed by kill -9 while it started, 9 to 13 times, before it listened. Afterwards every row was as the old server had shown it, with the new columns empty. Old claims behaved as before, the new requests worked, and a backup restored into another database was equal and refused the old claims.
 
