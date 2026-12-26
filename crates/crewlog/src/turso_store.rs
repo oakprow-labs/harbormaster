@@ -463,8 +463,10 @@ impl TursoStore {
 
     /// Folds the WAL into the database file and truncates it (ADR 0002, point 4). It
     /// gives way first, so that a loop of checkpoints holds up no other task. On plain WAL
-    /// it waits for the writes of this store that are in progress. In MVCC mode it fails
-    /// with [`Error::Busy`] if reads or writes of this store are at work at every attempt.
+    /// it waits for the writes of this store that are in progress, at most 5 seconds at
+    /// each of its 8 attempts, so about 40 seconds in all before it fails with
+    /// [`Error::Busy`]. In MVCC mode it fails with that if reads or writes of this store are
+    /// at work at every attempt.
     pub async fn checkpoint(&self) -> Result<(), Error> {
         tokio::task::yield_now().await;
         self.retrying(|| self.checkpoint_attempt()).await
