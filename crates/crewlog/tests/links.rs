@@ -26,7 +26,7 @@ const NUMBER_3: [&str; 6] = [
 ];
 
 #[tokio::test]
-async fn an_upgrade_from_number_3_adds_an_empty_table_and_no_task_waits() {
+async fn an_upgrade_from_the_limits_adds_an_empty_table_and_no_task_waits() {
     for place in Place::all("number_3") {
         let s = place.unmigrated().await;
         place.sql(&NUMBER_3.map(str::to_owned)).await;
@@ -1078,5 +1078,27 @@ async fn random_calls_give_what_the_rule_says_and_never_a_circle() {
             assert_no_circle(&links, &order, place.name());
         }
         assert!(circles_asked > 20, "{circles_asked}");
+    }
+}
+
+/// Turso ends the transaction itself when the constraint fails, so the rollback fails too.
+#[tokio::test]
+async fn a_restore_that_cannot_roll_back_gives_the_error_that_came_first() {
+    for place in Place::all("rollback") {
+        if matches!(place, Place::Postgres { .. }) {
+            continue;
+        }
+        let s = place.store().await;
+        let tasks = [("a", "open"), ("b", "open"), ("t", "open")];
+        put(&place, &tasks, &[("t", "a"), ("t", "b")]).await;
+        let board = s.snapshot().await.unwrap();
+        let one_link = "CREATE TABLE task_blockers (task TEXT NOT NULL, blocker TEXT NOT NULL,
+             UNIQUE (task) ON CONFLICT ROLLBACK)";
+        let changes = ["DELETE FROM tasks", "DROP TABLE task_blockers", one_link];
+        place.sql(&changes.map(str::to_owned)).await;
+
+        let failed = s.restore(&board, 10).await;
+        let first = matches!(&failed, Err(Error::Backend(m)) if m.contains("UNIQUE"));
+        assert!(first, "{}: {failed:?}", place.name());
     }
 }
