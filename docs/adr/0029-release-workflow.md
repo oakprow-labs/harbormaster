@@ -23,3 +23,5 @@ Edit (2026-12-21): the repository is public and has a `crates-io` environment (G
 Edit (2026-12-21): the first release is published, so the trusted-publishing option above is taken up in ADR 0037.
 
 Edit (2026-12-23): a `v*` tag now also starts `semver.yml`, which lists breaking changes and which this workflow does not wait for; see ADR 0073. The release steps are in [RELEASING.md](../RELEASING.md).
+
+Edit (2026-12-26): PR #PRNUM. A tag now runs the dry run too, before the publish job can start. A manual run still never publishes.

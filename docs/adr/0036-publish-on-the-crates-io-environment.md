@@ -13,3 +13,5 @@ ADR 0029 left the environment out because required reviewers on a private reposi
 ## Rejected
 - One job with the environment for both: blocks dry runs on `main`.
 - Dropping the tag protection ruleset and relying on the environment alone: two gates cost nothing.
+
+Edit (2026-12-26): PR #PRNUM. The dry-run job, still without the environment, now runs on tags too, and the publish job needs it. So the approval is only asked for after a dry run has passed.
