@@ -40,7 +40,7 @@ The first session that you open in the project asks once whether to use the serv
 | Cline 4.1.30 (its command line: 3.0.77) | `~/.cline/data/settings/cline_mcp_settings.json` | on the command line, trust the folder, or a run that nobody watches is refused; in an editor, "Use MCP servers" under Auto Approve, or it asks | `harbormaster__task_claim` |
 | Kilo Code 7.11.3 | `kilo.jsonc` in the project | allow the tools, or it may ask | `harbormaster_task_claim` |
 
-Claude Code, Codex and Qwen Code can also keep our tools out of the model's sight until it searches for them ([Claude Code](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search), [Codex](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_exposure.rs), [Qwen Code](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/tools/tool-search.ts)). That needs no setting.
+Claude Code, Codex and Qwen Code can also hold back the details of our tools until the model searches for them ([Claude Code](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search), [Codex](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_exposure.rs), [Qwen Code](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/tools/tool-search.ts)). That needs no setting.
 
 ### OpenCode
 
@@ -63,7 +63,7 @@ args = ["127.0.0.1:7878"]
 default_tools_approval_mode = "approve"
 ```
 
-Its page on [MCP](https://developers.openai.com/codex/mcp). That `codex exec` normally refuses the tools without the last line is read from its source ([when it asks](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_call.rs), [what `exec` answers](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/lib.rs)).
+Its page on [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli). That `codex exec` normally refuses the tools without the last line is read from its source ([when it asks](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_call.rs), [what `exec` answers](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/lib.rs)).
 
 ### Pi
 

@@ -28,6 +28,12 @@ fn frontmatter(text: &str) -> &str {
 }
 
 #[test]
+fn the_frontmatter_states_the_licence_of_a_copied_file() {
+    let fm = frontmatter(SKILL);
+    assert!(fm.lines().any(|l| l == "license: AGPL-3.0-only"), "{fm}");
+}
+
+#[test]
 fn the_frontmatter_names_the_skill_and_says_when_to_use_it() {
     let fm = frontmatter(SKILL);
     assert!(fm.lines().any(|l| l == "name: harbormaster"), "{fm}");
@@ -74,26 +80,39 @@ async fn known_words() -> BTreeSet<String> {
     words
 }
 
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// `word` without a program's prefix, if it has one.
+fn without_prefix(word: &str) -> Option<&str> {
+    let (_, name) = word.split_once("harbormaster_")?;
+    Some(name.trim_start_matches('_'))
+}
+
 /// The words of `text` that must be ours, without a program's prefix: each with an underscore
 /// in it, and each that stands alone in backticks.
 fn code_words(text: &str) -> impl Iterator<Item = &str> {
-    let in_word = |c: char| c.is_alphanumeric() || c == '_';
     let with_underscore = text
-        .split(move |c| !in_word(c))
+        .split(|c| !in_word(c))
         .filter(|word| word.contains('_'));
     let in_backticks = text.split('`').skip(1).step_by(2);
     with_underscore
-        .chain(in_backticks.filter(move |word| word.chars().all(in_word)))
-        .map(|word| match word.split_once("harbormaster_") {
-            Some((_, name)) => name.trim_start_matches('_'),
-            None => word,
-        })
+        .chain(in_backticks.filter(|word| word.chars().all(in_word)))
+        .map(|word| without_prefix(word).unwrap_or(word))
+}
+
+/// The names that `text` writes with a program's prefix. Each must be a tool.
+fn prefixed_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c| !in_word(c)).filter_map(without_prefix)
 }
 
 async fn unknown_words(text: &str) -> Vec<&str> {
     let known = known_words().await;
+    let no_tool = prefixed_names(text).filter(|name| !TOOLS.contains(name));
     code_words(text)
         .filter(|word| !known.contains(*word))
+        .chain(no_tool)
         .collect()
 }
 
@@ -111,7 +130,7 @@ async fn no_tool_name_is_invented() {
 }
 
 #[tokio::test]
-async fn a_wrong_tool_name_is_seen_in_every_spelling() {
+async fn a_wrong_tool_name_is_seen_with_or_without_a_prefix() {
     for wrong in [
         "`claim_task`",
         "claim_task",
@@ -120,6 +139,10 @@ async fn a_wrong_tool_name_is_seen_in_every_spelling() {
         "`renew_lease`",
         "`task_finish`",
         "`claim`",
+        "`mcp__harbormaster__state`",
+        "`mcp__harbormaster__task-claim`",
+        "`harbormaster__done`",
+        "`harbormaster_notes`",
     ] {
         let text = format!("Before you touch anything, call {wrong}.");
         assert!(
@@ -210,6 +233,18 @@ fn blocks<'a>(page: &'a str, language: &str) -> Vec<&'a str> {
         .skip(1)
         .map(|rest| rest.split("```").next().expect("the block closes"))
         .collect()
+}
+
+#[test]
+fn the_page_says_what_has_been_tried_and_where_the_skill_goes() {
+    let page = clients_page();
+    for part in [
+        "**Only Claude Code has been used with harbormaster**, by its authors. \
+         **Nobody has connected the other seven yet.**",
+        "- `.agents/skills/harbormaster/` for the other seven.",
+    ] {
+        assert!(page.contains(part), "missing {part}");
+    }
 }
 
 #[test]

@@ -21,7 +21,7 @@ All of them but Claude Code read skills from `.agents/skills/` and project instr
 | Program | Skills | Instructions |
 |---|---|---|
 | OpenCode | [skills](https://github.com/anomalyco/opencode/blob/v2.6.7/services/site/src/docs/content/skills.mdx) | [instructions](https://github.com/anomalyco/opencode/blob/v2.6.7/services/site/src/docs/content/instructions.mdx) |
-| Codex CLI | [skills](https://developers.openai.com/codex/skills) | [AGENTS.md](https://developers.openai.com/codex/guides/agents-md) |
+| Codex CLI | [skills](https://learn.chatgpt.com/docs/build-skills) | [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) |
 | Pi | [skills](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/skills.md) | [configuration](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/configuration.md) |
 | Goose | [skills](https://github.com/aaif-goose/goose/blob/v1.64.0/documentation/docs/guides/context-engineering/using-skills.md) | [hints](https://github.com/aaif-goose/goose/blob/v1.64.0/documentation/docs/guides/context-engineering/using-goosehints.md) |
 | Qwen Code | [skills](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/skills.md) | [memory](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/memory.md) |
@@ -45,9 +45,9 @@ Claude Code reads [`.claude/skills/`](https://code.claude.com/docs/en/skills) an
 ## Consequences
 - In Claude Code the model now has to match `task_claim` to `mcp__harbormaster__task_claim`. No agent has worked with the new text yet, in any program.
 - A skill copied earlier keeps working in Claude Code. The new one needs no newer `harbormaster-mcp`: the tools are the same.
-- The skill has 40 lines and is a little shorter (it had 38 lines and 4,484 bytes).
+- The skill has 41 lines and 4,425 bytes (before: 39 lines and 4,507 bytes).
 - The programs change often, so a name or a setting may be out of date soon. The links point at the versions we read, except those to the pages of Claude Code and Codex, which name none.
 
-Tests: `crates/mcp/tests/skill.rs`. Those that asked for Claude Code's names now ask for the plain ones. A plain name has no prefix to find it by, so the check for invented names now looks at every word with an underscore and every word alone in backticks, in the skill and in the lines for `AGENTS.md`. It compares them with the server's own list of tools and arguments. New tests check that the prefix is explained once, and that the examples and the lines in CLIENTS.md fit our tools. Nothing parses the TOML and YAML examples, so their lines are compared as text.
+Tests: `crates/mcp/tests/skill.rs`. Those that asked for Claude Code's names now ask for the plain ones. A plain name has no prefix to find it by, so the check for invented names now looks at every word with an underscore and every word alone in backticks, in the skill and in the lines for `AGENTS.md`. It compares them with the server's own list of tools and arguments. A name that does have a prefix must be one of the tools. New tests check that the prefix is explained once, and that the examples and the lines in CLIENTS.md fit our tools. Nothing parses the TOML and YAML examples, so their lines are compared as text.
 
 Revisit: after a run with a second program, or if agents in Claude Code fail to find a tool by its plain name. Going back changes only text.

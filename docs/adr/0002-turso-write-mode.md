@@ -15,3 +15,5 @@ A Turso stress test (plain and MVCC correct at 10-200 workers, bursts, a soak an
 
 ## Consequences
 Predictable behaviour and bounded disk use. Revisit if Turso exposes typed MVCC errors or fixes 11507: change the retry classifier in `crewlog`.
+
+Edit (2026-12-26): the server's own checkpoint and its writes now take turns inside `TursoStore`, and in MVCC mode its reads too, so they wait for each other instead of retrying (point 2 still holds for other programs and other stores on the file). Point 5 stands: the wait is for the turn, before a statement starts, and no write or COMMIT is under a timeout.
