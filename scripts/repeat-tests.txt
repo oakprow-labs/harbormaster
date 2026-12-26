@@ -1,6 +1,8 @@
 crewlog::busy
 crewlog::checkpoint
 crewlog::claim_races
+crewlog::assign_crash
+crewlog::repo_limits
 crewlog::two_writers
 crewlog::gives_way
 crewlog::long_reads
