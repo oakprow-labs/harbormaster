@@ -196,6 +196,7 @@ Edit (2026-12-24): step 4 without the MCP tools: links in the server and the cli
 - In the client library, `NewTask` and `Task` have `blocked_by`, and there are a type `Blocker` and a method `remove_blocker`. The client sends `blocked_by` only if it names a task, so it can still make a task without blockers on an older server.
 
 Edit (2026-12-24): older versions, tried with programs built from `0.2.0-alpha.2` and from this change:
+
 | Client | Server | What happens |
 |---|---|---|
 | library, `0.2.0-alpha.2` | this one | Its list of `open` tasks has none that waits. A claim by id is refused as `waiting`, with the text that names the blockers. It ignores `blocked_by`. |
@@ -217,5 +218,7 @@ Edit (2026-12-24): sizes and a limit of the requests:
 - An id with U+0000 in `remove_blocker` gives `false` on Turso and a storage error on Postgres, as in every request that only looks for an id (ADR 0060). Nothing changes.
 
 Edit (2026-12-24): tests for the requests: `harbormaster/tests/server.rs` (99, 100 and 101 blockers, every refusal, wrong types, what `0.2.0-alpha.2` sends), `queue.rs`, `commands.rs` (links made, moved and taken away on Turso, MVCC and Postgres), the unit test in `harbormaster/src/server.rs` that every write goes through the one writer, `client/tests/client.rs` and `client/tests/wire.rs`.
+
+Edit (2026-12-25): one more known limit. The dashboard reads at most 16 MiB of `list_tasks` ([ADR 0072](0072-dashboard-shared-copy.md)). A link with short ids adds about 33 bytes to that reply, so a board on which every task has 100 blockers would pass the limit at about 5,000 tasks. This is worked out from the sizes above and was not run.
 
 Edit (2026-12-26): beside the records named above, this one also updates [ADR 0071](0071-create-a-task-with-its-brief.md), from step 2 on, and [ADR 0076](0076-create-task-refuses-unknown-fields.md), from step 4 on.
