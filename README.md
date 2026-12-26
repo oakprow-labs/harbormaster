@@ -7,7 +7,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
-[Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.2.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Releasing](docs/RELEASING.md) · [Decisions (ADRs)](docs/adr/)
+[MCP clients](docs/CLIENTS.md) · [Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.2.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Releasing](docs/RELEASING.md) · [Decisions (ADRs)](docs/adr/)
 
 </div>
 
@@ -34,14 +34,14 @@ cargo add harbormaster-client@0.2.0-alpha.2              # a small async client 
 
 Coming from `0.2.0-alpha.1` or `0.1.0-alpha.1`, read the [release notes](docs/release-0.2.0-alpha.2.md) first: things break, every program that uses a database must be upgraded together, and no older version may open the database afterwards.
 
-Start the server on loopback and point an MCP client (Claude Code, for example) at it:
+Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`:
 
 ```
 harbormaster turso://./crew.db 127.0.0.1:7878
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-The second line is the MCP client's configuration, not a shell command. [docs/USAGE.md](docs/USAGE.md) has the database URLs, the wire protocol and the Claude Code skill.
+The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol.
 
 ## Status
 
