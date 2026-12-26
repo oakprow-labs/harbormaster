@@ -38,6 +38,10 @@ def done(value=None, code=0):
 if any(word in " ".join(args) for word in state["broken"]):
     print("HTTP 500", file=sys.stderr)
     done(code=1)
+if any(word in " ".join(args) for word in state["garbled"]):
+    state_file.write_text(json.dumps(state))
+    print("<html>")
+    sys.exit(0)
 if args[:2] == ["run", "download"]:
     shutil.copytree(state["artifacts"], args[args.index("-D") + 1], dirs_exist_ok=True)
     done()
@@ -56,8 +60,16 @@ if parts[0] == "actions":
     if parts[-1] == "runs":
         done({"workflow_runs": [{"id": int(i)} for i in state["runs"]]})
     done({"artifacts": [{"name": n} for n in state["runs"][parts[2]]]})
+def listed(items):
+    # gh --paginate prints one array per page; here a page holds one item.
+    state_file.write_text(json.dumps(state))
+    pages = [[item] for item in items] if "--paginate" in args else [items[:1]]
+    print("".join(json.dumps(page) for page in pages or [[]]))
+    sys.exit(0)
+
+
 if parts == ["issues"] and method == "GET":
-    done(issues)
+    listed(issues)
 if parts == ["issues"]:
     issues.append({"number": 7, "state": "open", "body": fields["body"],
                    "user": {"login": "github-actions[bot]"}, "comments": []})
@@ -71,7 +83,7 @@ if parts[1] == "comments":
     done({})
 issue = next(i for i in issues if i["number"] == int(parts[1]))
 if parts[2:] == ["comments"] and method == "GET":
-    done(issue["comments"])
+    listed(issue["comments"])
 if parts[2:] == ["comments"]:
     state["next"] += 1
     issue["comments"].append({"id": state["next"], "body": fields["body"], "edits": 0,
@@ -127,6 +139,7 @@ class Case(unittest.TestCase):
         self.state = {
             "calls": [],
             "broken": [],
+            "garbled": [],
             "issues": [],
             "runs": {},
             "next": 100,
@@ -334,6 +347,110 @@ class Report(Case):
         self.report()
         self.assertEqual(self.writes(), [])
 
+    def noted(self):
+        path = self.dir / "mutated.txt"
+        return path.read_text().strip() if path.exists() else None
+
+    def add_issue(self, number, body=f"{MARK}\nx", user="github-actions[bot]", **more):
+        self.state["issues"].append(
+            {"number": number, "state": "open", "body": body, "user": {"login": user},
+             "comments": [], **more}
+        )
+
+    def test_a_scheduled_night_with_every_shard_read_notes_the_commit(self):
+        self.artifact("mutants-1", "status capped 10 of 30\n")
+        self.artifact("mutants-2", "status nothing\n")
+        done = self.report()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.noted(), SHA)
+
+    def test_a_shard_result_that_is_missing_leaves_the_base_where_it_was(self):
+        (self.dir / "artifacts/nightly-leg-mutants-3/mutants-3.txt").unlink()
+        self.report()
+        self.assertIsNone(self.noted())
+
+    def test_unfinished_mutants_leave_the_base_where_it_was(self):
+        for result in ("failure", "cancelled", "skipped"):
+            self.report(mutants=result)
+            self.assertIsNone(self.noted(), result)
+
+    def test_a_manual_run_does_not_move_the_base(self):
+        self.env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        self.report()
+        self.assertIsNone(self.noted())
+
+    def test_survivors_that_could_not_be_written_leave_the_base_where_it_was(self):
+        self.artifact("mutants-0", "status complete\nmissed src/a.rs:1: x\n")
+        self.state["broken"] = ["issues"]
+        self.assertEqual(self.report().returncode, 1)
+        self.assertIsNone(self.noted())
+
+    def test_a_cancelled_scheduled_night_is_not_green(self):
+        self.issue("open")
+        self.report(suite="cancelled")
+        self.assertEqual(self.state["issues"][0]["state"], "open")
+        self.assertIn("Nightly was cancelled on", self.comments()[-1])
+
+    def test_a_cancelled_manual_run_writes_nothing(self):
+        self.env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        done = self.report(suite="cancelled")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertIn("cancelled", (self.dir / "summary").read_text())
+
+    def test_a_reply_that_is_not_json_on_a_green_night_only_warns(self):
+        self.state["garbled"] = ["issues"]
+        done = self.report()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("::warning::", done.stdout)
+
+    def test_a_reply_that_is_not_json_on_a_red_night_fails(self):
+        self.state["garbled"] = ["issues"]
+        done = self.report(suite="failure")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("::error::", done.stdout)
+
+    def test_the_oldest_issue_of_the_bot_is_found_on_a_later_page(self):
+        self.add_issue(1, body="no mark")
+        self.add_issue(2, pull_request={})
+        self.add_issue(9)
+        self.add_issue(4)
+        self.report(suite="failure")
+        written = {i["number"]: len(i["comments"]) for i in self.state["issues"]}
+        self.assertEqual(written, {1: 0, 2: 0, 9: 0, 4: 1})
+
+    def test_only_the_bots_status_comment_is_edited(self):
+        self.issue("open")
+        comments = self.state["issues"][0]["comments"]
+        bot, other = {"login": "github-actions[bot]"}, {"login": "stranger"}
+        comments.insert(0, {"id": 7, "body": "a note", "edits": 0, "user": bot})
+        comments.append({"id": 11, "body": f"{STATUS}\nquoted", "edits": 0, "user": other})
+        comments.append({"id": 12, "body": "another note", "edits": 0, "user": bot})
+        self.report(suite="failure")
+        edits = {c["id"]: c["edits"] for c in self.state["issues"][0]["comments"]}
+        self.assertEqual(edits, {7: 0, 9: 1, 11: 0, 12: 0})
+
+    def test_a_tests_own_output_does_not_end_its_block(self):
+        self.artifact(
+            "repeat-turso",
+            FAIL_LOG.replace(
+                "    thread 'x' panicked",
+                "    Summary of things\n    ERROR [db] lost\n    thread 'x' panicked",
+            ),
+        )
+        self.report(repeat_turso="failure")
+        (body,) = self.comments()
+        self.assertIn("Summary of things", body)
+        self.assertIn("panicked at crates/crewlog/tests/busy.rs", body)
+
+    def test_the_output_of_the_first_failure_is_kept(self):
+        again = FAIL_LOG.replace("busy.rs:207:5", "busy.rs:999:9")
+        self.artifact("repeat-turso", FAIL_LOG + again)
+        self.report(repeat_turso="failure")
+        (body,) = self.comments()
+        self.assertIn("busy.rs:207:5", body)
+        self.assertNotIn("busy.rs:999:9", body)
+
 
 class Base(Case):
     def setUp(self):
@@ -386,6 +503,16 @@ class Base(Case):
         }
         self.assertEqual(self.base(), self.scanned)
 
+    def test_only_completed_scheduled_runs_are_asked_for(self):
+        self.base()
+        (asked,) = [a for call in self.state["calls"] for a in call if "/runs?" in a]
+        self.assertIn("event=schedule", asked)
+        self.assertIn("status=completed", asked)
+
+    def test_a_reply_that_is_not_json_falls_back_to_a_day(self):
+        self.state["garbled"] = ["actions"]
+        self.assertEqual(self.base(), self.scanned)
+
     def test_without_an_earlier_run_the_base_is_a_day_old(self):
         self.assertEqual(self.base(), self.scanned)
 
@@ -402,23 +529,30 @@ class Base(Case):
 
 
 class Mutants(Case):
-    def mutants(self, diff, code=0, missed="", sleep=0):
+    def mutants(self, diff, code=0, missed="", sleep=0, timeout=""):
+        asked = ["diff", f"{'b' * 40}...{SHA}", "--", "crates/*/src/**"]
         fake(
             self.bin,
             "git",
             f"""
-            print({diff!r}, end="")
+            import sys
+            print({diff!r} if sys.argv[1:] == {asked!r} else "", end="")
             """,
         )
         fake(
             self.bin,
             "cargo",
             f"""
-            import json, pathlib, time
+            import json, pathlib, signal, sys, time
+            def interrupted(*_):
+                pathlib.Path("interrupted").touch()
+                sys.exit(130)
+            signal.signal(signal.SIGINT, interrupted)
             out = pathlib.Path("mutants.out")
             out.mkdir()
             (out / "mutants.json").write_text(json.dumps([1, 2, 3]))
             (out / "missed.txt").write_text({missed!r})
+            (out / "timeout.txt").write_text({timeout!r})
             (out / "caught.txt").write_text("c\\n")
             time.sleep({sleep})
             raise SystemExit({code})
@@ -442,6 +576,12 @@ class Mutants(Case):
         done, text = self.mutants("diff\n", sleep=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(text, "status capped 1 of 3\n")
+        self.assertTrue((self.dir / "interrupted").exists())
+
+    def test_a_mutant_that_timed_out_is_a_survivor(self):
+        done, text = self.mutants("diff\n", code=3, timeout="src/a.rs:2: y\n")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(text, "status complete\ntimeout src/a.rs:2: y\n")
 
     def test_failing_unmutated_tests_fail_the_shard(self):
         done, text = self.mutants("diff\n", code=4)
@@ -449,13 +589,41 @@ class Mutants(Case):
         self.assertEqual(text, "status error 4\n")
 
 
+def jobs():
+    """Each job of the workflow and the text of its steps."""
+    text = WORKFLOW.read_text().split("\njobs:\n")[1]
+    parts = re.split(r"(?m)^  ([\w-]+):\n", text)[1:]
+    return {name: body.split("\n      - ")[1:] for name, body in zip(parts[::2], parts[1::2])}
+
+
 class Workflow(unittest.TestCase):
     def test_every_filtered_binary_is_a_test_file(self):
-        names = re.findall(r"binary_id\(=([\w-]+)::(\w+)\)", WORKFLOW.read_text())
-        self.assertGreater(len(names), 10)
-        for crate, binary in names:
-            path = ROOT / "crates" / crate / "tests" / f"{binary}.rs"
-            self.assertTrue(path.is_file(), path)
+        for name, least in (("repeat-tests.txt", 10), ("repeat-tests-windows.txt", 3)):
+            listed = SCRIPT.with_name(name).read_text().split()
+            self.assertGreater(len(listed), least)
+            for binary in listed:
+                crate, file = binary.split("::")
+                path = ROOT / "crates" / crate / "tests" / f"{file}.rs"
+                self.assertTrue(path.is_file(), path)
+
+    def test_the_restore_lock_test_is_repeated(self):
+        self.assertIn("crewlog::restore", SCRIPT.with_name("repeat-tests.txt").read_text().split())
+
+    def test_the_tested_commit_names_the_repeated_tests(self):
+        # A schedule takes the workflow from main but tests another commit.
+        self.assertNotIn("binary_id(=crewlog", WORKFLOW.read_text())
+        self.assertIn("scripts/repeat-tests.txt", WORKFLOW.read_text())
+
+    def test_a_failed_upload_turns_no_job_red(self):
+        uploads = [s for steps in jobs().values() for s in steps if "upload-artifact@" in s]
+        self.assertGreater(len(uploads), 4)
+        for step in uploads:
+            self.assertIn("continue-on-error: true", step)
+
+    def test_nothing_can_stop_the_report_before_it_is_written(self):
+        checkout, report, *_ = jobs()["report"]
+        self.assertIn("actions/checkout@", checkout)
+        self.assertIn("nightly.py report", report)
 
     def test_the_report_expects_the_legs_the_workflow_uploads(self):
         sys.path.insert(0, str(SCRIPT.parent))
