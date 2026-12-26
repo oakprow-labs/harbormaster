@@ -1,0 +1,114 @@
+# Publishes one brand-new crate to crates.io, by hand. Trusted publishing
+# cannot create a crate, so this once it takes a token. Later versions go out
+# through trusted publishing. Set-up and steps: docs/RELEASING.md.
+name: First publish
+run-name: First publish of ${{ inputs.crate }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: "Name of the new crate"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: first-publish
+  cancel-in-progress: false
+
+env:
+  CRATE: ${{ inputs.crate }}
+
+jobs:
+  # Must not name the environment: GitHub creates a missing environment, with
+  # no protection, as soon as a job that names it runs.
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The checks work
+        run: python3 -B -m unittest test_first_publish
+        working-directory: scripts
+      - name: The name is a crate name
+        run: python3 scripts/first_publish.py name "$CRATE"
+      - name: This is main
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: CI passed on this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success" --jq '.total_count')
+          test "$n" -ge 1
+      - name: The environment waits for the owner and allows only main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/environments/crates-io-first-publish"
+          gh api "$api" > "$RUNNER_TEMP/environment.json"
+          gh api "$api/deployment-branch-policies" > "$RUNNER_TEMP/policies.json"
+          python3 scripts/first_publish.py environment "$RUNNER_TEMP/environment.json" "$RUNNER_TEMP/policies.json"
+
+  # Builds the package, so it runs the build scripts of the crate and of its
+  # dependencies. It has no secret.
+  verify:
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: The crate is a member that may be published
+        shell: bash
+        run: cargo metadata --no-deps --locked --format-version 1 | python3 scripts/first_publish.py member "$CRATE"
+      - name: crates.io does not have it
+        run: python3 scripts/first_publish.py absent "$CRATE"
+      - name: Dry run
+        run: cargo publish -p "$CRATE" --dry-run --locked
+
+  # Waits for the owner. No build and no cache here; only the last step sees
+  # the token.
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io-first-publish
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # Again: "Re-run failed jobs" skips the guard.
+      - name: The environment is still protected
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/environments/crates-io-first-publish"
+          gh api "$api" > "$RUNNER_TEMP/environment.json"
+          gh api "$api/deployment-branch-policies" > "$RUNNER_TEMP/policies.json"
+          python3 scripts/first_publish.py environment "$RUNNER_TEMP/environment.json" "$RUNNER_TEMP/policies.json"
+      - name: crates.io still does not have it
+        run: python3 scripts/first_publish.py absent "$CRATE"
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p "$CRATE" --no-verify --locked
