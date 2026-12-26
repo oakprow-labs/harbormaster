@@ -44,7 +44,7 @@ There is no request or command for them yet. They come in the next change. The r
 **Snapshot, restore and the backup file** carry the limits ([ADR 0063](0063-backup-file.md)):
 - After the notes comes a line for each limit, `{"repo_limit":{"repo":"web","max_claims":2}}`, and the last line counts them in `repo_limits`. The format is still 1, and `schema` is 3.
 - Files with schema 2 can still be read; they have no limits.
-- A limit below 0 is refused, as `set_repo_limit` refuses it, in a file and in the board that `Store::restore` is given.
+- A limit below 0 is refused, as `set_repo_limit` refuses it.
 - A database that has only limits is not empty, so `restore` refuses it.
 
 ## Breaks
@@ -91,3 +91,5 @@ Sources: PostgreSQL, [transaction isolation](https://www.postgresql.org/docs/18/
 Revisit:
 - An index on `tasks`, if claims in a repo with a limit become slow. It is a new schema number and breaks nobody.
 - Counting machines or workers, once something proves who is calling.
+
+Edit (2026-12-26): a limit below 0 is refused in the board that `Store::restore` is given, too, not only in a file.
