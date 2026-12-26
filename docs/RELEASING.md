@@ -10,6 +10,32 @@ How a version of `crewlog`, `harbormaster`, `harbormaster-client` and `harbormas
 
 The checks around the tag are in [ADR 0029](adr/0029-release-workflow.md) and [ADR 0036](adr/0036-publish-on-the-crates-io-environment.md).
 
+## A new crate's first publish
+crates.io only takes [trusted publishing](https://crates.io/docs/trusted-publishing) for a crate it already has, so `release.yml` cannot create one. The `First publish` workflow does, once per crate, with a token. It never adds a version to a crate that is already there.
+
+### Set up once
+Do this before the first run.
+
+1. In the repository settings, under Environments, make `crates-io-first-publish`:
+   - Required reviewers: `gpullela` and nobody else. Leave "Prevent self-review" off.
+   - Deployment branches and tags: "Selected branches and tags", with one branch rule, `main`.
+   - Turn off "Allow administrators to bypass configured protection rules".
+2. Make a crates.io token with the `publish-new` scope only, a short expiry and, if you can, a crate name pattern.
+3. Save it as the secret `CARGO_REGISTRY_TOKEN` of that environment. An organisation or repository secret of the same name also works, but the environment does not hold it back: any workflow on any branch can read it without an approval ([GitHub on secrets](https://docs.github.com/en/actions/reference/security/secure-use)).
+
+The workflow refuses to go on if the environment is missing or set up otherwise, because GitHub [creates a missing environment without any protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments). It does not check the bypass setting.
+
+### For each new crate
+`release.yml` publishes every crate of the workspace that may be published. So a new one is on the release list as soon as it is merged, and a release fails on it until the steps below are done. Do them before the next tag.
+
+1. Get the crate into `main`, with `Cargo.lock` up to date and CI green. Every crate of ours that it depends on, also for development with a version, must already be on crates.io at that version. So publish in dependency order, and not between raising the version for a release and its tag.
+2. Run `First publish` by hand on `main` and give the crate's name. It checks everything, does a dry run and then waits for approval. Approve it.
+3. If the run fails at or after the upload, look on crates.io before you run it again: the crate may be there.
+4. On crates.io, in the crate's settings, add a trusted publisher: owner `oakprow-labs`, repository `harbormaster`, workflow `release.yml`, environment `crates-io`. Then turn on the setting that allows trusted publishing only.
+5. In a PR, add the crate to the names at the top of this file.
+
+crates.io lets one user create five new crates at once, then [one every ten minutes](https://github.com/rust-lang/crates.io/blob/main/src/rate_limiter.rs).
+
 ## The breaking-change check
 `Semver` runs [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) on the four crates and compares each with its last published version: the highest normal one that is not above ours or, while there is none, the highest pre-release. To compare with another version, give it as `baseline` when you run it by hand, for example `0.1.0-alpha.1`.
 
