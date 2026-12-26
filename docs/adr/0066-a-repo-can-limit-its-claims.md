@@ -77,6 +77,7 @@ What older versions do after the upgrade:
 - In the same way, a Rust caller that called `hold()` and drops the future of a claim halfway can lose its lock until its next write; the server drops none.
 - In a repo with a limit, a claim reads the whole table `tasks` to count, as there is no index. With 10,000 finished tasks, a claim took 3.7 ms at the median and not 3.0 on Turso, 4.6 and not 2.9 with MVCC, and 1.6 and not 1.0 on Postgres (100 claims each, in one run on a small shared machine).
 - What a refusal says is read just after the claim. If a place became free in between, the answer is `false`.
+- On Turso that read counts claims, so it runs on the threads of the lists and counts ([ADR 0089](0089-long-reads-on-their-own-threads.md)). A refused claim can wait there behind long lists, and the writes of a server wait with it.
 
 Known limits:
 - **Each renewal that comes too late can put a repo one claim over its limit.** A renewal with the time of the last second of its lease can be written after a claim that already saw the lease as ended. With a limit of 2, two such renewals beside two new claims make 4. The server takes the time when a request arrives and then queues it, so each of them needs two requests in the same moment around the end of a lease. Programs that share a database without a server need clocks that agree, for the same reason.

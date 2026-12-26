@@ -1,0 +1,8 @@
+# Who must approve a change. The last matching line wins.
+* @gpullela
+
+# The rules of this repository. Keep these lines last, so that no line above
+# can hand them to somebody else.
+/.github/ @gpullela
+/.github/workflows/ @gpullela
+/.github/CODEOWNERS @gpullela

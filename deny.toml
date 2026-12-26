@@ -1,10 +1,10 @@
 # cargo-deny configuration.
 # Keeps the dependency tree permissively licensed (free for commercial use,
 # no copyleft that would reach our code). Four of our own crates are
-# publishable, so `private` does not skip them. They are source available
-# under PolyForm (ADR 0057), which `exceptions` allows for them alone: no
-# dependency may use it. `private` does skip `harbormaster-dashboard`
-# (`publish = false`), so it needs no exception.
+# publishable, so `private` does not skip them. `harbormaster-client` is
+# Apache-2.0, which `allow` covers. The other three are AGPL-3.0-only, which
+# `exceptions` allows for them alone: no dependency may use it. `private` does
+# skip `harbormaster-dashboard` (`publish = false`), so it needs no exception.
 
 [licenses]
 allow = [
@@ -17,12 +17,10 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-# One side of each crate's "Small Business OR Noncommercial" is enough.
 exceptions = [
-    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "crewlog" },
-    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "harbormaster" },
-    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "harbormaster-client" },
-    { allow = ["PolyForm-Small-Business-1.0.0"], crate = "harbormaster-mcp" },
+    { allow = ["AGPL-3.0-only"], crate = "crewlog" },
+    { allow = ["AGPL-3.0-only"], crate = "harbormaster" },
+    { allow = ["AGPL-3.0-only"], crate = "harbormaster-mcp" },
 ]
 confidence-threshold = 0.93
 private = { ignore = true }
