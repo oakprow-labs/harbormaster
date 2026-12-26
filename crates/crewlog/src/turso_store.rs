@@ -103,10 +103,10 @@ impl Drop for CheckpointTask {
 /// A checkpoint and the other work of one store take turns, so it refuses none of it,
 /// however slow the disk is: a write waits for it, and in MVCC mode a read does too.
 /// A checkpoint runs on a thread of the store's own, so it waits for its turn, works and
-/// gives the turn back whether or not its future is polled. Dropping the future stops it
-/// as soon as the disk allows. A store makes one checkpoint at a time, and the next waits
-/// for it. If the system gives no thread, a checkpoint runs on the thread that polls it
-/// and holds that thread up.
+/// gives the turn back whether or not its future is polled. Dropping the future ends a
+/// wait for a turn, but a checkpoint that Turso has begun usually runs to its end. A store
+/// makes one checkpoint at a time, and the next waits for it. If the system gives no
+/// thread, a checkpoint runs on the thread that polls it and holds that thread up.
 pub struct TursoStore {
     db: Database,
     conn: Connection,
