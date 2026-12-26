@@ -21,9 +21,10 @@ pub enum Error {
     Io(std::io::Error),
     /// The server answered `{"error": ...}` with no `code`; the connection stays usable.
     Server(String),
-    /// The server answered `{"error": ..., "code": ...}`: asking again will not
-    /// help. `code` is a word such as `invalid`, and a newer server may send words
-    /// this client does not know. The connection stays usable.
+    /// The server answered `{"error": ..., "code": ...}`: asking again at once will not
+    /// help, and the text says what has to change. `code` is a word such as `invalid`,
+    /// and a newer server may send words this client does not know. The connection stays
+    /// usable.
     Refused { code: String, message: String },
     /// The reply was not the JSON the operation expects.
     Protocol(String),
@@ -143,7 +144,8 @@ pub struct NewTask {
     /// What to do, in full.
     pub brief: Option<String>,
     pub repo: Option<String>,
-    /// Who the task is meant for. It is a label: anyone can claim the task.
+    /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`. The
+    /// server refuses it to anyone else. Up to `0.2.0-alpha.2` it does not.
     pub assignee: Option<String>,
 }
 
@@ -437,7 +439,8 @@ impl Client {
     /// Claims an open task if its version is `expected_version`, for `ttl` seconds by the
     /// server's clock (0 to 28800, which is 8 hours). For longer work call
     /// [`renew_lease`](Self::renew_lease) before the claim ends: from that second on,
-    /// anyone may take the task over and [`finish_task`](Self::finish_task) is refused.
+    /// anyone the task is for may take it over, and [`finish_task`](Self::finish_task) is
+    /// refused.
     ///
     /// A task that has a brief needs [`show_briefs`](Self::show_briefs) first.
     pub async fn claim_task_leased(

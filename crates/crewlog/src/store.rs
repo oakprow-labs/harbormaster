@@ -49,22 +49,22 @@ pub struct Task {
     /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
     pub state: String,
     pub owner: Option<String>,
-    /// Starts at 0 and only rises: by one on each claim, takeover and release, and by
-    /// more in a restore (ADR 0063).
+    /// Starts at 0 and only rises: by one on each claim, takeover, release and
+    /// assignment, and by more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
     pub lease_until: Option<i64>,
     pub repo: Option<String>,
-    /// Who the task is meant for.
+    /// Who the task is for: `pc` is for `pc` and every `pc/...`. `None` is anyone.
     pub assignee: Option<String>,
     pub created_by: Option<String>,
     /// Unix seconds at which the task was made. `None` if that was before the column
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
-    /// Unix seconds at which the task was last made, claimed, taken over, released or
-    /// finished. A renewal is not a change. `None` if nothing happened to the task since
-    /// before the column existed.
+    /// Unix seconds at which the task was last made, claimed, taken over, released,
+    /// assigned or finished. A renewal is not a change. `None` if nothing happened to the
+    /// task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
@@ -101,7 +101,8 @@ pub struct NewTask {
     /// What to do, in full.
     pub brief: Option<String>,
     pub repo: Option<String>,
-    /// Who the task is meant for. It is a label: anyone can claim the task.
+    /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`.
+    /// Only they can claim it or take it over. `None` is anyone.
     pub assignee: Option<String>,
 }
 
@@ -131,7 +132,36 @@ pub struct Created {
     pub created: bool,
 }
 
-/// Every task and note of a board, all as they were at one moment.
+/// How many tasks of one repo may be claimed at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepoLimit {
+    pub repo: String,
+    /// 0 pauses the repo.
+    pub max_claims: i64,
+}
+
+impl RepoLimit {
+    pub fn new(repo: impl Into<String>, max_claims: i64) -> Self {
+        Self {
+            repo: repo.into(),
+            max_claims,
+        }
+    }
+}
+
+/// A repo in the answer of [`Store::list_repos`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Repo {
+    pub repo: String,
+    /// How many of its tasks may be claimed at once. `None` is no limit.
+    pub limit: Option<i64>,
+    /// How many of its tasks are claimed, without those whose lease has ended.
+    pub claimed: i64,
+}
+
+/// Every task, note and limit of a board, all as they were at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
@@ -139,6 +169,8 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// Oldest first by `ts`, then in the order of their ids' bytes.
     pub notes: Vec<Note>,
+    /// In the order of the repos' bytes.
+    pub repo_limits: Vec<RepoLimit>,
 }
 
 impl Snapshot {
@@ -155,6 +187,7 @@ impl Snapshot {
         board
             .notes
             .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        board.repo_limits.sort_by(|a, b| a.repo.cmp(&b.repo));
         board
     }
 }
@@ -163,12 +196,14 @@ impl Snapshot {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// The database stayed busy through every retry.
+    /// The database stayed busy through every retry. On Postgres a claim or takeover gives
+    /// this if it waited 5 seconds for a lock (ADR 0066); it has written nothing.
     Busy { attempts: u32 },
     /// The connection URL is not understood.
     Config(String),
-    /// Refused for a reason that asking again will not cure. `code` is a word for
-    /// programs, such as `invalid`; a caller must accept words it does not know.
+    /// Refused. Asking again at once will not help: `message` says what has to change, or
+    /// when to come back. `code` is a word for programs, such as `invalid`; a caller must
+    /// accept words it does not know.
     Refused { code: String, message: String },
     /// A valid request for something this build does not have yet.
     Unsupported(String),
@@ -259,6 +294,14 @@ pub trait Store {
     /// not keep the task (ADR 0056); [`DEFAULT_LEASE_SECS`](crate::DEFAULT_LEASE_SECS) is
     /// the usual length. A `ttl` over [`MAX_LEASE_SECS`](crate::MAX_LEASE_SECS) is
     /// `Error::Config`, here and in `renew_lease` and `reclaim_expired`.
+    ///
+    /// A task that has an assignee goes only to that name and to names that begin with it
+    /// and a `/`. For any other `owner` it is `Error::Refused` with the code `not_for_you`
+    /// if the claim could have won otherwise, here and in `reclaim_expired` (ADR 0065).
+    ///
+    /// If only the limit of the task's repo is in the way, it is `Error::Refused` with the
+    /// code `repo_full`, here and in `reclaim_expired`. The message says when the next lease
+    /// in that repo ends, unless the limit is 0 (ADR 0066).
     fn claim_task_leased(
         &self,
         id: &str,
@@ -296,8 +339,8 @@ pub trait Store {
     /// All of it is held in memory, and the transaction is over when this returns.
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
-    /// they are missing. A database that has a task or a note is left as it is and gives
-    /// `Error::Refused` with the code `not_empty` (ADR 0063).
+    /// they are missing. A database that has a task, a note or a limit is left as it is and
+    /// gives `Error::Refused` with the code `not_empty` (ADR 0063).
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if
@@ -328,6 +371,39 @@ pub trait Store {
         version: i64,
         now: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Makes the task one for `assignee`, or for anyone with `None`. It works on an open
+    /// task, and on a claim whose lease has ended (`now >= lease_until`), which it also
+    /// gives back: the task is `open` and unowned. The version rises by one each time, so
+    /// a claim at the version from before is refused (ADR 0065).
+    ///
+    /// `expected_version` is the version the caller read. False means that nothing
+    /// changed: the version is another one, the claim is live or has no lease, or the task
+    /// is finished or does not exist. Anyone may assign a task.
+    ///
+    /// An `assignee` that `create_task` would refuse is `Error::Refused` with the code
+    /// `invalid`.
+    fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Sets how many tasks of `repo` may be claimed at once. 0 pauses the repo, and `None`
+    /// takes the limit away. A claim whose lease has ended does not count. The limit is a
+    /// part of each claim and takeover, so claims at the same moment cannot pass it. It
+    /// ends no claim, and a renewal, a finish and a release do not look at it (ADR 0066).
+    ///
+    /// `Error::Refused` with the code `invalid`: a limit below 0, or a `repo` that
+    /// `create_task` would refuse.
+    fn set_repo_limit(
+        &self,
+        repo: &str,
+        limit: Option<i64>,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Every repo that has a limit or a task that is not finished, in the order of the
+    /// repos' bytes. `now` says which leases have ended.
+    fn list_repos(&self, now: i64) -> impl Future<Output = Result<Vec<Repo>, Error>> + Send;
     /// Appends `note` only while `owner` holds a live claim on `task_id` at `version`
     /// (the rules of `finish_task`); false means nothing was written. Repeating an
     /// id that was already written is accepted and changes nothing. The note keeps

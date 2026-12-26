@@ -12,7 +12,7 @@ use turso::{Connection, Database, Row, Value};
 use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
-use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task};
+use crate::{Claims, Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task};
 
 const MAX_ATTEMPTS: u32 = 8;
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
@@ -55,6 +55,10 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         "ALTER TABLE notes ADD COLUMN task TEXT",
         "ALTER TABLE notes ADD COLUMN received_at INTEGER",
     ],
+    &["CREATE TABLE IF NOT EXISTS repo_limits (
+        repo TEXT PRIMARY KEY,
+        max_claims INTEGER NOT NULL
+    )"],
 ];
 
 /// The columns `note` reads.
@@ -62,6 +66,15 @@ const NOTE: &str = "id, ts, author, kind, body, task, received_at";
 /// The columns `task` reads, but for the last one, which is the brief.
 const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
      created_by, created_at, updated_at";
+
+/// Whether the task is for the owner in `?1`, as in `crate::is_for`.
+const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?1
+     OR substr(?1, 1, length(assignee) + 1) = assignee || '/')";
+
+/// Whether the task's repo has no limit or a place left at `?5`.
+const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
+     AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
+       AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?5)))";
 
 /// Handle to a background checkpoint loop; dropping it stops the loop.
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
@@ -248,6 +261,29 @@ fn task(row: &Row) -> Result<Task, turso::Error> {
         created_at: nullable(row.get_value(9)?, int)?,
         updated_at: nullable(row.get_value(10)?, int)?,
         brief: nullable(row.get_value(11)?, text)?,
+    })
+}
+
+fn repo_limit(row: &Row) -> Result<RepoLimit, turso::Error> {
+    Ok(RepoLimit {
+        repo: text(row.get_value(0)?)?,
+        max_claims: int(row.get_value(1)?)?,
+    })
+}
+
+fn repo(row: &Row) -> Result<Repo, turso::Error> {
+    Ok(Repo {
+        repo: text(row.get_value(0)?)?,
+        limit: nullable(row.get_value(1)?, int)?,
+        claimed: int(row.get_value(2)?)?,
+    })
+}
+
+fn claims(row: &Row) -> Result<Claims, turso::Error> {
+    Ok(Claims {
+        limit: nullable(row.get_value(0)?, int)?,
+        claimed: int(row.get_value(1)?)?,
+        next_end: nullable(row.get_value(2)?, int)?,
     })
 }
 
@@ -533,6 +569,27 @@ impl TursoStore {
         .await
     }
 
+    /// The answer to a claim or takeover that changed nothing. `free` is the task if it
+    /// could be had at the version the caller named. It was read after the claim, so the
+    /// reason can be a moment newer.
+    async fn lost(&self, free: Option<Task>, owner: &str, now: i64) -> Result<bool, Error> {
+        let Some(task) = free else { return Ok(false) };
+        crate::check_is_for(&task, owner)?;
+        let Some(repo) = &task.repo else {
+            return Ok(false);
+        };
+        let sql = "SELECT (SELECT max_claims FROM repo_limits WHERE repo = ?1), COUNT(*),
+             MIN(lease_until) FROM tasks
+             WHERE repo = ?1 AND state = 'claimed' AND (lease_until IS NULL OR lease_until > ?2)";
+        for claims in self
+            .rows(sql, vec![s(repo), Value::Integer(now)], claims)
+            .await?
+        {
+            crate::check_room(repo, &claims)?;
+        }
+        Ok(false)
+    }
+
     /// [`Store::get_note`] without giving way, for a write that reads after it has run.
     async fn note_by_id(&self, id: &str) -> Result<Option<Note>, Error> {
         let rows = self
@@ -731,15 +788,18 @@ async fn count(conn: &Connection, table: &str) -> Result<i64, turso::Error> {
 
 async fn check_empty(conn: &Connection) -> Result<Result<(), Error>, turso::Error> {
     let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
-    Ok(crate::check_empty(tasks, notes))
+    let limits = count(conn, "repo_limits").await?;
+    Ok(crate::check_empty(tasks, notes, limits))
 }
 
 async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
     let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
     let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id");
+    let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo";
     Ok(Snapshot {
         tasks: fetch(conn, &tasks, vec![], task).await?,
         notes: fetch(conn, &notes, vec![], note).await?,
+        repo_limits: fetch(conn, limits, vec![], repo_limit).await?,
     })
 }
 
@@ -778,6 +838,12 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
             text_or_null(&n.task),
             int_or_null(n.received_at),
         ];
+        insert.execute(row).await?;
+    }
+    let sql = "INSERT INTO repo_limits (repo, max_claims) VALUES (?1, ?2)";
+    let mut insert = conn.prepare(sql).await?;
+    for l in &board.repo_limits {
+        let row = vec![s(&l.repo), Value::Integer(l.max_claims)];
         insert.execute(row).await?;
     }
     Ok(())
@@ -906,9 +972,11 @@ impl Store for TursoStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
-                 lease_until = ?4, updated_at = ?5 WHERE id = ?2 AND version = ?3
-                 AND state = 'open'",
+                &format!(
+                    "UPDATE tasks SET owner = ?1, state = 'claimed', version = version + 1,
+                     lease_until = ?4, updated_at = ?5 WHERE id = ?2 AND version = ?3
+                     AND state = 'open' AND {FOR_OWNER} AND {HAS_ROOM}"
+                ),
                 vec![
                     s(owner),
                     s(id),
@@ -918,7 +986,11 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        let free = crate::claimable(self.task_by_id(id).await?, expected_version);
+        self.lost(free, owner, now).await
     }
 
     async fn renew_lease(
@@ -959,10 +1031,13 @@ impl Store for TursoStore {
         let until = crate::lease_end(now, ttl)?;
         let changed = self
             .run(
-                "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
-                 updated_at = ?5
-                 WHERE id = ?3 AND version = ?4 AND state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?5",
+                &format!(
+                    "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
+                     updated_at = ?5
+                     WHERE id = ?3 AND version = ?4 AND state = 'claimed'
+                     AND lease_until IS NOT NULL AND lease_until <= ?5
+                     AND {FOR_OWNER} AND {HAS_ROOM}"
+                ),
                 vec![
                     s(owner),
                     Value::Integer(until),
@@ -972,7 +1047,11 @@ impl Store for TursoStore {
                 ],
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        let free = crate::lapsed(self.task_by_id(id).await?, version, now);
+        self.lost(free, owner, now).await
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
@@ -1081,6 +1160,64 @@ impl Store for TursoStore {
             )
             .await?;
         Ok(changed == 1)
+    }
+
+    async fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        crate::check_assignee(assignee)?;
+        let changed = self
+            .run(
+                "UPDATE tasks SET assignee = ?1, state = 'open', owner = NULL,
+                 version = version + 1, lease_until = NULL, updated_at = ?4
+                 WHERE id = ?2 AND version = ?3 AND (state = 'open' OR (state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?4))",
+                vec![
+                    assignee.map_or(Value::Null, s),
+                    s(id),
+                    Value::Integer(expected_version),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
+        crate::check_repo_limit(repo, limit)?;
+        match limit {
+            None => {
+                self.run("DELETE FROM repo_limits WHERE repo = ?1", vec![s(repo)])
+                    .await
+            }
+            Some(limit) => {
+                self.run(
+                    "INSERT INTO repo_limits (repo, max_claims) VALUES (?1, ?2)
+                     ON CONFLICT (repo) DO UPDATE SET max_claims = excluded.max_claims",
+                    vec![s(repo), Value::Integer(limit)],
+                )
+                .await
+            }
+        }
+        .map(drop)
+    }
+
+    async fn list_repos(&self, now: i64) -> Result<Vec<Repo>, Error> {
+        self.rows(
+            "SELECT repo, MAX(max_claims), SUM(live) FROM (
+               SELECT repo, NULL AS max_claims, CASE WHEN state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > ?1) THEN 1 ELSE 0 END AS live
+               FROM tasks WHERE repo IS NOT NULL AND state NOT IN ('done', 'failed')
+               UNION ALL SELECT repo, max_claims, 0 FROM repo_limits)
+             GROUP BY repo ORDER BY repo",
+            vec![Value::Integer(now)],
+            repo,
+        )
+        .await
     }
 
     async fn insert_note_fenced(

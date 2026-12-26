@@ -9,7 +9,7 @@ use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Row};
 
 /// The number this build writes, spelled out so that a change to it is noticed.
-const CURRENT: i64 = 2;
+const CURRENT: i64 = 3;
 
 /// What `0.1.0-alpha.1` creates on Turso. `0.2.0-alpha.1` creates the same.
 const ALPHA_TURSO: [&str; 2] = [

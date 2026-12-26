@@ -7,7 +7,10 @@ use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
-use crate::{Created, Error, NewTask, Note, Snapshot, Store, Task, numbered_placeholders};
+use crate::{
+    Claims, Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
+    numbered_placeholders,
+};
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
 /// note takes its own, so an upgrade and a writer cannot deadlock.
@@ -31,7 +34,7 @@ const SCHEMA: [&str; 4] = [
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_until BIGINT",
 ];
 
-const STEPS: [Step; SCHEMA_NUMBER as usize] = [
+pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
     &["CREATE TABLE IF NOT EXISTS schema_version (
         id INTEGER PRIMARY KEY,
         version BIGINT NOT NULL
@@ -48,6 +51,10 @@ const STEPS: [Step; SCHEMA_NUMBER as usize] = [
            ADD COLUMN task TEXT,
            ADD COLUMN received_at BIGINT",
     ],
+    &["CREATE TABLE IF NOT EXISTS repo_limits (
+        repo TEXT PRIMARY KEY,
+        max_claims BIGINT NOT NULL
+    )"],
 ];
 
 /// The columns `note` reads.
@@ -55,6 +62,27 @@ const NOTE: &str = "id, ts, author, kind, body, task, received_at";
 /// The columns `task` reads, but for the last one, which is the brief.
 const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
      created_by, created_at, updated_at";
+
+/// Whether the task is for the owner, who is bound twice, as in `crate::is_for`.
+const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?
+     OR substr(?, 1, length(assignee) + 1) = assignee || '/')";
+
+/// Whether the task's repo has no limit or a place left at the time that is bound.
+const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
+     AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
+       AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?)))";
+
+/// Begins a claim. At a stricter level the statement would count what was there before the
+/// wait. Postgres ends the connection of a program that stops in the middle of a claim: it
+/// would keep the lock, and a server that waits for it does no other write.
+const BEGIN_CLAIM: &str = "BEGIN ISOLATION LEVEL READ COMMITTED;
+     SET LOCAL lock_timeout = '5s';
+     SET LOCAL idle_in_transaction_session_timeout = '3s'";
+
+/// Gives a row if there is such a task, and locks the limit of its repo if it has one.
+/// `tasks` comes first, as in an upgrade, so that the two cannot deadlock.
+const LOCK_LIMIT: &str = "SELECT (SELECT 1 FROM repo_limits l WHERE l.repo = t.repo FOR UPDATE)
+     FROM tasks t WHERE t.id = $1";
 
 const IN_USE: &str = "another harbormaster server is using this database";
 
@@ -113,6 +141,29 @@ fn task(row: &PgRow) -> Result<Task, sqlx::Error> {
         created_at: row.try_get(9)?,
         updated_at: row.try_get(10)?,
         brief: row.try_get(11)?,
+    })
+}
+
+fn repo_limit(row: &PgRow) -> Result<RepoLimit, sqlx::Error> {
+    Ok(RepoLimit {
+        repo: row.try_get(0)?,
+        max_claims: row.try_get(1)?,
+    })
+}
+
+fn repo(row: &PgRow) -> Result<Repo, sqlx::Error> {
+    Ok(Repo {
+        repo: row.try_get(0)?,
+        limit: row.try_get(1)?,
+        claimed: row.try_get(2)?,
+    })
+}
+
+fn claims(row: &PgRow) -> Result<Claims, sqlx::Error> {
+    Ok(Claims {
+        limit: row.try_get(0)?,
+        claimed: row.try_get(1)?,
+        next_end: row.try_get(2)?,
     })
 }
 
@@ -264,6 +315,95 @@ impl PgStore {
         };
         done.map(|r| r.rows_affected()).map_err(backend)
     }
+
+    /// `run` for the statement of a claim or takeover of the task `id`.
+    async fn run_claim(
+        &self,
+        id: &str,
+        sql: &str,
+        bind: impl FnOnce(Query<'_>) -> Query<'_>,
+    ) -> Result<u64, Error> {
+        let sql = numbered_placeholders(sql);
+        let query = bind(sqlx::query(AssertSqlSafe(sql)));
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            claim(self.locked(&mut holder).await?, id, query).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            claim(&mut conn, id, query).await
+        }
+    }
+
+    /// The answer to a claim or takeover that changed nothing. `free` is the task if it
+    /// could be had at the version the caller named. It was read after the claim, so the
+    /// reason can be a moment newer.
+    async fn lost(&self, free: Option<Task>, owner: &str, now: i64) -> Result<bool, Error> {
+        let Some(task) = free else { return Ok(false) };
+        crate::check_is_for(&task, owner)?;
+        let Some(repo) = &task.repo else {
+            return Ok(false);
+        };
+        let row = sqlx::query(
+            "SELECT (SELECT max_claims FROM repo_limits WHERE repo = $1), COUNT(*),
+             MIN(lease_until) FROM tasks
+             WHERE repo = $1 AND state = 'claimed' AND (lease_until IS NULL OR lease_until > $2)",
+        )
+        .bind(repo)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(backend)?;
+        crate::check_room(repo, &claims(&row).map_err(backend)?)?;
+        Ok(false)
+    }
+}
+
+/// Runs the statement of a claim. In a repo with a limit it first waits for every other
+/// claim there: two at once would not see each other, and each could take the last place.
+async fn claim(conn: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
+    let mut tx = conn.begin_with(BEGIN_CLAIM).await.map_err(backend)?;
+    let changed = claim_in(&mut tx, id, query).await;
+    end(tx, changed).await
+}
+
+async fn claim_in(tx: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
+    let there = sqlx::query(LOCK_LIMIT)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(busy_or_backend)?;
+    // The statement could see a task that is made only now, and would claim it with no lock.
+    if there.is_none() {
+        return Ok(0);
+    }
+    let done = query.execute(tx).await.map_err(busy_or_backend)?;
+    Ok(done.rows_affected())
+}
+
+/// Commits the transaction, or rolls it back if its work failed. One that is only dropped
+/// stays open until the next use of its connection. Postgres can end that connection by
+/// then, and with it the lock of [`PgStore::hold`].
+async fn end<T>(tx: Transaction<'_, Postgres>, work: Result<T, Error>) -> Result<T, Error> {
+    if work.is_ok() {
+        tx.commit().await.map_err(backend)?;
+    } else {
+        // The caller needs the first error, not this one.
+        let _ = tx.rollback().await;
+    }
+    work
+}
+
+fn lock_timed_out(e: &sqlx::Error) -> bool {
+    let code = e.as_database_error().and_then(|e| e.code());
+    code.is_some_and(|code| code == LOCK_NOT_AVAILABLE)
+}
+
+fn busy_or_backend(e: sqlx::Error) -> Error {
+    if lock_timed_out(&e) {
+        Error::Busy { attempts: 1 }
+    } else {
+        backend(e)
+    }
 }
 
 async fn table_exists(conn: &mut PgConnection, table: &str) -> Result<bool, Error> {
@@ -294,20 +434,24 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
         return Ok(());
     }
     let mut tx = begin_locked(conn).await?;
-    let missing = schema::missing(steps, schema_number(&mut tx).await?)?;
+    let done = upgrade_in(&mut tx, steps).await;
+    end(tx, done).await
+}
+
+async fn upgrade_in(tx: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
+    let missing = schema::missing(steps, schema_number(tx).await?)?;
     if missing.is_empty() {
         return Ok(());
     }
     for sql in SCHEMA {
-        execute(&mut tx, sql.into()).await?;
+        execute(tx, sql.into()).await?;
     }
     for step in missing {
         for &sql in *step {
-            execute(&mut tx, sql.into()).await?;
+            execute(tx, sql.into()).await?;
         }
     }
-    execute(&mut tx, schema::write_number(steps)).await?;
-    tx.commit().await.map_err(backend)
+    execute(tx, schema::write_number(steps)).await
 }
 
 /// Begins a transaction that has the lock of [`PgStore::hold`] until it ends.
@@ -329,9 +473,12 @@ async fn begin_locked(conn: &mut PgConnection) -> Result<Transaction<'_, Postgre
     .bind(LOCK_CLASS)
     .execute(&mut *tx)
     .await
-    .map_err(|e| match e.as_database_error().and_then(|e| e.code()) {
-        Some(code) if code == LOCK_NOT_AVAILABLE => Error::NotHeld(IN_USE.into()),
-        _ => backend(e),
+    .map_err(|e| {
+        if lock_timed_out(&e) {
+            Error::NotHeld(IN_USE.into())
+        } else {
+            backend(e)
+        }
     })?;
     Ok(tx)
 }
@@ -348,7 +495,8 @@ async fn count(conn: &mut PgConnection, table: &str) -> Result<i64, Error> {
 }
 
 async fn check_empty(conn: &mut PgConnection) -> Result<(), Error> {
-    crate::check_empty(count(conn, "tasks").await?, count(conn, "notes").await?)
+    let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
+    crate::check_empty(tasks, notes, count(conn, "repo_limits").await?)
 }
 
 async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
@@ -356,12 +504,17 @@ async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error>
     check_empty(conn).await?;
     upgrade(conn, &STEPS).await?;
     let mut tx = begin_locked(conn).await?;
-    check_empty(&mut tx).await?;
-    write_board(&mut tx, board).await?;
-    if read_board(&mut tx).await? != *board {
+    let done = restore_in(&mut tx, board).await;
+    end(tx, done).await
+}
+
+async fn restore_in(tx: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
+    check_empty(tx).await?;
+    write_board(tx, board).await?;
+    if read_board(tx).await? != *board {
         return Err(crate::not_as_written());
     }
-    tx.commit().await.map_err(backend)
+    Ok(())
 }
 
 async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
@@ -373,13 +526,16 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
         .map_err(backend)?;
     let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\"");
     let notes = sqlx::query(AssertSqlSafe(notes))
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await
         .map_err(backend)?;
+    let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo COLLATE \"C\"";
+    let limits = sqlx::query(limits).fetch_all(conn).await.map_err(backend)?;
     let read = || {
         Ok(Snapshot {
             tasks: tasks.iter().map(task).collect::<Result<_, _>>()?,
             notes: notes.iter().map(note).collect::<Result<_, _>>()?,
+            repo_limits: limits.iter().map(repo_limit).collect::<Result<_, _>>()?,
         })
     };
     read().map_err(backend)
@@ -422,11 +578,19 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
             .await
             .map_err(|e| refused_row("note", &n.id, &e))?;
     }
+    for l in &board.repo_limits {
+        sqlx::query("INSERT INTO repo_limits (repo, max_claims) VALUES ($1, $2)")
+            .bind(&l.repo)
+            .bind(l.max_claims)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| refused_row("repo limit", &l.repo, &e))?;
+    }
     Ok(())
 }
 
 /// Names the row that could not be written. Until ADR 0060 Turso took text and ids that
-/// Postgres cannot store; those are a refusal, since asking again will not cure them.
+/// Postgres cannot store; those are a refusal, since the board has to change first.
 fn refused_row(what: &str, id: &str, e: &sqlx::Error) -> Error {
     let message = format!("{what} {id:?} cannot be stored: {e}");
     match e.as_database_error().and_then(|e| e.code()) {
@@ -553,20 +717,30 @@ impl Store for PgStore {
         crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
-            .run(
-                "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
-                 lease_until = ?, updated_at = ? WHERE id = ? AND version = ?
-                 AND state = 'open'",
+            .run_claim(
+                id,
+                &format!(
+                    "UPDATE tasks SET owner = ?, state = 'claimed', version = version + 1,
+                     lease_until = ?, updated_at = ? WHERE id = ? AND version = ?
+                     AND state = 'open' AND {FOR_OWNER} AND {HAS_ROOM}"
+                ),
                 |q| {
                     q.bind(owner)
                         .bind(until)
                         .bind(now)
                         .bind(id)
                         .bind(expected_version)
+                        .bind(owner)
+                        .bind(owner)
+                        .bind(now)
                 },
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        let free = crate::claimable(self.get_task(id).await?, expected_version);
+        self.lost(free, owner, now).await
     }
 
     async fn renew_lease(
@@ -600,11 +774,15 @@ impl Store for PgStore {
         crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
-            .run(
-                "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
-                 updated_at = ?
-                 WHERE id = ? AND version = ? AND state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?",
+            .run_claim(
+                id,
+                &format!(
+                    "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
+                     updated_at = ?
+                     WHERE id = ? AND version = ? AND state = 'claimed'
+                     AND lease_until IS NOT NULL AND lease_until <= ?
+                     AND {FOR_OWNER} AND {HAS_ROOM}"
+                ),
                 |q| {
                     q.bind(owner)
                         .bind(until)
@@ -612,10 +790,17 @@ impl Store for PgStore {
                         .bind(id)
                         .bind(version)
                         .bind(now)
+                        .bind(owner)
+                        .bind(owner)
+                        .bind(now)
                 },
             )
             .await?;
-        Ok(changed == 1)
+        if changed == 1 {
+            return Ok(true);
+        }
+        let free = crate::lapsed(self.get_task(id).await?, version, now);
+        self.lost(free, owner, now).await
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
@@ -711,6 +896,70 @@ impl Store for PgStore {
             )
             .await?;
         Ok(changed == 1)
+    }
+
+    async fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        crate::check_assignee(assignee)?;
+        let changed = self
+            .run(
+                "UPDATE tasks SET assignee = ?, state = 'open', owner = NULL,
+                 version = version + 1, lease_until = NULL, updated_at = ?
+                 WHERE id = ? AND version = ? AND (state = 'open' OR (state = 'claimed'
+                 AND lease_until IS NOT NULL AND lease_until <= ?))",
+                |q| {
+                    q.bind(assignee)
+                        .bind(now)
+                        .bind(id)
+                        .bind(expected_version)
+                        .bind(now)
+                },
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
+        crate::check_repo_limit(repo, limit)?;
+        match limit {
+            None => {
+                self.run("DELETE FROM repo_limits WHERE repo = ?", |q| q.bind(repo))
+                    .await
+            }
+            Some(limit) => {
+                self.run(
+                    "INSERT INTO repo_limits (repo, max_claims) VALUES (?, ?)
+                     ON CONFLICT (repo) DO UPDATE SET max_claims = excluded.max_claims",
+                    |q| q.bind(repo).bind(limit),
+                )
+                .await
+            }
+        }
+        .map(drop)
+    }
+
+    async fn list_repos(&self, now: i64) -> Result<Vec<Repo>, Error> {
+        let rows = sqlx::query(
+            "SELECT repo, MAX(max_claims), SUM(live) FROM (
+               SELECT repo, CAST(NULL AS BIGINT) AS max_claims, CASE WHEN state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > $1) THEN 1 ELSE 0 END AS live
+               FROM tasks WHERE repo IS NOT NULL AND state NOT IN ('done', 'failed')
+               UNION ALL SELECT repo, max_claims, 0 FROM repo_limits) r
+             GROUP BY repo ORDER BY repo COLLATE \"C\"",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(backend)?;
+        rows.iter()
+            .map(repo)
+            .collect::<Result<_, _>>()
+            .map_err(backend)
     }
 
     async fn insert_note_fenced(

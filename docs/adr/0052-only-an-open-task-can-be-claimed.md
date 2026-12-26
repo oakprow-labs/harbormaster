@@ -26,3 +26,5 @@ The field is `version`, as in `finish_task`, `release_task` and `insert_note_fen
 - An older server ignores the new field and does not check it, so the server and every `harbormaster-mcp` are upgraded together.
 - No migration: no column changes.
 - Revisit: the narrower rule would need one more condition in each claim statement. The version checks on renewals and takeovers stay either way.
+
+Edit (2026-12-24): there is a third way for a held task to change hands. Once its lease has ended, `assign_task` gives it back and says whom it is for ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)). A claim and a takeover now also need the task to be for their `owner`.

@@ -1226,6 +1226,36 @@ async fn a_client_that_shows_briefs_gets_a_task_with_one() {
     );
 }
 
+#[tokio::test]
+async fn a_task_for_someone_else_is_refused_with_the_name_it_is_for() {
+    let mut c = start().await;
+    for id in ["open", "lapsed"] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"lead",
+            "assignee":"pc/alice"});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    let claim = json!({"op":"claim_task","id":"lapsed","owner":"pc/alice","expected_version":0,
+        "ttl":0});
+    assert_eq!(c.ask(claim).await["claimed"], true);
+    let before = contents(&mut c).await;
+
+    let claim = json!({"op":"claim_task","id":"open","expected_version":0});
+    let leased = json!({"op":"claim_task_leased","id":"open","expected_version":0,"ttl":60});
+    let takeover = json!({"op":"reclaim_expired","id":"lapsed","version":1,"ttl":60});
+    for mut request in [claim, leased.clone(), takeover.clone()] {
+        request["owner"] = "box/w3".into();
+        let id = request["id"].as_str().unwrap();
+        let refused = json!({"error": format!("{id} is for pc/alice, not box/w3"),
+            "code": "not_for_you"});
+        assert_eq!(c.ask(request.clone()).await, refused, "{request}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+    for (mut request, granted) in [(leased, "claimed"), (takeover, "reclaimed")] {
+        request["owner"] = "pc/alice".into();
+        assert_eq!(c.ask(request).await[granted], true);
+    }
+}
+
 /// Renewing, finishing and releasing hand nothing out.
 #[tokio::test]
 async fn a_holder_that_does_not_show_briefs_can_still_renew_and_end_its_claim() {
@@ -1283,4 +1313,36 @@ async fn a_task_that_is_not_there_is_not_handed_out() {
         request["ttl"] = 60.into();
         assert_eq!(c.ask(request.clone()).await, json!({ key: false }));
     }
+}
+
+#[tokio::test]
+async fn a_claim_in_a_full_repo_is_refused_and_says_when_the_next_lease_ends() {
+    let db = database().await;
+    db.set_repo_limit("web", Some(1)).await.unwrap();
+    let mut c = Client::connect(serve(db).await).await;
+    for id in ["held", "lapsed", "open"] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"lead",
+            "repo":"web"});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    for (id, ttl) in [("lapsed", 0), ("held", 600)] {
+        let claim = json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,
+            "ttl":ttl});
+        assert_eq!(c.ask(claim).await["claimed"], true, "{id}");
+    }
+    let before = contents(&mut c).await;
+    let ends = c.ask(json!({"op":"get_task","id":"held"})).await["task"]["lease_until"].clone();
+
+    let claim = json!({"op":"claim_task","id":"open","owner":"bob","expected_version":0});
+    let takeover = json!({"op":"reclaim_expired","id":"lapsed","owner":"bob","version":1,
+        "ttl":60});
+    let says = format!("web is full: 1 claimed, the limit is 1; the next lease ends at {ends}");
+    for request in [&claim, &takeover] {
+        let refused = json!({"error": says, "code": "repo_full"});
+        assert_eq!(c.ask(request.clone()).await, refused, "{request}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+    let release = json!({"op":"release_task","id":"held","owner":"ann","version":1});
+    assert_eq!(c.ask(release).await["released"], true);
+    assert_eq!(c.ask(claim).await["claimed"], true);
 }

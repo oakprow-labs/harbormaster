@@ -38,7 +38,7 @@ mod turso_store;
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
-pub use store::{Created, Error, NewTask, Note, Snapshot, Store, Task};
+pub use store::{Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
@@ -160,6 +160,18 @@ pub(crate) fn check_new_task(new: &NewTask) -> Result<(), Error> {
     Ok(())
 }
 
+pub(crate) fn check_assignee(assignee: Option<&str>) -> Result<(), Error> {
+    assignee.map_or(Ok(()), |name| check_name("assignee", name))
+}
+
+pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Error> {
+    check_name("repo", repo)?;
+    match limit {
+        Some(limit) if limit < 0 => Err(invalid(format!("`limit` must be 0 or more, not {limit}"))),
+        _ => Ok(()),
+    }
+}
+
 /// The answer to a create that wrote nothing because `stored` has the id. The fields
 /// compared never change, so it does not matter when `stored` was read.
 pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Created, Error> {
@@ -185,18 +197,18 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
 }
 
 /// Refuses to restore into a database that has rows.
-pub(crate) fn check_empty(tasks: i64, notes: i64) -> Result<(), Error> {
-    if (tasks, notes) == (0, 0) {
+pub(crate) fn check_empty(tasks: i64, notes: i64, limits: i64) -> Result<(), Error> {
+    if (tasks, notes, limits) == (0, 0, 0) {
         return Ok(());
     }
     let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let mut has = format!("{} and {}", count(tasks, "task"), count(notes, "note"));
+    if limits > 0 {
+        has += &format!(", and {}", count(limits, "repo limit"));
+    }
     Err(Error::Refused {
         code: "not_empty".into(),
-        message: format!(
-            "the database is not empty: it has {} and {}",
-            count(tasks, "task"),
-            count(notes, "note")
-        ),
+        message: format!("the database is not empty: it has {has}"),
     })
 }
 
@@ -207,20 +219,20 @@ pub(crate) fn not_as_written() -> Error {
     )
 }
 
-/// The most characters of an id in the answer that there is no such task.
-const SHOWN_ID_CHARS: usize = 100;
+/// The most characters of an id or a name in a refusal.
+const SHOWN_CHARS: usize = 100;
 
-/// An id that was only looked for, so it can be anything and as long as a request. It is
-/// cut if it is long, and written as a Rust string if a reader could mistake it: if it is
-/// empty or has a space or a character to escape. `harbormaster-mcp` has the same rule.
-fn shown_id(id: &str) -> String {
-    let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
+/// An id or a name that a caller sent, so it can be anything and as long as a request. It
+/// is cut if it is long, and written as a Rust string if a reader could mistake it: if it
+/// is empty or has a space or a character to escape. `harbormaster-mcp` has the same rule.
+fn shown(text: &str) -> String {
+    let start: String = text.chars().take(SHOWN_CHARS).collect();
     let quoted = format!("{start:?}");
     let plain = !start.is_empty() && !start.contains(' ') && quoted.len() == start.len() + 2;
-    let cut = start.len() < id.len();
+    let cut = start.len() < text.len();
     let mut shown = if plain { start } else { quoted };
     if cut {
-        shown.push_str(&format!("... ({} bytes)", id.len()));
+        shown.push_str(&format!("... ({} bytes)", text.len()));
     }
     shown
 }
@@ -229,8 +241,75 @@ fn shown_id(id: &str) -> String {
 pub(crate) fn no_such_task(id: &str) -> Error {
     Error::Refused {
         code: "no_such_task".into(),
-        message: format!("there is no task {}", shown_id(id)),
+        message: format!("there is no task {}", shown(id)),
     }
+}
+
+/// Whether a task for `assignee` is for `owner`: one for `pc` is for `pc` and `pc/alice`,
+/// not for `pc2`. The claim statements of both backends have the same rule.
+fn is_for(assignee: &str, owner: &str) -> bool {
+    owner
+        .strip_prefix(assignee)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `stored` if it is a task that a claim at `expected_version` could have had.
+pub(crate) fn claimable(stored: Option<Task>, expected_version: i64) -> Option<Task> {
+    stored.filter(|t| t.state == "open" && t.version == expected_version)
+}
+
+/// `stored` if it is a task that a takeover at `version` could have had.
+pub(crate) fn lapsed(stored: Option<Task>, version: i64, now: i64) -> Option<Task> {
+    stored.filter(|t| {
+        t.state == "claimed" && t.version == version && t.lease_until.is_some_and(|end| end <= now)
+    })
+}
+
+/// Refuses `task` to an `owner` whom it is not for.
+pub(crate) fn check_is_for(task: &Task, owner: &str) -> Result<(), Error> {
+    match &task.assignee {
+        Some(assignee) if !is_for(assignee, owner) => Err(Error::Refused {
+            code: "not_for_you".into(),
+            message: format!(
+                "{} is for {}, not {}",
+                shown(&task.id),
+                shown(assignee),
+                shown(owner)
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The claims of a repo that count against its limit.
+pub(crate) struct Claims {
+    pub(crate) limit: Option<i64>,
+    pub(crate) claimed: i64,
+    /// `None` if no claim has an end.
+    pub(crate) next_end: Option<i64>,
+}
+
+/// Refuses a claim in a repo that is paused or has no place left.
+pub(crate) fn check_room(repo: &str, claims: &Claims) -> Result<(), Error> {
+    let message = match claims.limit {
+        Some(0) => format!("{} is paused: its limit is 0", shown(repo)),
+        Some(limit) if claims.claimed >= limit => {
+            let claimed = claims.claimed;
+            let full = format!(
+                "{} is full: {claimed} claimed, the limit is {limit}",
+                shown(repo)
+            );
+            match claims.next_end {
+                Some(end) => format!("{full}; the next lease ends at {end}"),
+                None => full,
+            }
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::Refused {
+        code: "repo_full".into(),
+        message,
+    })
 }
 
 pub(crate) fn check_outcome(outcome: &str) -> Result<(), Error> {

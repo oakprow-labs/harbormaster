@@ -319,6 +319,19 @@ async fn one_session_makes_a_task_with_a_brief_and_another_works_from_the_claim_
     assert_eq!(task["owner"], "pc/alice");
 }
 
+#[tokio::test]
+async fn a_claim_of_a_task_for_another_machine_says_whom_it_is_for() {
+    let mut m = McpServer::connect(start_server().await).await.unwrap();
+    let create = json!({"id":"t1","title":"x","assignee":"pc","created_by":"server/lead"});
+    call(&mut m, tool("task_create", create)).await;
+    let claim = |owner: &str| tool("task_claim", json!({"id":"t1","owner":owner}));
+    let refused = call(&mut m, claim("box/w3")).await;
+    assert!(is_error(&refused), "{refused}");
+    assert_eq!(text(&refused), "server: t1 is for pc, not box/w3");
+    let got = text(&call(&mut m, claim("pc/alice")).await);
+    assert_eq!(got["claimed"], true);
+}
+
 /// The server does not check an owner's name, so the MCP server does, by the rule the
 /// server has for the maker of a task.
 #[tokio::test]
