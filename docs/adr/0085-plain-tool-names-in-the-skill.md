@@ -21,7 +21,7 @@ All of them but Claude Code read skills from `.agents/skills/` and project instr
 | Program | Skills | Instructions |
 |---|---|---|
 | OpenCode | [skills](https://github.com/anomalyco/opencode/blob/v2.6.7/services/site/src/docs/content/skills.mdx) | [instructions](https://github.com/anomalyco/opencode/blob/v2.6.7/services/site/src/docs/content/instructions.mdx) |
-| Codex CLI | [skills](https://developers.openai.com/codex/skills) | [AGENTS.md](https://developers.openai.com/codex/guides/agents-md) |
+| Codex CLI | [skills](https://learn.chatgpt.com/docs/build-skills) | [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) |
 | Pi | [skills](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/skills.md) | [configuration](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/configuration.md) |
 | Goose | [skills](https://github.com/aaif-goose/goose/blob/v1.64.0/documentation/docs/guides/context-engineering/using-skills.md) | [hints](https://github.com/aaif-goose/goose/blob/v1.64.0/documentation/docs/guides/context-engineering/using-goosehints.md) |
 | Qwen Code | [skills](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/skills.md) | [memory](https://github.com/QwenLM/qwen-code/blob/v0.31.1/docs/users/features/memory.md) |
