@@ -137,7 +137,7 @@ A change to a CI workflow needs the owner's OK.
 
 - [ ] **BIN-3. Programs for Windows.**
   The same for Windows, by 0.3.0. [ADR 0061](adr/0061-windows.md) left ready-made `.exe` files out;
-  this item takes them up.
+  this item takes them up and adds an `Edit (date)` line to ADR 0061.
   Done when a downloaded program starts and serves on Windows.
   _Depends on: BIN-1._
 
@@ -157,7 +157,7 @@ The same build runs on a second machine, on Windows, with its own data, before a
 
 - [ ] **BOX-1. Decide whether the second machine waits for 0.2.0-alpha.3.**
   Not decided ([roadmap](roadmap.md#release-order)).
-  Done when the owner has answered.
+  Done when the owner has answered. If it does wait, REL-1 is added to what BOX-2 depends on.
   _Depends on: nothing._
 
 - [ ] **BOX-2. Run harbormaster on a second machine.**
@@ -193,9 +193,9 @@ One server for the organisation on a cloud machine, a second machine connecting 
 
 - [ ] **ORG-1. Design the separation of organisations.**
   Postgres row-level security keyed on the organisation, as a design only
-  ([rollout](rollout.md), written in phase 2).
+  ([rollout](rollout.md), written alongside the Postgres work in phase 2).
   Done when the design is written down.
-  _Depends on: nothing._
+  _Depends on: BOX-2._
 
 ## Later
 
@@ -209,8 +209,9 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
 
 - [ ] **GRAPH-1. Claim the next task that is ready.**
   Proposed ([GRAPH.md](GRAPH.md), part of phase G1), with no release. It gets its own ADR first.
+  It comes after cross-device sync ([ADR 0041](adr/0041-graph-layer-proposal.md)).
   Done when many workers that ask at once each get a different task that waits for nothing.
-  _Depends on: LINK-3._
+  _Depends on: LINK-3, SRV-3._
 
 - [ ] **GRAPH-2. Decide the rest of the graph layer and several organisations.**
   Proposed, not scheduled: phases G2 to G5 of [GRAPH.md](GRAPH.md) and phase 3 of the
@@ -231,9 +232,10 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   Done when a session of each has claimed and finished a task, and the result is written down.
   _Depends on: nothing._
 
-- [ ] **DASH-1. Show the last notes on the dashboard.**
-  Each task on the page shows what was last written on it.
-  Done when page tests cover a task with notes and one without.
+- [ ] **DASH-1. Show the last notes and times of change on the dashboard.**
+  Each task on the page shows what was last written on it, and its times of change, which the server
+  already sends.
+  Done when page tests cover a task with notes and one without, and the times.
   _Depends on: nothing._
 
 - [ ] **DASH-2. Decide how the dashboard shows who needs attention.**
