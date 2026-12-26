@@ -5,6 +5,8 @@
 //! hangs or is dropped while the server runs is a failure too.
 //! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash test into a soak run.
 
+mod hang;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
@@ -124,6 +126,13 @@ impl Conn {
 fn timed_out(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::{TimedOut, WouldBlock};
     matches!(e.kind(), WouldBlock | TimedOut)
+}
+
+/// A reply that is no refusal, so that a race test does not report one as a task
+/// without a winner.
+fn accepted(reply: Value) -> Value {
+    assert!(reply["error"].is_null(), "refused: {reply}");
+    reply
 }
 
 /// The database a test runs on: a fresh Turso file, or, when
@@ -284,7 +293,7 @@ fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
         let r = setup
             .ask(&json!({"op":"insert_task","id":format!("t{t}"),"title":"race"}))
             .unwrap();
-        assert_eq!(r["ok"], true);
+        assert_eq!(accepted(r)["ok"], true);
     }
     let wins: Vec<_> = (0..claimers)
         .map(|k| {
@@ -297,7 +306,7 @@ fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
                         .ask(&json!({"op":"claim_task","id":format!("t{t}"),
                             "owner":format!("w{k}"),"expected_version":0}))
                         .unwrap();
-                    if r["claimed"] == true {
+                    if accepted(r)["claimed"] == true {
                         won.push(t);
                     }
                 }
@@ -570,9 +579,10 @@ fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
     let mut setup = Conn::open(&server.addr).unwrap();
     let tasks = 100;
     for t in 0..tasks {
-        setup
+        let r = setup
             .ask(&json!({"op":"insert_task","id":format!("t{t}"),"title":"r"}))
             .unwrap();
+        accepted(r);
     }
     let handles: Vec<_> = links
         .iter()
@@ -583,10 +593,11 @@ fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
                 let mut c = Conn::open(&addr).unwrap();
                 (0..tasks)
                     .filter(|t| {
-                        c.ask(&json!({"op":"claim_task_leased","id":format!("t{t}"),
-                            "owner":format!("machine-{m}"),"expected_version":0,"ttl":600}))
-                            .unwrap()["claimed"]
-                            == true
+                        let r = c
+                            .ask(&json!({"op":"claim_task_leased","id":format!("t{t}"),
+                                "owner":format!("machine-{m}"),"expected_version":0,"ttl":600}))
+                            .unwrap();
+                        accepted(r)["claimed"] == true
                     })
                     .collect::<BTreeSet<_>>()
             })
@@ -676,7 +687,8 @@ fn exit_code(server: &mut Server) -> Option<i32> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("the server did not exit");
+    let threads = hang::report(server.child.id());
+    panic!("the server did not exit\n{threads}");
 }
 
 #[test]

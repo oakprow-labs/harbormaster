@@ -3,10 +3,10 @@
 How a version of `crewlog`, `harbormaster`, `harbormaster-client` and `harbormaster-mcp` gets to crates.io. Tags and publishing wait for GP each time. A publish cannot be undone: a yanked version is only hidden.
 
 1. **Raise the version** in a PR: `version` in the root `Cargo.toml`, the exact pins between our crates (`=X.Y.Z`), the release notes `docs/release-X.Y.Z.md`, and the "Next release" line in [PROGRESS.md](PROGRESS.md) if it changes.
-2. **Dry run.** Once that commit is on `main` and CI is green on it, run the `Release` workflow by hand on `main`. It packages every crate and uploads nothing.
+2. **Dry run.** Once that commit is on `main` and CI is green on it, run the `Release` workflow by hand on `main`. It packages and builds every crate and uploads nothing. The tag does the same again (step 5); this early run finds a fault while there is no tag yet.
 3. **Breaking changes.** Run the `Semver` workflow by hand on `main` and read the result (below). Do it before the tag, while the version can still change.
 4. **Tag.** GP pushes the tag `vX.Y.Z` on that commit. It starts `Release` and `Semver`.
-5. **Approve.** `Release` waits for GP's approval of the `crates-io` environment. It does not wait for `Semver`, so wait for that run to end and read it before approving. After the approval `Release` publishes the four crates in order.
+5. **Approve.** `Release` does the dry run again on the tag. Only if it passes does it wait for GP's approval of the `crates-io` environment; until it passes, nothing can be published from that run. It does not wait for `Semver`, so wait for that run to end and read it before approving. After the approval `Release` publishes the four crates in order. If that stops half way, look on crates.io before anything else: cargo refuses to publish the workspace once one of its crates has that version, although the dry run only warns, so running it again does not finish the job.
 
 The checks around the tag are in [ADR 0029](adr/0029-release-workflow.md) and [ADR 0036](adr/0036-publish-on-the-crates-io-environment.md).
 
