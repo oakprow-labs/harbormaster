@@ -213,7 +213,12 @@ fn what_is_written_is_read_back() {
         task.version = HIGHEST;
         odd.tasks.push(task);
     }
-    for board in [Snapshot::default(), board_with_links(), odd] {
+    for board in [
+        Snapshot::default(),
+        board_with_limits(),
+        board_with_links(),
+        odd,
+    ] {
         let text = written(&board);
         let rows = board.tasks.len() + board.notes.len() + board.repo_limits.len();
         assert_eq!(text.matches('\n').count(), rows + 2);
@@ -256,33 +261,34 @@ fn field_names(debug: &str) -> Vec<&str> {
 /// Here every field of the structs must be in the file, under its own name and not null.
 #[test]
 fn the_file_leaves_out_no_field() {
-    let board = board_with_links();
-    let text = written(&board);
-    let lines: Vec<serde_json::Value> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    for (row, debug) in [
-        (&lines[1]["task"], format!("{:#?}", board.tasks[0])),
-        (&lines[3]["note"], format!("{:#?}", board.notes[0])),
-        (
-            &lines[5]["repo_limit"],
-            format!("{:#?}", board.repo_limits[0]),
-        ),
-    ] {
-        let row = row.as_object().unwrap();
-        let mut fields = field_names(&debug);
-        fields.sort_unstable();
-        let mut keys: Vec<_> = row.keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, fields);
-        assert!(row.values().all(|v| !v.is_null()), "{row:?}");
+    for board in [board_with_limits(), board_with_links()] {
+        let text = written(&board);
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        for (row, debug) in [
+            (&lines[1]["task"], format!("{:#?}", board.tasks[0])),
+            (&lines[3]["note"], format!("{:#?}", board.notes[0])),
+            (
+                &lines[5]["repo_limit"],
+                format!("{:#?}", board.repo_limits[0]),
+            ),
+        ] {
+            let row = row.as_object().unwrap();
+            let mut fields = field_names(&debug);
+            fields.sort_unstable();
+            let mut keys: Vec<_> = row.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, fields);
+            assert!(row.values().all(|v| !v.is_null()), "{row:?}");
+        }
     }
 }
 
 #[test]
 fn a_file_cut_at_any_byte_is_refused() {
-    for file in [FILE, WITH_LINKS] {
+    for file in [FILE, WITH_LIMITS, WITH_LINKS] {
         for end in 0..file.len() {
             let result = read(&file.as_bytes()[..end]);
             assert!(
@@ -295,7 +301,7 @@ fn a_file_cut_at_any_byte_is_refused() {
 
 #[test]
 fn a_file_with_any_one_byte_changed_is_refused() {
-    for file in [FILE, WITH_LINKS] {
+    for file in [FILE, WITH_LIMITS, WITH_LINKS] {
         for at in 0..file.len() {
             for flip in [0x01, 0x20, 0x80] {
                 let mut bytes = file.as_bytes().to_vec();
@@ -382,14 +388,16 @@ fn crlf_line_endings_are_refused() {
 
 #[test]
 fn an_unknown_field_is_refused_on_every_line() {
-    for number in 1..=7 {
-        let mut lines = rows_of(WITH_LINKS);
-        let changed = lines[number - 1].replacen("}}", r#","later":null}}"#, 1);
-        lines[number - 1] = &changed;
-        let (line, reason) = bad_line(&sealed(&lines, 2, 2));
-        assert_eq!(line, number);
-        assert!(reason.starts_with("unknown field `later`"), "{reason}");
-        assert!(!reason.contains("column"), "{reason}");
+    for file in [WITH_LIMITS, WITH_LINKS] {
+        for number in 1..=7 {
+            let mut lines = rows_of(file);
+            let changed = lines[number - 1].replacen("}}", r#","later":null}}"#, 1);
+            lines[number - 1] = &changed;
+            let (line, reason) = bad_line(&sealed(&lines, 2, 2));
+            assert_eq!(line, number);
+            assert!(reason.starts_with("unknown field `later`"), "{reason}");
+            assert!(!reason.contains("column"), "{reason}");
+        }
     }
     let end = FILE.replace(r#""tasks":2"#, r#""later":0,"tasks":2"#);
     assert_eq!(bad_line(&end).0, 6);
@@ -466,7 +474,7 @@ fn only_format_1_is_read() {
 }
 
 #[test]
-fn only_schemas_2_to_5_are_read() {
+fn a_schema_too_old_or_too_new_is_refused() {
     for (found, says) in [
         (i64::MIN, "knows 2 to 5"),
         (1, "knows 2 to 5"),

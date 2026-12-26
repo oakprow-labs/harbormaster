@@ -918,6 +918,9 @@ async fn a_task_can_be_created_without_the_optional_fields() {
         "brief":null,"repo":null,"assignee":null,"blocked_by":null});
     assert_eq!(c.ask(left_out).await, json!({"created": true}));
     assert_eq!(c.ask(null).await, json!({"created": false}), "the same");
+    let older = json!({"op":"create_task","id":"t1","title":"x","created_by":"lead",
+        "brief":null,"repo":null,"assignee":null});
+    assert_eq!(c.ask(older).await, json!({"created": false}), "the same");
     let t = c.ask(json!({"op":"get_task","id":"t1"})).await["task"].take();
     for field in ["brief", "repo", "assignee"] {
         assert_eq!(t[field], Value::Null, "{t}");
@@ -995,6 +998,8 @@ async fn create_task_refuses_a_field_it_does_not_know_and_insert_task_ignores_it
         insert[field] = 1.into();
         assert_eq!(c.ask(insert).await, json!({"ok": true}), "{field}");
     }
+    let insert = json!({"op":"insert_task","id":"linked","title":"x","blocked_by":1});
+    assert_eq!(c.ask(insert).await, json!({"ok": true}));
 }
 
 /// Written with six bytes for each byte of the text, the longest brief is still well
@@ -1041,6 +1046,11 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
             &[],
         ),
         (json!({"op":"insert_task","id":"new","title":"x"}), &[]),
+        (
+            json!({"op":"create_task","id":"new","title":"x","created_by":"lead","brief":"b",
+                "repo":"web","assignee":"pc"}),
+            &[],
+        ),
         (
             json!({"op":"create_task","id":"new","title":"x","created_by":"lead","brief":"b",
                 "repo":"web","assignee":"pc","blocked_by":["held"]}),
