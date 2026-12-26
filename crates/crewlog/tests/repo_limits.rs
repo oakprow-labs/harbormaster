@@ -37,7 +37,7 @@ async fn columns(place: &Place) -> Vec<(String, String, bool)> {
 }
 
 #[tokio::test]
-async fn an_upgrade_from_alpha_2_adds_two_empty_tables_and_keeps_every_row() {
+async fn an_upgrade_from_alpha_2_keeps_every_row_and_adds_the_new_tables() {
     for place in Place::all("alpha_2") {
         let s = place.unmigrated().await;
         place.sql(&ALPHA_2.map(str::to_owned)).await;

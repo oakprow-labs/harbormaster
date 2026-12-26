@@ -22,7 +22,7 @@ const NUMBER_3: [&str; 6] = [
 ];
 
 #[tokio::test]
-async fn an_upgrade_from_number_3_adds_an_empty_table_and_no_task_waits() {
+async fn an_upgrade_from_the_limits_adds_an_empty_table_and_no_task_waits() {
     for place in Place::all("number_3") {
         let s = place.unmigrated().await;
         place.sql(&NUMBER_3.map(str::to_owned)).await;
