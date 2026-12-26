@@ -951,9 +951,8 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
     Ok(())
 }
 
-/// Fills an empty database with `board` and reads it back. The caller commits if both
-/// results are good and rolls back if not.
-async fn fill(conn: &Connection, board: &Snapshot) -> Result<Result<(), Error>, turso::Error> {
+/// Fills an empty database with `board` and reads it back.
+async fn fill(conn: &Connection, board: &Snapshot) -> Work<()> {
     if let Err(e) = check_empty(conn).await? {
         return Ok(Err(e));
     }
@@ -1212,12 +1211,7 @@ impl Store for TursoStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .await?;
             let filled = fill(&tx, &board).await;
-            if let Ok(Ok(())) = filled {
-                tx.commit().await?;
-            } else {
-                tx.rollback().await?;
-            }
-            filled
+            end(tx, filled).await
         })
         .await?
     }
