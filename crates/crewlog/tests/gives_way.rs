@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use crewlog::{NewTask, Note, Store, TursoStore};
+use crewlog::{Error, NewTask, Note, Store, TursoStore};
 use tokio::runtime::{Builder, Runtime};
 
 /// A loop stops by itself after this long, so that a timer that it holds up fires in
@@ -282,4 +282,42 @@ async fn a_write_that_reads_by_id_gives_way_only_once() {
         assert!(out.unwrap());
         assert_eq!(again, 1, "insert_note_fenced");
     }
+}
+
+/// A claim or takeover that wins nothing reads the task by id to see why. The tasks have
+/// no repo, so that no limit is read as well.
+#[tokio::test]
+async fn a_lost_claim_or_takeover_gives_way_only_once() {
+    for mvcc in [false, true] {
+        let folder = Folder::new(&format!("lost-{mvcc}"));
+        let s = folder.open(mvcc).await;
+        s.migrate().await.unwrap();
+        for id in ["open", "lapsed"] {
+            let mut new = NewTask::new(id, "work", "ann");
+            new.assignee = Some("ann".into());
+            s.create_task(&new, 0).await.unwrap();
+        }
+        assert!(
+            s.claim_task_leased("lapsed", "ann", 0, 0, 10)
+                .await
+                .unwrap()
+        );
+
+        let (again, out) = pauses(s.claim_task_leased("open", "ann", 9, 50, 10)).await;
+        assert!(!out.unwrap());
+        assert_eq!(again, 1, "claim at an old version");
+        let (again, out) = pauses(s.claim_task_leased("open", "bob", 0, 50, 10)).await;
+        assert!(not_for_you(out), "claim that is not for the caller");
+        assert_eq!(again, 1, "claim that is not for the caller");
+        let (again, out) = pauses(s.reclaim_expired("lapsed", "ann", 9, 50, 10)).await;
+        assert!(!out.unwrap());
+        assert_eq!(again, 1, "takeover at an old version");
+        let (again, out) = pauses(s.reclaim_expired("lapsed", "bob", 1, 50, 10)).await;
+        assert!(not_for_you(out), "takeover that is not for the caller");
+        assert_eq!(again, 1, "takeover that is not for the caller");
+    }
+}
+
+fn not_for_you(out: Result<bool, Error>) -> bool {
+    matches!(out, Err(Error::Refused { code, .. }) if code == "not_for_you")
 }

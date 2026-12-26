@@ -122,3 +122,5 @@ Revisit:
 Edit (2026-12-24): a new `?mvcc` file is now made under `board.db.unfinished.*` in `<path>.restoring` first ([ADR 0084](0084-new-mvcc-database-under-another-name.md)), and the next restore clears those files too. That step needs a hard link and has no rename in its place, so on a file system without hard links `restore` into a new `?mvcc` file fails. A plain Turso file still gets the rename.
 
 Edit (2026-12-24): a board also has the limits of its repos, with schema number 3 ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). They are `repo_limit` lines after the notes, in byte order of the repo, and `end` counts them as `repo_limits`. Files with schema 2 have neither and are still read; one with a `repo_limit` line is refused. `0.2.0-alpha.2` refuses a file with schema 3. A database that has only limits is not empty, so nothing is restored into it.
+
+Edit (2026-12-24): the version also rises when a task is assigned ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)). So the dashboard now reads it as how often a task was changed, not how often it was claimed or released. For a raised version it still says "not known".

@@ -65,3 +65,15 @@ Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres
 Revisit: let others take over an ended claim if such tasks are often left waiting. That breaks nobody; making the rule stricter later would.
 
 Edit (2026-12-24): with [ADR 0066](0066-a-repo-can-limit-its-claims.md) the schema number is 3, in the same release. So `0.2.0-alpha.2` no longer opens the database, and a claim can also be refused because its repo is full.
+
+Edit (2026-12-24): on the wire, in the server and the client library. This is the next change that the Decision names.
+- `assign_task {id, assignee, expected_version}` answers `{"assigned": bool}`. The time is the server's. A name that breaks the rule is `invalid`, as in the store.
+- `assignee` must be there: a name, or `null` for anyone. Without it the request is a bad request, and so is one with a field that the server does not know ([ADR 0076](0076-create-task-refuses-unknown-fields.md)). Nothing changes in either case.
+- A server without the request answers `unknown variant` and changes nothing. The client library returns that as an error.
+- No request that is there already changes.
+
+Edit (2026-12-24): rejected for the request:
+- A missing `assignee` read as `null`, as `create_task` does: a sender that forgets or misspells it would open the task to everyone.
+- A reason beside `false`: a claim, a release and a finish give none either, and `get_task` shows it.
+
+Edit (2026-12-24): tests for the request: `harbormaster/tests/server.rs`, `client/tests/client.rs` and `client/tests/wire.rs`. `harbormaster/tests/reliability.rs` runs assignments and claims through a server that is killed with `kill -9`; `crewlog/tests/assign_crash.rs` stays, for programs that use the store directly.

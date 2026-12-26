@@ -88,9 +88,9 @@ fn ids(part: &str) -> Vec<&str> {
         .collect()
 }
 
-/// What a part of the page says of how often each task was claimed or released, in order.
+/// What a part of the page says of how often each task was changed, in order.
 fn times_shown(part: &str) -> Vec<&str> {
-    part.split("<td data-label=\"Times claimed or released\"><bdi>")
+    part.split("<td data-label=\"Times changed\"><bdi>")
         .skip(1)
         .map(|rest| rest.split("</bdi>").next().unwrap())
         .collect()
@@ -159,11 +159,11 @@ mod contents {
 </section>
 <section id="stuck">
 <h2>Stuck <bdi>1</bdi></h2>
-<p>The claim has ended or has no end, or nobody holds the task and it was claimed or released <bdi>10</bdi> times or more. Not found yet: a holder who has gone quiet, and a task that has been open for days. This page does not read yet when a task last changed.</p>
+<p>The claim has ended or has no end, or nobody holds the task and it was changed <bdi>10</bdi> times or more. Not found yet: a holder who has gone quiet, and a task that has been open for days. This page does not read yet when a task last changed.</p>
 <table>
-<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times claimed or released</th></tr></thead>
+<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th></tr></thead>
 <tbody>
-<tr><td><strong><bdi>Fix the build</bdi></strong> <code><bdi>t1</bdi></code> <span class="badge">claim ended <bdi>5 minutes</bdi> ago</span></td><td data-label="State"><bdi>claimed</bdi></td><td data-label="Holder"><bdi>agent-1</bdi></td><td data-label="Claim ends"><bdi>13:56:10 UTC</bdi></td><td data-label="Times claimed or released"><bdi>1</bdi></td></tr>
+<tr><td><strong><bdi>Fix the build</bdi></strong> <code><bdi>t1</bdi></code> <span class="badge">claim ended <bdi>5 minutes</bdi> ago</span></td><td data-label="State"><bdi>claimed</bdi></td><td data-label="Holder"><bdi>agent-1</bdi></td><td data-label="Claim ends"><bdi>13:56:10 UTC</bdi></td><td data-label="Times changed"><bdi>1</bdi></td></tr>
 </tbody>
 </table>
 </section>
@@ -176,9 +176,9 @@ mod contents {
 <h2>Open <bdi>1</bdi></h2>
 <p>Nobody holds these.</p>
 <table>
-<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times claimed or released</th></tr></thead>
+<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th></tr></thead>
 <tbody>
-<tr><td><strong><bdi>T</bdi></strong> <code><bdi>t2</bdi></code></td><td data-label="State"><bdi>open</bdi></td><td data-label="Holder"></td><td data-label="Claim ends"></td><td data-label="Times claimed or released"><bdi>0</bdi></td></tr>
+<tr><td><strong><bdi>T</bdi></strong> <code><bdi>t2</bdi></code></td><td data-label="State"><bdi>open</bdi></td><td data-label="Holder"></td><td data-label="Claim ends"></td><td data-label="Times changed"><bdi>0</bdi></td></tr>
 </tbody>
 </table>
 </section>
@@ -268,14 +268,14 @@ mod contents {
                     version: 12,
                     ..open("t")
                 },
-                &["passed around: claimed or released <bdi>12</bdi> times"],
+                &["passed around: changed <bdi>12</bdi> times"],
             ),
             (
                 Row {
                     version: 10,
                     ..claimed("t", Some(NOW + 1))
                 },
-                &["passed around: claimed or released <bdi>10</bdi> times"],
+                &["passed around: changed <bdi>10</bdi> times"],
             ),
             (
                 Row {
@@ -284,7 +284,7 @@ mod contents {
                 },
                 &[
                     "claim ended <bdi>24 hours</bdi> ago",
-                    "passed around: claimed or released <bdi>10</bdi> times",
+                    "passed around: changed <bdi>10</bdi> times",
                 ],
             ),
             (in_state("done", "t"), &[]),
@@ -441,7 +441,8 @@ mod ended {
             assert_eq!(shown.len(), count.min(50));
             assert_eq!((shown[0], shown[shown.len() - 1]), (first, last));
             let why = "this page does not read yet when a task ended.";
-            let text = format!("<p>{text}, sorted by id, last first, because {why}");
+            let not_counted = "\"Times changed\" leaves out the end.";
+            let text = format!("<p>{text}, sorted by id, last first, because {why} {not_counted}");
             assert!(part.contains(&text), "{part}");
             let link = " <a href=\"/finished\">Show all</a></p>";
             assert_eq!(part.contains(link), count > 50);
@@ -484,7 +485,7 @@ mod ended {
         let rows = [in_state("done", "t")];
         for page in [board(&rows).await, finished(&rows).await] {
             let cells = "<td data-label=\"Finished by\"><bdi>agent-1</bdi></td>\
-                         <td data-label=\"Times claimed or released\"><bdi>1</bdi></td></tr>";
+                         <td data-label=\"Times changed\"><bdi>1</bdi></td></tr>";
             assert!(section(&page, "done").contains(cells), "{page}");
         }
     }

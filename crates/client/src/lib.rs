@@ -125,9 +125,9 @@ pub struct Task {
     /// Unix seconds at which the task was made. `None` if that was before servers kept
     /// it, or if the server does not.
     pub created_at: Option<i64>,
-    /// Unix seconds at which the task was last made, claimed, taken over, released or
-    /// finished. A renewal is not a change. `None` as for `created_at`, until the task
-    /// next changes.
+    /// Unix seconds at which the task was last made, claimed, taken over, released,
+    /// assigned or finished. A renewal is not a change. `None` as for `created_at`, until
+    /// the task next changes.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Client::list_tasks`] leaves it out.
     pub brief: Option<String>,
@@ -566,6 +566,32 @@ impl Client {
         self.field(
             json!({"op": "release_task", "id": id, "owner": owner, "version": version}),
             "released",
+        )
+        .await
+    }
+
+    /// Makes the task one for `assignee`, a machine or one session, or for anyone with
+    /// `None`. It works on an open task, and on a claim whose lease has ended, which it
+    /// also gives back: the task is then open.
+    ///
+    /// `expected_version` is the version you read. The version rises by one each time, so
+    /// a claim or a write at the one from before is refused.
+    ///
+    /// False means that nothing changed: the version is another one, somebody holds the
+    /// task, or it is finished or does not exist. A name that
+    /// [`create_task`](Self::create_task) would refuse is [`Error::Refused`] with the code
+    /// `invalid`. A server that is too old to know this request changes nothing and gives
+    /// [`Error::Server`].
+    pub async fn assign_task(
+        &mut self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+    ) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "assign_task", "id": id, "assignee": assignee,
+                "expected_version": expected_version}),
+            "assigned",
         )
         .await
     }

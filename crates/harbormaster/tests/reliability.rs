@@ -1,9 +1,10 @@
 //! Crash, race and restart checks against the real server binary.
 //!
 //! The invariants: a note the server acknowledged is never lost, an id is
-//! never stored twice, and a task has exactly one winner per claim. A reply that
-//! hangs or is dropped while the server runs is a failure too.
-//! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash test into a soak run.
+//! never stored twice, and a task has exactly one winner per claim. An acknowledged
+//! assignment is never lost, and none is there by half. A reply that hangs or is
+//! dropped while the server runs is a failure too.
+//! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash tests into a soak run.
 
 mod hang;
 
@@ -208,26 +209,51 @@ fn check_notes(addr: &str, acked: &BTreeSet<String>, sent: &BTreeSet<String>) {
 
 type Ids = Arc<Mutex<BTreeSet<String>>>;
 
-/// A client that writes notes until a call fails.
+fn is_done(request: &Value, reply: &Value) -> bool {
+    let key = match request["op"].as_str() {
+        Some("assign_task") => "assigned",
+        Some("claim_task") => "claimed",
+        _ => "ok",
+    };
+    reply[key] == true
+}
+
+/// A client that writes until a call fails.
 struct Writer {
     acked: Ids,
     thread: JoinHandle<std::io::Error>,
 }
 
 impl Writer {
-    fn start(mut c: Conn, prefix: &str, sent: &Ids, acked: &Ids) -> Self {
-        let (prefix, sent, acks) = (prefix.to_owned(), Arc::clone(sent), Arc::clone(acked));
+    /// Writes notes.
+    fn start(c: Conn, prefix: &str, sent: &Ids, acked: &Ids) -> Self {
+        let (prefix, sent) = (prefix.to_owned(), Arc::clone(sent));
+        let mut i = 0;
+        Self::send(c, acked, move || {
+            let id = format!("{prefix}-n{i}");
+            sent.lock().unwrap().insert(id.clone());
+            let request = note(&id, i);
+            i += 1;
+            (id, request)
+        })
+    }
+
+    /// Sends the requests that `next` gives, each with an id to remember once the reply
+    /// says true.
+    fn send(
+        mut c: Conn,
+        acked: &Ids,
+        mut next: impl FnMut() -> (String, Value) + Send + 'static,
+    ) -> Self {
+        let acks = Arc::clone(acked);
         let thread = std::thread::spawn(move || {
-            let mut i = 0;
             loop {
-                let id = format!("{prefix}-n{i}");
-                sent.lock().unwrap().insert(id.clone());
-                match c.ask(&note(&id, i)) {
-                    Ok(r) if r["ok"] == true => acks.lock().unwrap().insert(id),
+                let (id, request) = next();
+                match c.ask(&request) {
+                    Ok(r) if is_done(&request, &r) => acks.lock().unwrap().insert(id),
                     Ok(refusal) => return std::io::Error::other(refusal.to_string()),
                     Err(e) => return e,
                 };
-                i += 1;
             }
         });
         Self {
@@ -250,36 +276,101 @@ impl Writer {
     }
 }
 
+/// Lets `writer` write for a while, then kills the server in the middle of a write.
+fn kill_in_a_write(mut server: Server, writer: Writer, cycle: u64) {
+    std::thread::sleep(Duration::from_millis(env_u64("HM_CYCLE_MS", 400)));
+    // Only a reply that the kill itself interrupts may be missing.
+    let answers = "the server must answer until the kill";
+    let writer = writer.next_ack().expect(answers);
+    let acked_at = Instant::now();
+    let writer = writer.next_ack().expect(answers);
+    let write = acked_at.elapsed();
+    // The kills hit different moments of a write, however long one takes here.
+    std::thread::sleep(write * u32::try_from(cycle % 5).unwrap() / 4);
+    server.kill9();
+    writer.thread.join().unwrap();
+}
+
 #[test]
 fn kill_9_during_writes_loses_no_acknowledged_note() {
     let db = db_url("kill9");
-    let cycles = env_u64("HM_CRASH_CYCLES", 5);
-    let cycle_ms = env_u64("HM_CYCLE_MS", 400);
     let (sent, acked) = (Ids::default(), Ids::default());
-    for cycle in 0..cycles {
-        let mut server = Server::start(&db);
+    for cycle in 0..env_u64("HM_CRASH_CYCLES", 5) {
+        let server = Server::start(&db);
         {
             let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
             check_notes(&server.addr, &a, &s);
         }
         let c = Conn::open(&server.addr).unwrap();
         let writer = Writer::start(c, &format!("c{cycle}"), &sent, &acked);
-        std::thread::sleep(Duration::from_millis(cycle_ms));
-        // Only a reply that the kill itself interrupts may be missing.
-        let answers = "the server must answer until the kill";
-        let writer = writer.next_ack().expect(answers);
-        let acked_at = Instant::now();
-        let writer = writer.next_ack().expect(answers);
-        let write = acked_at.elapsed();
-        // The kills hit different moments of a write, however long one takes here.
-        std::thread::sleep(write * u32::try_from(cycle % 5).unwrap() / 4);
-        server.kill9();
-        writer.thread.join().unwrap();
+        kill_in_a_write(server, writer, cycle);
     }
     let server = Server::start(&db);
     let (a, s) = (acked.lock().unwrap(), sent.lock().unwrap());
     assert!(!a.is_empty(), "the writer never got an acknowledgement");
     check_notes(&server.addr, &a, &s);
+}
+
+/// Whom the one task of the next test is for at `version`, and who holds it. Of four
+/// versions the second is a claim, which ends at once, and the others are assignments.
+fn assignee_and_owner(version: i64) -> (Option<String>, Option<String>) {
+    let claimed = version % 4 == 1;
+    let since = version - i64::from(claimed);
+    let assignee = (since % 3 != 0).then(|| format!("pc{since}"));
+    let session = |name: &String| format!("{name}/ann");
+    let owner = claimed.then(|| assignee.as_ref().map_or("box".into(), session));
+    (assignee, owner)
+}
+
+/// The request that brings the task to `version`.
+fn change_to(version: i64) -> Value {
+    let from = version - 1;
+    match assignee_and_owner(version) {
+        (_, Some(owner)) => {
+            json!({"op":"claim_task","id":"t","owner":owner,"expected_version":from,"ttl":0})
+        }
+        (assignee, None) => {
+            json!({"op":"assign_task","id":"t","assignee":assignee,"expected_version":from})
+        }
+    }
+}
+
+#[test]
+fn kill_9_during_assignments_loses_none_that_was_acknowledged_and_leaves_none_by_half() {
+    let db = db_url("assign");
+    let acked = Ids::default();
+    let mut server = Server::start(&db);
+    let mut c = Conn::open(&server.addr).unwrap();
+    let r = c.ask(&json!({"op":"insert_task","id":"t","title":"x"}));
+    assert_eq!(r.unwrap()["ok"], true);
+    let mut version = 0;
+    for cycle in 0..env_u64("HM_CRASH_CYCLES", 5) {
+        let c = Conn::open(&server.addr).unwrap();
+        let writer = Writer::send(c, &acked, move || {
+            version += 1;
+            (version.to_string(), change_to(version))
+        });
+        kill_in_a_write(server, writer, cycle);
+
+        server = Server::start(&db);
+        let mut c = Conn::open(&server.addr).unwrap();
+        let t = c.ask(&json!({"op":"get_task","id":"t"})).unwrap()["task"].take();
+        version = t["version"].as_i64().unwrap();
+        let told = acked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|v| v.parse().unwrap())
+            .max();
+        let told: i64 = told.unwrap();
+        assert!(version == told || version == told + 1, "told {told}: {t}");
+        let (assignee, owner) = assignee_and_owner(version);
+        assert_eq!(t["assignee"], json!(assignee), "{t}");
+        assert_eq!(t["owner"], json!(owner), "{t}");
+        let state = if owner.is_some() { "claimed" } else { "open" };
+        assert_eq!(t["state"], state, "{t}");
+        assert_eq!(t["lease_until"].is_null(), owner.is_none(), "{t}");
+    }
 }
 
 #[test]
