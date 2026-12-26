@@ -47,9 +47,9 @@ pub struct Task {
     pub id: String,
     pub title: String,
     /// `open`, `claimed`, then `done` or `failed` (ADR 0043), or `cancelled` without being
-    /// finished (ADR 0068). An open task with a blocker
-    /// that is not `done` is `waiting`. That word is worked out on each read and is not
-    /// stored, so a [`Snapshot`] has `open` (ADR 0067).
+    /// finished (ADR 0068). An open task with a blocker that is not `done` is `waiting`.
+    /// That word is worked out on each read and is not stored, so a [`Snapshot`] has `open`
+    /// (ADR 0067).
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0 and only rises: by one on each claim, takeover, release,
@@ -66,8 +66,8 @@ pub struct Task {
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing happened to the
-    /// task since before the column existed.
+    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing
+    /// happened to the task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
