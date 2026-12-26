@@ -813,6 +813,28 @@ mod tests {
         }
     }
 
+    /// The task is made by then, so the caller must not get an error.
+    #[tokio::test]
+    async fn a_new_task_has_no_hint_if_the_list_of_repos_cannot_be_read() {
+        async fn create(q: &WriterQueue, id: &str) -> Value {
+            let task = json!({"op":"create_task","id":id,"title":"x","created_by":"ann","repo":id});
+            let (Reply::Line(reply), _) = answer(q, &task.to_string()).await else {
+                panic!("a backup");
+            };
+            reply
+        }
+        let q = queue().await;
+        q.set_repo_limit("web", Some(1)).await.unwrap();
+        let hinted = create(&q, "Web").await;
+        assert!(hinted["hint"].is_string(), "{hinted}");
+
+        let no_tables = connect("turso://:memory:").await.unwrap();
+        assert!(no_tables.list_repos(0).await.is_err());
+        let blind = q.clone().reading(no_tables);
+        assert_eq!(create(&blind, "wEb").await, json!({"created": true}));
+        assert!(q.store().get_task("wEb").await.unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn serve_keeps_running_while_the_writer_lives() {
         let q = queue().await;
