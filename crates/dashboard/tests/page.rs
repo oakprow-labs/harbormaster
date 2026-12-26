@@ -159,7 +159,7 @@ mod contents {
 </section>
 <section id="stuck">
 <h2>Stuck <bdi>1</bdi></h2>
-<p>The claim has ended or has no end, or nobody holds the task and it was claimed or released <bdi>10</bdi> times or more. Not found yet: a holder who has gone quiet, and a task that has been open for days. The board does not say yet when a task last changed.</p>
+<p>The claim has ended or has no end, or nobody holds the task and it was claimed or released <bdi>10</bdi> times or more. Not found yet: a holder who has gone quiet, and a task that has been open for days. This page does not read yet when a task last changed.</p>
 <table>
 <thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times claimed or released</th></tr></thead>
 <tbody>
@@ -440,7 +440,8 @@ mod ended {
             let shown = ids(part);
             assert_eq!(shown.len(), count.min(50));
             assert_eq!((shown[0], shown[shown.len() - 1]), (first, last));
-            let text = format!("<p>{text}, sorted by id, last first, because the order in");
+            let why = "this page does not read yet when a task ended.";
+            let text = format!("<p>{text}, sorted by id, last first, because {why}");
             assert!(part.contains(&text), "{part}");
             let link = " <a href=\"/finished\">Show all</a></p>";
             assert_eq!(part.contains(link), count > 50);

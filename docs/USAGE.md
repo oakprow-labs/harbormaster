@@ -1,6 +1,6 @@
 # Using harbormaster ourselves (draft)
 
-Status: draft, 2026-12-22. This describes `0.2.0-alpha.1`. What changed since `0.1.0-alpha.1` is in the [release notes](release-0.2.0-alpha.1.md).
+Status: draft, 2026-12-24. This describes `0.2.0-alpha.2`. What changed since `0.2.0-alpha.1`, and how to upgrade, is in the [release notes](release-0.2.0-alpha.2.md). For `0.2.0-alpha.1`, read [this page as it was then](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/docs/USAGE.md).
 
 ## Run the server
 ```
@@ -9,10 +9,10 @@ cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127
 - The first argument is the database URL: `turso://path` or `sqlite://path` (plain WAL), `turso://path?mvcc` (MVCC, chosen when the file is created); its log is `<path with the extension replaced by .db-log>`, so keep one MVCC database per file stem in a directory, or `postgres://user@host/db`.
 - On Windows, write the path straight after the two slashes (`turso://C:\path\crew.db`); see [WINDOWS.md](WINDOWS.md).
 - The second is the address. By default it must be a loopback address. To serve other machines over a private network (a WireGuard mesh such as NetBird or Headscale), bind the machine's private address and name the peers that may connect with `HARBORMASTER_ALLOW`, a comma-separated list of private CIDR ranges (for example `HARBORMASTER_ALLOW=100.64.0.0/10`). Wildcard and public addresses are always refused, and a range that reaches public space is refused. There is no authentication yet: the network is the only gate, so use it only on a mesh whose members you trust (ADR 0042).
-- The server creates the tables on start; a stop signal while it opens, locks or upgrades the database ends it at once with exit 0, and the next start finishes what was cut off. It checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it); a failed checkpoint is printed to stderr and retried at the next interval.
+- The server creates the tables on start; a stop signal while it opens, locks or upgrades the database ends it at once with exit 0, and the next start finishes what was cut off. It checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it); a failed checkpoint is printed to stderr and retried at the next interval. It fails while searches, lists or backups overlap without a gap, and the log file grows until one succeeds.
 - A new `?mvcc` database is made in files called `crew.db.unfinished.*` and gets its name when it is complete, so it can be cut off at any time. This needs a file system with hard links. If the path is a symbolic link, the database and its `.db-log` file are made where the link leads, and the `-wal` file beside the link. If the database is missing but its `-wal` or `.db-log` file still holds data, the server refuses to make a new one ([ADR 0084](adr/0084-new-mvcc-database-under-another-name.md)).
 - **An older version could leave a new `?mvcc` database damaged** when its first start was cut off. The server then exits with `a program was cut off while it made this database` and names the files to delete. They hold no notes or tasks. Do not delete a database on any other error.
-- Stop it with Ctrl-C or `kill` (SIGINT or SIGTERM; on Windows Ctrl+C or Ctrl+Break): it stops accepting, finishes the writes in progress, checkpoints once and exits 0. Connections still busy after 10 seconds are abandoned.
+- Stop it with Ctrl-C or `kill` (SIGINT or SIGTERM; on Windows Ctrl+C or Ctrl+Break): it stops accepting, finishes the writes in progress, checkpoints once and exits 0. Connections still busy after 10 seconds are abandoned. If a search or a backup on Turso is still at work then, the checkpoint can fail: the server says so and exits 1, and the next start reads what is left in the log files. Nothing is lost ([ADR 0089](adr/0089-long-reads-on-their-own-threads.md)).
 - The server also stops by itself, with exit status 1, when it can no longer write (ADR 0032). It first sends the replies in progress, for at most 5 seconds.
 
 ## Talk to it
@@ -38,12 +38,20 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 ```
-One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)).
+One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open` and `expected_version` is its current version; read the task first, then claim with its version.
 
 ### Refusals
-Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. The words so far are `invalid`, `already_exists` from `create_task`, `brief_not_shown` from a claim or takeover, and `no_such_task` from `insert_note_on_task`; treat a word you do not know as a plain error. In Rust it is `Error::Refused`.
+Some errors also have a `code`, a word for programs; asking again will not cure those. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. In Rust it is `Error::Refused`; an MCP session gets only the text. Nothing was stored or changed, and the connection stays open. These are all the codes; treat one you do not know as a plain error.
+
+| Code | Comes from | What to do |
+|---|---|---|
+| `invalid` | a new note or task, a claim, a takeover | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. |
+| `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
+| `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
+| `no_such_task` | `insert_note_on_task` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. |
+| `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
 Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
@@ -142,7 +150,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-**Names.** `owner` in `task_claim` and `created_by` in `task_create` must be `machine/session`, for example `pc/alice`: at most 200 bytes, no spaces, and at least one `/` with text on both sides. Another name gets an error that shows the form, and nothing is sent. The other tools take any name, so a claim made under an older name can still be renewed and ended. Only these two tools check this, not the server ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)).
+**Names.** `owner` in `task_claim` and `created_by` in `task_create` must be `machine/session`, for example `pc/alice`: at most 200 bytes, no spaces, and at least one `/` with text on both sides. Another name, or none, gets an error that shows the form, and nothing is sent. The other tools take any name, so a claim made under an older name can still be renewed and ended. Only these two tools check this, not the server ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)).
 
 **`task_create`** needs a `title` and `created_by`, and takes a `brief`, `repo`, `assignee` and `id` (see [Creating a task](#creating-a-task)). It answers `{"id":"t1","created":true}`. If a call got no answer and you gave an `id`, repeat it with the same arguments: `created` is false if the task was there already. With a server that is too old for `create_task` it makes no task and says to upgrade the server.
 

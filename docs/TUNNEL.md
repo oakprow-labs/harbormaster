@@ -77,7 +77,7 @@ Each name that is not found is something to install.
 > **Nothing in this box happens without the owner's yes.** Each item changes the PC.
 >
 > - **OpenSSH client**, a Windows feature, from an administrator PowerShell ([Microsoft's page](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)): `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`. The server feature is not needed.
-> - **`harbormaster-mcp`**, built from source: [Rust](https://rustup.rs) 1.95 or newer with the Visual Studio C++ build tools, then `cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-mcp`, with the same commit as the server. **It has not been run on a Windows PC yet**; an optional CI job builds and tests it on Windows ([ADR 0061](adr/0061-windows.md)). If it does not build, stop here.
+> - **`harbormaster-mcp`**, built from source: [Rust](https://rustup.rs) 1.95 or newer with the Visual Studio C++ build tools, then `cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-mcp`, with the same commit as the server. For a server that is the released version, `cargo install --locked harbormaster-mcp@0.2.0-alpha.2` does. **It has not been run on a Windows PC yet**; an optional CI job builds and tests it on Windows ([ADR 0061](adr/0061-windows.md)). If it does not build, stop here.
 > - **Python 3**, for the trial script only ([python.org](https://www.python.org/downloads/windows/)).
 
 ### Make a key
@@ -170,7 +170,7 @@ harbormaster turso://$HOME/tunnel-trial/trial.db 127.0.0.1:7879
 
 It has its own Turso file, so it does not touch the real server's database, its lock ([ADR 0058](adr/0058-one-server-per-postgres-database.md)) or its schema number ([ADR 0059](adr/0059-schema-number.md)).
 
-On the PC, with the tunnel up on 7879, in a checkout of this repository at the same commit:
+On the PC, with the tunnel up on 7879, in a checkout of this repository at the same commit (the tag `v0.2.0-alpha.2` for the released version):
 
 ```powershell
 py -3 scripts\tunnel_trial.py --addr 127.0.0.1:7879 STEP

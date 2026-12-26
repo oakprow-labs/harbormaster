@@ -45,3 +45,5 @@ The MCP server asks for the notes once the claim is granted. Whatever happens to
 Tests: `mcp/tests/spec.rs`, `mcp/tests/mcp.rs`, `mcp/tests/no_server.rs` (the time limits) and `mcp/tests/skill.rs`.
 
 Revisit: a request that answers with only the number, if claims become slow on a board with many or long notes. The reply to `task_claim` stays the same.
+
+Edit (2026-12-24): `task_get`, `task_claim` and `task_notes` now say `there is no task t9`, in the words of the server; before, they said `no task t9`. An error that the server sends keeps its usual prefix `server: `, so `note_add` answers `server: there is no task t9`. All of them show a long or odd id by the same rule ([ADR 0081](0081-notes-by-task.md)). The rule is in the server and in the MCP server, and a test compares the two.

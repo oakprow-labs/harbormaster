@@ -30,6 +30,7 @@ pub fn numbered_placeholders(sql: &str) -> String {
 mod db;
 mod new_mvcc;
 mod pg_store;
+mod readers;
 mod schema;
 mod store;
 mod turso_store;
@@ -206,11 +207,29 @@ pub(crate) fn not_as_written() -> Error {
     )
 }
 
+/// The most characters of an id in the answer that there is no such task.
+const SHOWN_ID_CHARS: usize = 100;
+
+/// An id that was only looked for, so it can be anything and as long as a request. It is
+/// cut if it is long, and written as a Rust string if a reader could mistake it: if it is
+/// empty or has a space or a character to escape. `harbormaster-mcp` has the same rule.
+fn shown_id(id: &str) -> String {
+    let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
+    let quoted = format!("{start:?}");
+    let plain = !start.is_empty() && !start.contains(' ') && quoted.len() == start.len() + 2;
+    let cut = start.len() < id.len();
+    let mut shown = if plain { start } else { quoted };
+    if cut {
+        shown.push_str(&format!("... ({} bytes)", id.len()));
+    }
+    shown
+}
+
 /// The answer to a note for a task that does not exist.
 pub(crate) fn no_such_task(id: &str) -> Error {
     Error::Refused {
         code: "no_such_task".into(),
-        message: format!("there is no task {id}"),
+        message: format!("there is no task {}", shown_id(id)),
     }
 }
 

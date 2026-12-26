@@ -971,3 +971,33 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
         check_call(tool, arguments, &[], &Says::Error(&format!("`{names}`")));
     }
 }
+
+#[test]
+fn a_missing_name_is_named_with_an_example_of_a_right_one() {
+    const FORM: &str = "must be your name as `machine/session`, for example `pc/alice`";
+    for (tool, arguments, starts) in [
+        (
+            "task_create",
+            r#"{"title":"x"}"#,
+            "`created_by` is missing; it",
+        ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":null}"#,
+            "`created_by` is missing; it",
+        ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":7}"#,
+            "`created_by`",
+        ),
+        ("task_claim", r#"{"id":"t1"}"#, "`owner` is missing; it"),
+    ] {
+        check_call(
+            tool,
+            arguments,
+            &[],
+            &Says::Error(&format!("{starts} {FORM}")),
+        );
+    }
+}

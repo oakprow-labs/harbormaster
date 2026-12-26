@@ -50,3 +50,5 @@ Revisit:
 - No browser has opened these pages yet, and no test sees a broken phone layout. The browser test must open `/#stuck` and wait for the refresh, and look at the cards at 360 pixels.
 
 Edit (2026-12-23): a task that was unfinished in a restore has a time as its version ([ADR 0063](0063-backup-file.md)). Its "Times claimed or released" is "not known", and it has no "passed around" badge.
+
+Edit (2026-12-24): the server now says when a task last changed, in `updated_at` ([ADR 0062](0062-times-and-task-columns.md)), and `list_tasks` has it. The page does not read it yet. So its two sentences now say that about the page: under Stuck, and beside Failed and Done, where it said that the order in which they ended is not known.

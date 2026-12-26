@@ -1,18 +1,19 @@
 # Roadmap
 
-Status: draft, 2026-12-22. harbormaster is a local coordination board for agent swarms, not long-term memory. What is planned, by crate. The release order was set by GP on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)); the checklist for this release is [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md). Every feature not yet built, up to 1.0.0, is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. The current release is `0.2.0-alpha.1` ([release notes](release-0.2.0-alpha.1.md)); the first was `0.1.0-alpha.1` ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). The only date is the one set for 0.2.0-alpha.1; nothing here is a promise. Each item that changes the data model, the wire format or the public API gets its own ADR first.
+Status: draft, 2026-12-22. harbormaster is a local coordination board for agent swarms, not long-term memory. What is planned, by crate. The release order was set by GP on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)); the checklist for `0.2.0-alpha.1` was [plan-0.2.0-alpha.1.md](plan-0.2.0-alpha.1.md). Every feature not yet built, up to 1.0.0, is a `missing` row in [PROGRESS.md](PROGRESS.md), as in rcad-kernel. Everything marked tentative is a guess made from the SPEC's open items; the order and the numbers may change. The current release is `0.2.0-alpha.2` ([release notes](release-0.2.0-alpha.2.md)); the first was `0.1.0-alpha.1` ([ADR 0028](adr/0028-first-release-0-1-0-alpha-1.md)). No release still to come has a date, and nothing here is a promise. Each item that changes the data model, the wire format or the public API gets its own ADR first.
 
 ## Release order
 
 | Step | What | Date |
 |---|---|---|
-| 0.2.0-alpha.1 | What is built today, for one machine, a default end time for every claim (ADR 0056), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs passed on December 22, 2026 | December 24, 2026 |
-| 0.2.0-alpha.2 | The rest of the one-machine features: a backup command, a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI. A 12-hour soak runs before it | none yet |
+| 0.2.0-alpha.1 | What was built by then, for one machine, a default end time for every claim (ADR 0056), plus the runs in [the plan](plan-0.2.0-alpha.1.md). The runs passed on December 22, 2026 | December 22, 2026 (planned for December 24) |
+| 0.2.0-alpha.2 | More one-machine features: a backup command, tasks with a brief, notes on a task, a Windows check in CI. A 12-hour load run comes before it; its result goes in the [release notes](release-0.2.0-alpha.2.md) | see the [changelog](../CHANGELOG.md) |
+| 0.2.0-alpha.3 | The rest of the one-machine features: a limit on workers per repository, an addressee on a task, links between tasks | none yet |
 | Second machine, local | The same build running on a second machine, on Windows, with its own data, before anything connects | none yet |
 | 0.3.0 | One server for the organisation on a cloud machine, a second machine connecting to it, a token per machine, agents on both sharing one task list | none yet |
 | 1.0.0-alpha | When the formats are ready to be locked | none yet |
 
-Where 1.0.0-alpha falls against the tentative 0.4.0 to 0.9.0 milestones below is not decided.
+Whether the second machine waits for 0.2.0-alpha.3 is not decided. Where 1.0.0-alpha falls against the tentative 0.4.0 to 0.9.0 milestones below is not decided.
 
 Tags, publishing and installs wait for GP each time.
 
@@ -34,7 +35,7 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 | Milestone | What | Why |
 |---|---|---|
 | 0.2.0 | One writer queue, JSON lines over loopback TCP, scheduled checkpoints, 1 MiB line cap; the lease operations over the wire (`claim_task` with a lease, `renew_lease`, reclaim); a client library crate so callers do not hand-write JSON lines; a lightweight MCP server over the existing operations (few dependencies, short tool descriptions so it costs agents little context; ADRs 0021 and 0022); a small Claude Code skill that says when to claim and when to write notes (ADR 0023). All built; the MCP server still needs testing with Claude Code and one other harness | GP, 2026-12-21: everything ready ships in the first release |
-| 0.2.0 | In alpha.2: the `backup` and `restore` commands (built, [ADR 0063](adr/0063-backup-file.md)), a limit on workers per repository, tasks with a brief and an addressee, links between tasks, a Windows check in CI | the rest of the one-machine features |
+| 0.2.0 | From alpha.2. Built: the `backup` and `restore` commands ([ADR 0063](adr/0063-backup-file.md)), tasks with a brief ([ADR 0071](adr/0071-create-a-task-with-its-brief.md), [ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)), and a Windows check in CI, which does not stop a change yet ([ADR 0061](adr/0061-windows.md)). To come in alpha.3: a limit on workers per repository, an addressee on a task (the `assignee` is only a label: anyone can claim the task), and links between tasks | the rest of the one-machine features |
 | no release set | A view-only web page of the tasks, a program of its own ([ADR 0070](adr/0070-dashboard-listener.md)). Built: a page of the tasks as the board gives them today ([ADR 0079](adr/0079-dashboard-page.md)), and how to run it ([DASHBOARD.md](DASHBOARD.md)). Not yet: last notes, tasks that wait for a person, holders who went quiet, and a check in a real browser | see at a glance what each agent is doing |
 | 0.3.0 | A token per machine, on one server for the organisation ([ADR 0016](adr/0016-authentication-proposal.md), proposed) | a second machine connects |
 | 0.4.0 | The rest of authentication (see [ADR 0016](adr/0016-authentication-proposal.md)) | outside users are not the first need. A private mesh address with a peer allowlist is possible before it ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)) |
@@ -44,10 +45,10 @@ Why leases came first. One tool in this niche has leases: agentmemory has a `lea
 | after 1.0.0 | A web UI that changes the board, clustering (SPEC non-goals); only if there is a need | not planned, no row |
 
 ## Graph layer (proposed)
-Links between tasks are planned for 0.2.0-alpha.2 ([ADR 0054](adr/0054-release-order.md)). The rest comes after cross-device sync. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code yet, and no release number for the rest. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Claim-next-unblocked has no release yet. Each phase gets its own ADR first.
+Links between tasks are planned for 0.2.0-alpha.3 ([ADR 0054](adr/0054-release-order.md)). The rest comes after cross-device sync. Design in [GRAPH.md](GRAPH.md) ([ADR 0041](adr/0041-graph-layer-proposal.md)); no code yet, and no release number for the rest. Phases: G1 edges, `BLOCKS` and claim-next-unblocked; G2 nodes, visibility and row-level security; G3 traversal and `graph_context`; G4 embeddings and hybrid search; G5 code-graph ingestion. Claim-next-unblocked has no release yet. Each phase gets its own ADR first.
 
 ## Releases and the turso pin
-One release train: the four published crates are tagged with the same version. `harbormaster-dashboard` has that version too, but is not published. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). The source is available under a choice of two PolyForm licences ([ADR 0057](adr/0057-polyform-licences.md)). `0.1.0-alpha.1` of the four crates stays under the earlier licence.
+One release train: the four published crates are tagged with the same version. `harbormaster-dashboard` has that version too, but is not published. Both crates keep their own version numbers ([ADR 0017](adr/0017-turso-0-9-policy.md)). The alphas do not wait for turso 0.9.0 to be stable; the pin is a pre-release ([ADR 0003](adr/0003-turso-version-pin.md), [ADR 0015](adr/0015-turso-0-8-check.md)). harbormaster is open source: `harbormaster-client` is under Apache-2.0 and everything else under AGPL-3.0-only ([README](../README.md#licence)). Versions released before that change stay under the licences they carried.
 
 ## Cross-device sync (decided direction, 2026-12-21)
 One server per organisation on a machine that stays up (for us a VPS); other machines connect over a private WireGuard mesh (NetBird planned, Headscale an alternative); an SSH tunnel does for testing. Built, on `main`:

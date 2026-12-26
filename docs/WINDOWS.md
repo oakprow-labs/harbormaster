@@ -15,12 +15,12 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | Ctrl+Break while the database is being opened | CI, with a Postgres address that does not answer. A slow Turso file was tried on Linux only, with the signals that stop a server there |
 | A second server on the same file is refused | CI |
 | A server killed during writes keeps every write it confirmed | CI |
-| A server killed while it makes a new `?mvcc` database can start again | CI has a test for it, which was written and tried on Linux |
+| A server killed while it makes a new `?mvcc` database can start again | CI |
 | Closing the window, signing out, restarting Windows, a power cut, sleep | no |
 | `harbormaster-mcp` | CI, but not with Claude Code |
-| The `backup` and `restore` lines under "Back up" | no |
+| The `backup` and `restore` lines under "Back up" | CI runs the two commands, but not these lines |
 | Copying the files as a backup | not on Windows |
-| The messages under "When something fails" | CI, except the ones about `aegis`, the port and hard links, which nobody has seen there. The one about a program that was cut off has a CI test, which was written and tried on Linux |
+| The messages under "When something fails" | CI, except the ones about `aegis`, the port and hard links, which nobody has seen there |
 
 ## Install
 For an x64 PC. You install these yourself, in this order; all commands are for PowerShell.
@@ -39,7 +39,7 @@ Go on only if the status is `Valid` and the signer is Microsoft Corporation:
 ```
 
 - This opens the installer with three parts chosen: the C++ compiler, "C++ Clang Compiler for Windows" and the Windows SDK. **The Clang part is easy to miss and the server needs it:** `aegis`, a library that Turso uses, is built with `clang-cl` only ([ADR 0077](adr/0077-stop-while-starting-and-windows-tools.md)). `harbormaster-mcp` alone does not need it.
-- The licence is Microsoft's, and we have not checked it for your use. The [rustup book](https://rust-lang.github.io/rustup/installation/windows-msvc.html) says that Build Tools needs a Visual Studio licence you already have, and that Visual Studio Community is free for individuals, academic and open source use, "but not for other uses, such as in proprietary enterprise software". harbormaster is not under an open source licence, so ask Microsoft or your organisation which edition is right for you. Community has the same three parts.
+- The licence is Microsoft's, and we have not checked it for your use. The [rustup book](https://rust-lang.github.io/rustup/installation/windows-msvc.html) says that Build Tools needs a Visual Studio licence you already have, and that Visual Studio Community is free for individuals, academic and open source use, "but not for other uses, such as in proprietary enterprise software". Ask Microsoft or your organisation which edition is right for you. Community has the same three parts.
 
 ### 2. Rust, 1.95 or newer
 ```powershell
@@ -50,11 +50,19 @@ Invoke-WebRequest https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-w
 Run `.\rustup-init.exe` only if that says `True`, and accept its defaults. The checksum is the one the Rust project gives for [version 1.29.4](https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe.sha256); other versions are in the [rustup book](https://rust-lang.github.io/rustup/installation/other.html). Then open a new PowerShell window, so that it finds `cargo`.
 
 ### 3. harbormaster
-From a commit of this repository that you have chosen:
+The released version:
+
+```powershell
+cargo install --locked harbormaster@0.2.0-alpha.2 harbormaster-mcp@0.2.0-alpha.2
+```
+
+Or a commit of this repository that you have chosen:
 
 ```powershell
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster harbormaster-mcp
 ```
+
+`0.2.0-alpha.1` is too old for this page: it has no `harbormaster backup` and does not stop cleanly on Ctrl+Break.
 
 To upgrade, stop the server and close the sessions that use `harbormaster-mcp` first: Windows does not replace a program that is running.
 

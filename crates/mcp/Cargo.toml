@@ -14,11 +14,11 @@ description = "A small MCP server (stdio) that gives AI agents harbormaster's sh
 workspace = true
 
 [dependencies]
-harbormaster-client = { version = "=0.2.0-alpha.1", path = "../client" }
+harbormaster-client = { version = "=0.2.0-alpha.2", path = "../client" }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt", "macros", "io-std", "io-util", "net", "time"] }
 
 [dev-dependencies]
-crewlog = { version = "=0.2.0-alpha.1", path = "../crewlog" }
-harbormaster = { version = "=0.2.0-alpha.1", path = "../harbormaster" }
+crewlog = { version = "=0.2.0-alpha.2", path = "../crewlog" }
+harbormaster = { version = "=0.2.0-alpha.2", path = "../harbormaster" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "process", "time", "test-util"] }

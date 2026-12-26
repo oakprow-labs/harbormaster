@@ -50,7 +50,7 @@ A task with `"lease_until":null`, or with an end years away, is one of these. Ma
 ```
 
 ## Licence
-This version is source available, under your choice of [PolyForm Small Business 1.0.0](../LICENSE-SMALL-BUSINESS.md) or [PolyForm Noncommercial 1.0.0](../LICENSE-NONCOMMERCIAL.md) (`PolyForm-Small-Business-1.0.0 OR PolyForm-Noncommercial-1.0.0`). Neither is an OSI-approved licence. Use that fits neither needs separate terms from the copyright owner.
+This version is source available, under your choice of [PolyForm Small Business 1.0.0](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/LICENSE-SMALL-BUSINESS.md) or [PolyForm Noncommercial 1.0.0](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/LICENSE-NONCOMMERCIAL.md) (`PolyForm-Small-Business-1.0.0 OR PolyForm-Noncommercial-1.0.0`). Neither is an OSI-approved licence. Use that fits neither needs separate terms from the copyright owner.
 
 `0.1.0-alpha.1`, and every commit before this change that carried the Apache License 2.0 with Anti-Hypocrite Exclusion, stay under [that licence](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE).
 

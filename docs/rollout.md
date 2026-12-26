@@ -3,13 +3,14 @@
 GP set these on 2026-12-21; the release order was added on 2026-12-22 ([ADR 0054](adr/0054-release-order.md)). Names of the organisations that use harbormaster stay out of this repository; "org A" and "org B" stand for them.
 
 ## Phase 1: features that do not need cross-device sync
-Built and dogfooded on one machine, across several repositories of one org. Released as 0.2.0-alpha.1, to be completed in 0.2.0-alpha.2 (no date yet).
+Built and dogfooded on one machine, across several repositories of one org. Released as 0.2.0-alpha.1 and 0.2.0-alpha.2, to be completed in 0.2.0-alpha.3 (no date yet).
 - Task listing, `done` and `failed` states, releasing a claim (ADR 0043).
 - Fencing: writes tied to a claim carry its version and are refused once the claim is gone.
 - Every claim ends: after 900 seconds if no length is given, 8 hours at most (ADR 0056).
 - Local backups, with no paid storage. From 0.2.0-alpha.2 with `harbormaster backup` and `harbormaster restore` (ADR 0063); before it, with `pg_dump` or a copy of a stopped Turso database ([RUNBOOK.md](RUNBOOK.md), section 5).
 - Documentation fixes the dogfood runs found.
-- For 0.2.0-alpha.2: a limit on workers per repository, tasks with a brief and an addressee, links between tasks, and a Windows check in CI.
+- From 0.2.0-alpha.2: tasks with a brief, notes on a task, and a Windows check in CI.
+- For 0.2.0-alpha.3: a limit on workers per repository, an addressee on a task, and links between tasks.
 
 ## Between phases 1 and 2
 The same build runs locally on a second machine, on Windows, with its own data, before anything connects.

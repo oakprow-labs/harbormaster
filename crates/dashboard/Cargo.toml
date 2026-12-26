@@ -13,10 +13,10 @@ description = "A view-only web page of a harbormaster server's tasks"
 workspace = true
 
 [dependencies]
-harbormaster-client = { version = "=0.2.0-alpha.1", path = "../client" }
+harbormaster-client = { version = "=0.2.0-alpha.2", path = "../client" }
 tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-util", "sync", "time"] }
 
 [dev-dependencies]
-crewlog = { version = "=0.2.0-alpha.1", path = "../crewlog" }
-harbormaster = { version = "=0.2.0-alpha.1", path = "../harbormaster" }
+crewlog = { version = "=0.2.0-alpha.2", path = "../crewlog" }
+harbormaster = { version = "=0.2.0-alpha.2", path = "../harbormaster" }
 tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-util", "sync", "time", "test-util"] }

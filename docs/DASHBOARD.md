@@ -13,7 +13,7 @@ On 2026-12-23, on one Linux machine, against throwaway boards and with other por
 **Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo`, PowerShell or Windows, a second machine, a mesh address, and a browser: the pages were fetched with `curl`.
 
 ## 1. Install
-The dashboard is not released. Build it on the server's machine, from the same commit as the server:
+The dashboard is not on crates.io. Build it on the server's machine, from the same commit as the server. For the released server, write `--tag v0.2.0-alpha.2` in place of `--rev COMMIT`:
 
 ```sh
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-dashboard
@@ -135,7 +135,7 @@ No badge does not mean that all is well:
 
 - **A question to a person is not shown.** A task that waits for your answer looks like any other.
 - **A holder that has gone quiet is not found.** A crashed session looks healthy until its claim ends: after 15 minutes, or up to 8 hours if it asked for that.
-- **A task that has been open for days is not found**, because the board does not say yet when a task last changed.
+- **A task that has been open for days is not found**, because the page does not read yet when a task last changed. `task_get` and `task_list` show it (`updated_at`, in Unix seconds).
 - **Notes are not shown.** Ask a session to read a task's notes (`task_notes`) or to search them all (`note_search`).
 - **After a restore, a task that is passed around is not found** if it was unfinished in the backup. "Times claimed or released" is "not known" for such a task, also after new claims ([ADR 0063](adr/0063-backup-file.md)).
 

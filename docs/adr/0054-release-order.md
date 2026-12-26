@@ -31,3 +31,5 @@ Tags, publishing and installs still wait for GP each time.
 
 ## What makes 1.0.0-alpha possible
 The formats being ready to be locked. The author reads "formats" as the wire format, the database schema and the public API, with written compatibility rules (an item of the earlier plan). Which formats and which rules will be decided then.
+
+Edit (2026-12-24): three features of point 2 are not in 0.2.0-alpha.2: a limit on workers per repository, an addressee on a task, and links between tasks. They come in 0.2.0-alpha.3, a new step between 0.2.0-alpha.2 and 0.3.0.
