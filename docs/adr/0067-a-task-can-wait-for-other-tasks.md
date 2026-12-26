@@ -1,6 +1,6 @@
 # 0067. A task can wait for other tasks
 
-Status: proposed, 2026-12-24. Updates ADR 0043, 0060, 0063, 0065, 0066, 0071 and 0076.
+Status: proposed, 2026-12-24. Updates ADR 0043 and 0063.
 
 ## Context
 - Whoever splits work into tasks has to hold back the later ones by hand and watch for the earlier ones to finish.
@@ -36,7 +36,7 @@ THEN 'waiting' ELSE tasks.state END
 
 Steps 1 to 3 belong together. Until the third, `waiting` is only shown, and a claim of such a task still wins.
 
-**Schema number 4** ([ADR 0059](0059-schema-number.md)) creates the table. The statement is safe to repeat, so an upgrade that was cut off on Turso is completed at the next start. On Postgres every statement that uses both tables takes `tasks` first, as an upgrade does, so the two cannot deadlock.
+**Schema number 4** ([ADR 0059](0059-schema-number.md)) creates the table. The statement is safe to repeat, so an upgrade that was cut off on Turso is completed at the next start. On a database that has not been upgraded, `get_task` and `list_tasks` fail with "no such table: task_blockers"; the server upgrades before it serves. On Postgres every statement that uses both tables takes `tasks` first, as an upgrade does, so the two cannot deadlock.
 
 **Snapshot, restore and the backup file** carry the links ([ADR 0063](0063-backup-file.md)):
 - A `Snapshot` has them as rows, in `links`. Its tasks are as they are stored: `open` and not `waiting`, with an empty `blocked_by`. `restore` refuses a task that is not, as `invalid`, because it would lose what only a reader sees.
@@ -74,6 +74,8 @@ What older versions do after the upgrade:
 | no links | 112 ms | 165 ms | 38 ms |
 | a link on every task | 555 ms | 646 ms | 47 ms |
 
+- A list of the `waiting` tasks alone is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (measured in another run than the table: unoptimised build, median of five, the same machine).
+
 - `get_task` gives one row for each blocker, each with the brief. A brief of 32,000 bytes with 100 blockers took 9 to 20 ms on Turso and 2 to 4 on Postgres.
 
 Known limits:
@@ -92,18 +94,17 @@ Revisit:
 
 Edit (2026-12-24): step 2, how links are made and taken away.
 
-`NewTask` has `blocked_by`, the ids of the blockers. The task and its links are written in one transaction, or not at all. A creation without blockers is still one statement. What is checked, in this order:
-
+Edit (2026-12-24): `NewTask` has `blocked_by`, the ids of the blockers. The task and its links are written in one transaction, or not at all. A creation without blockers is still one statement. What is checked, in this order:
 1. **The request alone**, as `invalid`: more than 100 blockers, one of them twice, the task's own id, or U+0000.
 2. **The id has a task.** The answer is `created: false` or `already_exists`, as in [ADR 0071](0071-create-a-task-with-its-brief.md), and nothing changes. The blockers are not compared, because a link may have been taken away since.
 3. **The id is still in a link**, because someone deleted a task by hand. The new code word is `has_links`: `t1 is in links that a deleted task left: b waits for t1, t1 waits for a; remove them first`. At most five links are named. Without this, the new task would wait for others or hold them up because of links that nobody gave it. `insert_task` refuses such an id too.
 4. **A blocker does not exist.** The code is `no_such_task`, and the text names the first one that is missing.
 
-`Store::remove_blocker(id, blocker) -> bool` takes one link away, whatever state the two tasks are in. `false` means that there was no such link. The task does not change: its version and `updated_at` stay, as they do when a blocker is done.
+Edit (2026-12-24): `Store::remove_blocker(id, blocker) -> bool` takes one link away, whatever state the two tasks are in. `false` means that there was no such link. The task does not change: its version and `updated_at` stay, as they do when a blocker is done.
 
-On Postgres the transaction has the two time limits of a claim ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). A creation that waits 5 seconds for a lock gives `Busy` and has written nothing, and a program that stops in the middle of one loses its connection after 3 seconds.
+Edit (2026-12-24): On Postgres the transaction has the two time limits of a claim ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). A creation that waits 5 seconds for a lock gives `Busy` and has written nothing, and a program that stops in the middle of one loses its connection after 3 seconds.
 
-Whoever has their own `Store` in Rust must add `remove_blocker`.
+Edit (2026-12-24): Whoever has their own `Store` in Rust must add `remove_blocker`.
 
 Edit (2026-12-24): rejected for step 2:
 - Writing the links after the task: a program that is killed in between leaves a task that looks ready.
@@ -114,7 +115,6 @@ Edit (2026-12-24): rejected for step 2:
 - A higher version after `remove_blocker`: a claim by someone who read the task just before would fail for no reason.
 
 Edit (2026-12-24): what step 2 costs. A creation with a brief of 32,000 bytes on a board of 10,000 tasks (unoptimised build, median of 30, a small shared machine):
-
 | Blockers | Turso | MVCC | Postgres |
 |---|---|---|---|
 | none | 12 ms | 24 ms | 0.5 ms |
@@ -122,9 +122,9 @@ Edit (2026-12-24): what step 2 costs. A creation with a brief of 32,000 bytes on
 | 10 | 16 ms | 26 ms | 0.7 ms |
 | 100 | 30 ms | 74 ms | 1.7 ms |
 
-Every creation looks for its id in all links, as there is no index on `blocker`. With 10,000 links that adds 5 ms on Turso, 13 with MVCC and 0.5 on Postgres.
+Edit (2026-12-24): Every creation looks for its id in all links, as there is no index on `blocker`. With 10,000 links that adds 5 ms on Turso, 13 with MVCC and 0.5 on Postgres.
 
-Known limits of step 2:
+Edit (2026-12-24): Known limits of step 2:
 - On a Postgres database whose default isolation level is `SERIALIZABLE`, creations without blockers by two stores without `hold()` can fail with "could not serialize access", as ADR 0066 says for tasks in a repo. Nothing is written, and asking again is safe.
 - A Rust caller that called `hold()` and drops the future of a creation halfway can lose its lock until its next write, as with a claim. The server drops none.
 
@@ -132,33 +132,35 @@ Edit (2026-12-24): tests for step 2: `crewlog/tests/links.rs` (every refusal, 99
 
 Revisit: an index on `blocker`, if boards keep tens of thousands of links. It is a new schema number and breaks nobody.
 
-Edit (2026-12-24): step 3, a task that waits cannot be claimed or taken over.
+Edit (2026-12-26): "no such table: task_blockers" are Turso's words; Postgres says that the relation does not exist. From step 2 on, `insert_task` and `create_task` read the links too, so on a database that has not been upgraded they fail in the same way.
 
-The rule is part of the one statement that makes a claim, beside those for the assignee ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)) and for the limit of the repo ([ADR 0066](0066-a-repo-can-limit-its-claims.md)), and it is the same text as in the `CASE` above. So no one can begin a task between a check and the claim. `reclaim_expired` has it too.
+Edit (2026-12-26): beside the ones that the status line names, this record updates [ADR 0060](0060-refusal-codes-and-portable-text.md), [ADR 0065](0065-a-task-for-someone-is-kept-for-them.md) and [ADR 0066](0066-a-repo-can-limit-its-claims.md), from step 3 on.
 
-The refusal has the code `waiting` and names the blockers that are not `done`, at most five: `t5 is waiting for t1 (claimed), t2 (failed)`. Nothing changes.
+Edit (2026-12-26): step 3, a task that waits cannot be claimed or taken over.
 
-**If several things are in the way, the first of these is reported:**
+Edit (2026-12-26): The rule is part of the one statement that makes a claim, beside those for the assignee ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)) and for the limit of the repo ([ADR 0066](0066-a-repo-can-limit-its-claims.md)), and it is the same text as in the `CASE` above. So no one can begin a task between a check and the claim. `reclaim_expired` has it too.
 
+Edit (2026-12-26): The refusal has the code `waiting` and names the blockers that are not `done`, at most five: `t5 is waiting for t1 (claimed), t2 (failed)`. Nothing changes.
+
+Edit (2026-12-26): **If several things are in the way, the first of these is reported:**
 | | Answer | Why it comes here |
 |---|---|---|
 | 1 | `false`: another version or state, or a lease that has not ended | The caller has an old picture of the task. It has to read it again first. |
 | 2 | `not_for_you` | It holds until someone assigns the task again. No waiting helps this caller. |
 | 3 | `waiting` | A free place in the repo would not help. |
 | 4 | `repo_full` | It is the only thing left, so a free place does help. |
-
 - The server still asks for the brief before all four.
 - `not_for_you` no longer means that another name would have won: the task can wait as well.
 - Renewing, finishing, releasing, assigning and writing notes do not look at the links. So whoever holds a task that waits can go on with it, and once it is released it is `waiting` again.
 - Only a few claims are held on a task that waits: those that an older version made, which ignores links, and those in a database or a backup that someone changed by hand. Such a claim cannot be taken over when its lease ends. It is refused as `waiting` until the blockers are done or the links are removed.
 
-**No new lock on Postgres.** A claim goes by what was committed before its statement began, and it does not wait for someone who is just finishing a blocker. An old picture can only refuse a claim that would now win, never let one through too early, because `done` is final and a task gets no new links after it is made. Whoever changes one of these two needs a lock here.
+Edit (2026-12-26): **No new lock on Postgres.** A claim goes by what was committed before its statement began, and it does not wait for someone who is just finishing a blocker. An old picture can only refuse a claim that would now win, never let one through too early, because `done` is final and a task gets no new links after it is made. Whoever changes one of these two needs a lock here.
 
-If the last blocker is done after the claim lost and before the reason is read, the answer is `false`, or `repo_full` if the repo has no place left at that moment. After `false` the caller sees a task that is `open`, and asking again wins.
+Edit (2026-12-26): If the last blocker is done after the claim lost and before the reason is read, the answer is `false`, or `repo_full` if the repo has no place left at that moment. After `false` the caller sees a task that is `open`, and asking again wins.
 
-Until step 4, `harbormaster-mcp` reads the task first and answers "is already waiting" without sending a claim.
+Edit (2026-12-26): Until step 4, `harbormaster-mcp` reads the task first and answers "is already waiting" without sending a claim.
 
-Edit (2026-12-24): rejected for step 3:
+Edit (2026-12-26): rejected for step 3:
 - `false` without a reason: a worker could not tell a task that someone else took from one that is not ready, and would read it again to find out.
 - A check in a statement of its own before the claim: one more read for each claim, and the task can change in between.
 - `waiting` before `not_for_you`: a worker would come back for a task that it can never have.
@@ -166,8 +168,7 @@ Edit (2026-12-24): rejected for step 3:
 - Locking the rows of the blockers in the claim: finishing a blocker and claiming what waits for it would hold each other up, and the answer would be no safer.
 - Letting a takeover through, because the task had begun already: a worker would go on with a task whose blocker is not done, which is what a link forbids.
 
-Edit (2026-12-24): what step 3 costs. A claim on a board of 10,000 tasks that all have as many blockers as the table says (unoptimised build, a small shared machine, before and after in turn). Each range is the lowest and the highest median of three runs of 200 claims, in ms:
-
+Edit (2026-12-26): what step 3 costs. A claim on a board of 10,000 tasks that all have as many blockers as the table says (unoptimised build, a small shared machine, before and after in turn). Each range is the lowest and the highest median of three runs of 200 claims, in ms:
 | Blockers of each task | Turso before | after | MVCC before | after | Postgres before | after |
 |---|---|---|---|---|---|---|
 | none | 4.7–7.0 | 5.0–5.9 | 4.5–6.8 | 4.8–6.0 | 1.1–2.4 | 0.7–1.2 |
@@ -177,15 +178,15 @@ Edit (2026-12-24): what step 3 costs. A claim on a board of 10,000 tasks that al
 | 100, done (300 tasks) | 3.1–6.0 | 5.6–6.9 | 4.5–8.0 | 6.5–10.0 | 1.1–2.6 | 1.3–2.8 |
 | 1, open: now refused | 4.6–5.0 | 3.6–8.6 | 4.5–6.1 | 3.5–3.6 | 1.0–1.1 | 0.2–0.4 |
 
-So on this machine a claim costs about the same as before up to 10 blockers, and with 100 it can take 1 to 3 ms longer. The rule looks only at the links of the one task and finds each blocker by its id, so the size of the board hardly matters.
+Edit (2026-12-26): So on this machine a claim costs about the same as before up to 10 blockers, and with 100 it can take 1 to 3 ms longer. The rule looks only at the links of the one task and finds each blocker by its id, so the size of the board hardly matters.
 
-Postgres does so only once it has [statistics](https://www.postgresql.org/docs/18/routine-vacuuming.html#VACUUM-FOR-STATISTICS) of the two tables. Just after a restore it has none until autovacuum has analysed them, and until then a claim of a task that has blockers reads the whole of `tasks`. That adds about 0.5 ms with 10,000 tasks and 5 to 6 ms with 100,000. Running `ANALYZE` after a restore ends it at once.
+Edit (2026-12-26): Postgres does so only once it has [statistics](https://www.postgresql.org/docs/18/routine-vacuuming.html#VACUUM-FOR-STATISTICS) of the two tables. Just after a restore it has none until autovacuum has analysed them, and until then a claim of a task that has blockers reads the whole of `tasks`. That adds about 0.5 ms with 10,000 tasks and 5 to 6 ms with 100,000. Running `ANALYZE` after a restore ends it at once.
 
-Edit (2026-12-24): tests for step 3: `crewlog/tests/links.rs` (a blocker in each state for claims and takeovers, every other reason beside this one, what a holder can still do, 25 random boards on each database against the rule written a second time), `claim_races.rs` (a blocker that is done, fails or loses its link while five others claim, workers that ask for every task of a chain and a diamond, two Postgres stores at three isolation levels), `claim_crash.rs` (`kill -9` while a program works through a chain), `crewlog/src/schema.rs` (no deadlock with an upgrade) and `harbormaster/tests/server.rs` (the refusal on the wire).
+Edit (2026-12-26): tests for step 3: `crewlog/tests/links.rs` (a blocker in each state for claims and takeovers, every other reason beside this one, what a holder can still do, 25 random boards on each database against the rule written a second time), `claim_races.rs` (a blocker that is done, fails or loses its link while five others claim, workers that ask for every task of a chain and a diamond, two Postgres stores at three isolation levels), `claim_crash.rs` (`kill -9` while a program works through a chain), `crewlog/src/schema.rs` (no deadlock with an upgrade) and `harbormaster/tests/server.rs` (the refusal on the wire).
 
 Revisit: a request that gives a worker the next task that is ready, if many workers ask in vain. It breaks nobody.
 
-Edit (2026-12-24): the list of `waiting` tasks is slower than the whole list, because it works out the state of each task twice. With 10,000 tasks that all wait for one that is open it took 633 ms on Turso, 668 with MVCC and 65 on Postgres, where the whole list took 465, 498 and 48 (unoptimised build, median of five, the same machine).
+Edit (2026-12-26): statistics do not always end it. Postgres 16.2 can still join the two tables by reading the index of `tasks` from the lowest id up to the blocker (a merge join). This happened when the statistics were made while every blocker was among the 20 lowest ids and a later task waited for the highest one: about 1 ms with 10,000 tasks instead of 0.02 ms. With 100,000 tasks one run of this saw 11 to 12 ms, and another did not get the merge join. Nothing is wrong in the answer, only the time.
 
 Edit (2026-12-24): step 4 without the MCP tools: links in the server and the client library.
 - **`create_task` takes `blocked_by`**, a list of ids. Left out, `null` and `[]` mean none. Everything else is as in step 2: what is refused, in which order, and that the task and its links are written together.
@@ -195,14 +196,13 @@ Edit (2026-12-24): step 4 without the MCP tools: links in the server and the cli
 - In the client library, `NewTask` and `Task` have `blocked_by`, and there are a type `Blocker` and a method `remove_blocker`. The client sends `blocked_by` only if it names a task, so it can still make a task without blockers on an older server.
 
 Edit (2026-12-24): older versions, tried with programs built from `0.2.0-alpha.2` and from this change:
-
 | Client | Server | What happens |
 |---|---|---|
 | library, `0.2.0-alpha.2` | this one | Its list of `open` tasks has none that waits. A claim by id is refused as `waiting`, with the text that names the blockers. It ignores `blocked_by`. |
 | `harbormaster-mcp`, `0.2.0-alpha.2` | this one | `task_list` with `open` has none that waits. `task_claim` says `t3 is already waiting` and sends no claim. |
 | library, this one | `0.2.0-alpha.2` | `create_task` with blockers gives the error ``unknown field `blocked_by` ``, and no task is made. `remove_blocker` gives `unknown variant`. |
 
-`insert_task` ignores a `blocked_by`, as it ignores every field that it does not know. Its task is `open` at once.
+Edit (2026-12-24): `insert_task` ignores a `blocked_by`, as it ignores every field that it does not know. Its task is `open` at once.
 
 Edit (2026-12-24): rejected for the requests:
 - Sending the task without its blockers when the server is too old: it would look ready, and nobody would learn that it is not.
@@ -217,3 +217,5 @@ Edit (2026-12-24): sizes and a limit of the requests:
 - An id with U+0000 in `remove_blocker` gives `false` on Turso and a storage error on Postgres, as in every request that only looks for an id (ADR 0060). Nothing changes.
 
 Edit (2026-12-24): tests for the requests: `harbormaster/tests/server.rs` (99, 100 and 101 blockers, every refusal, wrong types, what `0.2.0-alpha.2` sends), `queue.rs`, `commands.rs` (links made, moved and taken away on Turso, MVCC and Postgres), the unit test in `harbormaster/src/server.rs` that every write goes through the one writer, `client/tests/client.rs` and `client/tests/wire.rs`.
+
+Edit (2026-12-26): beside the records named above, this one also updates [ADR 0071](0071-create-a-task-with-its-brief.md), from step 2 on, and [ADR 0076](0076-create-task-refuses-unknown-fields.md), from step 4 on.
