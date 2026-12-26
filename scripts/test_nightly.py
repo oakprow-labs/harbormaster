@@ -17,6 +17,7 @@ REPO = "o/r"
 SHA = "a" * 40
 MARK = "<!-- nightly-issue -->"
 STATUS = "<!-- nightly-status -->"
+BOT = "github-actions[bot]"
 
 FAKE_GH = """
 import json, os, shutil, sys
@@ -223,6 +224,44 @@ class Report(Case):
 
     def comments(self):
         return [c["body"] for c in self.state["issues"][0]["comments"]]
+
+    def test_long_outputs_do_not_push_survivors_off_the_report(self):
+        noisy = "".join(
+            f"        FAIL [   0.004s] (1/8) crewlog::busy noisy_{n}\n" + f"    {'x' * 300}\n" * 25
+            for n in range(8)
+        )
+        self.artifact("repeat-turso", noisy)
+        self.artifact("mutants-0", "status complete\nmissed src/a.rs:1: x\n")
+        self.artifact("mutants-1", "status capped 10 of 30\n")
+        self.report(repeat_turso="failure")
+        (body,) = self.comments()
+        self.assertLessEqual(len(body), 60000 + len(STATUS) + 1)
+        self.assertEqual(body.count("```") % 2, 0)
+        self.assertIn("missed src/a.rs:1: x", body)
+        self.assertIn("mutants-1 stopped at its time cap", body)
+        self.assertIn("Output of repeat-turso: crewlog::busy noisy_0", body)
+
+    def test_a_job_that_was_skipped_has_no_result_to_read(self):
+        for leg in MUTANTS:
+            (self.dir / f"artifacts/nightly-leg-{leg}/{leg}.txt").unlink()
+        self.report(mutants="skipped")
+        self.assertNotIn("could not read", (self.dir / "summary").read_text())
+
+    def test_the_newest_status_comment_is_the_one_edited(self):
+        self.issue("open")
+        newer = {"id": 20, "body": f"{STATUS}\nnewer", "edits": 0}
+        self.state["issues"][0]["comments"].append(newer | {"user": {"login": BOT}})
+        self.report(suite="failure")
+        edits = {c["id"]: c["edits"] for c in self.state["issues"][0]["comments"]}
+        self.assertEqual(edits, {9: 0, 20: 1})
+
+    def test_a_failed_doctest_is_named(self):
+        line = "test crates/crewlog/src/lib.rs - Store (line 4) ... FAILED\n"
+        self.artifact("suite-19.0", PASS_LOG + line)
+        self.report(suite="failure")
+        self.assertIn(
+            "suite-19.0: crates/crewlog/src/lib.rs - Store (line 4)", self.comments()[0]
+        )
 
     def test_green_night_without_an_issue_writes_nothing(self):
         done = self.report()
@@ -519,6 +558,13 @@ class Base(Case):
         self.state["garbled"] = ["actions"]
         self.assertEqual(self.base(), self.scanned)
 
+    def test_the_current_run_is_passed_over(self):
+        self.state["runs"] = {
+            "55": [f"nightly-mutated-{self.head}"],
+            "1": [f"nightly-mutated-{self.old}"],
+        }
+        self.assertEqual(self.base(), self.old)
+
     def test_without_an_earlier_run_the_base_is_a_day_old(self):
         self.assertEqual(self.base(), self.scanned)
 
@@ -554,6 +600,7 @@ class Mutants(Case):
                 pathlib.Path("interrupted").touch()
                 sys.exit(130)
             signal.signal(signal.SIGINT, interrupted)
+            pathlib.Path("args.json").write_text(json.dumps(sys.argv[1:]))
             out = pathlib.Path("mutants.out")
             out.mkdir()
             (out / "mutants.json").write_text(json.dumps([1, 2, 3]))
@@ -589,6 +636,24 @@ class Mutants(Case):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(text, "status complete\ntimeout src/a.rs:2: y\n")
 
+    def asked(self):
+        self.mutants("diff\n")
+        return json.loads((self.dir / "args.json").read_text())
+
+    def test_each_mutant_has_time_for_the_whole_workspace_twice_over(self):
+        # cargo-mutants times its baseline on the mutated package alone, but each
+        # mutant runs the whole workspace (about 200 s), two of them at once.
+        args = self.asked()
+        self.assertGreaterEqual(int(args[args.index("--timeout") + 1]), 900)
+        self.assertNotIn("--timeout-multiplier", args)
+        self.assertNotIn("--minimum-test-timeout", args)
+
+    def test_a_mutant_stops_at_its_first_failure(self):
+        self.assertIn("--cargo-test-arg=--fail-fast", self.asked())
+
+    def test_a_crate_without_tests_does_not_fail_the_baseline(self):
+        self.assertIn("--cargo-test-arg=--no-tests=pass", self.asked())
+
     def test_failing_unmutated_tests_fail_the_shard(self):
         done, text = self.mutants("diff\n", code=4)
         self.assertEqual(done.returncode, 4)
@@ -619,6 +684,25 @@ class Workflow(unittest.TestCase):
         # A schedule takes the workflow from main but tests another commit.
         self.assertNotIn("binary_id(=crewlog", WORKFLOW.read_text())
         self.assertIn("scripts/repeat-tests.txt", WORKFLOW.read_text())
+
+    def test_the_store_race_tests_are_repeated(self):
+        listed = SCRIPT.with_name("repeat-tests.txt").read_text().split()
+        for binary in ("crewlog::turso_store", "crewlog::pg_store", "crewlog::mvcc"):
+            self.assertIn(binary, listed)
+
+    def test_a_red_repeat_is_neither_retried_nor_hidden_by_tee(self):
+        for job in ("suite", "repeat-pg", "repeat-turso"):
+            (run,) = [s for s in jobs()[job] if "cargo nextest run" in s]
+            self.assertIn("set -o pipefail", run)
+            self.assertIn("--retries 0", run)
+        for job in ("repeat-pg", "repeat-turso"):
+            (run,) = [s for s in jobs()[job] if "cargo nextest run" in s]
+            self.assertIn("--stress-duration 30m", run)
+
+    def test_the_report_runs_after_a_failure_and_may_write_the_issue(self):
+        report = WORKFLOW.read_text().split("\n  report:\n")[1]
+        self.assertIn("if: always() && needs.prepare.result != 'skipped'", report)
+        self.assertIn("issues: write", report)
 
     def test_a_failed_upload_turns_no_job_red(self):
         uploads = [s for steps in jobs().values() for s in steps if "upload-artifact@" in s]
