@@ -1,7 +1,10 @@
 mod commands;
 mod hint;
 mod repos;
+#[cfg(unix)]
+mod signal_mask;
 
+use std::error::Error;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,35 +20,50 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
        harbormaster list-repos <127.0.0.1:port>";
 
-#[tokio::main]
-async fn main() {
+fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let done = match args[..] {
-        ["backup", addr, file] => commands::backup(addr, Path::new(file)).await,
-        ["restore", file, url] => commands::restore(Path::new(file), url).await,
+    match args[..] {
+        ["backup", addr, file] => block_on(commands::backup(addr, Path::new(file))),
+        ["restore", file, url] => block_on(commands::restore(Path::new(file), url)),
         ["set-repo-limit", addr, repo, limit] => match repos::limit(limit) {
-            Ok(limit) => repos::set_limit(addr, repo, limit).await,
+            Ok(limit) => block_on(repos::set_limit(addr, repo, limit)),
             Err(e) => {
                 commands::warn(&e);
                 exit_with_usage()
             }
         },
-        ["list-repos", addr] => repos::list(addr).await,
+        ["list-repos", addr] => block_on(repos::list(addr)),
         ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] => {
             exit_with_usage()
         }
-        [url, addr, ..] => run(url, addr).await.map_err(Into::into),
-    };
-    if let Err(e) = done {
-        let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
-        std::process::exit(1);
+        [url, addr, ..] => {
+            // The runtime starts threads, and each of them must hold the signals back too.
+            #[cfg(unix)]
+            signal_mask::block().unwrap_or_else(|e| fail(&e));
+            block_on(async { Ok(run(url, addr).await?) });
+        }
     }
 }
 
 fn exit_with_usage() -> ! {
     eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn block_on(work: impl Future<Output = Result<(), Box<dyn Error>>>) {
+    let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|e| fail(&e));
+    runtime.block_on(async {
+        if let Err(e) = work.await {
+            // Dropping the runtime first would wait for its blocking threads.
+            fail(&*e);
+        }
+    });
+}
+
+fn fail(e: &dyn Error) -> ! {
+    let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
+    std::process::exit(1);
 }
 
 fn checkpoint_interval() -> Duration {
@@ -127,14 +145,16 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     Ok(())
 }
 
-/// Registers for SIGINT and SIGTERM now; the future resolves on the first one.
+/// Registers for SIGINT and SIGTERM now; the future resolves on the first one, also on one
+/// that `signal_mask::block` held back.
 #[cfg(unix)]
 fn stop_signal() -> Result<impl Future<Output = ()>, crewlog::Error> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let listen = |kind| signal(kind).map_err(|e| crewlog::Error::Backend(e.to_string()));
-    let mut interrupt = listen(SignalKind::interrupt())?;
-    let mut terminate = listen(SignalKind::terminate())?;
+    let failed = |e: std::io::Error| crewlog::Error::Backend(e.to_string());
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(failed)?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(failed)?;
+    signal_mask::unblock().map_err(failed)?;
     Ok(async move {
         tokio::select! {
             _ = interrupt.recv() => {}

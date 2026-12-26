@@ -1,3 +1,5 @@
+mod hang;
+
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -192,7 +194,16 @@ while ($line = [Console]::In.ReadLine()) {
                 if let Some(status) = self.server.0.try_wait().unwrap() {
                     break status;
                 }
-                assert!(waited < 600, "the server did not exit");
+                if waited == 600 {
+                    let threads = hang::report(self.server.0.id());
+                    let _ = self.server.0.kill();
+                    let mut log = String::new();
+                    let _ = self.stderr.read_to_string(&mut log);
+                    panic!(
+                        "the server at {:?} did not exit. It said since: {log}\n{threads}",
+                        self.addr
+                    );
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 waited += 1;
             };

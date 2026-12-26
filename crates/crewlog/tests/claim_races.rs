@@ -539,17 +539,21 @@ async fn workers_that_drain_a_chain_and_a_diamond<S: Store + Send + Sync + 'stat
         let (s, told, ending) = (Arc::clone(s), Arc::clone(&told), Arc::clone(&ending));
         workers.spawn(async move { drain(&*s, who, &told, &ending).await });
     }
-    tokio::select! {
-        _ = told.wait() => {}
-        ended = workers.join_next() => panic!("one did not have to wait: {ended:?}"),
-    }
-    for id in firsts {
-        ending[id.parse::<usize>().unwrap()].store(true, Ordering::SeqCst);
-        assert!(run(lead, id, Op::Finish("lead", 1, 110, "done")).await);
-    }
-    while let Some(ended) = workers.join_next().await {
-        ended.unwrap();
-    }
+    let drained = async {
+        tokio::select! {
+            _ = told.wait() => {}
+            ended = workers.join_next() => panic!("one did not have to wait: {ended:?}"),
+        }
+        for id in firsts {
+            ending[id.parse::<usize>().unwrap()].store(true, Ordering::SeqCst);
+            assert!(run(lead, id, Op::Finish("lead", 1, 110, "done")).await);
+        }
+        while let Some(ended) = workers.join_next().await {
+            ended.unwrap();
+        }
+    };
+    let in_time = tokio::time::timeout(Duration::from_secs(60), drained).await;
+    in_time.expect("the workers do not drain the board");
     let tasks = stores[0].list_tasks(None).await.unwrap();
     let once = tasks.iter().all(|t| (&*t.state, t.version) == ("done", 1));
     assert!(once && tasks.len() == DRAINED.len(), "{tasks:?}");
