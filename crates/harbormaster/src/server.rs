@@ -199,6 +199,28 @@ fn task_json(t: &Task) -> Value {
     task
 }
 
+/// How much of a list is written, in bytes, before other tasks get a turn.
+const TURN: usize = 64 * 1024;
+
+/// `{"<name>":[<rows>]}` with its newline. A list can be as long as the board, and
+/// writing one in a single turn would hold up the other connections (ADR 0089).
+async fn list_line<T>(name: &str, rows: &[T], json: fn(&T) -> Value) -> String {
+    let mut line = format!("{{\"{name}\":[");
+    let mut turn_ends = TURN;
+    for (i, row) in rows.iter().enumerate() {
+        if line.len() > turn_ends {
+            tokio::task::yield_now().await;
+            turn_ends = line.len() + TURN;
+        }
+        if i > 0 {
+            line.push(',');
+        }
+        line += &json(row).to_string();
+    }
+    line += "]}\n";
+    line
+}
+
 fn error_json(e: &Error) -> Value {
     let mut reply = json!({"error": e.to_string()});
     if let Error::Refused { code, .. } = e {
@@ -209,6 +231,8 @@ fn error_json(e: &Error) -> Value {
 
 enum Reply {
     Line(Value),
+    /// One line, with its newline.
+    List(String),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
     Board(Snapshot, i64),
@@ -247,7 +271,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::ListNotes(NotesOfTask { task }) => {
             let notes = q.store().list_notes(&task).await?;
-            json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
+            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})
@@ -255,11 +279,11 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::CountNotes => json!({"count": q.store().count_notes().await?}),
         Request::SearchNotes { keyword } => {
             let notes = q.store().search_notes(&keyword).await?;
-            json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
+            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
         }
         Request::SearchNotesPattern { pattern } => {
             let notes = q.store().search_notes_pattern(&pattern).await?;
-            json!({"notes": notes.iter().map(note_json).collect::<Vec<_>>()})
+            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
         }
         Request::InsertTask { id, title } => {
             q.insert_task(&id, &title, now()).await?;
@@ -311,7 +335,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::ListTasks { state } => {
             let tasks = q.store().list_tasks(state.as_deref()).await?;
-            json!({"tasks": tasks.iter().map(listed_json).collect::<Vec<_>>()})
+            return Ok(Reply::List(list_line("tasks", &tasks, listed_json).await));
         }
         Request::FinishTask {
             id,
@@ -334,6 +358,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
 async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     match reply {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
+        Reply::List(line) => write.write_all(line.as_bytes()).await,
         Reply::Board(board, taken_at) => {
             let mut write = BufWriter::new(write);
             for line in backup::lines(&board, taken_at) {
@@ -655,6 +680,31 @@ mod tests {
             })
             .count();
         assert_eq!(unanswered, 0, "of {CLIENTS} clients");
+    }
+
+    /// `list_line` of `rows`, and how many turns it took.
+    async fn turns(rows: &[Note]) -> (String, usize) {
+        let mut line = std::pin::pin!(list_line("notes", rows, note_json));
+        let mut turns = 0;
+        let line = std::future::poll_fn(|cx| {
+            turns += 1;
+            line.as_mut().poll(cx)
+        });
+        (line.await, turns)
+    }
+
+    #[tokio::test]
+    async fn a_long_list_is_written_in_several_turns() {
+        let notes = |bytes: usize| -> Vec<Note> {
+            let note = |i: usize| Note::new(format!("n{i}"), 0, "a", "k", "b".repeat(bytes));
+            (0..8).map(note).collect()
+        };
+        for (rows, expected) in [(vec![], 1), (notes(100), 1), (notes(TURN), 8)] {
+            let whole = json!({"notes": rows.iter().map(note_json).collect::<Vec<_>>()});
+            let (line, turns) = turns(&rows).await;
+            assert!(line == format!("{whole}\n"), "{} rows", rows.len());
+            assert_eq!(turns, expected);
+        }
     }
 
     #[tokio::test]

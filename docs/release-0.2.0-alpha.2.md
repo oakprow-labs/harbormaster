@@ -2,7 +2,7 @@
 
 **Alpha. Not for production use.** It is meant for everyday use on one machine. The API, the wire format and the file format may still change, and will not be locked before `1.0.0-alpha` ([ADR 0054](adr/0054-release-order.md)). The server listens only on the same machine unless mesh use is turned on (`HARBORMASTER_ALLOW` with a private address). Mesh use is experimental and has no authentication. Built on turso `0.9.0-pre.10`, like both earlier alphas.
 
-Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, each pinned to the exact same version of the others. The licence is the same as for `0.2.0-alpha.1`. The [changelog](../CHANGELOG.md) lists every change with its pull request.
+Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, each pinned to the exact same version of the others. `harbormaster-client` is licensed under `Apache-2.0` and everything else under `AGPL-3.0-only` ([licence](../README.md#licence)). The [changelog](../CHANGELOG.md) lists every change with its pull request.
 
 ## New since 0.2.0-alpha.1
 - **Tasks with instructions.** A task can carry a brief, its full instructions, with a repository, an assignee and the name of its maker. Whoever claims the task gets the brief with the claim. `task_list` can show only the tasks of one repository or those meant for you.
@@ -14,8 +14,10 @@ Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, ea
 - **A schema number.** The database says which version of its tables it has. From now on a server that is too old for a database refuses it and changes nothing.
 - Notes and tasks carry the server's times, and a refusal carries a code word for programs ([USAGE.md](USAGE.md#refusals)).
 - **Fixed:** a new `?mvcc` database could be damaged for good if its first start was cut off. Now the next start makes it again.
+- **Fixed:** on Turso, one search of a big board, one long list or one backup held up most other requests until it ended. Now they are answered while it runs ([ADR 0089](adr/0089-long-reads-on-their-own-threads.md)).
 
 ## What breaks
+- **Licence.** `AGPL-3.0-only`: if you share harbormaster, or a program that includes it, you must offer the source of that whole work under the AGPL, and if you change it and let people use your version over a network, you must offer them its source. `Apache-2.0` (`harbormaster-client`): you may use it in closed products; copies keep the licence and notices, and changed files say that they were changed.
 - **No older version may open the database after the upgrade.** See [below](#why-no-older-version-may-open-the-database-afterwards).
 - **Names in MCP.** `task_claim` and `task_create` take only names of the form `machine/session`, for example `pc/alice`. `task_create` now needs `created_by`.
 - **MCP arguments.** `task_create`, `task_list` and `note_add` refuse an argument they do not know. Before, they ignored it.
@@ -53,7 +55,7 @@ Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, ea
 ## Upgrade from 0.1.0-alpha.1
 You do not need `0.2.0-alpha.1` in between. The steps are the same, with these additions:
 
-1. Read [what broke in 0.2.0-alpha.1](release-0.2.0-alpha.1.md#what-breaks) first. It all applies to you as well, and that includes the [licence](release-0.2.0-alpha.1.md#licence).
+1. Read [what broke in 0.2.0-alpha.1](release-0.2.0-alpha.1.md#what-breaks) first. It all applies to you as well, except the licence: for this version, see the licence line under [What breaks](#what-breaks).
 2. In step 2, always copy all of the Turso files. `0.1.0-alpha.1` does not empty its logs when it stops, so the newest notes may be only in them.
 3. After step 4, look for claims that never end. `0.1.0-alpha.1` could store such a claim, the upgrade does not change it, and nobody can take the task over. List the claimed tasks:
 
@@ -87,6 +89,8 @@ Nothing stops them, so remove the old programs from every machine, or restore th
 - Lists have no size limit, and the server holds a whole reply in memory while it builds it. A backup and a restore hold the whole board in memory.
 - Stop every session before a restore. If one file is restored twice, a session that was left running in between is not always refused ([ADR 0063](adr/0063-backup-file.md)).
 - A new `?mvcc` database needs a file system with hard links, which exFAT and FAT32 do not have.
+- **Turso: `checkpoint failed: database busy after 8 attempts`.** A checkpoint moves what was written from the log beside the database (`-wal`, or `.db-log` with `?mvcc`) into the database file and empties the log. The server tries one every 60 seconds and one when it stops. While searches, lists, backups or writes keep the database busy, one can fail, and the server prints this. Nothing is lost. The log grows until a later checkpoint succeeds, and you need not do anything. With searches, lists or backups that never leave a gap, none succeeds until there is a gap; how large the log can get then was not measured. The [load run](#runs-before-the-release) shows how it went there.
+- **Rust programs that use the Turso store of `crewlog` directly:** a write runs on the thread that awaits it, without giving way. A task that writes in a loop with nothing else to await can keep tokio's timers from firing, including the one behind `checkpoint_every`. This can happen in a spawned task, and in any task on a runtime with one thread. The harbormaster server is not affected, because its writes go through a queue. Until this is fixed, call `tokio::task::yield_now().await` between such writes.
 - The dashboard does not show notes, questions to a person, or a holder that went quiet.
 
 ## Not tested
@@ -99,6 +103,30 @@ Nothing stops them, so remove the old programs from every machine, or restore th
 - How well agents follow the new text of the skill.
 
 ## Runs before the release
-The 12-hour load run, and the upgrades from both alphas:
+The upgrades from both alphas and a 12-hour load run, on December 25, 2026. Both used a debug build of commit `e3b90fcb` on one Linux machine with 8 processors, which was doing other work too. Both passed.
 
-TODO-RUNS
+### Upgrades
+548 checks, none failed. `0.1.0-alpha.1` and `0.2.0-alpha.1` each filled a database on Turso, Turso with `?mvcc` and Postgres, and was stopped once cleanly and once by kill -9: 12 upgrades of about 430 notes and 61 tasks each. In all 12 the new server was also killed by kill -9 while it started, 9 to 13 times, before it listened. Afterwards every row was as the old server had shown it, with the new columns empty. Old claims behaved as before, the new requests worked, and a backup restored into another database was equal and refused the old claims.
+
+### Load run
+Three servers ran at the same time for 12 hours, on Turso, Turso with `?mvcc` and Postgres, with scripted clients, some of them through `harbormaster-mcp`. There were about 2 million requests. Each server was stopped or killed and started again more than 200 times in the first two thirds, and then ran for 4 hours without a restart. 955 backups were checked and 124 restores made into empty databases of all three kinds, 45 of them killed first and run again. A checkpoint was tried every 20 seconds, not every 60.
+
+- **Found:** no violation. At the end each database, read without harbormaster, had the notes and tasks that the clients' record says it should: 57,000 to 71,000 notes and 9,400 to 10,500 tasks. Old claims were refused after every restore. Both Turso files passed SQLite's integrity check.
+- **Messages from the server:** only the checkpoint one above, 81 times on Turso and 102 times with `?mvcc`. The files beside each Turso database never measured more than 3.1 MiB, and the logs were empty at the end.
+- **Memory:** at most 323 MiB on Postgres and 219 MiB on Turso. It rose as the board grew. Open files and threads stayed level.
+
+**Times as the board grew.** The Turso database files ended at 75 to 81 MiB. These are times of a debug build on a shared machine:
+
+| | Turso | Turso `?mvcc` | Postgres |
+|---|---|---|---|
+| Backup, median near the end | 7.2 s | 6.1 s | 4.5 s |
+| Backup, slowest | 32 s | 24 s | 19 s |
+| Search, median near the end | 0.6 s | 0.6 s | 0.1 s |
+| Search, slowest | 7.1 s | 8.1 s | 1.4 s |
+| Count or list, slowest | 1.0 s | 2.7 s | 1.5 s |
+| Claim through MCP, slowest | 0.8 s | 2.2 s | 0.3 s |
+| Read by id, note or claim over the wire, slowest | 0.4 s | 0.3 s | 1.5 s |
+
+In every hour, 99 of 100 reads by id, notes, claims and renewals over the wire took 34 ms or less.
+
+**What these runs do not show:** how fast a release build is; more than 12 hours, or one server process for more than 4; bigger boards; how real agents behave; a power loss or a crash of the machine or of Postgres; anything on Windows or macOS, or across machines.

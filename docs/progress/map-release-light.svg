@@ -31,34 +31,35 @@
 <rect x="306.6" y="174.8" width="50.4" height="71.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Text that Postgres cannot store is refused on both backends: verified</title></rect>
 <rect x="256.3" y="246.3" width="100.7" height="35.7" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Every claim has an end time by default: verified</title></rect>
 <text x="5.0" y="298.0" font-size="11.5" font-weight="600" fill="#1f2328">harbormaster</text><text x="355.0" y="298.0" font-size="11.5" text-anchor="end" fill="#1f2328">85%</text>
-<rect x="3.0" y="303.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
-<rect x="3.0" y="361.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Reads while writes run (plain and MVCC): verified</title></rect>
-<rect x="3.0" y="420.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Writer queue: verified</title></rect>
-<rect x="3.0" y="478.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>One server per Postgres database: verified</title></rect>
-<rect x="53.6" y="303.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lease operations over the wire: verified</title></rect>
-<rect x="53.6" y="361.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Claim and renew replies say when the lease ends: verified</title></rect>
-<rect x="53.6" y="420.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Replies carry the times and the task columns: verified</title></rect>
-<rect x="53.6" y="478.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Create a task with a brief, repo, assignee and maker over the wire: verified</title></rect>
-<rect x="104.1" y="303.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>A task with a brief is refused to a client that cannot show it: verified</title></rect>
-<rect x="104.1" y="361.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Put a note on a task and list a task&#x27;s notes over the wire: verified</title></rect>
-<rect x="104.1" y="420.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Exit when the writer task stops, after the last replies: verified</title></rect>
-<rect x="104.1" y="478.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Clean shutdown on SIGINT, SIGTERM, Ctrl+C and Ctrl+Break, also while the database is being opened: verified</title></rect>
-<rect x="154.7" y="303.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>No acknowledged note lost and one winner per claim through kills, restarts and cut links: verified</title></rect>
-<rect x="205.3" y="303.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>The same reliability tests on Postgres: verified</title></rect>
-<rect x="255.9" y="303.0" width="50.6" height="58.5" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Private-mesh listening with a peer allowlist (experimental): unchecked</title></rect>
-<rect x="306.4" y="303.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lightweight MCP server: verified</title></rect>
-<rect x="154.7" y="361.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Create a task with a brief, repo and assignee from an MCP session: verified</title></rect>
-<rect x="154.7" y="420.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>The reply to an MCP claim has the task&#x27;s title, repo and brief: verified</title></rect>
-<rect x="154.7" y="478.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>MCP claims and new tasks carry a `machine/session` name: verified</title></rect>
-<rect x="205.3" y="361.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Filter the MCP task list by repo and by who a task is for: verified</title></rect>
-<rect x="255.9" y="361.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Read a task&#x27;s notes and put a note on a task from an MCP session: verified</title></rect>
-<rect x="306.4" y="361.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>An MCP claim says if it was a takeover and how many notes the task has: verified</title></rect>
-<rect x="205.3" y="420.0" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Backup file, format 1: verified</title></rect>
-<rect x="205.3" y="478.5" width="50.6" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Backup and restore commands: verified</title></rect>
-<rect x="255.9" y="420.0" width="50.6" height="58.5" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Limit on workers per repository: missing</title></rect>
-<rect x="306.4" y="420.0" width="50.6" height="58.5" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>An addressee on a task: missing</title></rect>
-<rect x="255.9" y="478.5" width="50.6" height="58.5" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Links between tasks: missing</title></rect>
-<rect x="306.4" y="478.5" width="50.6" height="58.5" rx="2" fill="#e3892b" stroke="#ffffff" stroke-width="2"><title>Windows check in CI: partial</title></rect>
+<rect x="3.0" y="303.0" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Minimal server (JSON lines over loopback TCP): verified</title></rect>
+<rect x="3.0" y="361.5" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Reads while writes run (plain and MVCC): verified</title></rect>
+<rect x="3.0" y="420.0" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Other requests are answered during a long read (Turso): verified</title></rect>
+<rect x="3.0" y="478.5" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Writer queue: verified</title></rect>
+<rect x="51.8" y="303.0" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>One server per Postgres database: verified</title></rect>
+<rect x="51.8" y="361.5" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lease operations over the wire: verified</title></rect>
+<rect x="51.8" y="420.0" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Claim and renew replies say when the lease ends: verified</title></rect>
+<rect x="51.8" y="478.5" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Replies carry the times and the task columns: verified</title></rect>
+<rect x="100.7" y="303.0" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Create a task with a brief, repo, assignee and maker over the wire: verified</title></rect>
+<rect x="100.7" y="361.5" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>A task with a brief is refused to a client that cannot show it: verified</title></rect>
+<rect x="100.7" y="420.0" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Put a note on a task and list a task&#x27;s notes over the wire: verified</title></rect>
+<rect x="100.7" y="478.5" width="48.8" height="58.5" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Exit when the writer task stops, after the last replies: verified</title></rect>
+<rect x="149.5" y="303.0" width="51.9" height="55.1" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Clean shutdown on SIGINT, SIGTERM, Ctrl+C and Ctrl+Break, also while the database is being opened: verified</title></rect>
+<rect x="201.4" y="303.0" width="51.9" height="55.1" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>No acknowledged note lost and one winner per claim through kills, restarts and cut links: verified</title></rect>
+<rect x="253.2" y="303.0" width="51.9" height="55.1" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>The same reliability tests on Postgres: verified</title></rect>
+<rect x="305.1" y="303.0" width="51.9" height="55.1" rx="2" fill="#a8dcb3" stroke="#ffffff" stroke-width="2"><title>Private-mesh listening with a peer allowlist (experimental): unchecked</title></rect>
+<rect x="149.5" y="358.1" width="47.9" height="59.6" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Lightweight MCP server: verified</title></rect>
+<rect x="149.5" y="417.7" width="47.9" height="59.6" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Create a task with a brief, repo and assignee from an MCP session: verified</title></rect>
+<rect x="149.5" y="477.4" width="47.9" height="59.6" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>The reply to an MCP claim has the task&#x27;s title, repo and brief: verified</title></rect>
+<rect x="197.4" y="358.1" width="53.2" height="53.7" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>MCP claims and new tasks carry a `machine/session` name: verified</title></rect>
+<rect x="250.6" y="358.1" width="53.2" height="53.7" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Filter the MCP task list by repo and by who a task is for: verified</title></rect>
+<rect x="303.8" y="358.1" width="53.2" height="53.7" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Read a task&#x27;s notes and put a note on a task from an MCP session: verified</title></rect>
+<rect x="197.4" y="411.7" width="45.6" height="62.6" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>An MCP claim says if it was a takeover and how many notes the task has: verified</title></rect>
+<rect x="197.4" y="474.4" width="45.6" height="62.6" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Backup file, format 1: verified</title></rect>
+<rect x="243.0" y="411.7" width="57.0" height="50.1" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Backup and restore commands: verified</title></rect>
+<rect x="300.0" y="411.7" width="57.0" height="50.1" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Limit on workers per repository: missing</title></rect>
+<rect x="243.0" y="461.8" width="38.0" height="75.2" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>An addressee on a task: missing</title></rect>
+<rect x="281.0" y="461.8" width="38.0" height="75.2" rx="2" fill="#c4c9cf" stroke="#ffffff" stroke-width="2"><title>Links between tasks: missing</title></rect>
+<rect x="319.0" y="461.8" width="38.0" height="75.2" rx="2" fill="#e3892b" stroke="#ffffff" stroke-width="2"><title>Windows check in CI: partial</title></rect>
 <text x="365.0" y="43.0" font-size="11.5" font-weight="600" fill="#1f2328">client</text><text x="715.0" y="43.0" font-size="11.5" text-anchor="end" fill="#1f2328">83%</text>
 <rect x="363.0" y="48.0" width="118.0" height="234.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Client library: verified</title></rect>
 <rect x="481.0" y="48.0" width="118.0" height="234.0" rx="2" fill="#1f8a3b" stroke="#ffffff" stroke-width="2"><title>Limit on the size of a reply: verified</title></rect>

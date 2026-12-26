@@ -1,1 +1,5 @@
-../../NOTICE
+harbormaster-client
+Copyright 2026 Gourav Pullela
+
+harbormaster-client is licensed under the Apache License 2.0 (SPDX: Apache-2.0); see LICENSE.
+The other crates of the repository it comes from are licensed under AGPL-3.0-only.
