@@ -57,7 +57,7 @@ if parts[0] == "actions":
         done({"workflow_runs": [{"id": int(i)} for i in state["runs"]]})
     done({"artifacts": [{"name": n} for n in state["runs"][parts[2]]]})
 if parts == ["issues"] and method == "GET":
-    done([issues])
+    done(issues)
 if parts == ["issues"]:
     issues.append({"number": 7, "state": "open", "body": fields["body"],
                    "user": {"login": "github-actions[bot]"}, "comments": []})
@@ -71,7 +71,7 @@ if parts[1] == "comments":
     done({})
 issue = next(i for i in issues if i["number"] == int(parts[1]))
 if parts[2:] == ["comments"] and method == "GET":
-    done([issue["comments"]])
+    done(issue["comments"])
 if parts[2:] == ["comments"]:
     state["next"] += 1
     issue["comments"].append({"id": state["next"], "body": fields["body"], "edits": 0,
@@ -106,8 +106,7 @@ FAIL_LOG = """\
      TIMEOUT [ 600.004s] [4] (8/8) harbormaster::reliability kill_9
 """
 
-LEGS = ["suite-18.7", "suite-19.0", "repeat-18.7", "repeat-19.0",
-        "repeat-turso", "repeat-windows"]
+LEGS = ["suite-18.7", "suite-19.0", "repeat-18.7", "repeat-19.0", "repeat-turso", "repeat-windows"]
 MUTANTS = [f"mutants-{n}" for n in range(4)]
 
 
@@ -125,8 +124,14 @@ class Case(unittest.TestCase):
         self.bin = self.dir / "bin"
         self.bin.mkdir()
         fake(self.bin, "gh", FAKE_GH)
-        self.state = {"calls": [], "broken": [], "issues": [], "runs": {},
-                      "next": 100, "artifacts": str(self.dir / "artifacts")}
+        self.state = {
+            "calls": [],
+            "broken": [],
+            "issues": [],
+            "runs": {},
+            "next": 100,
+            "artifacts": str(self.dir / "artifacts"),
+        }
         self.env = {
             **os.environ,
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
@@ -141,9 +146,15 @@ class Case(unittest.TestCase):
 
     def script(self, *args, cwd=None):
         Path(self.env["FAKE_STATE"]).write_text(json.dumps(self.state))
-        done = subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env,
-                              cwd=cwd or self.dir, capture_output=True, text=True,
-                              timeout=60)
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            env=self.env,
+            cwd=cwd or self.dir,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
         self.state = json.loads(Path(self.env["FAKE_STATE"]).read_text())
         return done
 
@@ -163,8 +174,13 @@ class Report(Case):
             self.artifact(leg, "status complete\n")
 
     def report(self, **results):
-        jobs = {"prepare": "success", "suite": "success", "repeat-pg": "success",
-                "repeat-turso": "success", "mutants": "success"}
+        jobs = {
+            "prepare": "success",
+            "suite": "success",
+            "repeat-pg": "success",
+            "repeat-turso": "success",
+            "mutants": "success",
+        }
         jobs.update({k.replace("_", "-"): v for k, v in results.items()})
         needs = {name: {"result": result, "outputs": {}} for name, result in jobs.items()}
         needs["prepare"]["outputs"] = {"sha": SHA, "base": "b" * 40}
@@ -172,12 +188,22 @@ class Report(Case):
         return self.script("report")
 
     def issue(self, state):
-        self.state["issues"] = [{
-            "number": 3, "state": state, "body": f"{MARK}\nhello",
-            "user": {"login": "github-actions[bot]"},
-            "comments": [{"id": 9, "body": f"{STATUS}\nold", "edits": 0,
-                          "user": {"login": "github-actions[bot]"}}],
-        }]
+        self.state["issues"] = [
+            {
+                "number": 3,
+                "state": state,
+                "body": f"{MARK}\nhello",
+                "user": {"login": "github-actions[bot]"},
+                "comments": [
+                    {
+                        "id": 9,
+                        "body": f"{STATUS}\nold",
+                        "edits": 0,
+                        "user": {"login": "github-actions[bot]"},
+                    }
+                ],
+            }
+        ]
 
     def writes(self):
         return [c for c in self.state["calls"] if "-X" in c]
@@ -220,7 +246,7 @@ class Report(Case):
         done = self.report(suite="failure")
         self.assertEqual(done.returncode, 0, done.stderr)
         (body,) = self.comments()
-        self.assertIn("suite: failure", body)
+        self.assertIn("suite failure", body)
         self.assertIn("No failing test is named", body)
 
     def test_red_night_reopens_a_closed_issue_with_a_new_comment(self):
@@ -249,8 +275,14 @@ class Report(Case):
         self.artifact("mutants-1", "status capped 10 of 30\n")
         self.report()
         self.assertEqual(self.writes(), [])
-        self.assertIn("mutants-1 stopped at its time cap after 10 of 30",
-                      (self.dir / "summary").read_text())
+        self.assertIn(
+            "mutants-1 stopped at its time cap after 10 of 30", (self.dir / "summary").read_text()
+        )
+
+    def test_a_shard_that_did_not_finish_says_why(self):
+        self.artifact("mutants-0", "status error 4\n")
+        self.report(mutants="failure")
+        self.assertIn("mutants-0 did not finish: cargo-mutants exited 4", self.comments()[0])
 
     def test_unreadable_results_are_their_own_lines_and_never_survivors(self):
         (self.dir / "artifacts/nightly-leg-mutants-3/mutants-3.txt").unlink()
@@ -266,8 +298,7 @@ class Report(Case):
         done = self.report()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.writes(), [])
-        self.assertIn("could not read the result of suite-18.7",
-                      (self.dir / "summary").read_text())
+        self.assertIn("could not read the result of suite-18.7", (self.dir / "summary").read_text())
 
     def test_a_broken_issue_api_on_a_green_night_only_warns(self):
         self.state["broken"] = ["issues"]
@@ -316,10 +347,24 @@ class Base(Case):
 
     def git(self, *args, **env):
         return subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",
-             "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-            cwd=self.repo, env={**self.env, **env}, check=True,
-            capture_output=True, text=True).stdout.strip()
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            cwd=self.repo,
+            env={**self.env, **env},
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
 
     def commit(self, date):
         dates = {"GIT_COMMITTER_DATE": date} if date else {}
@@ -329,23 +374,26 @@ class Base(Case):
     def base(self):
         done = self.script("base", self.head, cwd=self.repo)
         self.assertEqual(done.returncode, 0, done.stderr)
-        output = dict(line.split("=", 1) for line in
-                      (self.dir / "output").read_text().split())
+        output = dict(line.split("=", 1) for line in (self.dir / "output").read_text().split())
         self.assertEqual(output["sha"], self.head)
         return output["base"]
 
     def test_the_newest_scheduled_run_that_mutated_gives_the_base(self):
-        self.state["runs"] = {"3": ["nightly-leg-suite-19.0"],
-                              "2": [f"nightly-mutated-{self.scanned}"],
-                              "1": [f"nightly-mutated-{self.old}"]}
+        self.state["runs"] = {
+            "3": ["nightly-leg-suite-19.0"],
+            "2": [f"nightly-mutated-{self.scanned}"],
+            "1": [f"nightly-mutated-{self.old}"],
+        }
         self.assertEqual(self.base(), self.scanned)
 
     def test_without_an_earlier_run_the_base_is_a_day_old(self):
         self.assertEqual(self.base(), self.scanned)
 
     def test_a_commit_that_is_not_in_the_history_is_passed_over(self):
-        self.state["runs"] = {"2": [f"nightly-mutated-{'f' * 40}"],
-                              "1": [f"nightly-mutated-{self.old}"]}
+        self.state["runs"] = {
+            "2": [f"nightly-mutated-{'f' * 40}"],
+            "1": [f"nightly-mutated-{self.old}"],
+        }
         self.assertEqual(self.base(), self.old)
 
     def test_an_api_error_falls_back_to_a_day(self):
@@ -355,10 +403,17 @@ class Base(Case):
 
 class Mutants(Case):
     def mutants(self, diff, code=0, missed="", sleep=0):
-        fake(self.bin, "git", f"""
+        fake(
+            self.bin,
+            "git",
+            f"""
             print({diff!r}, end="")
-            """)
-        fake(self.bin, "cargo", f"""
+            """,
+        )
+        fake(
+            self.bin,
+            "cargo",
+            f"""
             import json, pathlib, time
             out = pathlib.Path("mutants.out")
             out.mkdir()
@@ -367,7 +422,8 @@ class Mutants(Case):
             (out / "caught.txt").write_text("c\\n")
             time.sleep({sleep})
             raise SystemExit({code})
-            """)
+            """,
+        )
         self.env.update(BASE="b" * 40, SHA=SHA, CAP_SECONDS="2")
         done = self.script("mutants", "1/4")
         return done, (self.dir / "mutants-1.txt").read_text()
