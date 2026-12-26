@@ -164,7 +164,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 `task_create`, `task_list`, `task_notes` and `note_add` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. They ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
 
-In every tool, leave an optional argument out, or send null; an empty string is an error. `task_claim` with `"ttl_seconds":null` takes the default of 900 seconds.
+In every tool, leave an optional argument out, or send null; an empty string is an error, except for `version` in a `note_add` with neither `task` nor `about`, which is not looked at. `task_claim` with `"ttl_seconds":null` takes the default of 900 seconds.
 
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 
