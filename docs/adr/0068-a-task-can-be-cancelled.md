@@ -24,7 +24,7 @@ The only way to end a task was to claim it and finish it. A task can be waiting,
 
 ## Consequences
 - `failed` blocks the tasks behind it until it can be reopened; `remove_blocker` is the way past it, and past a cancelled one.
-- `0.2.0-alpha.2`, and any build that knows only an older schema number, refuses the upgraded database. `0.1.0-alpha.1` and `0.2.0-alpha.1` do not read the schema number and must not be started on it (ADR 0059).
+- `0.2.0-alpha.2`, and every later build that does not know the schema number of the upgraded database, refuse it. `0.1.0-alpha.1` and `0.2.0-alpha.1` do not read the schema number and must not be started on it (ADR 0059).
 - A server, client and MCP tools that offer cancelling over the wire are a later change. Until then only a program that uses `crewlog` or the writer queue can cancel.
 - Whoever has their own `Store` must add the method.
 
