@@ -24,4 +24,4 @@ Edit (2026-12-21): the first release is published, so the trusted-publishing opt
 
 Edit (2026-12-23): a `v*` tag now also starts `semver.yml`, which lists breaking changes and which this workflow does not wait for; see ADR 0073. The release steps are in [RELEASING.md](../RELEASING.md).
 
-Edit (2026-12-26): PR #PRNUM. A tag now runs the dry run too, before the publish job can start. A manual run still never publishes.
+Edit (2026-12-26): PR #126. A tag now runs the dry run too, before the publish job can start. A manual run still never publishes.
