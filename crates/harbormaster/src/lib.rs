@@ -4,6 +4,7 @@
 
 mod access;
 pub mod backup;
+pub mod plan;
 mod queue;
 mod server;
 

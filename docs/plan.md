@@ -124,7 +124,7 @@ The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds
 
 The release 0.2.0-alpha.3 does not wait for it. The reader can be built before that release, but both steps are merged after it.
 
-- [ ] **IMPORT-1. Read a plan file.**
+- [x] **IMPORT-1. Read a plan file.**
   A reader for the format of this file: ID, title, text, done or not, and what each item depends on.
   It never guesses: a line it cannot read, a repeated or unknown ID and a circle are reported with the line.
   It can be built now and is merged after REL-1.
