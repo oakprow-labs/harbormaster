@@ -42,3 +42,5 @@ Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres
 Revisit: raise a limit if real briefs or names reach it. That breaks nobody; lowering one would.
 
 Edit (2026-12-24): the assignee is no longer only a label. Since [ADR 0065](0065-a-task-for-someone-is-kept-for-them.md) only whom a task is for can claim it, and `assign_task` changes that.
+
+Edit (2026-12-24): `Created` has a second field, `new_repo`: whether the name of the repo may be misspelled ([ADR 0066](0066-a-repo-can-limit-its-claims.md)).

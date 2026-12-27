@@ -1,4 +1,5 @@
 mod commands;
+mod hint;
 mod repos;
 #[cfg(unix)]
 mod signal_mask;

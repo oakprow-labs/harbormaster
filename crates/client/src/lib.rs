@@ -173,6 +173,10 @@ impl NewTask {
 pub struct Created {
     /// False if an earlier call had made the same task.
     pub created: bool,
+    /// A remark to show to whoever made the task, such as a question whether its repo is
+    /// spelled right. The task is made all the same. `None` if there is nothing to say, or
+    /// from a server up to `0.2.0-alpha.2`.
+    pub hint: Option<String>,
 }
 
 /// The answer to a request for a lease.
@@ -412,6 +416,9 @@ impl Client {
     /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
     /// has a space, a control character or an empty part around a `/`.
     ///
+    /// If the task's repo has no limit and no other unfinished task, but other repos have, the
+    /// name may be misspelled: the answer then has a [`hint`](Created::hint) with theirs.
+    ///
     /// A server that is too old to know this request makes no task and gives
     /// [`Error::Server`].
     pub async fn create_task(&mut self, task: &NewTask) -> Result<Created, Error> {
@@ -427,8 +434,16 @@ impl Client {
                 request[key] = value.as_str().into();
             }
         }
-        let created = self.field(request, "created").await?;
-        Ok(Created { created })
+        let reply = self.call(request).await?;
+        let created = reply
+            .get("created")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| Error::Protocol("reply has no `created`".into()))?;
+        let hint = reply.get("hint").and_then(Value::as_str);
+        Ok(Created {
+            created,
+            hint: hint.map(str::to_owned),
+        })
     }
 
     pub async fn get_task(&mut self, id: &str) -> Result<Option<Task>, Error> {

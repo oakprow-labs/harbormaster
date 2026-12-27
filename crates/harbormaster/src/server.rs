@@ -12,7 +12,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup};
+use crate::{Access, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -201,6 +201,18 @@ async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> R
     Ok(task.is_some())
 }
 
+/// Asks whether a repo that is new beside others is spelled right. Its task is made by then,
+/// so a list that cannot be read is no error.
+async fn spelling_hint(q: &WriterQueue, repo: &str) -> Option<String> {
+    let listed = q.store().list_repos(now()).await.ok()?;
+    let others: Vec<_> = listed
+        .iter()
+        .map(|r| r.repo.as_str())
+        .filter(|name| *name != repo)
+        .collect();
+    hint::about(repo, "has no limit and no other unfinished task", &others)
+}
+
 fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
     let mut reply = json!({ key: granted });
     if granted {
@@ -323,7 +335,16 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             json!({"ok": true})
         }
         Request::CreateTask(task) => {
-            json!({"created": q.create_task(&task.into(), now()).await?.created})
+            let task = NewTask::from(task);
+            let made = q.create_task(&task, now()).await?;
+            let mut reply = json!({"created": made.created});
+            if made.new_repo
+                && let Some(repo) = &task.repo
+                && let Some(hint) = spelling_hint(q, repo).await
+            {
+                reply["hint"] = hint.into();
+            }
+            reply
         }
         Request::GetTask { id } => {
             json!({"task": q.store().get_task(&id).await?.as_ref().map(task_json)})
@@ -790,6 +811,28 @@ mod tests {
             assert!(line == format!("{whole}\n"), "{} rows", rows.len());
             assert_eq!(turns, expected);
         }
+    }
+
+    /// The task is made by then, so the caller must not get an error.
+    #[tokio::test]
+    async fn a_new_task_has_no_hint_if_the_list_of_repos_cannot_be_read() {
+        async fn create(q: &WriterQueue, id: &str) -> Value {
+            let task = json!({"op":"create_task","id":id,"title":"x","created_by":"ann","repo":id});
+            let (Reply::Line(reply), _) = answer(q, &task.to_string()).await else {
+                panic!("a backup");
+            };
+            reply
+        }
+        let q = queue().await;
+        q.set_repo_limit("web", Some(1)).await.unwrap();
+        let hinted = create(&q, "Web").await;
+        assert!(hinted["hint"].is_string(), "{hinted}");
+
+        let no_tables = connect("turso://:memory:").await.unwrap();
+        assert!(no_tables.list_repos(0).await.is_err());
+        let blind = q.clone().reading(no_tables);
+        assert_eq!(create(&blind, "wEb").await, json!({"created": true}));
+        assert!(q.store().get_task("wEb").await.unwrap().is_some());
     }
 
     #[tokio::test]

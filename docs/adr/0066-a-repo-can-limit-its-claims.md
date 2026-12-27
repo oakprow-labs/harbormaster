@@ -115,3 +115,27 @@ Edit (2026-12-26): rejected for the requests and the commands:
 Edit (2026-12-26): limits of the hint. It does not know a repo whose tasks are all finished and that has no limit, so it can ask about a name that is right. And a task that is made under a misspelled repo still gets no hint, and no limit of the real repo counts for it.
 
 Edit (2026-12-26): tests for the requests and the commands: `harbormaster/tests/server.rs`, `harbormaster/tests/commands.rs` (on Turso, MVCC and Postgres, also after a `kill -9` and with a server that is too old) and `mcp/tests/skill.rs`.
+
+Edit (2026-12-26): a new task gets the hint too. So the last sentence about the limits of the hint above, that a task under a misspelled repo gets none, no longer holds.
+- **The rule and the words are those of `set-repo-limit`.** If the task's repo has no limit and no other unfinished task, but other repos have, `create_task` makes the task and answers `{"created": true, "hint": "is Web spelled right? It has no limit and no other unfinished task. The repos that have either: org/api, web"}`. The server and the command build the text from the same code.
+- An older client reads `created` and ignores the rest. A newer client gets no `hint` from an older server.
+- The client library has it as `Created::hint`, an `Option<String>`, and `task_create` of `harbormaster-mcp` as `hint` in its reply, only if there is one. The skill says what to do then. The repo of a task never changes ([ADR 0071](0071-create-a-task-with-its-brief.md)), so a wrong one is made again and the first is ended.
+- In `Store`, `Created` has a new field, `new_repo`. The `INSERT` that makes the task works it out in its `RETURNING`, on both databases, so a create is still one statement. SQLite does not say whether a subquery there sees the row that was just added, so the rule leaves that row out by its id and the answer is the same either way. Only if it is true does the server ask for the list of repos, as a read beside the writer queue. If that read fails, the answer has no hint, because the task is made.
+
+Edit (2026-12-26): rejected for the hint of a new task:
+- `"new_repo": true` in the reply, without the names: agents have no tool that lists the repos, and each client would need a request and words of its own.
+- The names as a list in the reply: each client would have to write the sentence. The list can be added later and breaks nobody.
+- Refusing the task, or asking for a second request that confirms the name: the first task of every new repo would need it.
+- Reading the list of repos before or after each create: a second round trip to Postgres for every task that has a repo.
+
+Edit (2026-12-26): limits of the hint of a new task:
+- The first task of a new repo gets it, and so does the next one in a repo without a limit whose tasks are all finished. It is a question and no error.
+- A repeated create makes nothing and gets no hint. If the connection broke before the first answer, nobody sees it.
+- On Turso the list for a hint is read on the threads of the lists and counts ([ADR 0089](0089-long-reads-on-their-own-threads.md)). A create that gets a hint can wait there behind long lists. The writer does not wait for it.
+- Two tasks that are made at one moment by two Postgres stores without `hold()` do not see each other, so both can get it.
+- A create in a repo now reads `tasks` until it finds another unfinished task of that repo, as there is no index. With 10,000 finished tasks and that one behind them all, it took 3.9 ms at the median and not 3.5 on Turso, 5.7 and not 5.0 with MVCC, and 0.9 to 1.4 and not 0.4 on Postgres (100 creates each, in two runs on a small shared machine).
+- Because of that read, two creates at one moment can fail on a Postgres database whose default isolation level is `SERIALIZABLE`, if two stores without `hold()` make them: "could not serialize access". Nothing is written, and asking again is safe. A server has one writer, so its creates do not fail this way.
+
+Edit (2026-12-26): tests for the hint of a new task: `crewlog/tests/repo_limits.rs` (also 300 random calls whose answer is worked out from the list before), `harbormaster/tests/server.rs`, `client/tests/wire.rs` and `client.rs`, `mcp/tests/spec.rs` and `skill.rs`. Sources: PostgreSQL, [`INSERT`](https://www.postgresql.org/docs/18/sql-insert.html) ("Only rows that were successfully inserted or updated will be returned"), and SQLite, whose form Turso takes, [`RETURNING`](https://sqlite.org/lang_returning.html) (a subquery there that reads the changed table "might depend on unspecified behavior").
+
+Edit (2026-12-26): the hint of a new task also updates [ADR 0071](0071-create-a-task-with-its-brief.md) and [ADR 0076](0076-create-task-refuses-unknown-fields.md), beside the ones that the status line names.

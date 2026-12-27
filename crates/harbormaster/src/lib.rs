@@ -4,6 +4,7 @@
 
 mod access;
 pub mod backup;
+mod hint;
 mod queue;
 mod server;
 

@@ -130,6 +130,10 @@ impl NewTask {
 pub struct Created {
     /// False if an earlier call had made the same task.
     pub created: bool,
+    /// Whether the name of the task's repo may be misspelled: the repo had no limit and no
+    /// unfinished task, and another repo has one of them. [`Store::list_repos`] gives the
+    /// names of those. Always false if `created` is false or the task has no repo.
+    pub new_repo: bool,
 }
 
 /// How many tasks of one repo may be claimed at once.

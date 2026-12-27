@@ -1192,7 +1192,7 @@ fn tells(args: &[&str]) -> (String, String) {
 fn create_in(c: &mut Conn, repo: &str, ids: &[&str]) {
     for id in ids {
         let task = json!({"op":"create_task","id":id,"title":"x","created_by":"lead","repo":repo});
-        assert_eq!(c.ask(&task), json!({"created": true}));
+        assert_eq!(c.ask(&task)["created"], true);
     }
 }
 
