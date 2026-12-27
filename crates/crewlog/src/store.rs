@@ -360,16 +360,15 @@ pub trait Store {
     /// the usual length. A `ttl` over [`MAX_LEASE_SECS`](crate::MAX_LEASE_SECS) is
     /// `Error::Config`, here and in `renew_lease` and `reclaim_expired`.
     ///
-    /// A task that has an assignee goes only to that name and to names that begin with it
-    /// and a `/`. For any other `owner` it is `Error::Refused` with the code `not_for_you`
-    /// if the claim could have won otherwise, here and in `reclaim_expired` (ADR 0065).
+    /// If the version and the state are right, one of these can still be in the way, here and
+    /// in `reclaim_expired`. The first that is gives an `Error::Refused` with its code:
     ///
-    /// If only the limit of the task's repo is in the way, it is `Error::Refused` with the
-    /// code `repo_full`, here and in `reclaim_expired`. The message says when the next lease
-    /// in that repo ends, if a claim there has one and the limit is not 0 (ADR 0066).
-    ///
-    /// A task that is `waiting` can still be claimed: no claim looks at the links yet (ADR
-    /// 0067).
+    /// - `not_for_you`: a task that has an assignee goes only to that name and to names that
+    ///   begin with it and a `/` (ADR 0065).
+    /// - `waiting`: a blocker of the task is not `done`. The message names at most five of those
+    ///   that are not (ADR 0067).
+    /// - `repo_full`: the task's repo has as many claims as its limit. The message says when
+    ///   the next lease there ends, if a claim has one and the limit is not 0 (ADR 0066).
     fn claim_task_leased(
         &self,
         id: &str,

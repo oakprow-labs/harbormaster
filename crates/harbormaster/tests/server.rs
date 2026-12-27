@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewlog::{Db, NewTask, Store, connect};
+use crewlog::{Db, Link, NewTask, Snapshot, Store, Task, connect};
 use harbormaster::{Server, WriterQueue};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -1260,6 +1260,41 @@ async fn a_task_for_someone_else_is_refused_with_the_name_it_is_for() {
         request["owner"] = "pc/alice".into();
         assert_eq!(c.ask(request).await[granted], true);
     }
+}
+
+/// No request makes a link yet, but a board that is restored can have some.
+#[tokio::test]
+async fn a_task_that_waits_is_refused_with_what_it_waits_for() {
+    let db = database().await;
+    let mut board = Snapshot::default();
+    for (id, state) in [
+        ("open", "open"),
+        ("lapsed", "claimed"),
+        ("b", "open"),
+        ("c", "failed"),
+    ] {
+        let mut task = Task::new(id, "x");
+        task.state = state.into();
+        if state == "claimed" {
+            (task.owner, task.lease_until) = (Some("ann".into()), Some(1));
+        }
+        board.tasks.push(task);
+    }
+    for (task, blocker) in [("open", "b"), ("open", "c"), ("lapsed", "c")] {
+        board.links.push(Link::new(task, blocker));
+    }
+    db.restore(&board, 0).await.unwrap();
+    let mut c = Client::connect(serve(db).await).await;
+    let before = contents(&mut c).await;
+
+    let claim = json!({"op":"claim_task","id":"open","owner":"bob","expected_version":1});
+    let says = "open is waiting for b (open), c (failed)";
+    let refused = json!({"error": says, "code": "waiting"});
+    assert_eq!(c.ask(claim).await, refused);
+    let takeover = json!({"op":"reclaim_expired","id":"lapsed","owner":"bob","version":1,"ttl":60});
+    let refused = json!({"error": "lapsed is waiting for c (failed)", "code": "waiting"});
+    assert_eq!(c.ask(takeover).await, refused);
+    assert_eq!(contents(&mut c).await, before);
 }
 
 /// The first request is the one docs/USAGE.md shows. The task is made at the store, long

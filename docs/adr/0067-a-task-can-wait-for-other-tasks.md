@@ -133,3 +133,57 @@ Edit (2026-12-24): tests for step 2: `crewlog/tests/links.rs` (every refusal, 99
 Revisit: an index on `blocker`, if boards keep tens of thousands of links. It is a new schema number and breaks nobody.
 
 Edit (2026-12-26): "no such table: task_blockers" are Turso's words; Postgres says that the relation does not exist. From step 2 on, `insert_task` and `create_task` read the links too, so on a database that has not been upgraded they fail in the same way.
+
+Edit (2026-12-26): beside the ones that the status line names, this record updates [ADR 0060](0060-refusal-codes-and-portable-text.md), [ADR 0065](0065-a-task-for-someone-is-kept-for-them.md) and [ADR 0066](0066-a-repo-can-limit-its-claims.md), from step 3 on.
+
+Edit (2026-12-26): step 3, a task that waits cannot be claimed or taken over.
+
+Edit (2026-12-26): The rule is part of the one statement that makes a claim, beside those for the assignee ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)) and for the limit of the repo ([ADR 0066](0066-a-repo-can-limit-its-claims.md)), and it is the same text as in the `CASE` above. So no one can begin a task between a check and the claim. `reclaim_expired` has it too.
+
+Edit (2026-12-26): The refusal has the code `waiting` and names the blockers that are not `done`, at most five: `t5 is waiting for t1 (claimed), t2 (failed)`. Nothing changes.
+
+Edit (2026-12-26): **If several things are in the way, the first of these is reported:**
+| | Answer | Why it comes here |
+|---|---|---|
+| 1 | `false`: another version or state, or a lease that has not ended | The caller has an old picture of the task. It has to read it again first. |
+| 2 | `not_for_you` | It holds until someone assigns the task again. No waiting helps this caller. |
+| 3 | `waiting` | A free place in the repo would not help. |
+| 4 | `repo_full` | It is the only thing left, so a free place does help. |
+- The server still asks for the brief before all four.
+- `not_for_you` no longer means that another name would have won: the task can wait as well.
+- Renewing, finishing, releasing, assigning and writing notes do not look at the links. So whoever holds a task that waits can go on with it, and once it is released it is `waiting` again.
+- Only a few claims are held on a task that waits: those that an older version made, which ignores links, and those in a database or a backup that someone changed by hand. Such a claim cannot be taken over when its lease ends. It is refused as `waiting` until the blockers are done or the links are removed.
+
+Edit (2026-12-26): **No new lock on Postgres.** A claim goes by what was committed before its statement began, and it does not wait for someone who is just finishing a blocker. An old picture can only refuse a claim that would now win, never let one through too early, because `done` is final and a task gets no new links after it is made. Whoever changes one of these two needs a lock here.
+
+Edit (2026-12-26): If the last blocker is done after the claim lost and before the reason is read, the answer is `false`, or `repo_full` if the repo has no place left at that moment. After `false` the caller sees a task that is `open`, and asking again wins.
+
+Edit (2026-12-26): Until step 4, `harbormaster-mcp` reads the task first and answers "is already waiting" without sending a claim.
+
+Edit (2026-12-26): rejected for step 3:
+- `false` without a reason: a worker could not tell a task that someone else took from one that is not ready, and would read it again to find out.
+- A check in a statement of its own before the claim: one more read for each claim, and the task can change in between.
+- `waiting` before `not_for_you`: a worker would come back for a task that it can never have.
+- `repo_full` before `waiting`: a worker would wait for a place that does not help it.
+- Locking the rows of the blockers in the claim: finishing a blocker and claiming what waits for it would hold each other up, and the answer would be no safer.
+- Letting a takeover through, because the task had begun already: a worker would go on with a task whose blocker is not done, which is what a link forbids.
+
+Edit (2026-12-26): what step 3 costs. A claim on a board of 10,000 tasks that all have as many blockers as the table says (unoptimised build, a small shared machine, before and after in turn). Each range is the lowest and the highest median of three runs of 200 claims, in ms:
+| Blockers of each task | Turso before | after | MVCC before | after | Postgres before | after |
+|---|---|---|---|---|---|---|
+| none | 4.7–7.0 | 5.0–5.9 | 4.5–6.8 | 4.8–6.0 | 1.1–2.4 | 0.7–1.2 |
+| 1, done | 4.7–7.0 | 5.2–8.0 | 4.6–6.1 | 3.9–8.0 | 1.1–3.0 | 1.0–1.3 |
+| 1, done, a takeover | 4.7–7.0 | 5.1–7.0 | 3.0–6.9 | 4.8–5.1 | 1.0–2.1 | 1.0–1.1 |
+| 10, done | 4.7–7.0 | 6.9–7.0 | 3.2–7.0 | 3.5–5.1 | 0.5–2.0 | 1.1–1.7 |
+| 100, done (300 tasks) | 3.1–6.0 | 5.6–6.9 | 4.5–8.0 | 6.5–10.0 | 1.1–2.6 | 1.3–2.8 |
+| 1, open: now refused | 4.6–5.0 | 3.6–8.6 | 4.5–6.1 | 3.5–3.6 | 1.0–1.1 | 0.2–0.4 |
+
+Edit (2026-12-26): So on this machine a claim costs about the same as before up to 10 blockers, and with 100 it can take 1 to 3 ms longer. The rule looks only at the links of the one task and finds each blocker by its id, so the size of the board hardly matters.
+
+Edit (2026-12-26): Postgres does so only once it has [statistics](https://www.postgresql.org/docs/18/routine-vacuuming.html#VACUUM-FOR-STATISTICS) of the two tables. Just after a restore it has none until autovacuum has analysed them, and until then a claim of a task that has blockers reads the whole of `tasks`. That adds about 0.5 ms with 10,000 tasks and 5 to 6 ms with 100,000. Running `ANALYZE` after a restore ends it at once.
+
+Edit (2026-12-26): tests for step 3: `crewlog/tests/links.rs` (a blocker in each state for claims and takeovers, every other reason beside this one, what a holder can still do, 25 random boards on each database against the rule written a second time), `claim_races.rs` (a blocker that is done, fails or loses its link while five others claim, workers that ask for every task of a chain and a diamond, two Postgres stores at three isolation levels), `claim_crash.rs` (`kill -9` while a program works through a chain), `crewlog/src/schema.rs` (no deadlock with an upgrade) and `harbormaster/tests/server.rs` (the refusal on the wire).
+
+Revisit: a request that gives a worker the next task that is ready, if many workers ask in vain. It breaks nobody.
+
+Edit (2026-12-26): statistics do not always end it. Postgres 16.2 can still join the two tables by reading the index of `tasks` from the lowest id up to the blocker (a merge join). This happened when the statistics were made while every blocker was among the 20 lowest ids and a later task waited for the highest one: about 1 ms with 10,000 tasks instead of 0.02 ms. With 100,000 tasks one run of this saw 11 to 12 ms, and another did not get the merge join. Nothing is wrong in the answer, only the time.

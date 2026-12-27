@@ -30,3 +30,5 @@ Edit (2026-12-24): a code can also mean "not now". `repo_full` ([ADR 0066](0066-
 Edit (2026-12-26): a correction to when `repo_full` passes. It passes when enough claims of the repo have ended, and its text names the next lease to end, if a claim there has one. For a paused repo it passes only when the limit is raised, and its text names no lease.
 
 Edit (2026-12-26): for a paused repo, `repo_full` passes when its limit is raised or taken away.
+
+Edit (2026-12-26): `waiting` ([ADR 0067](0067-a-task-can-wait-for-other-tasks.md)) can pass by itself too, once every blocker of the task is `done`; its text names at most five of those that are not. If one is `failed` or `missing`, its link has to be removed first.

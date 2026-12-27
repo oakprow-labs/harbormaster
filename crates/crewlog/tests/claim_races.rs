@@ -1,13 +1,15 @@
 //! Creates, claims, renewals, reclaims, releases, reassignments and notes that hit one task at
 //! the same moment over separate connections: several stores on one Turso file (plain WAL and
 //! MVCC), or the connection pool of one Postgres store. Also claims of several tasks of one
-//! repo that has a limit.
+//! repo that has a limit, and of tasks that wait for others.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crewlog::{Error, NewTask, Note, PgStore, Store, Task, TursoStore};
+use crewlog::{Error, Link, NewTask, Note, PgStore, Snapshot, Store, Task, TursoStore};
 use tokio::sync::Barrier;
+use tokio::task::JoinSet;
 
 const OWNERS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
 const ROUNDS: usize = 25;
@@ -20,10 +22,18 @@ enum Op {
     Reclaim(&'static str, i64, i64, i64),
     Release(&'static str, i64, i64),
     Assign(Option<&'static str>, i64, i64),
+    /// With the outcome last.
+    Finish(&'static str, i64, i64, &'static str),
+    /// Takes away the blocker that `blocker_of` names.
+    Unblock,
+}
+
+fn blocker_of(id: &str) -> String {
+    format!("before-{id}")
 }
 
 /// Asks again while the database is busy: a busy error writes nothing. A task that is for
-/// someone else, or in a full repo, counts as lost.
+/// someone else, waits for another one or is in a full repo counts as lost.
 async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
     loop {
         let done = match op {
@@ -32,10 +42,14 @@ async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
             Op::Reclaim(who, v, now, ttl) => s.reclaim_expired(id, who, v, now, ttl).await,
             Op::Release(who, v, now) => s.release_task(id, who, v, now).await,
             Op::Assign(to, v, now) => s.assign_task(id, to, v, now).await,
+            Op::Finish(who, v, now, how) => s.finish_task(id, who, v, now, how).await,
+            Op::Unblock => s.remove_blocker(id, &blocker_of(id)).await,
         };
         match done {
             Err(Error::Busy { .. }) => {}
-            Err(Error::Refused { code, .. }) if code == "not_for_you" || code == "repo_full" => {
+            Err(Error::Refused { code, .. })
+                if matches!(&*code, "not_for_you" | "waiting" | "repo_full") =>
+            {
                 return false;
             }
             done => return done.unwrap(),
@@ -412,6 +426,139 @@ async fn two_tasks_that_name_each_other<S: Store + Send + Sync + 'static>(stores
     assert!(stores[0].list_tasks(None).await.unwrap().is_empty());
 }
 
+/// The one blocker of a task is done, fails or is taken away at the moment at which five ask
+/// for the task. It is open, or a claim that nobody could have today has ended.
+async fn the_end_of_a_blocker_against_claims<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    let mut board = Snapshot::default();
+    for round in 0..ROUNDS {
+        let mut wanted = Task::new(format!("t{round}"), "contested");
+        let mut blocker = Task::new(blocker_of(&wanted.id), "x");
+        for (t, held, until) in [
+            (&mut wanted, round % 2 == 1, 100),
+            (&mut blocker, true, 500),
+        ] {
+            if held {
+                t.state = "claimed".into();
+                t.owner = Some("ann".into());
+                t.lease_until = Some(until);
+            }
+        }
+        board.links.push(Link::new(&wanted.id, &blocker.id));
+        board.tasks.extend([wanted, blocker]);
+    }
+    // With this time a restore raises each version by one.
+    stores[0].restore(&board, 0).await.unwrap();
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        let ask = |who| match round % 2 {
+            0 => Op::ClaimLeased(who, 1, 100, 30),
+            _ => Op::Reclaim(who, 1, 100, 30),
+        };
+        let mut ops = OWNERS.map(|who| (id.clone(), ask(who)));
+        ops[0] = match round % 3 {
+            0 => (blocker_of(&id), Op::Finish("ann", 1, 100, "done")),
+            1 => (blocker_of(&id), Op::Finish("ann", 1, 100, "failed")),
+            _ => (id.clone(), Op::Unblock),
+        };
+        let won = race_each(stores, ops).await;
+        assert!(won[0], "{id}: {won:?}");
+        let early = wins(&won[1..]);
+        let late = run(&*stores[0], &id, ask("late")).await;
+        let wanted = usize::from(round % 3 != 1);
+        assert_eq!(early + usize::from(late), wanted, "{id}: {won:?}, {late}");
+        let version = 1 + i64::try_from(wanted).unwrap();
+        assert_eq!(the_task(stores, &id).await.version, version, "{id}");
+    }
+}
+
+/// Which tasks each one waits for: a chain of five, and a diamond.
+const DRAINED: [&[usize]; 9] = [&[], &[0], &[1], &[2], &[3], &[], &[5], &[5], &[6, 7]];
+
+/// Asks for every unfinished task, ready or not, until all are done. The first time that it is
+/// told to wait, it stops at `told` until all are there. `ending` says of which tasks someone
+/// has begun to write the end: only then may what waits for them begin.
+async fn drain<S: Store>(
+    s: &S,
+    who: &'static str,
+    told: &Barrier,
+    ending: &[AtomicBool; DRAINED.len()],
+) {
+    let mut asked_early = false;
+    loop {
+        let tasks = s.list_tasks(None).await.unwrap();
+        if tasks.iter().all(|t| t.state == "done") {
+            return;
+        }
+        for t in tasks {
+            if matches!(&*t.state, "claimed" | "done") {
+                continue;
+            }
+            match s.claim_task_leased(&t.id, who, t.version, 100, 30).await {
+                Ok(true) => {}
+                Ok(false) | Err(Error::Busy { .. }) => continue,
+                Err(Error::Refused { code, .. }) if code == "waiting" => {
+                    if !asked_early {
+                        asked_early = true;
+                        told.wait().await;
+                    }
+                    continue;
+                }
+                Err(e) => panic!("{e}"),
+            }
+            let i: usize = t.id.parse().unwrap();
+            let ended = |blocker: &usize| ending[*blocker].load(Ordering::SeqCst);
+            assert!(DRAINED[i].iter().all(ended), "{who} began {i} too early");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            ending[i].store(true, Ordering::SeqCst);
+            assert!(run(s, &t.id, Op::Finish(who, 1, 110, "done")).await);
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// The first store holds the first task of the chain and that of the diamond until the workers
+/// on the other five were each told to wait. Without that, a worker that has the file for itself
+/// can come to every task when it is ready, and nobody ever asks too early.
+async fn workers_that_drain_a_chain_and_a_diamond<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+) {
+    for (i, blockers) in DRAINED.iter().enumerate() {
+        let blockers: Vec<_> = blockers.iter().map(usize::to_string).collect();
+        let blockers: Vec<_> = blockers.iter().map(String::as_str).collect();
+        let new = blocked(&i.to_string(), &blockers);
+        assert_eq!(create(&*stores[0], &new).await, Some(true));
+    }
+    let (lead, firsts) = (&*stores[0], ["0", "5"]);
+    for id in firsts {
+        assert!(run(lead, id, Op::ClaimLeased("lead", 0, 100, 30)).await);
+    }
+    let ending: Arc<[AtomicBool; DRAINED.len()]> = Arc::default();
+    let told = Arc::new(Barrier::new(stores.len()));
+    let mut workers = JoinSet::new();
+    for (who, s) in OWNERS.into_iter().zip(stores).skip(1) {
+        let (s, told, ending) = (Arc::clone(s), Arc::clone(&told), Arc::clone(&ending));
+        workers.spawn(async move { drain(&*s, who, &told, &ending).await });
+    }
+    let drained = async {
+        tokio::select! {
+            _ = told.wait() => {}
+            ended = workers.join_next() => panic!("one did not have to wait: {ended:?}"),
+        }
+        for id in firsts {
+            ending[id.parse::<usize>().unwrap()].store(true, Ordering::SeqCst);
+            assert!(run(lead, id, Op::Finish("lead", 1, 110, "done")).await);
+        }
+        while let Some(ended) = workers.join_next().await {
+            ended.unwrap();
+        }
+    };
+    let in_time = tokio::time::timeout(Duration::from_secs(60), drained).await;
+    in_time.expect("the workers do not drain the board");
+    let tasks = stores[0].list_tasks(None).await.unwrap();
+    let once = tasks.iter().all(|t| (&*t.state, t.version) == ("done", 1));
+    assert!(once && tasks.len() == DRAINED.len(), "{tasks:?}");
+}
+
 /// Whether this call was told that the note is there.
 async fn put_on_task<S: Store>(s: &S, note: &Note, task: &str) -> bool {
     loop {
@@ -683,6 +830,15 @@ async fn two_postgres_stores_make_tasks_with_all_their_links() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_postgres_stores_wait_for_the_same_blockers() {
+    for level in LEVELS {
+        if let Some(stores) = two_postgres_stores("blockers", level).await {
+            the_end_of_a_blocker_against_claims(&stores).await;
+        }
+    }
+}
+
 macro_rules! on_every_backend {
     ($($race:ident),* $(,)?) => {
         mod plain_wal {$(
@@ -725,4 +881,6 @@ on_every_backend!(
     claims_and_takeovers_under_one_limit,
     claims_of_tasks_that_are_being_made,
     random_calls_under_one_limit,
+    the_end_of_a_blocker_against_claims,
+    workers_that_drain_a_chain_and_a_diamond,
 );

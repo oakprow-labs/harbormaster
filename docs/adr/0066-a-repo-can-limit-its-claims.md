@@ -139,3 +139,5 @@ Edit (2026-12-26): limits of the hint of a new task:
 Edit (2026-12-26): tests for the hint of a new task: `crewlog/tests/repo_limits.rs` (also 300 random calls whose answer is worked out from the list before), `harbormaster/tests/server.rs`, `client/tests/wire.rs` and `client.rs`, `mcp/tests/spec.rs` and `skill.rs`. Sources: PostgreSQL, [`INSERT`](https://www.postgresql.org/docs/18/sql-insert.html) ("Only rows that were successfully inserted or updated will be returned"), and SQLite, whose form Turso takes, [`RETURNING`](https://sqlite.org/lang_returning.html) (a subquery there that reads the changed table "might depend on unspecified behavior").
 
 Edit (2026-12-26): the hint of a new task also updates [ADR 0071](0071-create-a-task-with-its-brief.md) and [ADR 0076](0076-create-task-refuses-unknown-fields.md), beside the ones that the status line names.
+
+Edit (2026-12-26): with [ADR 0067](0067-a-task-can-wait-for-other-tasks.md) there is one more reason. `waiting` comes after `not_for_you` and before `repo_full`.

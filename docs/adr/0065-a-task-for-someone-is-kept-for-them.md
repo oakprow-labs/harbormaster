@@ -95,3 +95,5 @@ Edit (2026-12-24): rejected for the tool:
 - Reading the task again for the answer: that can fail after the change is made, or show a later one.
 
 Edit (2026-12-24): tests for the tool: `mcp/tests/spec.rs`, `mcp/tests/mcp.rs`, `mcp/tests/no_server.rs` and `mcp/tests/skill.rs`.
+
+Edit (2026-12-26): with [ADR 0067](0067-a-task-can-wait-for-other-tasks.md) a claim can also be refused because the task waits for others. `not_for_you` comes before both, so it no longer means that another name would have won.
