@@ -111,20 +111,6 @@ impl Place {
         }
     }
 
-    /// The first column, text, of every row that `sql` gives.
-    pub async fn texts(&self, sql: &str) -> Vec<String> {
-        match self {
-            Self::Turso { dir, .. } => {
-                let rows = turso_texts(&turso_connection(dir).await, sql, &[0]).await;
-                rows.into_iter().flatten().collect()
-            }
-            Self::Postgres { url, schema } => sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
-                .fetch_all(&mut pg_connection(url, schema).await)
-                .await
-                .unwrap(),
-        }
-    }
-
     /// Every column of every table the database really has, in the order of the tables'
     /// names. The database's own tables are left out.
     pub async fn columns(&self) -> Vec<Column> {

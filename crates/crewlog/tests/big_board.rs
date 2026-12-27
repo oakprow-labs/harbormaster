@@ -9,7 +9,7 @@ use crewlog::{Db, NewTask, SCHEMA_NUMBER, Store};
 
 mod place;
 
-use place::Place;
+use place::{Place, pg_connection, turso_connection, turso_texts};
 
 /// The ended tasks of the small board.
 const FEW: usize = 200;
@@ -37,6 +37,32 @@ async fn add_ended(place: &Place, count: usize) {
     };
     let insert = format!("INSERT INTO tasks (id, title, state, version, repo) {rows}");
     place.sql(&[insert]).await;
+    // Postgres chooses its plan from what it knows of the table. A server with autovacuum
+    // learns it by itself, some time after so many rows; the test does not wait for that.
+    if matches!(place, Place::Postgres { .. }) {
+        place.sql(&["ANALYZE tasks".into()]).await;
+    }
+}
+
+/// The first column, text, of every row that `sql` gives.
+async fn texts(place: &Place, sql: &'static str) -> Vec<String> {
+    match place {
+        Place::Turso { dir, .. } => {
+            let rows = turso_texts(&turso_connection(dir).await, sql, &[0]).await;
+            rows.into_iter().flatten().collect()
+        }
+        Place::Postgres { url, schema } => sqlx::query_scalar(sql)
+            .fetch_all(&mut pg_connection(url, schema).await)
+            .await
+            .unwrap(),
+    }
+}
+
+async fn columns(place: &Place) -> Vec<(String, String, bool)> {
+    let all = place.columns().await;
+    all.into_iter()
+        .map(|c| (c.table, c.name, c.is_text))
+        .collect()
 }
 
 async fn timed<T>(call: impl Future<Output = T>) -> Duration {
@@ -182,7 +208,7 @@ async fn the_repos_agree_with_the_tasks_however_they_end_and_come_back() {
             assert_eq!(listed, unfinished_repos(&s).await, "{at}");
         }
         if matches!(place, Place::Turso { .. }) {
-            assert_eq!(place.texts("PRAGMA integrity_check").await, ["ok"]);
+            assert_eq!(texts(&place, "PRAGMA integrity_check").await, ["ok"]);
         }
     }
 }
@@ -194,8 +220,7 @@ async fn has_the_index(place: &Place) -> bool {
             "SELECT indexname::text FROM pg_indexes WHERE schemaname = current_schema()"
         }
     };
-    place
-        .texts(sql)
+    texts(place, sql)
         .await
         .iter()
         .any(|n| n == "tasks_unfinished")
@@ -209,15 +234,15 @@ async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_in
         assert!(has_the_index(&place).await, "{}: a new one", place.name());
         s.create_task(&new_task("t", Some("web")), 0).await.unwrap();
         let before = s.snapshot().await.unwrap();
+        let columns_before = columns(&place).await;
         place.sql(&["DROP INDEX tasks_unfinished".into()]).await;
         drop(s);
 
         let s = place.store().await;
         assert!(has_the_index(&place).await, "{}", place.name());
         assert_eq!(s.snapshot().await.unwrap(), before);
-        let number = place
-            .texts("SELECT CAST(version AS TEXT) FROM schema_version")
-            .await;
+        assert_eq!(columns(&place).await, columns_before);
+        let number = texts(&place, "SELECT CAST(version AS TEXT) FROM schema_version").await;
         assert_eq!(number, [SCHEMA_NUMBER.to_string()]);
         s.migrate().await.unwrap();
     }
