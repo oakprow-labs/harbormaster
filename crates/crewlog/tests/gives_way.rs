@@ -321,3 +321,22 @@ async fn a_lost_claim_or_takeover_gives_way_only_once() {
 fn not_for_you(out: Result<bool, Error>) -> bool {
     matches!(out, Err(Error::Refused { code, .. }) if code == "not_for_you")
 }
+
+#[tokio::test]
+async fn a_write_of_links_that_is_dropped_at_its_first_pause_stores_nothing() {
+    for mvcc in [false, true] {
+        let folder = Folder::new(&format!("drop-links-{mvcc}"));
+        let s = folder.open(mvcc).await;
+        s.migrate().await.unwrap();
+        s.insert_task("a", "work", 0).await.unwrap();
+        let mut new = NewTask::new("linked", "work", "ann");
+        new.blocked_by = vec!["a".into()];
+        assert!(s.create_task(&new, 0).await.unwrap().created);
+        let before = s.snapshot().await.unwrap();
+        new.id = "new".into();
+
+        drop_at_first_pause("create_task", s.create_task(&new, 1)).await;
+        drop_at_first_pause("remove_blocker", s.remove_blocker("linked", "a")).await;
+        assert_eq!(s.snapshot().await.unwrap(), before);
+    }
+}

@@ -6,7 +6,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{RwLock, RwLockReadGuard, oneshot};
-use turso::transaction::TransactionBehavior;
+use turso::transaction::{Transaction, TransactionBehavior};
 use turso::{Connection, Database, Row, Value};
 
 use crate::new_mvcc;
@@ -83,6 +83,10 @@ const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?1
 const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
        AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?5)))";
+
+/// Whether the id in `?1` is in no link.
+const NOT_IN_A_LINK: &str =
+    "NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = ?1 OR blocker = ?1)";
 
 /// Handle to a background checkpoint loop; dropping it stops the loop.
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
@@ -621,6 +625,13 @@ impl TursoStore {
         Ok(false)
     }
 
+    /// Refuses the id of a new task that is still in a link.
+    async fn check_none_left(&self, id: &str) -> Result<(), Error> {
+        let sql = "SELECT task, blocker FROM task_blockers
+             WHERE task = ?1 OR blocker = ?1 ORDER BY task, blocker";
+        links::check_none_left(id, &self.rows(sql, vec![s(id)], link).await?)
+    }
+
     /// [`Store::get_note`] without giving way, for a write that reads after it has run.
     async fn note_by_id(&self, id: &str) -> Result<Option<Note>, Error> {
         let rows = self
@@ -787,6 +798,63 @@ async fn fetch<T>(
     Ok(out)
 }
 
+/// What a transaction did. The outer error is one of the database, which `retrying` can ask
+/// again after, and the inner one is for the caller.
+type Work<T> = Result<Result<T, Error>, turso::Error>;
+
+/// Commits the transaction if both results are good, and rolls it back if not.
+async fn end<T>(tx: Transaction<'_>, work: Work<T>) -> Work<T> {
+    if let Ok(Ok(_)) = work {
+        tx.commit().await?;
+    } else {
+        // The caller needs the first error, not this one.
+        let _ = tx.rollback().await;
+    }
+    work
+}
+
+/// Adds the task without its links and gives its `new_repo`. `None` if the id has a task or
+/// is in a link.
+async fn insert_new(
+    conn: &Connection,
+    new: &NewTask,
+    now: i64,
+) -> Result<Option<bool>, turso::Error> {
+    let sql = format!(
+        "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+         created_by, created_at, updated_at, brief)
+         SELECT ?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7 WHERE {NOT_IN_A_LINK}
+         ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
+    );
+    let row = vec![
+        s(&new.id),
+        s(&new.title),
+        text_or_null(&new.repo),
+        text_or_null(&new.assignee),
+        s(&new.created_by),
+        Value::Integer(now),
+        text_or_null(&new.brief),
+    ];
+    let made = fetch(conn, &sql, row, |r| Ok(int(r.get_value(0)?)? != 0)).await?;
+    Ok(made.first().copied())
+}
+
+/// `insert_new` with the links. The caller rolls back if a blocker does not exist.
+async fn insert_linked(conn: &Connection, new: &NewTask, now: i64) -> Work<Option<bool>> {
+    let made = insert_new(conn, new, now).await?;
+    if made.is_some() {
+        let sql = "INSERT INTO task_blockers (task, blocker)
+             SELECT ?1, id FROM tasks WHERE id = ?2";
+        let mut insert = conn.prepare(sql).await?;
+        for blocker in &new.blocked_by {
+            if insert.execute(vec![s(&new.id), s(blocker)]).await? == 0 {
+                return Ok(Err(crate::no_such_task(blocker)));
+            }
+        }
+    }
+    Ok(Ok(made))
+}
+
 async fn table_exists(conn: &Connection, table: &str) -> Result<bool, turso::Error> {
     let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1";
     let found = fetch(conn, sql, vec![s(table)], |_| Ok(())).await?;
@@ -883,9 +951,8 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
     Ok(())
 }
 
-/// Fills an empty database with `board` and reads it back. The caller commits if both
-/// results are good and rolls back if not.
-async fn fill(conn: &Connection, board: &Snapshot) -> Result<Result<(), Error>, turso::Error> {
+/// Fills an empty database with `board` and reads it back.
+async fn fill(conn: &Connection, board: &Snapshot) -> Work<()> {
     if let Err(e) = check_empty(conn).await? {
         return Ok(Err(e));
     }
@@ -955,46 +1022,54 @@ impl Store for TursoStore {
 
     async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         crate::check_task(id, title)?;
-        self.run(
+        // If there is such a task, the insert goes ahead and gives the error for that.
+        let sql = format!(
             "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
-             VALUES (?1, ?2, 'open', NULL, 0, ?3, ?3)",
-            vec![s(id), s(title), Value::Integer(now)],
-        )
-        .await
-        .map(drop)
+             SELECT ?1, ?2, 'open', NULL, 0, ?3, ?3
+             WHERE {NOT_IN_A_LINK} OR EXISTS (SELECT 1 FROM tasks WHERE id = ?1)"
+        );
+        let row = vec![s(id), s(title), Value::Integer(now)];
+        if self.run(&sql, row).await? == 1 {
+            return Ok(());
+        }
+        self.check_none_left(id).await?;
+        Err(crate::deleted_meanwhile())
     }
 
     async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
         crate::check_new_task(new)?;
-        let sql = format!(
-            "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
-             created_by, created_at, updated_at, brief)
-             VALUES (?1, ?2, 'open', NULL, 0, ?3, ?4, ?5, ?6, ?6, ?7)
-             ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
-        );
-        let row = vec![
-            s(&new.id),
-            s(&new.title),
-            text_or_null(&new.repo),
-            text_or_null(&new.assignee),
-            s(&new.created_by),
-            Value::Integer(now),
-            text_or_null(&new.brief),
-        ];
         let made = self
-            .writing(|| {
-                fetch(&self.conn, &sql, row.clone(), |r| {
-                    Ok(int(r.get_value(0)?)? != 0)
-                })
+            .writing(|| async {
+                if new.blocked_by.is_empty() {
+                    return insert_new(&self.conn, new, now).await.map(Ok);
+                }
+                let mut conn = self.db.connect()?;
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .await?;
+                let made = insert_linked(&tx, new, now).await;
+                end(tx, made).await
             })
-            .await?;
-        match made.first() {
-            Some(&new_repo) => Ok(Created {
+            .await??;
+        match made {
+            Some(new_repo) => Ok(Created {
                 created: true,
                 new_repo,
             }),
-            None => crate::already_there(new, self.task_by_id(&new.id).await?),
+            None => {
+                let stored = self.task_by_id(&new.id).await?;
+                if stored.is_none() {
+                    self.check_none_left(&new.id).await?;
+                }
+                crate::already_there(new, stored)
+            }
         }
+    }
+
+    async fn remove_blocker(&self, id: &str, blocker: &str) -> Result<bool, Error> {
+        let sql = "DELETE FROM task_blockers WHERE task = ?1 AND blocker = ?2";
+        let changed = self.run(sql, vec![s(id), s(blocker)]).await?;
+        Ok(changed == 1)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
@@ -1136,12 +1211,7 @@ impl Store for TursoStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .await?;
             let filled = fill(&tx, &board).await;
-            if let Ok(Ok(())) = filled {
-                tx.commit().await?;
-            } else {
-                tx.rollback().await?;
-            }
-            filled
+            end(tx, filled).await
         })
         .await?
     }

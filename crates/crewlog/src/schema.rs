@@ -681,7 +681,13 @@ mod tests {
         let to = WAITING[at].len();
         let s = pg.store().await;
         s.upgrade(&pg_store::STEPS[..2]).await.unwrap();
-        s.insert_task("t", "x", 5).await.unwrap();
+        // `insert_task` reads the links, which this database does not have yet.
+        pg.sql(format!(
+            "INSERT INTO {}.tasks (id, title, state, version, created_at, updated_at)
+             VALUES ('t', 'x', 'open', 0, 5, 5)",
+            pg.schema
+        ))
+        .await;
         let before = pg.task_row("t").await;
 
         let told = format!("{at} {}", pg.schema);
@@ -809,6 +815,58 @@ mod tests {
                 last = claimer.await.unwrap().max(last);
             }
             assert!(last > 0);
+            pg.drop_schema().await;
+        }
+    }
+
+    /// The step takes the tables in the opposite order to a creation with links and to a list.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_postgres_upgrade_and_tasks_with_links_do_not_deadlock() {
+        const LINKS_FIRST: [Step; 5] = [
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            pg_store::STEPS[3],
+            &[
+                "ALTER TABLE task_blockers ADD COLUMN extra TEXT",
+                "ALTER TABLE tasks ADD COLUMN extra TEXT",
+            ],
+        ];
+        for _ in 0..12 {
+            let Some(pg) = Pg::new("linkers").await else {
+                return;
+            };
+            let s = Arc::new(pg.store().await);
+            s.migrate().await.unwrap();
+            s.insert_task("a", "x", 0).await.unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let writers: Vec<_> = (0..3)
+                .map(|w| {
+                    let (s, stop) = (Arc::clone(&s), Arc::clone(&stop));
+                    tokio::spawn(async move {
+                        let mut made = 0;
+                        while !stop.load(Ordering::Relaxed) {
+                            let mut new = NewTask::new(format!("{w}-{made}"), "x", "lead");
+                            new.blocked_by = vec!["a".into()];
+                            assert!(s.create_task(&new, 0).await.unwrap().created);
+                            let waiting = s.list_tasks(Some("waiting")).await.unwrap();
+                            assert!(waiting.iter().any(|t| t.id == new.id));
+                            assert!(s.remove_blocker(&new.id, "a").await.unwrap());
+                            made += 1;
+                        }
+                        made
+                    })
+                })
+                .collect();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pg.store().await.upgrade(&LINKS_FIRST).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            stop.store(true, Ordering::Relaxed);
+            let mut made = 1;
+            for w in writers {
+                made += w.await.unwrap();
+            }
+            assert_eq!(s.list_tasks(Some("open")).await.unwrap().len(), made);
             pg.drop_schema().await;
         }
     }

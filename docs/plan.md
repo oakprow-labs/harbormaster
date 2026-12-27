@@ -63,7 +63,7 @@ A task can wait for other tasks. The design is proposed and not yet accepted.
   Done when an older database upgrades with every row kept and links survive a backup and restore.
   _Depends on: LIMIT-1._
 
-- [ ] **LINK-2. Make and remove links in the store.**
+- [x] **LINK-2. Make and remove links in the store.**
   A new task can name its blockers, which must exist, so no circle can form. A link can be removed.
   Done when tests cover each refusal, and a task and its links are written together or not at all.
   _Depends on: LINK-1._
