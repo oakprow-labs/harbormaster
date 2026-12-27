@@ -35,8 +35,9 @@ loopback, or over a private network by the peers you list. We care most about:
   or the server accepting a wildcard or public address or a range that reaches
   public addresses.
 - A web page in a browser making the server run an operation.
-- A request, a reply or a backup file that makes a program crash, hang or use
-  memory without bound.
+- A request, a reply or a backup file that makes a program crash or hang, or
+  use far more memory than its size explains. Very large input is a known limit,
+  below.
 - A request that runs SQL of the sender's choice, or reads or writes files.
 - A database password that harbormaster writes into a reply, a log or an error
   message.
@@ -63,6 +64,14 @@ These are how harbormaster works today. They are not vulnerabilities to report:
   encrypts them.
 - No limit on how many connections the server takes, so a peer that may
   connect can use up its resources.
+- Not every size is bounded. The server reads request lines of at most 1 MiB,
+  but builds each reply whole, however large the board is. The client library
+  reads a reply of any length unless the caller sets `set_reply_limit`, and
+  waits for it unless the caller sets a timeout. The `harbormaster` commands
+  that ask a server, and `harbormaster-mcp`, put no size limit on a reply;
+  `harbormaster-mcp` puts none on a line from its standard input, and
+  `harbormaster restore` none on a backup file, which it reads into memory.
+  Running out of memory only because one of these is very large is not a report.
 - Board text is not filtered. Whoever can write to the board can put text in
   front of the agents that read it, including text that tries to instruct them.
 - The database URL is on the server's command line, where local users can read
