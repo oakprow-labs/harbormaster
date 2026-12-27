@@ -16,6 +16,7 @@ enum Job {
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
     Assign(String, Option<String>, i64, i64, Reply<bool>),
+    RemoveBlocker(String, String, Reply<bool>),
     RepoLimit(String, Option<i64>, Reply<()>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
@@ -81,6 +82,9 @@ impl WriterQueue {
                     }
                     Job::Assign(id, to, v, now, r) => {
                         answer(r, worker.assign_task(&id, to.as_deref(), v, now).await)
+                    }
+                    Job::RemoveBlocker(id, blocker, r) => {
+                        answer(r, worker.remove_blocker(&id, &blocker).await)
                     }
                     Job::RepoLimit(repo, limit, r) => {
                         answer(r, worker.set_repo_limit(&repo, limit).await)
@@ -252,6 +256,11 @@ impl WriterQueue {
             )
         })
         .await
+    }
+
+    pub async fn remove_blocker(&self, id: &str, blocker: &str) -> Result<bool, Error> {
+        self.submit(|r| Job::RemoveBlocker(id.to_owned(), blocker.to_owned(), r))
+            .await
     }
 
     pub async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {

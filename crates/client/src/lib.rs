@@ -111,7 +111,9 @@ impl Note {
 pub struct Task {
     pub id: String,
     pub title: String,
-    /// `open`, then `claimed`.
+    /// `open`, `claimed`, then `done` or `failed`. A server newer than `0.2.0-alpha.2` gives
+    /// `waiting` for an open task with a blocker that is not `done`. Accept a word you do not
+    /// know.
     pub state: String,
     pub owner: Option<String>,
     pub version: i64,
@@ -131,6 +133,20 @@ pub struct Task {
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Client::list_tasks`] leaves it out.
     pub brief: Option<String>,
+    /// The tasks that must be `done` before this one can be claimed, in the order of their
+    /// ids' bytes. Empty from a server up to `0.2.0-alpha.2`.
+    #[serde(default)]
+    pub blocked_by: Vec<Blocker>,
+}
+
+/// A task that another one waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Blocker {
+    pub id: String,
+    /// The state that [`Client::get_task`] gives for it, or `missing` if someone deleted its
+    /// row by hand. The other task waits until it is `done`.
+    pub state: String,
 }
 
 /// A task to make with [`Client::create_task`].
@@ -147,10 +163,14 @@ pub struct NewTask {
     /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`. The
     /// server refuses it to anyone else. Up to `0.2.0-alpha.2` it does not.
     pub assignee: Option<String>,
+    /// The ids of the tasks that must be `done` before this one can be claimed, at most 100.
+    /// Each must be there already. A server up to `0.2.0-alpha.2` makes no task that has any:
+    /// it gives [`Error::Server`].
+    pub blocked_by: Vec<String>,
 }
 
 impl NewTask {
-    /// A task with no brief, repo or assignee.
+    /// A task with no brief, repo, assignee or blockers.
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -163,6 +183,7 @@ impl NewTask {
             brief: None,
             repo: None,
             assignee: None,
+            blocked_by: Vec::new(),
         }
     }
 }
@@ -409,12 +430,19 @@ impl Client {
     ///
     /// Asking again is safe, for example after a connection that broke before the reply.
     /// If the server has a task with this id and the same title, brief, repo and maker,
-    /// the answer is `created: false` and nothing changes. The assignee is not compared.
-    /// If one of the four differs, it is [`Error::Refused`] with the code `already_exists`.
+    /// the answer is `created: false` and nothing changes. The assignee and the blockers are
+    /// not compared. If one of the four differs, it is [`Error::Refused`] with the code
+    /// `already_exists`.
     ///
     /// `Error::Refused` with the code `invalid`: a brief that is empty or over 32,768
     /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
-    /// has a space, a control character or an empty part around a `/`.
+    /// has a space, a control character or an empty part around a `/`. Also a `blocked_by`
+    /// with more than 100 ids, with one of them twice or with the task's own.
+    ///
+    /// The task is made with all its links or not at all. A blocker that does not exist is
+    /// `Error::Refused` with the code `no_such_task`. The code `has_links` means that someone
+    /// deleted a task with this id by hand and left its links:
+    /// [`remove_blocker`](Self::remove_blocker) removes them.
     ///
     /// If the task's repo has no limit and no other unfinished task, but other repos have, the
     /// name may be misspelled: the answer then has a [`hint`](Created::hint) with theirs.
@@ -434,6 +462,9 @@ impl Client {
                 request[key] = value.as_str().into();
             }
         }
+        if !task.blocked_by.is_empty() {
+            request["blocked_by"] = json!(task.blocked_by);
+        }
         let reply = self.call(request).await?;
         let created = reply
             .get("created")
@@ -444,6 +475,20 @@ impl Client {
             created,
             hint: hint.map(str::to_owned),
         })
+    }
+
+    /// Makes the task `id` no longer wait for `blocker`, whatever the state of either; false
+    /// if it did not. If that was the last blocker that is not `done`, the task is `open`.
+    /// Nothing else on the task changes, not even its version.
+    ///
+    /// A server that is too old to know this request changes nothing and gives
+    /// [`Error::Server`].
+    pub async fn remove_blocker(&mut self, id: &str, blocker: &str) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "remove_blocker", "id": id, "blocker": blocker}),
+            "removed",
+        )
+        .await
     }
 
     pub async fn get_task(&mut self, id: &str) -> Result<Option<Task>, Error> {
@@ -457,7 +502,9 @@ impl Client {
     /// anyone the task is for may take it over, and [`finish_task`](Self::finish_task) is
     /// refused.
     ///
-    /// A task that has a brief needs [`show_briefs`](Self::show_briefs) first.
+    /// A task that has a brief needs [`show_briefs`](Self::show_briefs) first. One with a
+    /// blocker that is not `done` is [`Error::Refused`] with the code `waiting`, here and in
+    /// [`reclaim_expired`](Self::reclaim_expired); the text names up to five of them.
     pub async fn claim_task_leased(
         &mut self,
         id: &str,
@@ -545,7 +592,8 @@ impl Client {
         .await
     }
 
-    /// Tasks in id order, without their briefs; with `state`, only those in that state.
+    /// Tasks in id order, without their briefs; with `state`, only those in that state. A
+    /// task that waits for another one is in `waiting` and not in `open`.
     pub async fn list_tasks(&mut self, state: Option<&str>) -> Result<Vec<Task>, Error> {
         let mut request = json!({"op": "list_tasks"});
         if let Some(state) = state {

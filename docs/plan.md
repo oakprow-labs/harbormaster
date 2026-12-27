@@ -73,7 +73,7 @@ A task can wait for other tasks. The design is proposed and not yet accepted.
   Done when tests cover each state of a blocker, and claims that race with a blocker that ends.
   _Depends on: LINK-2._
 
-- [ ] **LINK-4. Links over the wire.**
+- [x] **LINK-4. Links over the wire.**
   The server and the client library make a task with blockers, remove a link and show the blockers.
   Done when tests show both, and what an older server or client does.
   _Depends on: LINK-3._

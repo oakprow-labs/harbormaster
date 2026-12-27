@@ -386,7 +386,7 @@ fn a_created_task_comes_back_whole_and_asking_for_it_again_is_still_safe() {
     }
 }
 
-/// No request can make links yet, so they are made in the database.
+/// The links are made in the store, without the server.
 #[test]
 fn tasks_that_wait_for_others_move_between_any_two_databases() {
     let files = Dir::new("files");
@@ -435,6 +435,57 @@ fn tasks_that_wait_for_others_move_between_any_two_databases() {
                 from.kind,
                 to.kind
             );
+        }
+    }
+}
+
+#[test]
+fn links_made_by_requests_move_between_databases_and_can_be_taken_away() {
+    let files = Dir::new("files");
+    for from in Database::all() {
+        let server = Server::start(&from.url);
+        let mut c = Conn::open(&server.addr);
+        for (id, blockers) in [
+            ("a", json!([])),
+            ("b", json!([])),
+            ("c", json!(["b", "a"])),
+            ("d", json!(["c"])),
+        ] {
+            let create = json!({"op":"create_task","id":id,"title":"work","created_by":"lead",
+                "blocked_by":blockers});
+            assert_eq!(c.ask(&create), json!({"created":true}), "{}", from.kind);
+        }
+        let file = files.file(from.kind);
+        succeeds(&["backup", &server.addr, &file]);
+        drop(server);
+        let board = from.board();
+        assert_eq!(board.links.len(), 3, "{}", from.kind);
+        assert_eq!(read(&file), board, "{}", from.kind);
+
+        for to in Database::all() {
+            let at = format!("{} to {}", from.kind, to.kind);
+            succeeds(&["restore", &file, &to.url]);
+            assert_eq!(
+                without_versions(to.board()),
+                without_versions(board.clone()),
+                "{at}"
+            );
+            let server = Server::start(&to.url);
+            let mut c = Conn::open(&server.addr);
+            let waiting = c.ask(&json!({"op":"list_tasks","state":"waiting"}));
+            let ids: Vec<_> = (0..3).map(|i| &waiting["tasks"][i]["id"]).collect();
+            assert_eq!(json!(ids), json!(["c", "d", null]), "{at}");
+
+            let claim = json!({"op":"claim_task","id":"c","owner":"ann",
+                "expected_version":waiting["tasks"][0]["version"]});
+            let says = "c is waiting for a (open), b (open)";
+            let refused = json!({"error":says,"code":"waiting"});
+            assert_eq!(c.ask(&claim), refused, "{at}");
+            for blocker in ["a", "b"] {
+                let remove = json!({"op":"remove_blocker","id":"c","blocker":blocker});
+                assert_eq!(c.ask(&remove), json!({"removed":true}), "{at}");
+            }
+            assert_eq!(c.ask(&claim)["claimed"], true, "{at}");
         }
     }
 }

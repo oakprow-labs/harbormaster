@@ -402,3 +402,41 @@ async fn a_task_is_assigned_at_the_version_that_was_read_to_a_name_or_to_anyone(
     assert!(c.is_usable());
     assert_eq!(c.get_task("t1").await.unwrap(), Some(expected));
 }
+
+#[tokio::test]
+async fn a_task_waits_for_its_blockers_and_a_claim_says_for_which() {
+    let mut c = start().await;
+    for id in ["t1", "t2"] {
+        c.insert_task(id, "x").await.unwrap();
+    }
+    let mut task = NewTask::new("t3", "x", "server/lead");
+    task.blocked_by = vec!["t2".into(), "t9".into()];
+    let err = c.create_task(&task).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "no_such_task"),
+        "{err:?}"
+    );
+    assert!(c.get_task("t3").await.unwrap().is_none());
+    task.blocked_by = vec!["t2".into(), "t1".into()];
+    assert!(c.create_task(&task).await.unwrap().created);
+
+    assert!(c.claim_task_leased("t1", "ann", 0, 60).await.unwrap());
+    assert!(c.finish_task("t1", "ann", 1, "done").await.unwrap());
+    let waits = c.get_task("t3").await.unwrap().unwrap();
+    let blockers = waits.blocked_by.iter();
+    let blockers: Vec<_> = blockers.map(|b| (&*b.id, &*b.state)).collect();
+    assert_eq!(blockers, [("t1", "done"), ("t2", "open")]);
+    assert_eq!(c.list_tasks(Some("waiting")).await.unwrap(), [waits]);
+    let open = c.list_tasks(Some("open")).await.unwrap();
+    assert!(open.iter().map(|t| &*t.id).eq(["t2"]), "{open:?}");
+    let err = c.claim_task_leased("t3", "ann", 0, 60).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, message }
+            if code == "waiting" && message == "t3 is waiting for t2 (open)"),
+        "{err:?}"
+    );
+
+    assert!(c.remove_blocker("t3", "t2").await.unwrap());
+    assert!(!c.remove_blocker("t3", "t2").await.unwrap());
+    assert!(c.claim_task_leased("t3", "ann", 0, 60).await.unwrap());
+}

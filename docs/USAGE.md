@@ -25,6 +25,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"search_notes_pattern","pattern":"%WAL%"}  -> {"notes":[...]}   (SQL LIKE wildcards)
 {"op":"insert_task","id":"t1","title":"fix CI"}  -> {"ok":true}
 {"op":"create_task","id":"t2","title":"fix the login test","created_by":"server/lead","brief":"Run it 50 times and find why it fails.","repo":"web","assignee":"pc"}  -> {"created":true}   (`brief`, `repo` and `assignee` are optional; false if the same task was there already; a [`hint`](#creating-a-task) can come with it)
+{"op":"create_task","id":"t3","title":"release it","created_by":"server/lead","blocked_by":["t1","t2"]}  -> {"created":true}   (nobody can claim it [until both are `done`](#a-task-that-waits-for-others))
+{"op":"remove_blocker","id":"t3","blocker":"t2"}  -> {"removed":true}   (t3 no longer waits for t2; false if it did not)
 {"op":"get_task","id":"t1"}                      -> {"task":{"state":"open","owner":null,"version":0,...}}
 {"op":"claim_task","id":"t1","owner":"oakprow","expected_version":0}  -> {"claimed":true,"lease_until":1766276100}   (an open task only; ends 900 seconds from now, or after `ttl` seconds if you send one)
 {"op":"claim_task_leased","id":"t1","owner":"oakprow","expected_version":0,"ttl":300}  -> {"claimed":true,"lease_until":1766275500}   (the same request under another name; `0.1.0-alpha.1` accepts `ttl` only here)
@@ -54,10 +56,10 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
-| `waiting` | a claim, a takeover | The task waits for others that are not `done` yet ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)); the error names them with their states, at most five. Pick another task and come back later. If one of them is `failed` or `missing`, that does not help: its link has to be removed first, so far only in Rust with `Store::remove_blocker`. |
+| `waiting` | a claim, a takeover | The task waits for others that are not `done` yet ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)); the error names them with their states, at most five. Pick another task and come back later. If one of them is `failed` or `missing`, that does not help: someone has to [take its link away](#a-task-that-waits-for-others) first. |
 | `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none: the repo opens again when its limit is raised or taken away. |
-| `no_such_task` | `insert_note_on_task`; `create_task` in `crewlog`, for a blocker | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. |
-| `has_links` | `create_task`, `insert_task` | Someone deleted a task with this `id` by hand, and links to it are left; the error names them. Use a new `id`, or take the links away with `remove_blocker` in `crewlog`. No request does that yet. |
+| `no_such_task` | `insert_note_on_task`, a `create_task` with `blocked_by` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. Of several blockers it is the first that is not there. |
+| `has_links` | `create_task`, `insert_task` | Someone deleted a task with this `id` by hand, and links to or from it are left. Use a new `id`, or [take away](#a-task-that-waits-for-others) the links that the error names, at most five at a time, and send again. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
 Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, the `assignee` of `assign_task`, the `repo` of `set_repo_limit`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
@@ -67,15 +69,15 @@ From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 78
 ### Creating a task
 `create_task` makes an open task that carries its instructions. `insert_task` still works, but stores only an `id` and a `title`.
 
-- `created_by` is required. `brief` (what to do, in full), `repo` and `assignee` are optional. With an `assignee` the task is kept for them (see [A task for someone](#a-task-for-someone)).
-- Sending the same request again is safe, so do that if the connection broke before the reply. `{"created":false}` means that a task with this `id` and the same `title`, `brief`, `repo` and `created_by` was there already, and nothing changed. The assignee is not compared. If one of the four differs, the answer is an error with the code `already_exists`.
+- `created_by` is required. `brief` (what to do, in full), `repo`, `assignee` and `blocked_by` are optional. With an `assignee` the task is kept for them (see [A task for someone](#a-task-for-someone)), and with `blocked_by` it waits (see [A task that waits for others](#a-task-that-waits-for-others)).
+- Sending the same request again is safe, so do that if the connection broke before the reply. `{"created":false}` means that a task with this `id` and the same `title`, `brief`, `repo` and `created_by` was there already, and nothing changed. The assignee and the blockers are not compared. If one of the four differs, the answer is an error with the code `already_exists`.
 - A brief is 1 to 32,768 bytes of UTF-8. The three names are 1 to 200 bytes, with no spaces or control characters, and with text on both sides of every `/`. Anything else is refused as `invalid`, never cut to fit ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)).
 - A field that `create_task` does not know, such as a misspelled `brief`, is an error that names it, and no task is made. The older requests ignore such a field ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
-- No request changes these fields later, except the assignee (see [A task for someone](#a-task-for-someone)). Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
+- No request changes these fields later, except the assignee, and `blocked_by`, from which a link can be taken away. Put a correction on the task as a note (see [Notes on a task](#notes-on-a-task)).
 - **Look for a `hint` in the answer.** `web` and `Web` are two repos, and a limit for one does not count for the other. If the task's repo has no limit and no other unfinished task, but other repos have, the task is made and the answer asks about the name: `{"created":true,"hint":"is Web spelled right? It has no limit and no other unfinished task. The repos that have either: org/api, web"}`. It names at most 20 repos. Show the text to whoever made the task ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)).
 - The first task of a new repo gets the hint too; then it is right as it is. If the name is wrong, claim the task, make it again with the right `repo` and another `id`, and finish the wrong one as `failed`. An answer with `created` false has no hint, and neither has any from `0.2.0-alpha.2` or older.
 - `get_task` shows the brief. `list_tasks` and the reply to a claim do not.
-- `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief with `insert_task` instead: the server answers `ok` and drops it.
+- `0.2.0-alpha.1` and older do not have this request. They answer `unknown variant` and make no task. Do not send the brief or `blocked_by` with `insert_task` instead: the server answers `ok` and drops it.
 
 In Rust it is `create_task` with a `NewTask`, in the client and in `crewlog`. The client's `Created` has the `hint`; the one in `crewlog` says only `new_repo`, true or false. For an MCP session it is the tool `task_create`.
 
@@ -94,6 +96,21 @@ A task with an `assignee` can be claimed and taken over only by whom it is for (
 - In `0.2.0-alpha.2` the assignee was only a label, and anyone could claim the task.
 
 In Rust it is `assign_task`, in the client and in `crewlog`. For an MCP session it is the tool `task_assign`.
+
+### A task that waits for others
+`blocked_by` in `create_task` names the tasks that must be `done` before anyone can claim the new one ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)). Until then its state is `waiting`.
+
+- Name up to 100 tasks, each once. More than 100, an id twice or the id of the new task itself is refused as `invalid`. All of them must exist already, or it is `no_such_task` and nothing is made. No link can be added later.
+- `get_task` and `list_tasks` show on every task what it waits for, in byte order of the ids: `"blocked_by":[{"id":"t1","state":"done"},{"id":"t2","state":"open"}]`. A blocker can be `waiting` itself, and it is `missing` if someone deleted it by hand. The list is `[]` for a task that waits for none.
+- `list_tasks` with the state `open` leaves out the tasks that wait, and with `waiting` it gives only them. When the last blocker is `done`, the task is `open`, at the version it had. Nobody is told, so ask for the open tasks again.
+- A claim or takeover gets `{"error":"t3 is waiting for t2 (open)","code":"waiting"}`, and nothing changes. The error names at most five blockers. A claim that could not win anyway, for example at an old version, is still `{"claimed":false}`.
+- A blocker that is `failed` or `missing` holds the task up until its link is taken away with `remove_blocker`: `id` is the task that waits, `blocker` the one it waits for. That works in every state of the two tasks and changes nothing else, not even the version. `{"removed":false}` means that there was no such link.
+- Sending the `create_task` again does not bring a link back.
+- Anyone can take any link away, and nothing records who did.
+- `0.2.0-alpha.2` and older have no links. They answer `unknown field` or `unknown variant` to these requests, and make no task.
+- To an older client, `waiting` is a state it does not know. Its list of open tasks leaves such a task out, and a claim by id gets the error above. `harbormaster-mcp` reads the task first, says only `t3 is already waiting` and sends no claim.
+
+In Rust they are `blocked_by` in `NewTask` and `remove_blocker`, in the client and in `crewlog`. The MCP tools can neither make nor show links yet.
 
 ### A limit on the claims of a repo
 A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)). Without one, nothing changes.
@@ -168,7 +185,7 @@ For longer work, send a longer `ttl` or call `renew_lease` before the end. From 
 - Claims stored without a lease are left as they are. [RUNBOOK.md](RUNBOOK.md) says how to find and free them.
 
 ## Watch progress
-There is no wait or notify: the server never sends anything unasked. A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version`, `lease_until` and `updated_at`:
+There is no wait or notify: the server never sends anything unasked. A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version`, `lease_until`, `updated_at` and `blocked_by`:
 ```
 printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 ```

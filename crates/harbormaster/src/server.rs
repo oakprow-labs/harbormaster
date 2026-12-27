@@ -95,6 +95,7 @@ enum Request {
         version: i64,
     },
     AssignTask(AssignTask),
+    RemoveBlocker(RemoveBlocker),
     SetRepoLimit(SetRepoLimit),
     ListRepos(ListRepos),
     Backup,
@@ -130,6 +131,7 @@ struct CreateTask {
     brief: Option<String>,
     repo: Option<String>,
     assignee: Option<String>,
+    blocked_by: Option<Vec<String>>,
 }
 
 impl From<CreateTask> for NewTask {
@@ -138,6 +140,7 @@ impl From<CreateTask> for NewTask {
         new.brief = t.brief;
         new.repo = t.repo;
         new.assignee = t.assignee;
+        new.blocked_by = t.blocked_by.unwrap_or_default();
         new
     }
 }
@@ -152,6 +155,13 @@ struct AssignTask {
     #[serde(deserialize_with = "Option::deserialize")]
     assignee: Option<String>,
     expected_version: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveBlocker {
+    id: String,
+    blocker: String,
 }
 
 /// Refuses a field it does not know, as `CreateTask` does. `limit` must be there, and null
@@ -228,10 +238,13 @@ fn note_json(n: &Note) -> Value {
 
 /// A task as `list_tasks` shows it: a brief can be long, so only `get_task` has it.
 fn listed_json(t: &Task) -> Value {
+    let blockers = t.blocked_by.iter();
+    let blockers = blockers.map(|b| json!({"id": b.id, "state": b.state}));
     json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
         "version": t.version, "lease_until": t.lease_until, "repo": t.repo,
         "assignee": t.assignee, "created_by": t.created_by,
-        "created_at": t.created_at, "updated_at": t.updated_at})
+        "created_at": t.created_at, "updated_at": t.updated_at,
+        "blocked_by": blockers.collect::<Vec<_>>()})
 }
 
 fn task_json(t: &Task) -> Value {
@@ -405,6 +418,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::AssignTask(t) => {
             let to = t.assignee.as_deref();
             json!({"assigned": q.assign_task(&t.id, to, t.expected_version, now()).await?})
+        }
+        Request::RemoveBlocker(RemoveBlocker { id, blocker }) => {
+            json!({"removed": q.remove_blocker(&id, &blocker).await?})
         }
         Request::SetRepoLimit(l) => {
             q.set_repo_limit(&l.repo, l.limit).await?;
@@ -758,6 +774,9 @@ mod tests {
         for (id, at) in [("held", now()), ("over", 0)] {
             assert!(q.claim_task_leased(id, "ann", 0, at, 900).await.unwrap());
         }
+        let mut waits = NewTask::new("waits", "x", "ann");
+        waits.blocked_by = vec!["open".into()];
+        assert!(q.create_task(&waits, 0).await.unwrap().created);
         let before = q.store().snapshot().await.unwrap();
         q.crash().await;
 
@@ -771,6 +790,9 @@ mod tests {
             format!(r#"{{"op":"insert_note_on_task",{note},"task":"open"}}"#),
             r#"{"op":"insert_task","id":"new","title":"x"}"#.into(),
             r#"{"op":"create_task","id":"new","title":"x","created_by":"ann"}"#.into(),
+            r#"{"op":"create_task","id":"new","title":"x","created_by":"ann","blocked_by":["open"]}"#
+                .into(),
+            r#"{"op":"remove_blocker","id":"waits","blocker":"open"}"#.into(),
             r#"{"op":"claim_task","id":"open","owner":"bob","expected_version":0}"#.into(),
             format!(r#"{{"op":"renew_lease",{held},"ttl":1000}}"#),
             r#"{"op":"reclaim_expired","id":"over","owner":"bob","version":1,"ttl":9}"#.into(),
