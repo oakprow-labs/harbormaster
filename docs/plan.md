@@ -24,7 +24,7 @@ No date. The rest of the one-machine features, then the runs and the release.
   Done in #130 ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)).
   _Depends on: LIMIT-1._
 
-- [ ] **LIMIT-3. Set and list the limits.**
+- [x] **LIMIT-3. Set and list the limits.**
   The server gets requests to set a limit and to list repositories, and the program gets the commands
   `set-repo-limit` and `list-repos`. The skill says not to change a limit.
   Done when tests run both commands against a real server on Turso, MVCC and Postgres.
