@@ -94,15 +94,47 @@ pub(crate) fn reported(table: &str) -> String {
     )
 }
 
+/// The state of the blocker of the link `k`, as a caller sees it.
+pub(crate) fn blocker_state() -> String {
+    format!(
+        "COALESCE((SELECT {} FROM tasks b WHERE b.id = k.blocker), 'missing')",
+        reported("b")
+    )
+}
+
+/// Whether a list with `state` has only tasks that have not ended.
+pub(crate) fn unfinished(state: Option<&str>) -> bool {
+    matches!(state, Some("open" | "waiting" | "claimed"))
+}
+
+/// The condition on `tasks` for a list with `state`, which is bound to `param`. It asks for
+/// the stored state first, so that only an open task is asked whether it waits, and names
+/// the ended states in the words of the index of the unfinished tasks.
+pub(crate) fn filter(state: Option<&str>, param: &str) -> String {
+    let waits = waits("tasks");
+    let stored = match state {
+        None => return "TRUE".into(),
+        Some("open") => format!("tasks.state = {param} AND NOT {waits}"),
+        Some("waiting") => {
+            format!("(tasks.state = {param} OR tasks.state = 'open' AND {waits})")
+        }
+        Some(_) => format!("tasks.state = {param}"),
+    };
+    if unfinished(state) {
+        format!("tasks.state NOT IN ('done', 'failed', 'cancelled') AND {stored}")
+    } else {
+        stored
+    }
+}
+
 /// Reads `columns` of the tasks that `filter` leaves, then the reported state, a blocker and
 /// the blocker's reported state. A task has one row for each blocker, and one if it has none.
 /// All of it is from one moment. `tasks` comes first, as in an upgrade, so that the two
 /// cannot deadlock.
 pub(crate) fn select(columns: &str, filter: &str) -> String {
-    let (state, blocker_state) = (reported("tasks"), reported("b"));
+    let (state, blocker_state) = (reported("tasks"), blocker_state());
     format!(
-        "SELECT {columns}, {state}, k.blocker,
-           COALESCE((SELECT {blocker_state} FROM tasks b WHERE b.id = k.blocker), 'missing')
+        "SELECT {columns}, {state}, k.blocker, {blocker_state}
          FROM tasks LEFT JOIN task_blockers k ON k.task = tasks.id {filter} ORDER BY id"
     )
 }
@@ -121,6 +153,41 @@ pub(crate) fn gather(rows: Vec<(Task, Option<Blocker>)>) -> Vec<Task> {
     }
     for task in &mut tasks {
         task.blocked_by.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    tasks
+}
+
+/// A row of a list that reads the tasks and the links apart.
+pub(crate) enum Listed {
+    /// A task in its stored state.
+    Task(Task),
+    /// The id of a task, and one that it waits for.
+    Link(String, Blocker),
+}
+
+/// The tasks of `rows`, which can come in any order, in the order of their ids' bytes. Each
+/// has the blockers of its links and the state a caller sees, by the rule of `waits`.
+pub(crate) fn assemble(rows: Vec<Listed>) -> Vec<Task> {
+    let mut tasks = Vec::new();
+    let mut links = Vec::new();
+    for row in rows {
+        match row {
+            Listed::Task(task) => tasks.push(task),
+            Listed::Link(task, blocker) => links.push((task, blocker)),
+        }
+    }
+    tasks.sort_unstable_by(|a: &Task, b| a.id.cmp(&b.id));
+    for (id, blocker) in links {
+        // A link whose task is not there is in no list.
+        if let Ok(at) = tasks.binary_search_by(|t| t.id.cmp(&id)) {
+            tasks[at].blocked_by.push(blocker);
+        }
+    }
+    for task in &mut tasks {
+        task.blocked_by.sort_by(|a, b| a.id.cmp(&b.id));
+        if task.state == "open" && task.blocked_by.iter().any(|b| b.state != "done") {
+            task.state = "waiting".into();
+        }
     }
     tasks
 }

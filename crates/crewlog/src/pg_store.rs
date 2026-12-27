@@ -1058,10 +1058,7 @@ impl Store for PgStore {
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
-        let filter = match state {
-            None => String::new(),
-            Some(_) => format!("WHERE {} = $1", links::reported("tasks")),
-        };
+        let filter = format!("WHERE {}", links::filter(state, "$1"));
         // Cast, so that the empty column is text like the brief that `task` expects.
         let sql = links::select(&format!("{TASK}, CAST(NULL AS TEXT)"), &filter);
         let mut query = sqlx::query(AssertSqlSafe(sql));
