@@ -204,18 +204,20 @@ fn resolve(
     let mut items = Vec::with_capacity(found.len());
     let mut edges = Vec::with_capacity(found.len());
     let mut dep_lines = Vec::with_capacity(found.len());
-    for (at, (mut item, words, end)) in found.into_iter().enumerate() {
+    for (mut item, words, end) in found {
         let before = problems.len();
         let body = &lines[item.line..end];
         let starts_tail = |line: &&str| line.trim_start().starts_with("_Depends on:");
         let split = body.iter().position(starts_tail).unwrap_or(body.len());
         let (body, tail) = body.split_at(split);
         let dep_line = item.line + split + 1;
+        let mut misplaced_in_tail = false;
         for (line, raw) in (item.line..).zip(&lines[item.line - 1..end]) {
-            let allowed = usize::from(line == dep_line && !tail.is_empty());
+            let allowed = usize::from(line == dep_line);
             if raw.matches(DEPENDS).count() > allowed {
                 let message = "`Depends on:` belongs in the last line";
                 report(&mut problems, line, message);
+                misplaced_in_tail |= line >= dep_line;
             }
         }
         item.text = join_text(words, body);
@@ -238,19 +240,22 @@ fn resolve(
             let joined = parts.filter(|line| !line.is_empty()).collect::<Vec<_>>();
             let joined = joined.join(" ");
             let mut names = Vec::new();
-            // A second `Depends on:` has been reported already.
-            if joined.matches(DEPENDS).count() == 1 {
-                match dependencies(&joined, |word| index.contains_key(word)) {
-                    Some(ids) => names = ids,
-                    None => report(&mut problems, dep_line, "bad dependency line"),
-                }
+            // A second one may be split over two lines, so no line shows it.
+            let once = joined.matches(DEPENDS).count() == 1;
+            let ids = dependencies(&joined, |word| index.contains_key(word));
+            match ids.filter(|_| once) {
+                Some(ids) => names = ids,
+                None if misplaced_in_tail => {}
+                None => report(&mut problems, dep_line, "bad dependency line"),
             }
             let mut seen = HashSet::new();
             names.retain(|id| seen.insert(*id));
             for &id in &names {
                 match index.get(id) {
-                    Some(&other) if other != at => on.push(other),
-                    Some(_) => report(&mut problems, dep_line, "the item depends on itself"),
+                    _ if id == item.id => {
+                        report(&mut problems, dep_line, "the item depends on itself");
+                    }
+                    Some(&other) => on.push(other),
                     None => report(&mut problems, dep_line, format!("unknown ID {id}")),
                 }
             }
