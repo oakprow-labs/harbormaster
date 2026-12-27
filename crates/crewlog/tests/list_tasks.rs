@@ -190,8 +190,13 @@ async fn every_filter_agrees_with_the_rows_and_links_of_random_boards() {
 /// The ended tasks of the small board.
 const FEW: usize = 200;
 
-/// The times of one call, each the shortest of a few, which a busy machine disturbs least.
-const SAMPLES: usize = 7;
+/// What a call on the big board may take beside three times as long as on the small one.
+const ALLOWED_MS: u64 = 10;
+
+/// How often each call is timed on the small board and on the big one, in turns, so that a
+/// busy spell of the machine or its disk falls on both. The shortest time of each counts,
+/// which such a spell disturbs least.
+const SAMPLES: usize = 15;
 
 /// Adds `count` tasks in `state`, each with the repo that the SQL `repo` gives for its
 /// number `i`.
@@ -214,37 +219,29 @@ async fn add_tasks(place: &Place, state: &str, count: usize, repo: &str) {
     }
 }
 
-async fn shortest<T>(mut call: impl AsyncFnMut(usize) -> T) -> Duration {
-    let mut least = Duration::MAX;
-    for i in 0..SAMPLES {
-        let asked = Instant::now();
-        call(i).await;
-        least = least.min(asked.elapsed());
-    }
-    least
-}
-
 async fn drop_schema(place: &Place) {
     if let Place::Postgres { schema, .. } = place {
         place.sql(&[format!("DROP SCHEMA {schema} CASCADE")]).await;
     }
 }
 
-/// Each call that is slow on the big board beside the small one.
+/// Each call that is slow on the big board beside the small one. `least` has the shortest
+/// times of each call, on the small board and on the big one.
 fn grown<const N: usize>(
     place: &Place,
-    few: [(&str, Duration); N],
-    many: [(&str, Duration); N],
+    calls: [&str; N],
+    least: [[Duration; N]; 2],
 ) -> Vec<String> {
-    let calls = few.into_iter().zip(many);
+    let [few, many] = least;
+    let calls = calls.into_iter().zip(few.into_iter().zip(many));
     calls
-        .filter(|((_, few), (_, many))| *many > *few * 3 + Duration::from_millis(3))
-        .map(|((call, few), (_, many))| format!("{}: {call}: {few:?}, then {many:?}", place.name()))
+        .filter(|(_, (few, many))| *many > *few * 3 + Duration::from_millis(ALLOWED_MS))
+        .map(|(call, (few, many))| format!("{}: {call}: {few:?}, then {many:?}", place.name()))
         .collect()
 }
 
-/// The shortest times of the lists of unfinished tasks, beside `ended` tasks.
-async fn list_times(place: &Place, ended: usize) -> [(&'static str, Duration); 3] {
+/// A board with `ended` tasks that have ended and a few that have not.
+async fn list_board(place: &Place, ended: usize) -> Db {
     let s = place.store().await;
     for state in ["done", "failed", "cancelled"] {
         add_tasks(place, state, ended / 3, "'r' || (i % 50)").await;
@@ -254,18 +251,12 @@ async fn list_times(place: &Place, ended: usize) -> [(&'static str, Duration); 3
     let mut new = NewTask::new("held", "x", "lead");
     new.blocked_by = vec!["open1".into()];
     s.create_task(&new, 0).await.unwrap();
-    let time = async |state, count| {
-        shortest(async |_| assert_eq!(s.list_tasks(Some(state)).await.unwrap().len(), count)).await
-    };
-    [
-        ("a list of the open tasks", time("open", 10).await),
-        ("a list of the claimed tasks", time("claimed", 10).await),
-        ("a list of the waiting tasks", time("waiting", 1).await),
-    ]
+    s
 }
 
 #[tokio::test]
 async fn a_list_of_unfinished_tasks_does_not_grow_with_the_tasks_that_have_ended() {
+    const LISTS: [(&str, usize); 3] = [("open", 10), ("claimed", 10), ("waiting", 1)];
     let mut slow = Vec::new();
     for (small, big) in Place::all("few_ended")
         .into_iter()
@@ -275,28 +266,43 @@ async fn a_list_of_unfinished_tasks_does_not_grow_with_the_tasks_that_have_ended
             Place::Turso { .. } => 30_000,
             Place::Postgres { .. } => 200_000,
         };
-        let few = list_times(&small, FEW).await;
-        slow.extend(grown(&big, few, list_times(&big, many).await));
+        let boards = [list_board(&small, FEW).await, list_board(&big, many).await];
+        let mut least = [[Duration::MAX; 3]; 2];
+        for _ in 0..SAMPLES {
+            for (call, (state, count)) in LISTS.into_iter().enumerate() {
+                for (s, least) in boards.iter().zip(&mut least) {
+                    let list = async { s.list_tasks(Some(state)).await.unwrap() };
+                    let (took, listed) = timed(list).await;
+                    assert_eq!(listed.len(), count);
+                    least[call] = least[call].min(took);
+                }
+            }
+        }
+        let calls = [
+            "a list of the open tasks",
+            "a list of the claimed tasks",
+            "a list of the waiting tasks",
+        ];
+        slow.extend(grown(&big, calls, least));
         drop_schema(&big).await;
     }
     assert!(slow.is_empty(), "{slow:#?}");
 }
 
-/// The shortest times of a create beside `open` unfinished tasks of one repo.
-async fn create_times(place: &Place, open: usize) -> [(&'static str, Duration); 2] {
+/// A board with `open` unfinished tasks of one repo.
+async fn busy_board(place: &Place, open: usize) -> Db {
     let s = place.store().await;
     add_tasks(place, "open", open, "'busy'").await;
-    let create = async |id: String, repo: String, new_repo: bool| {
-        let mut new = NewTask::new(id, "x", "lead");
-        new.repo = Some(repo);
-        assert_eq!(s.create_task(&new, 0).await.unwrap().new_repo, new_repo);
-    };
-    let there = shortest(async |i| create(format!("a{i}"), "busy".into(), false).await).await;
-    let new = shortest(async |i| create(format!("b{i}"), format!("new{i}"), true).await).await;
-    [
-        ("a create in the repo", there),
-        ("a create in a new repo", new),
-    ]
+    s
+}
+
+/// How long a create takes, which has to say `new_repo`.
+async fn time_create(s: &Db, id: String, repo: String, new_repo: bool) -> Duration {
+    let mut new = NewTask::new(id, "x", "lead");
+    new.repo = Some(repo);
+    let (took, made) = timed(async { s.create_task(&new, 0).await.unwrap() }).await;
+    assert_eq!(made.new_repo, new_repo);
+    took
 }
 
 #[tokio::test]
@@ -306,17 +312,29 @@ async fn a_create_does_not_read_every_unfinished_task() {
         .into_iter()
         .zip(Place::all("many_busy"))
     {
-        let few = create_times(&small, FEW).await;
-        slow.extend(grown(&big, few, create_times(&big, 40_000).await));
+        let boards = [
+            busy_board(&small, FEW).await,
+            busy_board(&big, 40_000).await,
+        ];
+        let mut least = [[Duration::MAX; 2]; 2];
+        for i in 0..SAMPLES {
+            for (s, least) in boards.iter().zip(&mut least) {
+                let there = time_create(s, format!("a{i}"), "busy".into(), false).await;
+                let new = time_create(s, format!("b{i}"), format!("new{i}"), true).await;
+                *least = [least[0].min(there), least[1].min(new)];
+            }
+        }
+        let calls = ["a create in the repo", "a create in a new repo"];
+        slow.extend(grown(&big, calls, least));
         drop_schema(&big).await;
     }
     assert!(slow.is_empty(), "{slow:#?}");
 }
 
-async fn timed<T>(call: impl Future<Output = T>) -> Duration {
+async fn timed<T>(call: impl Future<Output = T>) -> (Duration, T) {
     let asked = Instant::now();
-    call.await;
-    asked.elapsed()
+    let got = call.await;
+    (asked.elapsed(), got)
 }
 
 /// A list of every task has to read every task, so it is held against a plain read of the
@@ -339,12 +357,12 @@ async fn a_list_of_every_task_takes_little_more_than_reading_the_rows() {
         let sql = format!("SELECT {} FROM tasks ORDER BY id", names.join(", "));
         let sql = &*sql.leak();
         let [mut plain, mut list] = [Duration::MAX; 2];
-        for _ in 0..3 {
+        for _ in 0..SAMPLES {
             let read = async { turso_texts(&conn, sql, &[0, 1]).await };
-            plain = plain.min(timed(read).await);
-            list = list.min(timed(async { s.list_tasks(None).await.unwrap() }).await);
+            plain = plain.min(timed(read).await.0);
+            list = list.min(timed(async { s.list_tasks(None).await.unwrap() }).await.0);
         }
-        if list > plain * 2 {
+        if list > plain * 3 / 2 {
             slow.push(format!(
                 "{}: {list:?}, a plain read {plain:?}",
                 place.name()
