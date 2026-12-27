@@ -61,10 +61,8 @@ Edit (2026-12-25): cancelling and reopening in the server, the client library, t
 
 Edit (2026-12-25): older versions, tried with programs built from `0.2.0-alpha.2` and from this change, on Turso and Postgres:
 
-| Client | Server | What happens |
-|---|---|---|
-| `harbormaster-mcp`, `0.2.0-alpha.2` | this one | `task_list` shows the state `cancelled` but cannot filter by it. `task_claim` says `c1 is already cancelled`. A reopened task is claimed as usual. |
-| this one | `0.2.0-alpha.2` | `task_cancel` and `task_reopen` say that the server is too old, and nothing changes. A list of `cancelled` tasks is empty. |
+- **`harbormaster-mcp` `0.2.0-alpha.2` with this server:** `task_list` shows the state `cancelled` but cannot filter by it. `task_claim` says `c1 is already cancelled`. A reopened task is claimed as usual.
+- **This `harbormaster-mcp` with a `0.2.0-alpha.2` server:** `task_cancel` and `task_reopen` say that the server is too old, and nothing changes. A list of `cancelled` tasks is empty.
 
 Edit (2026-12-25): rejected for the requests:
 - One request that sets any state: it would have to say for each pair of states whether it is allowed.
