@@ -111,9 +111,9 @@ impl Note {
 pub struct Task {
     pub id: String,
     pub title: String,
-    /// `open`, `claimed`, then `done` or `failed`. A server newer than `0.2.0-alpha.2` gives
-    /// `waiting` for an open task with a blocker that is not `done`. Accept a word you do not
-    /// know.
+    /// `open`, `claimed`, then `done` or `failed`. A server newer than `0.2.0-alpha.2` also
+    /// gives `waiting` for an open task with a blocker that is not `done`, and `cancelled`.
+    /// Accept a word you do not know.
     pub state: String,
     pub owner: Option<String>,
     pub version: i64,
@@ -128,8 +128,8 @@ pub struct Task {
     /// it, or if the server does not.
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned or finished. A renewal is not a change. `None` as for `created_at`, until
-    /// the task next changes.
+    /// assigned, finished, cancelled or reopened. A renewal is not a change. `None` as
+    /// for `created_at`, until the task next changes.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Client::list_tasks`] leaves it out.
     pub brief: Option<String>,
@@ -655,6 +655,39 @@ impl Client {
             json!({"op": "assign_task", "id": id, "assignee": assignee,
                 "expected_version": expected_version}),
             "assigned",
+        )
+        .await
+    }
+
+    /// Ends a task that nobody is to do, as `cancelled`. It works on an open task, also one
+    /// that waits, and on a claim whose lease has ended. Tasks that wait for it go on
+    /// waiting.
+    ///
+    /// `expected_version` is the version you read. The version rises by one.
+    ///
+    /// False means that nothing changed: the version is another one, somebody holds the
+    /// task, or it is finished or does not exist. A server that is too old to know this
+    /// request changes nothing and gives [`Error::Server`].
+    pub async fn cancel_task(&mut self, id: &str, expected_version: i64) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "cancel_task", "id": id, "expected_version": expected_version}),
+            "cancelled",
+        )
+        .await
+    }
+
+    /// Makes a `failed` or `cancelled` task open and unowned again. Its links, brief and
+    /// notes stay. A `done` task stays done.
+    ///
+    /// `expected_version` is the version you read. The version rises by one.
+    ///
+    /// False means that nothing changed: the version is another one, or the task is in
+    /// another state or does not exist. A server that is too old to know this request
+    /// changes nothing and gives [`Error::Server`].
+    pub async fn reopen_task(&mut self, id: &str, expected_version: i64) -> Result<bool, Error> {
+        self.field(
+            json!({"op": "reopen_task", "id": id, "expected_version": expected_version}),
+            "reopened",
         )
         .await
     }

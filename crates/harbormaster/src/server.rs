@@ -96,6 +96,8 @@ enum Request {
     },
     AssignTask(AssignTask),
     RemoveBlocker(RemoveBlocker),
+    CancelTask(TaskAtVersion),
+    ReopenTask(TaskAtVersion),
     SetRepoLimit(SetRepoLimit),
     ListRepos(ListRepos),
     Backup,
@@ -162,6 +164,15 @@ struct AssignTask {
 struct RemoveBlocker {
     id: String,
     blocker: String,
+}
+
+/// What `cancel_task` and `reopen_task` take. Refuses a field it does not know, as
+/// `CreateTask` does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskAtVersion {
+    id: String,
+    expected_version: i64,
 }
 
 /// Refuses a field it does not know, as `CreateTask` does. `limit` must be there, and null
@@ -421,6 +432,12 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::RemoveBlocker(RemoveBlocker { id, blocker }) => {
             json!({"removed": q.remove_blocker(&id, &blocker).await?})
+        }
+        Request::CancelTask(t) => {
+            json!({"cancelled": q.cancel_task(&t.id, t.expected_version, now()).await?})
+        }
+        Request::ReopenTask(t) => {
+            json!({"reopened": q.reopen_task(&t.id, t.expected_version, now()).await?})
         }
         Request::SetRepoLimit(l) => {
             q.set_repo_limit(&l.repo, l.limit).await?;
@@ -800,6 +817,8 @@ mod tests {
             format!(r#"{{"op":"release_task",{held}}}"#),
             r#"{"op":"assign_task","id":"open","assignee":"pc","expected_version":0}"#.into(),
             r#"{"op":"set_repo_limit","repo":"web","limit":1}"#.into(),
+            r#"{"op":"cancel_task","id":"open","expected_version":0}"#.into(),
+            r#"{"op":"reopen_task","id":"open","expected_version":0}"#.into(),
         ] {
             let (Reply::Line(reply), _) = answer(&q, &write).await else {
                 panic!("{write}: a backup");

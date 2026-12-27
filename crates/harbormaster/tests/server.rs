@@ -62,6 +62,13 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
+/// The `updated_at` of `task`, which must lie between `before` and now.
+fn changed_since(before: i64, task: &Value) -> i64 {
+    let changed = task["updated_at"].as_i64().unwrap();
+    assert!((before..=unix_now()).contains(&changed), "{task}");
+    changed
+}
+
 #[tokio::test]
 async fn notes_can_be_inserted_fetched_counted_and_searched() {
     let mut c = start().await;
@@ -1088,6 +1095,14 @@ fn writing_requests() -> Vec<(Value, &'static [&'static str])> {
             json!({"op":"remove_blocker","id":"open","blocker":"held"}),
             &["id", "blocker"],
         ),
+        (
+            json!({"op":"cancel_task","id":"open","expected_version":0}),
+            &["id"],
+        ),
+        (
+            json!({"op":"reopen_task","id":"open","expected_version":0}),
+            &["id"],
+        ),
         (json!({"op":"set_repo_limit","repo":"web","limit":1}), &[]),
     ]
 }
@@ -1672,6 +1687,250 @@ async fn assign_task_needs_every_field_and_refuses_one_it_does_not_know() {
         assert_eq!(r.get("code"), None, "{r}");
     }
     assert_eq!(contents(&mut c).await, before);
+}
+
+#[tokio::test]
+async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
+    let cancel = r#"{"op":"cancel_task","id":"t1","expected_version":0}"#;
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":1}"#;
+    for shown in [cancel, reopen] {
+        assert!(include_str!("../../../docs/USAGE.md").contains(shown));
+    }
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let get = json!({"op":"get_task","id":"t1"});
+    let mut expected = c.ask(get.clone()).await["task"].take();
+
+    assert_eq!(c.raw(reopen).await, json!({"reopened": false}), "open");
+    let before = unix_now();
+    assert_eq!(c.raw(cancel).await, json!({"cancelled": true}));
+    assert_eq!(c.raw(cancel).await, json!({"cancelled": false}), "again");
+    let task = c.ask(get.clone()).await["task"].take();
+    expected["state"] = "cancelled".into();
+    expected["version"] = 1.into();
+    expected["updated_at"] = changed_since(before, &task).into();
+    assert_eq!(task, expected);
+    let listed = c.ask(json!({"op":"list_tasks","state":"cancelled"})).await;
+    assert_eq!(listed["tasks"][0]["id"], "t1");
+
+    let before = unix_now();
+    assert_eq!(c.raw(reopen).await, json!({"reopened": true}));
+    assert_eq!(c.raw(reopen).await, json!({"reopened": false}), "again");
+    let task = c.ask(get).await["task"].take();
+    expected["state"] = "open".into();
+    expected["version"] = 2.into();
+    expected["updated_at"] = changed_since(before, &task).into();
+    assert_eq!(task, expected);
+}
+
+#[tokio::test]
+async fn a_task_in_a_misspelled_repo_is_replaced_as_usage_md_says() {
+    let advice = include_str!("../../../docs/USAGE.md")
+        .lines()
+        .find(|l| l.contains("If the name is wrong"))
+        .unwrap();
+    let step = "cancel](#cancel-and-reopen) the wrong one at the `version` that `get_task` shows";
+    assert!(advice.contains(step), "{advice}");
+    assert!(!advice.contains("claim the task"), "{advice}");
+
+    let mut c = start().await;
+    let create = |id: &str, repo: &str| json!({"op":"create_task","id":id,"title":"x","created_by":"p/lead","repo":repo});
+    c.ask(create("a", "web")).await;
+    assert!(c.ask(create("wrong", "Web")).await["hint"].is_string());
+    let version = c.ask(json!({"op":"get_task","id":"wrong"})).await["task"]["version"].clone();
+    c.ask(create("right", "web")).await;
+    let cancel = json!({"op":"cancel_task","id":"wrong","expected_version":version});
+    assert_eq!(c.ask(cancel).await, json!({"cancelled": true}));
+
+    assert!(c.ask(create("held", "Web")).await["hint"].is_string());
+    c.ask(json!({"op":"claim_task","id":"held","owner":"p/l","expected_version":0}))
+        .await;
+    let cancel = json!({"op":"cancel_task","id":"held","expected_version":1});
+    assert_eq!(c.ask(cancel).await, json!({"cancelled": false}));
+}
+
+#[tokio::test]
+async fn a_higher_version_shows_a_reopen_even_if_the_task_has_failed_again() {
+    let row = include_str!("../../../docs/TUNNEL.md")
+        .lines()
+        .find(|l| l.starts_with("| `task_reopen` |"))
+        .unwrap();
+    let sign = "a `version` higher than the `expected_version` you sent shows that it was reopened";
+    assert!(row.contains(sign), "{row}");
+
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    c.ask(json!({"op":"finish_task","id":"t1","owner":"ann","version":1,"outcome":"failed"}))
+        .await;
+    let reopen = json!({"op":"reopen_task","id":"t1","expected_version":1});
+    assert_eq!(c.ask(reopen.clone()).await, json!({"reopened": true}));
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"bob","expected_version":2}))
+        .await;
+    c.ask(json!({"op":"finish_task","id":"t1","owner":"bob","version":3,"outcome":"failed"}))
+        .await;
+    let task = c.ask(json!({"op":"get_task","id":"t1"})).await;
+    assert_eq!(task["task"]["state"], "failed");
+    assert_eq!(task["task"]["version"], 3);
+    assert_eq!(c.ask(reopen).await, json!({"reopened": false}));
+}
+
+#[tokio::test]
+async fn an_ended_claim_can_be_cancelled_over_the_wire() {
+    let mut c = board().await;
+    let get = json!({"op":"get_task","id":"lapsed"});
+    let mut expected = c.ask(get.clone()).await["task"].take();
+
+    let before = unix_now();
+    let cancel = json!({"op":"cancel_task","id":"lapsed","expected_version":1});
+    assert_eq!(c.ask(cancel).await, json!({"cancelled": true}));
+    let task = c.ask(get).await["task"].take();
+    expected["state"] = "cancelled".into();
+    expected["owner"] = Value::Null;
+    expected["lease_until"] = Value::Null;
+    expected["version"] = 2.into();
+    expected["updated_at"] = changed_since(before, &task).into();
+    assert_eq!(task, expected);
+}
+
+#[tokio::test]
+async fn a_cancel_or_reopen_that_cannot_be_made_is_false_and_changes_nothing() {
+    let mut c = board().await;
+    let claim = json!({"op":"claim_task","id":"open","owner":"ann","expected_version":0});
+    assert_eq!(c.ask(claim).await["claimed"], true);
+    let done = json!({"op":"finish_task","id":"open","owner":"ann","version":1,"outcome":"done"});
+    assert_eq!(c.ask(done).await["finished"], true);
+    let before = contents(&mut c).await;
+    for (op, key, why, id, version) in [
+        ("cancel_task", "cancelled", "a live claim", "held", 1),
+        ("cancel_task", "cancelled", "another version", "lapsed", 0),
+        ("cancel_task", "cancelled", "a done task", "open", 2),
+        ("cancel_task", "cancelled", "no such task", "t9", 0),
+        ("reopen_task", "reopened", "a done task", "open", 2),
+        ("reopen_task", "reopened", "a claimed task", "held", 1),
+        ("reopen_task", "reopened", "no such task", "t9", 0),
+    ] {
+        let r = c
+            .ask(json!({"op":op,"id":id,"expected_version":version}))
+            .await;
+        assert_eq!(r, json!({ key: false }), "{op}: {why}");
+    }
+    assert_eq!(contents(&mut c).await, before);
+}
+
+#[tokio::test]
+async fn cancel_task_and_reopen_task_need_every_field_and_refuse_one_they_do_not_know() {
+    let mut c = board().await;
+    let before = contents(&mut c).await;
+    let mut bad = Vec::new();
+    for op in ["cancel_task", "reopen_task"] {
+        let request = json!({"op":op,"id":"open","expected_version":0});
+        for field in ["id", "expected_version"] {
+            let mut less = request.clone();
+            less.as_object_mut().unwrap().remove(field);
+            bad.push((less.to_string(), format!("missing field `{field}`")));
+        }
+        for field in ["owner", "version", "now"] {
+            let mut more = request.clone();
+            more[field] = 0.into();
+            bad.push((more.to_string(), format!("unknown field `{field}`")));
+        }
+    }
+    assert_bad_requests(&mut c, bad).await;
+    assert_eq!(contents(&mut c).await, before);
+}
+
+/// A task with a blocker, a name, a repo limit and a task behind it keeps all of them
+/// through a cancel and a reopen.
+#[tokio::test]
+async fn a_waiting_task_keeps_its_links_name_and_repo_limit_through_a_cancel_and_reopen() {
+    let mut c = start().await;
+    let create = |id: &str, blockers: Value| {
+        json!({"op":"create_task","id":id,"title":"x","created_by":"server/lead",
+            "repo":"web","assignee":"box","blocked_by":blockers})
+    };
+    for (id, blockers) in [
+        ("t1", json!([])),
+        ("t2", json!(["t1"])),
+        ("t3", json!(["t2"])),
+    ] {
+        assert_eq!(c.ask(create(id, blockers)).await["created"], true);
+    }
+    let set = |limit: i64| json!({"op":"set_repo_limit","repo":"web","limit":limit});
+    assert_eq!(c.ask(set(0)).await, json!({"ok": true}));
+    let get = json!({"op":"get_task","id":"t2"});
+    let mut expected = c.ask(get.clone()).await["task"].take();
+    assert_eq!(expected["state"], "waiting");
+
+    let before = unix_now();
+    let cancel = json!({"op":"cancel_task","id":"t2","expected_version":0});
+    assert_eq!(c.ask(cancel).await, json!({"cancelled": true}));
+    let task = c.ask(get.clone()).await["task"].take();
+    expected["state"] = "cancelled".into();
+    expected["version"] = 1.into();
+    expected["updated_at"] = changed_since(before, &task).into();
+    assert_eq!(task, expected);
+
+    let before = unix_now();
+    let reopen = json!({"op":"reopen_task","id":"t2","expected_version":1});
+    assert_eq!(c.ask(reopen).await, json!({"reopened": true}));
+    let task = c.ask(get).await["task"].take();
+    expected["state"] = "waiting".into();
+    expected["version"] = 2.into();
+    expected["updated_at"] = changed_since(before, &task).into();
+    assert_eq!(task, expected);
+
+    let claim = |id: &str, owner: &str, version: i64| json!({"op":"claim_task","id":id,"owner":owner,"expected_version":version});
+    assert_eq!(c.ask(claim("t2", "box/a", 2)).await["code"], "waiting");
+    let free = json!({"op":"remove_blocker","id":"t2","blocker":"t1"});
+    assert_eq!(c.ask(free).await, json!({"removed": true}));
+    assert_eq!(c.ask(claim("t2", "pc/a", 2)).await["code"], "not_for_you");
+    assert_eq!(c.ask(claim("t2", "box/a", 2)).await["code"], "repo_full");
+    assert_eq!(c.ask(set(1)).await, json!({"ok": true}));
+    assert_eq!(c.ask(claim("t2", "box/a", 2)).await["claimed"], true);
+}
+
+/// A failed first task holds the whole chain. Reopened and done, the rest follows with
+/// its links as they were made.
+#[tokio::test]
+async fn a_chain_with_a_failed_first_task_goes_on_once_it_is_reopened_and_done() {
+    let mut c = start().await;
+    for (id, blockers) in [
+        ("t1", json!([])),
+        ("t2", json!(["t1"])),
+        ("t3", json!(["t2"])),
+    ] {
+        let create = json!({"op":"create_task","id":id,"title":"x","created_by":"server/lead",
+            "blocked_by":blockers});
+        assert_eq!(c.ask(create).await, json!({"created": true}));
+    }
+    let claim = |id: &str, version: i64| json!({"op":"claim_task","id":id,"owner":"ann","expected_version":version});
+    let end = |id: &str, version: i64, outcome: &str| json!({"op":"finish_task","id":id,"owner":"ann","version":version,"outcome":outcome});
+    assert_eq!(c.ask(claim("t1", 0)).await["claimed"], true);
+    assert_eq!(c.ask(end("t1", 1, "failed")).await["finished"], true);
+    assert_eq!(
+        c.ask(claim("t2", 0)).await,
+        json!({"error": "t2 is waiting for t1 (failed)", "code": "waiting"})
+    );
+
+    let reopen = json!({"op":"reopen_task","id":"t1","expected_version":1});
+    assert_eq!(c.ask(reopen).await, json!({"reopened": true}));
+    for (id, blocker, version) in [("t2", "t1", 0), ("t3", "t2", 0)] {
+        let get = json!({"op":"get_task","id":id});
+        let task = c.ask(get).await["task"].take();
+        assert_eq!(task["state"], "waiting", "{task}");
+        assert_eq!(task["version"], version, "{task}");
+        assert_eq!(task["blocked_by"][0]["id"], blocker, "{task}");
+    }
+
+    for (id, version) in [("t1", 2), ("t2", 0), ("t3", 0)] {
+        assert_eq!(c.ask(claim(id, version)).await["claimed"], true, "{id}");
+        let done = end(id, version + 1, "done");
+        assert_eq!(c.ask(done).await["finished"], true, "{id}");
+    }
 }
 
 /// Renewing, finishing and releasing hand nothing out.

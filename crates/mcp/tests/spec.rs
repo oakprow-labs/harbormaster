@@ -371,6 +371,16 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
             "blocker:string id:string",
             json!(["id", "blocker"]),
         ),
+        (
+            "task_cancel",
+            "expected_version:integer id:string",
+            json!(["id", "expected_version"]),
+        ),
+        (
+            "task_reopen",
+            "expected_version:integer id:string",
+            json!(["id", "expected_version"]),
+        ),
     ]
     .map(|(name, args, required)| (name, args.to_owned(), required));
     assert_eq!(schemas, expected);
@@ -379,7 +389,7 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
     let list = tools.iter().find(|t| t["name"] == "task_list").unwrap();
     assert_eq!(
         list["inputSchema"]["properties"]["state"]["enum"],
-        json!(["open", "waiting", "claimed", "done", "failed"])
+        json!(["open", "waiting", "claimed", "done", "failed", "cancelled"])
     );
     mcp.finish();
 }
@@ -835,6 +845,89 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
     }
 }
 
+/// The server says only `false`, so each tool reads the task to say why.
+#[test]
+fn task_cancel_and_task_reopen_send_the_version_and_say_why_nothing_changed() {
+    let args = r#"{"id":"t1","expected_version":4}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = |state: &str, owner: &str, version: i64, lease: &str| {
+        format!(
+            r#"{{"task":{{"id":"t1","title":"x","state":"{state}","owner":{owner},"version":{version},"lease_until":{lease}}}}}"#
+        )
+    };
+    let ann = r#""pc/ann""#;
+    let changed = "t1 is at version 5 now, not 4; read it again with task_get";
+    let cancel = [
+        (task("open", "null", 5, "null"), changed),
+        (task("waiting", "null", 5, "null"), changed),
+        (
+            task("open", "null", 4, "null"),
+            "t1 was given back a moment ago; try again",
+        ),
+        (
+            task("claimed", ann, 4, "4102444800"),
+            "t1 is held by pc/ann until 4102444800",
+        ),
+        (
+            task("claimed", ann, 4, "null"),
+            "t1 is held by pc/ann with no lease",
+        ),
+        (task("done", ann, 4, "null"), "t1 is already done"),
+        (task("failed", ann, 4, "null"), "t1 is already failed"),
+        (
+            task("cancelled", "null", 5, "null"),
+            "t1 is already cancelled",
+        ),
+        (r#"{"task":null}"#.into(), "there is no task t1"),
+    ];
+    let reopen = [
+        (task("failed", ann, 5, "null"), changed),
+        (task("cancelled", "null", 5, "null"), changed),
+        (
+            task("failed", ann, 4, "null"),
+            "t1 changed a moment ago; try again",
+        ),
+        (
+            task("open", "null", 4, "null"),
+            "t1 is open; only a failed or cancelled task can be reopened",
+        ),
+        (
+            task("waiting", "null", 5, "null"),
+            "t1 is waiting; only a failed or cancelled task can be reopened",
+        ),
+        (
+            task("claimed", ann, 5, "4102444800"),
+            "t1 is claimed; only a failed or cancelled task can be reopened",
+        ),
+        (
+            task("done", ann, 4, "null"),
+            "t1 is done, and a done task stays done",
+        ),
+        (r#"{"task":null}"#.into(), "there is no task t1"),
+    ];
+    for (tool, op, key, cases) in [
+        ("task_cancel", "cancel_task", "cancelled", &cancel[..]),
+        ("task_reopen", "reopen_task", "reopened", &reopen[..]),
+    ] {
+        let line = format!(r#"{{"op":"{op}","id":"t1","expected_version":4}}"#);
+        let yes = format!(r#"{{"{key}":true}}"#);
+        let says = format!(r#"{{"{key}":true,"version":5}}"#);
+        check_call(tool, args, &[(&line, &yes)], &Says::Json(&says));
+        let no = format!(r#"{{"{key}":false}}"#);
+        for (stored, why) in cases {
+            let wire = [(line.as_str(), no.as_str()), (get, stored.as_str())];
+            check_call(tool, args, &wire, &Says::Error(why));
+        }
+        let old = format!(
+            r#"{{"error":"bad request: unknown variant `{op}`, expected one of `insert_note`, `insert_task` at line 1 column 19"}}"#
+        );
+        let why = format!(
+            "nothing was changed: the harbormaster server is too old for {tool}; upgrade the server"
+        );
+        check_call(tool, args, &[(&line, &old)], &Says::Error(&why));
+    }
+}
+
 /// The state goes to the server, as before. The other two are applied to its answer.
 #[test]
 fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
@@ -1166,6 +1259,19 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             r#"{"title":"x","created_by":"pc/a","blocked_by":["t1",2]}"#,
             "blocked_by",
         ),
+        ("task_cancel", r#"{"id":"t1"}"#, "expected_version"),
+        ("task_cancel", r#"{"expected_version":0}"#, "id"),
+        (
+            "task_cancel",
+            r#"{"id":"t1","expected_version":0,"owner":"pc/a"}"#,
+            "owner",
+        ),
+        ("task_reopen", r#"{"id":"t1","version":1}"#, "version"),
+        (
+            "task_reopen",
+            r#"{"id":"t1","expected_version":"1"}"#,
+            "expected_version",
+        ),
         ("task_unblock", r#"{"id":"t1"}"#, "blocker"),
         ("task_unblock", r#"{"blocker":"t1"}"#, "id"),
         (
@@ -1337,7 +1443,7 @@ fn task_unblock_removes_one_link_and_says_if_there_was_one() {
 }
 
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 14] = {
+const CALLS: [(&str, &str, &[&str]); 16] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
@@ -1380,6 +1486,16 @@ const CALLS: [(&str, &str, &[&str]); 14] = {
             "task_unblock",
             r#"{"id":"t3","blocker":"t2"}"#,
             &[r#"{"removed":true}"#],
+        ),
+        (
+            "task_cancel",
+            r#"{"id":"t1","expected_version":0}"#,
+            &[r#"{"cancelled":true}"#],
+        ),
+        (
+            "task_reopen",
+            r#"{"id":"t1","expected_version":0}"#,
+            &[r#"{"reopened":true}"#],
         ),
     ]
 };
@@ -1474,6 +1590,8 @@ fn only_that_name_is_let_through() {
         ("task_notes", "id"),
         ("task_assign", "id, assignee, expected_version"),
         ("task_unblock", "id, blocker"),
+        ("task_cancel", "id, expected_version"),
+        ("task_reopen", "id, expected_version"),
     ] {
         for (arguments, unknown) in [
             (r#"{"wait_for_previous":true,"breif":"x"}"#, "breif"),
@@ -1497,6 +1615,8 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         "task_notes",
         "task_assign",
         "task_unblock",
+        "task_cancel",
+        "task_reopen",
     ] {
         let mut mcp = Mcp::start(&[]);
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",

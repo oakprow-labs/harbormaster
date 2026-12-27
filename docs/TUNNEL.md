@@ -234,6 +234,8 @@ A tunnel that drops fails the call at once; one that hangs fails it after 30 sec
 | `task_renew` | `task_get` | a later `lease_until` means it worked |
 | `task_done`, `task_fail`, `task_release` | `task_get` | the state shows it |
 | `task_assign` | `task_get` | the `assignee` shows it. Repeating it with the same `expected_version` is safe: it cannot take effect twice |
+| `task_cancel` | `task_get` | the state `cancelled` shows it. Repeating it with the same `expected_version` is safe: it cannot take effect twice |
+| `task_reopen` | `task_get` | a `version` higher than the `expected_version` you sent shows that it was reopened, even if it is `failed` or `cancelled` again by now. Repeating it with the same `expected_version` is safe: it cannot take effect twice |
 | `task_unblock` | `task_get` | the blocker is gone from `blocked_by`. Repeating it is safe: it answers `removed` false |
 
 After the link is back, wait a little and look again before repeating a `task_create` or a `note_add`: a write the old connection still carried can land after your first look, and repeating it stores it twice. A `task_create` that you gave an `id` of your own is different: repeat it with the same arguments, and no second task is made ([USAGE.md](USAGE.md)).

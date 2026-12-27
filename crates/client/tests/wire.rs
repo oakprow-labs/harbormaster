@@ -456,6 +456,37 @@ async fn a_task_is_assigned_as_documented_and_no_name_is_sent_as_null() {
     finish(c, server);
 }
 
+#[tokio::test]
+async fn a_task_is_cancelled_and_reopened_as_documented() {
+    let cancel = r#"{"op":"cancel_task","id":"t1","expected_version":0}"#;
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":1}"#;
+    let (mut c, server) = scripted(vec![
+        documented(cancel, r#"{"cancelled":true}"#),
+        documented(reopen, r#"{"reopened":true}"#),
+        (cancel, r#"{"cancelled":false}"#),
+        (reopen, r#"{"reopened":false}"#),
+        (cancel, r#"{"ok":true}"#),
+        (
+            cancel,
+            r#"{"error":"bad request: unknown variant `cancel_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+        ),
+    ])
+    .await;
+    assert!(c.cancel_task("t1", 0).await.unwrap());
+    assert!(c.reopen_task("t1", 1).await.unwrap());
+    assert!(!c.cancel_task("t1", 0).await.unwrap());
+    assert!(!c.reopen_task("t1", 1).await.unwrap());
+    let got = c.cancel_task("t1", 0).await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    let too_old = c.cancel_task("t1", 0).await;
+    assert!(
+        matches!(&too_old, Err(Error::Server(m)) if m.contains("unknown variant `cancel_task`")),
+        "{too_old:?}"
+    );
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 /// The other tests here answer as a server from before these fields.
 #[tokio::test]
 async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() {

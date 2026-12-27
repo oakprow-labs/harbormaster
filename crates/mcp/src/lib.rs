@@ -27,7 +27,7 @@ const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// How long a client may cache the tool list and discovery result, which only
 /// change with the binary.
 const CACHE_TTL_MS: u64 = 3_600_000;
-const TOOL_NAMES: [&str; 14] = [
+const TOOL_NAMES: [&str; 16] = [
     "note_add",
     "note_get",
     "note_search",
@@ -42,6 +42,8 @@ const TOOL_NAMES: [&str; 14] = [
     "task_release",
     "task_assign",
     "task_unblock",
+    "task_cancel",
+    "task_reopen",
 ];
 /// The tools that write nothing, so that a call without an answer is safe to repeat.
 const READ_ONLY_TOOLS: [&str; 5] = [
@@ -51,6 +53,8 @@ const READ_ONLY_TOOLS: [&str; 5] = [
     "task_list",
     "task_notes",
 ];
+/// The states `task_list` can filter by.
+const STATES: [&str; 6] = ["open", "waiting", "claimed", "done", "failed", "cancelled"];
 /// An argument that Gemini CLI adds to every tool it shows its model, and sends on when the
 /// model sets it. It is about the order of that program's own calls (ADR 0086).
 const CLIENT_ARG: &str = "wait_for_previous";
@@ -118,7 +122,7 @@ fn tool_defs() -> Value {
         {"name": "task_get", "description": "Read a task: its brief, repo, assignee, blockers, state, owner, version, lease expiry, when it was made and last changed.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_list", "description": "List tasks in id order, without their briefs; optionally only those in one state, of one repo or for one name.",
-         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "waiting", "claimed", "done", "failed"], "description": "waiting: has a blocker that is not done; not listed as open"}, "repo": {"type": "string"}, "for": {"type": "string", "description": "only tasks meant for this name; for pc/alice, those for pc and for pc/alice"}}), &[])},
+         "inputSchema": s(json!({"state": {"type": "string", "enum": STATES, "description": "waiting: has a blocker that is not done; not listed as open"}, "repo": {"type": "string"}, "for": {"type": "string", "description": "only tasks meant for this name; for pc/alice, those for pc and for pc/alice"}}), &[])},
         {"name": "task_notes", "description": "Read the notes on a task, oldest first: what earlier holders left, and corrections to its brief.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_done", "description": "Mark your claimed task done. Pass the version task_claim returned.",
@@ -131,6 +135,10 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}, "assignee": {"type": ["string", "null"], "description": "a machine (pc), one session (pc/alice), or null for anyone"}, "expected_version": {"type": "integer", "description": "the version task_get shows"}}), &["id", "assignee", "expected_version"])},
         {"name": "task_unblock", "description": "Stop a task waiting for one of its blockers, for good. `removed` false: there was no such link.",
          "inputSchema": s(json!({"id": {"type": "string", "description": "the task that waits"}, "blocker": {"type": "string", "description": "the task it waits for"}}), &["id", "blocker"])},
+        {"name": "task_cancel", "description": "End a task that nobody is to do, while nobody holds it. Tasks that wait for it go on waiting.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "expected_version": {"type": "integer", "description": "the version task_get shows"}}), &["id", "expected_version"])},
+        {"name": "task_reopen", "description": "Make a failed or cancelled task open again, with its links, brief and notes. A done task stays done.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "expected_version": {"type": "integer", "description": "the version task_get shows"}}), &["id", "expected_version"])},
     ])
 }
 
@@ -227,6 +235,12 @@ fn blocked_by_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
     }
 }
 
+fn expected_version_arg(args: &Map<String, Value>) -> Result<i64, String> {
+    args.get("expected_version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "`expected_version` must be the integer task_get shows as `version`".into())
+}
+
 fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("version")
         .and_then(Value::as_i64)
@@ -289,16 +303,33 @@ fn why_refused(t: &Task) -> String {
     }
 }
 
-/// Why a task that was to be assigned at version `expected` was not.
-fn why_not_assigned(t: &Task, expected: i64) -> String {
-    let finished = !matches!(t.state.as_str(), "open" | "claimed" | "waiting");
-    if finished || t.version == expected {
-        return why_refused(t);
-    }
+fn another_version(t: &Task, expected: i64) -> String {
     format!(
         "{} is at version {} now, not {expected}; read it again with task_get",
         t.id, t.version
     )
+}
+
+/// Why a task that was to be assigned or cancelled at version `expected` was not.
+fn why_unchanged(t: &Task, expected: i64) -> String {
+    let finished = !matches!(t.state.as_str(), "open" | "claimed" | "waiting");
+    if finished || t.version == expected {
+        return why_refused(t);
+    }
+    another_version(t, expected)
+}
+
+/// Why a task that was to be reopened at version `expected` was not.
+fn why_not_reopened(t: &Task, expected: i64) -> String {
+    let id = &t.id;
+    match t.state.as_str() {
+        "failed" | "cancelled" if t.version == expected => {
+            format!("{id} changed a moment ago; try again")
+        }
+        "failed" | "cancelled" => another_version(t, expected),
+        "done" => format!("{id} is done, and a done task stays done"),
+        state => format!("{id} is {state}; only a failed or cancelled task can be reopened"),
+    }
 }
 
 /// Whether `id` is a string or an integer; 1.0 is an integer, 1.5 is not.
@@ -649,13 +680,9 @@ impl McpServer {
                 only_args(args, &["state", "repo", "for"])?;
                 let state = match args.get("state") {
                     None | Some(Value::Null) => None,
-                    Some(v) => Some(
-                        v.as_str()
-                            .filter(|s| {
-                                ["open", "waiting", "claimed", "done", "failed"].contains(s)
-                            })
-                            .ok_or("`state` must be open, waiting, claimed, done or failed")?,
-                    ),
+                    Some(v) => Some(v.as_str().filter(|s| STATES.contains(s)).ok_or(
+                        "`state` must be open, waiting, claimed, done, failed or cancelled",
+                    )?),
                 };
                 let repo = optional_arg(args, "repo")?;
                 let name = optional_arg(args, "for")?;
@@ -714,17 +741,14 @@ impl McpServer {
             "task_assign" => {
                 only_args(args, &["id", "assignee", "expected_version"])?;
                 let (id, assignee) = (str_arg(args, "id")?, assignee_arg(args)?);
-                let version = args
-                    .get("expected_version")
-                    .and_then(Value::as_i64)
-                    .ok_or("`expected_version` must be the integer task_get shows as `version`")?;
+                let version = expected_version_arg(args)?;
                 match client.assign_task(&id, assignee.as_deref(), version).await {
                     Ok(true) => Ok(
                         json!({"assigned": true, "version": version + 1, "assignee": assignee}),
                     ),
                     Ok(false) => {
                         let task = Self::read_task(client, &id).await?;
-                        Err(why_not_assigned(&task, version))
+                        Err(why_unchanged(&task, version))
                     }
                     Err(e) if is_too_old(&e, "assign_task") => {
                         Err("nothing was changed: the harbormaster server is too old for task_assign; upgrade the server".into())
@@ -740,6 +764,27 @@ impl McpServer {
                     Err(e) if is_too_old(&e, "remove_blocker") => {
                         Err("nothing was changed: the harbormaster server is too old for task_unblock; upgrade the server".into())
                     }
+                    Err(e) => Err(fail(&e)),
+                }
+            }
+            "task_cancel" | "task_reopen" => {
+                only_args(args, &["id", "expected_version"])?;
+                let id = str_arg(args, "id")?;
+                let version = expected_version_arg(args)?;
+                type Why = fn(&Task, i64) -> String;
+                let (reply, op, key, why): (_, _, _, Why) = if name == "task_cancel" {
+                    let reply = client.cancel_task(&id, version).await;
+                    (reply, "cancel_task", "cancelled", why_unchanged)
+                } else {
+                    let reply = client.reopen_task(&id, version).await;
+                    (reply, "reopen_task", "reopened", why_not_reopened)
+                };
+                match reply {
+                    Ok(true) => Ok(json!({key: true, "version": version + 1})),
+                    Ok(false) => Err(why(&Self::read_task(client, &id).await?, version)),
+                    Err(e) if is_too_old(&e, op) => Err(format!(
+                        "nothing was changed: the harbormaster server is too old for {name}; upgrade the server"
+                    )),
                     Err(e) => Err(fail(&e)),
                 }
             }
