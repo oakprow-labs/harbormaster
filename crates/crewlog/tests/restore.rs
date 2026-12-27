@@ -11,7 +11,8 @@ mod place;
 
 use place::Place;
 
-/// The time of the restore, in Unix seconds, and the number it gives an unfinished task.
+/// The time of the restore, in Unix seconds, and the number it gives each task that is not
+/// `done`.
 const NOW: i64 = 1_767_000_000;
 const RAISED: i64 = 1_767_000_000_000;
 

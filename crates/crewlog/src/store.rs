@@ -53,7 +53,7 @@ pub struct Task {
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0 and only rises: by one on each claim, takeover, release,
-    /// assignment and cancellation, and by more in a restore (ADR 0063).
+    /// assignment, cancellation and reopen, and by more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
@@ -66,8 +66,8 @@ pub struct Task {
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing
-    /// happened to the task since before the column existed.
+    /// assigned, finished, cancelled or reopened. A renewal is not a change. `None` if
+    /// nothing happened to the task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
@@ -445,9 +445,9 @@ pub trait Store {
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
     /// they are missing. A database that has a task, a note, a limit, a link or a record of
-    /// an ended task is left as it is and gives `Error::Refused` with the code `not_empty` (ADR 0063). These in `board`
-    /// are refused with the code `invalid`, before anything is made: a limit below 0, and a
-    /// task that is `waiting` or has a `blocked_by`.
+    /// an ended task is left as it is and gives `Error::Refused` with the code `not_empty`
+    /// (ADR 0063). These in `board` are refused with the code `invalid`, before anything is
+    /// made: a limit below 0, and a task that is `waiting` or has a `blocked_by`.
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// `done`. That becomes `now` (Unix seconds) times 1000, or one more than it was if

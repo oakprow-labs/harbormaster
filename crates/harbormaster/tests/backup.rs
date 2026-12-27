@@ -230,6 +230,17 @@ fn a_board_is_written_as_the_known_file() {
     assert_eq!(written(&left), file);
 }
 
+/// Such a file has no `task_ends` in its last line.
+#[test]
+fn a_known_file_from_before_the_records_is_still_read() {
+    let header = r#"{"backup":{"format":1,"schema":5,"made_by":"9","taken_at":1767000500}}"#;
+    let mut lines = rows_of(WITH_LINKS);
+    lines[0] = header;
+    let counts = r#""tasks":2,"notes":2,"repo_limits":2"#;
+    let backup = read(sealed_with(&lines, counts)).unwrap();
+    assert_eq!(backup.snapshot, board_with_links());
+}
+
 #[test]
 fn what_is_written_is_read_back() {
     let mut odd = Snapshot::default();
