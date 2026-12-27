@@ -133,7 +133,7 @@ harbormaster is open source, under two licences:
 
 The client's own tests use the server and `crewlog` as development dependencies. A program that depends on the client does not get them.
 
-The licence texts decide; this summary does not change them. [NOTICE](https://github.com/oakprow-labs/harbormaster/blob/main/NOTICE) has the copyright notice. For other terms, companies can write to team@oakprow.com.
+The licence texts decide; this summary does not change them. [NOTICE](https://github.com/oakprow-labs/harbormaster/blob/main/NOTICE) has the copyright notice. For other terms, companies can write to helm@tiphyslabs.com.
 
 Versions released before this licence change, and every commit before it, stay under the licences they carried: `0.1.0-alpha.1` under the [Apache License 2.0 with Anti-Hypocrite Exclusion](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE), and `0.2.0-alpha.1` under [PolyForm Small Business or PolyForm Noncommercial](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/NOTICE).
 
