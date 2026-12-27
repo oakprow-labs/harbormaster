@@ -57,7 +57,7 @@ No date. The rest of the one-machine features, then the runs and the release.
 
 A task can wait for other tasks. The design is proposed and not yet accepted.
 
-- [ ] **LINK-1. Keep which tasks a task waits for.**
+- [x] **LINK-1. Keep which tasks a task waits for.**
   A new table in both databases. An open task that waits is reported as `waiting`, and snapshots and
   backup files carry the links.
   Done when an older database upgrades with every row kept and links survive a backup and restore.
