@@ -141,3 +141,5 @@ Edit (2026-12-26): tests for the hint of a new task: `crewlog/tests/repo_limits.
 Edit (2026-12-26): the hint of a new task also updates [ADR 0071](0071-create-a-task-with-its-brief.md) and [ADR 0076](0076-create-task-refuses-unknown-fields.md), beside the ones that the status line names.
 
 Edit (2026-12-26): with [ADR 0067](0067-a-task-can-wait-for-other-tasks.md) there is one more reason. `waiting` comes after `not_for_you` and before `repo_full`.
+
+Edit (2026-12-27): `tasks` has an index of its unfinished rows ([ADR 0151](0151-index-the-unfinished-tasks-by-repo.md)). A create, a claim in a repo with a limit and `list_repos` no longer read the ended tasks, so what is said above about reading the whole table no longer holds. The index needed no new schema number.

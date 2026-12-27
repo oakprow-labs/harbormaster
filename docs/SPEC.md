@@ -18,7 +18,7 @@ Authentication, clustering, a web UI that changes the board, power-loss testing.
 - `harbormaster-dashboard` (binary and library, `crates/dashboard`, not published): a view-only web page of the tasks, as a program of its own ([ADR 0070](adr/0070-dashboard-listener.md)).
 
 ## Data model
-Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for times and `version`; Turso uses `INTEGER`. The columns marked "2" came with schema number 2 ([ADR 0062](adr/0062-times-and-task-columns.md)); all of them can be NULL and are NULL on older rows. Extensions (indexes, an edges table, vectors) each get their own ADR; none are in yet.
+Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for times and `version`; Turso uses `INTEGER`. The columns marked "2" came with schema number 2 ([ADR 0062](adr/0062-times-and-task-columns.md)); all of them can be NULL and are NULL on older rows. Extensions (indexes, an edges table, vectors) each get their own ADR; one index is in.
 
 `notes`, append-only and idempotent:
 | Column | Type | Meaning |
@@ -76,11 +76,11 @@ Schema number 5 changes no table: from it on a task can be `cancelled` (ADR 0068
 | `owner` | TEXT | who failed it; NULL for a cancelled one |
 | `ended_at` | integer | its `updated_at` before the reopen; NULL if it ended before schema number 2 |
 
-No indexes beyond the primary keys. Note search scans `body` with `LIKE` (see ADR 0011).
+Beside the primary keys there is one index, `tasks_unfinished`: `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)). `migrate` makes it if it is missing, also in a database that has the schema number already. Note search scans `body` with `LIKE` (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
-- `migrate()`: create the tables if missing, upgrade an older database and write its schema number. A database with a higher number than this version knows is `Error::Unsupported` and nothing changes (ADR 0059).
+- `migrate()`: create the tables if missing, upgrade an older database and write its schema number; make the index if it is missing. A database with a higher number than this version knows is `Error::Unsupported` and nothing changes (ADR 0059).
 - `insert_note(&Note, now)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op and `received_at` stays the first `now`.
 - `get_note(id) -> Option<Note>`; `count_notes() -> i64`.
 - `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case (Turso: ASCII letters only; Postgres: the database's locale; ADR 0050); `%`, `_` and `\` are ordinary characters.
