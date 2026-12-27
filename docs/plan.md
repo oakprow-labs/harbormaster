@@ -92,7 +92,7 @@ The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds
   Done when tests cover open, waiting, addressed and expired tasks, and a live claim is refused.
   _Depends on: LINK-3._
 
-- [ ] **CANCEL-2. Reopen a failed or cancelled task in the store.**
+- [x] **CANCEL-2. Reopen a failed or cancelled task in the store.**
   The task is open again with its links, brief and notes, and how it ended is kept, also in backup files.
   A task that is `done` stays done.
   Done when the old holder cannot finish a reopened task, and the record survives a backup and restore.
