@@ -30,7 +30,7 @@ No date. The rest of the one-machine features, then the runs and the release.
   Done when tests run both commands against a real server on Turso, MVCC and Postgres.
   _Depends on: LIMIT-2._
 
-- [ ] **LIMIT-4. Hint at a repository name that may be a mistake.**
+- [x] **LIMIT-4. Hint at a repository name that may be a mistake.**
   Proposed. When a new task names a repository that is new beside others, the reply says so, in the
   client library and the MCP tool too. The task is still made.
   Done when tests show the hint for a new name and none for a known one.
