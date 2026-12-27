@@ -13,11 +13,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-type Failure = Box<dyn Error>;
+pub type Failure = Box<dyn Error>;
 
 const CONNECT: Duration = Duration::from_secs(5);
 /// How long the server may send nothing. It reads the whole board before the first line.
-const SILENCE: Duration = Duration::from_secs(60);
+pub const SILENCE: Duration = Duration::from_secs(60);
 
 /// Asks the server at `addr` for its board and writes it to `file`, which must not exist.
 ///
@@ -287,20 +287,25 @@ fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn say(text: &str) {
+pub fn say(text: &str) {
     let _ = writeln!(io::stdout(), "{text}");
 }
 
-fn warn(text: &str) {
+pub fn warn(text: &str) {
     let _ = writeln!(io::stderr(), "harbormaster: {text}");
 }
 
 fn size(board: &Snapshot) -> String {
-    format!(
+    let rows = format!(
         "{} tasks and {} notes",
         board.tasks.len(),
         board.notes.len()
-    )
+    );
+    match board.repo_limits.len() {
+        0 => rows,
+        1 => format!("{rows}, and 1 repo limit"),
+        limits => format!("{rows}, and {limits} repo limits"),
+    }
 }
 
 fn exists(file: &Path) -> Failure {
@@ -331,14 +336,26 @@ fn read(file: &Path) -> Result<Backup, Failure> {
     Ok(backup::read(BufReader::new(input))?)
 }
 
-/// Copies the server's reply to `out` until the server closes the connection, which it
-/// does because nothing more is asked.
-async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
-    let mut socket = timeout(CONNECT, TcpStream::connect(addr))
+pub async fn reach(addr: &str) -> Result<TcpStream, Failure> {
+    timeout(CONNECT, TcpStream::connect(addr))
         .await
         .map_err(|_| "no answer".to_owned())
         .and_then(|c| c.map_err(|e| e.to_string()))
-        .map_err(|e| format!("cannot reach {addr}: {e}"))?;
+        .map_err(|e| format!("cannot reach {addr}: {e}").into())
+}
+
+pub fn silent() -> Failure {
+    format!("the server sent nothing for {} seconds", SILENCE.as_secs()).into()
+}
+
+pub fn broke(e: &io::Error) -> Failure {
+    format!("the connection to the server broke: {e}").into()
+}
+
+/// Copies the server's reply to `out` until the server closes the connection, which it
+/// does because nothing more is asked.
+async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
+    let mut socket = reach(addr).await?;
     socket.write_all(b"{\"op\":\"backup\"}\n").await?;
     socket.shutdown().await?;
     let mut reply = tokio::io::BufReader::with_capacity(1 << 16, socket);
@@ -346,8 +363,8 @@ async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure
     loop {
         let chunk = timeout(SILENCE, reply.fill_buf())
             .await
-            .map_err(|_| format!("the server sent nothing for {} seconds", SILENCE.as_secs()))?
-            .map_err(|e| format!("the connection to the server broke: {e}"))?;
+            .map_err(|_| silent())?
+            .map_err(|e| broke(&e))?;
         if chunk.is_empty() {
             break;
         }

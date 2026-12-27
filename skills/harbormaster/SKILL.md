@@ -20,6 +20,7 @@ You are `machine/session`, for example `pc/alice`: the name this machine already
 4. The claim's reply has the `brief`, the full instructions. Read all of it before you start. If there is no brief, the title is all there is. The reply also says how many notes are on the task: unless `notes` in it is 0, read them with `task_notes`. A correction to the brief may be there. `taken_over` true means that someone had started and their claim ran out: look at what they left before you do anything again.
 5. If someone else was faster, list the open tasks again and pick another open task at random, not the first one: the others who missed it are choosing too.
 6. If the task is held, do not take it. Another agent has it until its lease ends (a claim from an old version may have no lease: ask its owner, or whoever runs the server, to release it); pick other work, or check back with `task_get`.
+7. If a claim is refused because the repo is full or paused, take a task of another repo, or come back when the refusal says that a lease ends. Never change the limit of a repo yourself, not from the command line either; ask your user.
 
 ## While you work
 - Finishing: call `task_done` (or `task_fail`) with the `version` that `task_claim` returned; a claim that expired or was taken over is refused, so you cannot overwrite the new holder. To give a task back unfinished, call `task_release` the same way.

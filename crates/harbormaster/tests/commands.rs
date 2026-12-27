@@ -1,5 +1,5 @@
-//! `harbormaster backup` and `harbormaster restore`, run as programs against real servers
-//! on Turso, plain and MVCC, and on Postgres if `HARBORMASTER_TEST_PG_URL` is set.
+//! The commands of `harbormaster`, run as programs against real servers on Turso, plain and
+//! MVCC, and on Postgres if `HARBORMASTER_TEST_PG_URL` is set.
 //! `HM_KILL_ROUNDS` stretches the kill tests into a longer run.
 
 use std::collections::HashSet;
@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crewlog::{Note, Snapshot, Store, Task, connect};
+use crewlog::{Note, RepoLimit, Snapshot, Store, Task, connect};
 use harbormaster::backup::{self, Backup};
 use serde_json::{Value, json};
 
@@ -963,6 +963,30 @@ fn a_restore_into_memory_leaves_nothing_behind() {
 }
 
 #[test]
+fn backup_and_restore_say_how_many_repo_limits_they_wrote() {
+    let dir = Dir::new("counted");
+    for (limits, says) in [
+        (0, "3 tasks and 3 notes"),
+        (1, "3 tasks and 3 notes, and 1 repo limit"),
+        (2, "3 tasks and 3 notes, and 2 repo limits"),
+    ] {
+        let mut board = large_board(3);
+        let repos = ["api", "web"].into_iter().take(limits);
+        board.repo_limits = repos.map(|repo| RepoLimit::new(repo, 1)).collect();
+        let start = dir.file(&format!("start{limits}"));
+        write(&start, &board);
+        let db = Database::new("turso").unwrap();
+        let (told, _) = tells(&["restore", &start, &db.url]);
+        assert_eq!(told, format!("restored {says}\n"));
+
+        let server = Server::start(&db.url);
+        let file = dir.file(&format!("board{limits}"));
+        let (told, _) = tells(&["backup", &server.addr, &file]);
+        assert_eq!(told, format!("backed up {says} to {file}\n"));
+    }
+}
+
+#[test]
 fn a_wrong_command_line_exits_2_and_does_nothing() {
     let dir = Dir::new("usage");
     let file = dir.file("board");
@@ -973,11 +997,21 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["backup", "127.0.0.1:1", &file, "more"],
         &["restore", &file],
         &["restore", &file, "turso://:memory:", "more"],
+        &["set-repo-limit"],
+        &["set-repo-limit", "127.0.0.1:1", "web"],
+        &["set-repo-limit", "127.0.0.1:1", "web", "1", "more"],
+        &["list-repos"],
+        &["list-repos", "127.0.0.1:1", "more"],
         &["turso://:memory:"],
     ] {
         let out = harbormaster(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
-        for line in ["harbormaster backup <", "harbormaster restore <"] {
+        for line in [
+            "harbormaster backup <",
+            "harbormaster restore <",
+            "harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>\n",
+            "harbormaster list-repos <127.0.0.1:port>\n",
+        ] {
             assert!(said(&out).contains(line), "{}", said(&out));
         }
     }
@@ -1146,4 +1180,345 @@ fn a_note_put_on_a_task_is_still_on_it_after_a_restore() {
             assert_eq!(c.ask(&list), notes, "{}", to.kind);
         }
     }
+}
+
+/// Runs the command, which must exit 0, and returns what it wrote to stdout and to stderr.
+fn tells(args: &[&str]) -> (String, String) {
+    let out = harbormaster(args);
+    assert!(out.status.success(), "{args:?}: {}", said(&out));
+    (String::from_utf8(out.stdout.clone()).unwrap(), said(&out))
+}
+
+fn create_in(c: &mut Conn, repo: &str, ids: &[&str]) {
+    for id in ids {
+        let task = json!({"op":"create_task","id":id,"title":"x","created_by":"lead","repo":repo});
+        assert_eq!(c.ask(&task), json!({"created": true}));
+    }
+}
+
+#[test]
+fn a_limit_from_the_command_line_counts_from_the_next_claim_on() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let mut c = Conn::open(&server.addr);
+        create_in(&mut c, "web", &["t1", "t2", "t3"]);
+        create_in(&mut c, "org/api", &["t4"]);
+        let list = |addr: &str| {
+            let (told, warned) = tells(&["list-repos", addr]);
+            assert_eq!(warned, "");
+            told
+        };
+        let set = |addr: &str, limit: &str| {
+            let (told, warned) = tells(&["set-repo-limit", addr, "web", limit]);
+            assert_eq!(warned, "", "web has tasks");
+            told
+        };
+        let mut claim = |id: &str, ttl: i64| {
+            c.ask(&json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0,"ttl":ttl}))
+        };
+
+        assert_eq!(set(&server.addr, "2"), "web has a limit of 2\n");
+        let ends = claim("t1", 600)["lease_until"].clone();
+        assert_eq!(claim("t2", 900)["claimed"], true);
+        let full = format!("web is full: 2 claimed, the limit is 2; the next lease ends at {ends}");
+        assert_eq!(claim("t3", 60), json!({"error":full,"code":"repo_full"}));
+        assert_eq!(
+            list(&server.addr),
+            "org/api limit none claimed 0\nweb limit 2 claimed 2\n"
+        );
+
+        assert_eq!(set(&server.addr, "0"), "web is paused: its limit is 0\n");
+        assert_eq!(claim("t3", 60)["error"], "web is paused: its limit is 0");
+        assert_eq!(claim("t4", 60)["claimed"], true, "another repo");
+        drop(server);
+        let server = Server::start(&db.url);
+        assert_eq!(
+            list(&server.addr),
+            "org/api limit none claimed 1\nweb limit 0 claimed 2\n",
+            "{}: after kill -9",
+            db.kind
+        );
+        assert_eq!(set(&server.addr, "none"), "web has no limit\n");
+        let claimed = Conn::open(&server.addr)
+            .ask(&json!({"op":"claim_task","id":"t3","owner":"ann","expected_version":0,"ttl":60}));
+        assert_eq!(claimed["claimed"], true, "{}", db.kind);
+    }
+}
+
+#[test]
+fn an_empty_board_lists_nothing_and_takes_a_limit_for_a_repo_without_tasks() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let (told, warned) = tells(&["list-repos", &server.addr]);
+        assert_eq!(told, "", "nothing for a script to read");
+        assert_eq!(
+            warned,
+            "harbormaster: no repo has a limit or an unfinished task\n"
+        );
+        let set = tells(&["set-repo-limit", &server.addr, "web", "1"]);
+        assert_eq!(set, ("web has a limit of 1\n".into(), String::new()));
+        let (told, _) = tells(&["list-repos", &server.addr]);
+        assert_eq!(told, "web limit 1 claimed 0\n");
+        drop(server);
+
+        let error = fails(&["restore", &file, &db.url]);
+        assert!(error.contains("not empty"), "{}: {error}", db.kind);
+        assert!(error.contains("1 repo limit"), "{}: {error}", db.kind);
+    }
+}
+
+#[test]
+fn a_name_that_is_new_beside_others_gets_a_hint_with_theirs() {
+    let server = Server::start("turso://:memory:");
+    let mut c = Conn::open(&server.addr);
+    create_in(&mut c, "web", &["t1"]);
+    create_in(&mut c, "org/api", &["t2"]);
+    let set = |repo: &str, limit: &str| tells(&["set-repo-limit", &server.addr, repo, limit]);
+    let hint = |repo: &str, others: &str| {
+        format!(
+            "harbormaster: is {repo} spelled right? It had no limit and has no unfinished task. \
+             The repos that have either: {others}\n"
+        )
+    };
+
+    let (told, warned) = set("Web", "0");
+    assert_eq!(
+        told, "Web is paused: its limit is 0\n",
+        "it is set all the same"
+    );
+    assert_eq!(warned, hint("Web", "org/api, web"));
+    assert_eq!(
+        set("Web", "none"),
+        ("Web has no limit\n".into(), String::new())
+    );
+    let (told, warned) = set("Web", "none");
+    assert_eq!(told, "Web has no limit\n");
+    assert_eq!(warned, hint("Web", "org/api, web"), "it lifted no limit");
+    let (_, warned) = set("web\u{200b}", "none");
+    assert_eq!(warned, hint("\"web\\u{200b}\"", "org/api, web"));
+
+    let names: Vec<String> = (0..18).map(|i| format!("a{i:02}")).collect();
+    for name in &names {
+        create_in(&mut c, name, &[name]);
+    }
+    let all = format!("{}, org/api, web", names.join(", "));
+    assert_eq!(set("wbe", "none").1, hint("wbe", &all), "20 are shown");
+    create_in(&mut c, "a18", &["a18"]);
+    let all = format!("{}, a18, org/api and 1 more", names.join(", "));
+    assert_eq!(set("wbe", "none").1, hint("wbe", &all));
+}
+
+#[test]
+fn a_limit_on_the_command_line_is_a_number_from_0_on_or_none() {
+    let server = Server::start("turso://:memory:");
+    let set = |limit: &str| harbormaster(&["set-repo-limit", &server.addr, "web", limit]);
+    let list = || tells(&["list-repos", &server.addr]).0;
+    for limit in ["0", "1", "9223372036854775807"] {
+        assert!(set(limit).status.success(), "{limit}");
+        assert_eq!(list(), format!("web limit {limit} claimed 0\n"));
+    }
+    let before = list();
+    for limit in ["9223372036854775808", "-1", "1.5", "two", "None", "", " 1"] {
+        let out = set(limit);
+        assert_eq!(out.status.code(), Some(2), "{limit:?}: {}", said(&out));
+        let says = format!(
+            "harbormaster: a limit is `none` or a number from 0 to 9223372036854775807, not \
+             {limit:?}\n"
+        );
+        assert!(said(&out).starts_with(&says), "{}", said(&out));
+        assert_eq!(list(), before, "{limit:?}");
+    }
+}
+
+#[test]
+fn a_name_that_no_task_can_have_is_refused() {
+    let server = Server::start("turso://:memory:");
+    let longest = "r".repeat(200);
+    tells(&["set-repo-limit", &server.addr, &longest, "1"]);
+    let error = fails(&["set-repo-limit", &server.addr, &"r".repeat(201), "1"]);
+    let says = "harbormaster: the server refused: `repo` must be 1 to 200 bytes, not 201\n";
+    assert_eq!(error, says);
+    let (told, _) = tells(&["list-repos", &server.addr]);
+    assert_eq!(told, format!("{longest} limit 1 claimed 0\n"));
+}
+
+/// A backup file that was changed by hand can hold a name that `create_task` refuses.
+#[test]
+fn an_odd_name_is_one_word_on_one_line_of_the_list() {
+    let dir = Dir::new("odd");
+    let mut board = Snapshot::default();
+    let names = [
+        ("", r#""""#),
+        ("a b\nweb limit 9", r#""a\u{20}b\nweb\u{20}limit\u{20}9""#),
+        ("a\"b", r#""a\"b""#),
+        ("a\\b", r#""a\\b""#),
+        ("a\u{200b}", r#""a\u{200b}""#),
+        ("e\u{301}", r#""e\u{301}""#),
+        ("it's", "it's"),
+        ("\u{e9}", "\u{e9}"),
+    ];
+    for (name, _) in names {
+        board.repo_limits.push(RepoLimit::new(name, 1));
+    }
+    write(&dir.file("board"), &board);
+    let url = format!("turso://{}", dir.file("crew.db"));
+    succeeds(&["restore", &dir.file("board"), &url]);
+    let server = Server::start(&url);
+    let (told, _) = tells(&["list-repos", &server.addr]);
+    let lines = names.map(|(_, word)| format!("{word} limit 1 claimed 0"));
+    assert_eq!(told.lines().collect::<Vec<_>>(), lines);
+}
+
+/// Answers each line of one connection with the next of `replies`, then closes it.
+fn scripted_server<R: AsRef<[u8]> + Sync>(replies: &'static [R]) -> String {
+    server_that_ends_with(replies, |_| ())
+}
+
+/// Leaves the request after `replies` unread and closes, which resets the connection.
+fn resetting_server(replies: &'static [&'static str]) -> String {
+    server_that_ends_with(replies, |socket| {
+        socket.peek(&mut [0]).unwrap();
+    })
+}
+
+fn server_that_ends_with<R: AsRef<[u8]> + Sync>(
+    replies: &'static [R],
+    end: fn(&TcpStream),
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let mut requests = BufReader::new(socket.try_clone().unwrap()).lines();
+        for reply in replies {
+            requests.next().unwrap().unwrap();
+            (&socket).write_all(reply.as_ref()).unwrap();
+        }
+        end(&socket);
+    });
+    addr
+}
+
+#[test]
+fn a_server_that_does_not_answer_as_it_should_is_an_error() {
+    const TOO_OLD: &str = "{\"error\":\"bad request: unknown variant `list_repos`, expected one \
+                           of `insert_note`\"}\n";
+    for (replies, says) in [
+        (&[TOO_OLD][..], "the server is too old for this; upgrade it"),
+        (
+            &["{\"error\":\"storage error: no disk\"}\n"],
+            "the server refused: storage error: no disk",
+        ),
+        (
+            &["HTTP/1.1 400 Bad Request\r\n"],
+            "is not a harbormaster server",
+        ),
+        (&["{\"count\":1}\n"], "is not a harbormaster server"),
+        (&["{\"repos\":"], "closed the connection without an answer"),
+    ] {
+        for args in [&["list-repos"][..], &["set-repo-limit", "web", "1"]] {
+            let addr = scripted_server(replies);
+            let mut args = args.to_vec();
+            args.insert(1, &addr);
+            let error = fails(&args);
+            assert!(error.contains(says), "{args:?}: {error}");
+            assert!(!error.contains("may be set"), "nothing was sent: {error}");
+        }
+    }
+    let lost = scripted_server(&["{\"repos\":[]}\n", ""]);
+    let error = fails(&["set-repo-limit", &lost, "web", "1"]);
+    assert!(
+        error.contains("the limit may be set all the same; list-repos shows it"),
+        "{error}"
+    );
+
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+    let closed = closed.unwrap().to_string();
+    for args in [
+        &["list-repos", &closed][..],
+        &["set-repo-limit", &closed, "web", "1"],
+    ] {
+        let error = fails(args);
+        assert!(error.contains(&format!("cannot reach {closed}")), "{error}");
+    }
+}
+
+/// `backup` says the same for the first.
+#[test]
+fn a_connection_that_is_reset_and_a_reply_that_is_no_text_are_said_as_such() {
+    let reset = "harbormaster: the connection to the server broke: ";
+    for args in [&["list-repos"][..], &["set-repo-limit", "web", "1"]] {
+        let with = |addr: &str| {
+            let mut args = args.to_vec();
+            args.insert(1, addr);
+            fails(&args)
+        };
+        let error = with(&resetting_server(&[]));
+        assert!(error.starts_with(reset), "{args:?}: {error}");
+        assert!(!error.contains("may be set"), "nothing was sent: {error}");
+        let addr = scripted_server(&[b"\xff\xfe\n"]);
+        let another = format!("harbormaster: {addr} is not a harbormaster server\n");
+        assert_eq!(with(&addr), another, "{args:?}");
+    }
+    let addr = resetting_server(&["{\"repos\":[]}\n"]);
+    let error = fails(&["set-repo-limit", &addr, "web", "1"]);
+    assert!(error.starts_with(reset), "{error}");
+    assert!(error.contains("; the limit may be set"), "{error}");
+}
+
+/// Whatever else comes back, the command does not say that the limit is set.
+#[test]
+fn a_limit_is_set_only_if_the_server_says_ok() {
+    const LIST: &str = "{\"repos\":[]}\n";
+    let set = |addr: &str| harbormaster(&["set-repo-limit", addr, "web", "1"]);
+    for replies in [
+        &[LIST, "{\"ok\":false}\n"],
+        &[LIST, "{\"ok\":\"true\"}\n"],
+        &[LIST, "{\"repos\":[]}\n"],
+        &[LIST, "{}\n"],
+        &[LIST, "[true]\n"],
+        &[LIST, "true\n"],
+    ] {
+        let out = set(&scripted_server(replies));
+        assert_eq!(out.status.code(), Some(1), "{replies:?}: {}", said(&out));
+        assert!(out.stdout.is_empty(), "{replies:?}");
+        let says = "harbormaster: the server did not say ok; the limit may be set all the same; \
+                    list-repos shows it\n";
+        assert_eq!(said(&out), says, "{replies:?}");
+    }
+    let refused = scripted_server(&[LIST, "{\"error\":\"no disk\"}\n"]);
+    let error = said(&set(&refused));
+    assert_eq!(error, "harbormaster: the server refused: no disk\n");
+    let newer = scripted_server(&[LIST, "{\"later\":1,\"ok\":true}\n"]);
+    let out = set(&newer);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// A script must not take a list that was cut off for a whole one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_list_that_cannot_be_written_is_an_error() {
+    let server = Server::start("turso://:memory:");
+    tells(&["set-repo-limit", &server.addr, "web", "1"]);
+    let list = |out: Stdio| {
+        let mut list = Command::new(PROGRAM);
+        list.args(["list-repos", &server.addr]).stdout(out);
+        list.stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let full = std::fs::File::options().write(true).open("/dev/full");
+    let out = list(full.unwrap().into()).wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        said(&out).contains("cannot write the list"),
+        "{}",
+        said(&out)
+    );
+
+    let mut unread = list(Stdio::piped());
+    drop(unread.stdout.take());
+    let out = unread.wait_with_output().unwrap();
+    assert!(out.status.success(), "as with `| head`: {}", said(&out));
 }

@@ -38,6 +38,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 {"op":"assign_task","id":"t1","assignee":"box","expected_version":0}  -> {"assigned":true}   (null for anyone; an open task, or a claim that has ended, at its current version, which rises by one)
+{"op":"set_repo_limit","repo":"web","limit":2}  -> {"ok":true}   (at most 2 of its tasks claimed at once; 0 pauses the repo, null is no limit)
+{"op":"list_repos"}  -> {"repos":[{"claimed":1,"limit":2,"repo":"web"}]}   (every repo that has a limit or a task that is not finished; `limit` is null for none)
 ```
 One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
@@ -48,15 +50,15 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 
 | Code | Comes from | What to do |
 |---|---|---|
-| `invalid` | a new note or task, a claim, a takeover, an assignment, in `crewlog` also `set_repo_limit` | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
+| `invalid` | a new note or task, a claim, a takeover, an assignment, a limit | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
-| `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none. |
+| `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none: the repo opens again when its limit is raised or taken away. |
 | `no_such_task` | `insert_note_on_task` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
-Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, the `assignee` of `assign_task`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
+Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, the `assignee` of `assign_task`, the `repo` of `set_repo_limit`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
 From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
 
@@ -95,9 +97,27 @@ A repo can have a limit on how many of its tasks are claimed at once ([ADR 0066]
 - A claim counts until its lease ends, or until it is released or finished. A task without a `repo` never counts.
 - One claim or takeover too many gets `{"error":"web is full: 2 claimed, the limit is 2; the next lease ends at 1766275500","code":"repo_full"}`, and nothing changes. The time is in Unix seconds. The place can be free earlier, if a holder finishes, or later, if it renews.
 - This is the last thing that is checked. A claim that could not win anyway is still `{"claimed":false}`, and a task for someone else is still `not_for_you`.
-- A limit of 0 pauses the repo: `web is paused: its limit is 0`.
+- A limit of 0 pauses the repo: `web is paused: its limit is 0`. It opens again when the limit is raised or taken away.
 - A holder can always renew, finish and release. A lower limit ends no claim; it only keeps new ones out until enough have ended.
-- No request sets a limit yet. In Rust, `crewlog` has `set_repo_limit` and `list_repos`. A backup and a restore keep the limits.
+
+You set and see limits from the command line, while the server runs:
+```
+harbormaster set-repo-limit 127.0.0.1:7878 web 2       # 0 pauses the repo, none takes the limit away
+harbormaster list-repos 127.0.0.1:7878
+```
+`list-repos` writes a line for each repo that has a limit or a task that is not finished, in byte order:
+```
+org/api limit none claimed 0
+web limit 2 claimed 1
+```
+- The limit counts from the next claim on. It is on the board, so a restart, a backup and a restore keep it.
+- A limit is a number from 0 on, or `none`. The repo needs no task yet, but its name has to be one that a task can have (see [Creating a task](#creating-a-task)).
+- **Look at the name.** Upper and lower case differ, so a limit for `Web` does nothing for `web`. If the repo had no limit and has no unfinished task, but other repos do, `set-repo-limit` does what you asked and then lists the others: `is Web spelled right? ...`. To undo a limit under a wrong name, set it to `none`.
+- A script can split the lines of `list-repos` at the spaces. If there is nothing to list, stdout is empty and the exit status is still 0. Hints and errors go to stderr. A name is in quotes if it has a space, a quote, a backslash, a combining accent or a character that cannot be seen; each of these is escaped.
+- Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line, which a limit such as `-1` or `two` is too. If the connection breaks after the limit was sent, the message says that it may be set. Setting it again is safe.
+- Anyone who can reach the server can change a limit, and nothing records who did. Agents have no tool for it, and the skill tells them not to.
+
+Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is missing, or a request has a field that the server does not know, it is a bad request and nothing changes. `0.2.0-alpha.2` and older do not have the two requests: they answer `unknown variant`. In Rust, `crewlog` has both; the client library has neither.
 
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
@@ -167,6 +187,7 @@ harbormaster restore board-2026-12-23.backup turso:///var/lib/harbormaster/new.d
 - `backup` asks the running server, so nothing has to stop. The file is one moment of the whole board, the same for Turso and Postgres, and only its owner can read it. An existing file is not overwritten.
 - `restore` needs an empty database that no server is using. It checks the whole file first and puts back everything or nothing. The same file can go into Turso or Postgres.
 - A restore ends the use of every claim from before it. The limit: a second restore of the same file may not end the claims made after the first, so stop every session before it ([ADR 0063](adr/0063-backup-file.md)). A task that is not finished gets a new, much higher `version`, so a session that still works on an old claim is refused; it has to read the task again. All other fields come back as they were.
+- The file keeps the [limits of the repos](#a-limit-on-the-claims-of-a-repo), and a restore puts them back as they were. Both commands say how many tasks and notes they wrote, and how many repo limits if there are any.
 - Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line.
 
 Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says how to check a backup, restore and move a board, and how to copy the files of a stopped server.

@@ -232,6 +232,13 @@ fn it_says_how_to_assign_a_task_and_not_to_get_someone_elses_that_way() {
     assert!(s.contains("never assign a task to yourself to get round a refusal"));
 }
 
+#[test]
+fn it_says_what_to_do_when_a_repo_is_full_and_not_to_change_its_limit() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("full or paused"));
+    assert!(s.contains("never change the limit of a repo yourself"));
+}
+
 fn clients_page() -> String {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/CLIENTS.md");
     std::fs::read_to_string(path).expect("docs/CLIENTS.md is there")
