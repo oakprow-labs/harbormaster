@@ -100,6 +100,8 @@ fn reports_depends_on_anywhere_else() {
         ("  Depends on: B-1.\n  _Depends on: B-1._", 3),
         ("  Text.\n  _Depends on: B-1._\n  _Depends on: B-1._", 5),
         ("  Text.\n  _Depends on: B-1. Depends on: B-1._", 4),
+        ("  _Depends on: B-1 (Depends\n  on: x)._", 3),
+        ("  _Depends on: B-1. Depends\n  on: garbage", 3),
     ] {
         let plan = after_b(body);
         assert_eq!(lines(&plan), [line], "{body}");
@@ -189,6 +191,8 @@ fn reports_ids_used_twice_unknown_ids_and_self() {
     let plan = read("- [ ] **A-1. T.** x\n- [ ] **A-1. U.** y\n");
     assert_eq!(lines(&plan), [1, 2]);
     assert!(plan.items.iter().all(|item| !item.importable));
+    let plan = read("- [ ] **A-1. T.** x\n- [ ] **A-1. U.** y\n  _Depends on: A-1._\n");
+    assert_eq!(lines(&plan), [1, 2, 3]);
     for tail in [
         "_Depends on: Z-9._",
         "_Depends on: A-1._",
@@ -224,6 +228,7 @@ fn reports_circles_and_keeps_the_order() {
     );
     assert_eq!(lines(&plan), [4, 6, 8]);
     assert!(item(&plan, "D").importable && item(&plan, "E").importable);
+    assert!(["A", "B", "C"].iter().all(|id| !item(&plan, id).importable));
     let at = |id| ids(&plan).iter().position(|other| *other == id).unwrap();
     assert!(at("A") < at("D") && at("E") < at("C"));
 }
