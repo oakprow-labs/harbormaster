@@ -23,15 +23,16 @@ fn new_task(id: &str, repo: Option<&str>) -> NewTask {
     new
 }
 
-/// Adds `count` tasks that are done, spread over 50 repos.
-async fn add_ended(place: &Place, count: usize) {
+/// Adds `count` tasks in `state`, each with the repo that the SQL `repo` gives for its
+/// number `i`.
+async fn add_tasks(place: &Place, state: &str, count: usize, repo: &str) {
     let rows = match place {
         Place::Turso { .. } => format!(
             "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count})
-             SELECT 'ended' || i, 'x', 'done', 0, 'r' || (i % 50) FROM n"
+             SELECT '{state}' || i, 'x', '{state}', 0, {repo} FROM n"
         ),
         Place::Postgres { .. } => format!(
-            "SELECT 'ended' || i, 'x', 'done', 0, 'r' || (i % 50)
+            "SELECT '{state}' || i, 'x', '{state}', 0, {repo}
              FROM generate_series(1, {count}) i"
         ),
     };
@@ -71,28 +72,62 @@ async fn timed<T>(call: impl Future<Output = T>) -> Duration {
     asked.elapsed()
 }
 
+/// A board that grew to millions of rows is not left on the server.
+async fn drop_schema(place: &Place) {
+    if let Place::Postgres { schema, .. } = place {
+        place.sql(&[format!("DROP SCHEMA {schema} CASCADE")]).await;
+    }
+}
+
+/// Each call that is slow on the big board beside the small one.
+fn grown<const N: usize>(
+    place: &Place,
+    few: [(&str, Duration); N],
+    many: [(&str, Duration); N],
+) -> Vec<String> {
+    let calls = few.into_iter().zip(many);
+    calls
+        .filter(|((_, few), (_, many))| *many > *few * 3 + Duration::from_millis(2))
+        .map(|((call, few), (_, many))| format!("{}: {call}: {few:?}, then {many:?}", place.name()))
+        .collect()
+}
+
 /// The shortest times of the calls that must not read the tasks that have ended.
-async fn times(place: &Place, ended: usize) -> [(&'static str, Duration); 3] {
+async fn times(place: &Place, ended: usize) -> [(&'static str, Duration); 5] {
     let s = place.store().await;
-    add_ended(place, ended).await;
-    let [mut create, mut claim, mut list] = [Duration::MAX; 3];
+    add_tasks(place, "done", ended, "'r' || (i % 50)").await;
+    let [mut create, mut alone, mut claim, mut refused, mut list] = [Duration::MAX; 5];
     s.set_repo_limit("limited", Some(100)).await.unwrap();
+    s.set_repo_limit("full", Some(1)).await.unwrap();
+    for id in ["first", "second"] {
+        s.create_task(&new_task(id, Some("full")), 0).await.unwrap();
+    }
+    assert!(s.claim_task_leased("first", "ann", 0, 1, 60).await.unwrap());
     for i in 0..SAMPLES {
         // A name that is new, so that no unfinished task of it ends the search early.
         let repo = format!("new{i}");
         let new = new_task(&format!("n{i}"), Some(&repo));
         create = create.min(timed(async { s.create_task(&new, 0).await.unwrap() }).await);
+        let new = new_task(&format!("a{i}"), None);
+        alone = alone.min(timed(async { s.create_task(&new, 0).await.unwrap() }).await);
         let id = format!("c{i}");
         s.create_task(&new_task(&id, Some("limited")), 0)
             .await
             .unwrap();
         let won = async { assert!(s.claim_task_leased(&id, "ann", 0, 1, 60).await.unwrap()) };
         claim = claim.min(timed(won).await);
+        let lost = async {
+            let lost = s.claim_task_leased("second", "bob", 0, 1, 60).await;
+            assert!(lost.unwrap_err().to_string().contains("is full"));
+        };
+        refused = refused.min(timed(lost).await);
         list = list.min(timed(async { s.list_repos(1).await.unwrap() }).await);
     }
     [
         ("a create", create),
+        ("a create without a repo", alone),
         ("a claim in a repo with a limit", claim),
+        ("a claim that a full repo refuses", refused),
         ("a list of the repos", list),
     ]
 }
@@ -108,11 +143,36 @@ async fn what_a_call_takes_does_not_grow_with_the_tasks_that_have_ended() {
             Place::Postgres { .. } => 200_000,
         };
         let few = times(&small, FEW).await;
-        for ((call, few), (_, many)) in few.into_iter().zip(times(&big, many).await) {
-            if many > few * 3 + Duration::from_millis(2) {
-                slow.push(format!("{}: {call}: {few:?}, then {many:?}", big.name()));
-            }
-        }
+        slow.extend(grown(&big, few, times(&big, many).await));
+        drop_schema(&big).await;
+    }
+    assert!(slow.is_empty(), "{slow:#?}");
+}
+
+/// The shortest time of a create without a repo beside `open` unfinished tasks of one repo.
+async fn time_beside_one_repo(place: &Place, open: usize) -> [(&'static str, Duration); 1] {
+    let s = place.store().await;
+    add_tasks(place, "open", open, "'busy'").await;
+    let mut alone = Duration::MAX;
+    for i in 0..SAMPLES {
+        let new = new_task(&format!("a{i}"), None);
+        alone = alone.min(timed(async { s.create_task(&new, 0).await.unwrap() }).await);
+    }
+    [("a create without a repo", alone)]
+}
+
+/// On Turso, asking for another repo with `<>` reads every unfinished task of the one repo,
+/// also in the create of a task that has no repo.
+#[tokio::test]
+async fn a_create_without_a_repo_does_not_read_the_unfinished_tasks_of_a_repo() {
+    let mut slow = Vec::new();
+    for (small, big) in Place::all("few_open")
+        .into_iter()
+        .zip(Place::all("many_open"))
+    {
+        let few = time_beside_one_repo(&small, FEW).await;
+        slow.extend(grown(&big, few, time_beside_one_repo(&big, 40_000).await));
+        drop_schema(&big).await;
     }
     assert!(slow.is_empty(), "{slow:#?}");
 }
