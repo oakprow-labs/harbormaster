@@ -296,11 +296,16 @@ pub fn warn(text: &str) {
 }
 
 fn size(board: &Snapshot) -> String {
-    format!(
+    let rows = format!(
         "{} tasks and {} notes",
         board.tasks.len(),
         board.notes.len()
-    )
+    );
+    match board.repo_limits.len() {
+        0 => rows,
+        1 => format!("{rows}, and 1 repo limit"),
+        limits => format!("{rows}, and {limits} repo limits"),
+    }
 }
 
 fn exists(file: &Path) -> Failure {

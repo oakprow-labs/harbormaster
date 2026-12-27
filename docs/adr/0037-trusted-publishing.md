@@ -15,3 +15,5 @@ Each of the four crates needs a trusted publisher on crates.io: repository owner
 - Dropping the environment because the token is short-lived: the environment is the human approval.
 
 Revisit: if a release fails at the auth step, check the four publisher entries first; the fix is on crates.io, not in the workflow.
+
+Edit (2026-12-26): a crate that is not on crates.io yet still needs a token for its first publish. See ADR 0114.
