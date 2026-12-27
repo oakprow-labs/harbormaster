@@ -208,16 +208,17 @@ pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfi
 /// Whether the task that a statement inserts is in a repo that is new beside others: one
 /// that [`Store::list_repos`] did not give, while it gave another. For a `RETURNING`, where a
 /// subquery may or may not see the new row, so that row is left out. "Another repo" is two
-/// ranges: with `<>`, Turso reads every unfinished task, the repo's own too.
+/// ranges: with `<>`, Turso reads every unfinished task, the repo's own too. It also reads
+/// every match of a subquery in a `RETURNING`, so each one has `LIMIT 1`.
 pub(crate) const NEW_REPO: &str = "tasks.repo IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.repo = tasks.repo AND t.id <> tasks.id
-       AND t.state NOT IN ('done', 'failed', 'cancelled'))
-     AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo)
+       AND t.state NOT IN ('done', 'failed', 'cancelled') LIMIT 1)
+     AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo LIMIT 1)
      AND (EXISTS (SELECT 1 FROM tasks t WHERE t.repo < tasks.repo
-         AND t.state NOT IN ('done', 'failed', 'cancelled'))
+         AND t.state NOT IN ('done', 'failed', 'cancelled') LIMIT 1)
        OR EXISTS (SELECT 1 FROM tasks t WHERE t.repo > tasks.repo
-         AND t.state NOT IN ('done', 'failed', 'cancelled'))
-       OR EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo <> tasks.repo))";
+         AND t.state NOT IN ('done', 'failed', 'cancelled') LIMIT 1)
+       OR EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo <> tasks.repo LIMIT 1))";
 
 /// The answer to a create that wrote nothing because `stored` has the id. The fields
 /// compared never change, so it does not matter when `stored` was read.
