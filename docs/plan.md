@@ -43,12 +43,12 @@ No date. The rest of the one-machine features, then the runs and the release.
   Done in #120 ([ADR 0065](adr/0065-a-task-for-someone-is-kept-for-them.md)).
   _Depends on: nothing._
 
-- [ ] **ASSIGN-2. Assign a task over the wire.**
+- [x] **ASSIGN-2. Assign a task over the wire.**
   The request `assign_task` in the server and the client library.
   Done when tests show that it works on an open task and on an ended claim, and changes nothing otherwise.
   _Depends on: ASSIGN-1._
 
-- [ ] **ASSIGN-3. Assign a task from an agent.**
+- [x] **ASSIGN-3. Assign a task from an agent.**
   An MCP tool that assigns a task, and the skill says when to use it.
   Done when tests run the tool against a server and the skill names it.
   _Depends on: ASSIGN-2._

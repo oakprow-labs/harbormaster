@@ -26,6 +26,7 @@ You are `machine/session`, for example `pc/alice`: the name this machine already
 - Long job: call `task_renew` with that same `version` before the lease runs out; renewing does not change it. A crashed agent stops renewing, and that is how its task becomes free again.
 - Before a long step, leave a `handoff` note: `note_add` with the same `task` and `version`. If your session dies, the next holder has only what you wrote down. The note is refused once your claim is gone.
 - Splitting work: `task_create` one task per piece. Write the `brief` for an agent that knows nothing else: the goal, where to look, what to leave alone, how to tell that it is done. Give the `repo`, and an `assignee` only if it has to be that machine or session. Everyone on the board can read a brief, so put no secrets in it. It cannot be changed: put a correction on the task, as a note with `about`: the task's id.
+- A task for someone who will not come back: call `task_assign` with its `id`, the new `assignee` (a machine or one session, null for anyone) and as `expected_version` the `version` that `task_get` shows. The reply's `assignee` is whom it is for now. It works while nobody holds the task, also once a claim on it has run out. Never assign a task to yourself to get round a refusal; ask your user, or whoever made the task (`created_by`). To hand on a task that you hold, create one for the other session and then finish yours.
 
 ## What to write down
 Write a note with `note_add` when something would be lost if your session ended:

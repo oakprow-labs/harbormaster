@@ -77,3 +77,21 @@ Edit (2026-12-24): rejected for the request:
 - A reason beside `false`: a claim, a release and a finish give none either, and `get_task` shows it.
 
 Edit (2026-12-24): tests for the request: `harbormaster/tests/server.rs`, `client/tests/client.rs` and `client/tests/wire.rs`. `harbormaster/tests/reliability.rs` runs assignments and claims through a server that is killed with `kill -9`; `crewlog/tests/assign_crash.rs` stays, for programs that use the store directly.
+
+Edit (2026-12-24): in the MCP tools and the skill.
+- A new tool `task_assign {id, assignee, expected_version}` answers `{"assigned": true, "version": 2, "assignee": "box"}`, with the new version and whom the task is for now. All three arguments are required, and `null` as `assignee` is anyone. An argument it does not know is an error ([ADR 0080](0080-briefs-names-and-filters-in-the-mcp-tools.md)).
+- The `assignee` in the answer is the name that was sent, since the server stores it as it is. A model that wrote the word `"null"` where it meant `null` sees there that the task is now for a name.
+- After a `false` it reads the task and says why nothing changed: who holds it and until when, that it is finished, that it does not exist, or that it is at another version by now.
+- With a server from before the request nothing changes, and it says to upgrade the server.
+- The skill says never to assign a task to oneself to get round `not_for_you`, but to ask. Nothing in the server stops it.
+- In the list of tools the type of `assignee` is `["string", "null"]`, the first list of types there. A client that checks a call against the list would otherwise refuse `null`. One that cannot read such a list may fail on it; we did not look for one.
+- The list of tools is longer: 4,664 bytes, was 4,209.
+
+Edit (2026-12-24): rejected for the tool:
+- Reading the version itself, as `task_claim` does: a session that decides from an old reading would undo what another one has assigned since, without a sign.
+- The name `version` for the argument: in the other tools that is the version of the caller's own claim.
+- An empty string for anyone: in the other tools that is an error.
+- Refusing the word `null`: it is a name by the rule of ADR 0071, and the server would still take it from other clients.
+- Reading the task again for the answer: that can fail after the change is made, or show a later one.
+
+Edit (2026-12-24): tests for the tool: `mcp/tests/spec.rs`, `mcp/tests/mcp.rs`, `mcp/tests/no_server.rs` and `mcp/tests/skill.rs`.

@@ -321,7 +321,7 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
                 .as_object()
                 .unwrap()
                 .iter()
-                .map(|(name, p)| format!("{name}:{}", p["type"].as_str().unwrap()))
+                .map(|(name, p)| format!("{name}:{}", p["type"]).replace('"', ""))
                 .collect();
             (
                 t["name"].as_str().unwrap(),
@@ -361,6 +361,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ("task_done", finish, json!(["id", "owner", "version"])),
         ("task_fail", finish, json!(["id", "owner", "version"])),
         ("task_release", finish, json!(["id", "owner", "version"])),
+        (
+            "task_assign",
+            "assignee:[string,null] expected_version:integer id:string",
+            json!(["id", "assignee", "expected_version"]),
+        ),
     ]
     .map(|(name, args, required)| (name, args.to_owned(), required));
     assert_eq!(schemas, expected);
@@ -721,6 +726,75 @@ fn task_create_on_a_server_without_it_says_to_upgrade_and_sends_nothing_more() {
     );
 }
 
+/// The server says only `false`, so the tool reads the task to say why.
+#[test]
+fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
+    let line = r#"{"op":"assign_task","id":"t1","assignee":"box","expected_version":4}"#;
+    let args = r#"{"id":"t1","assignee":"box","expected_version":4}"#;
+    let assigned = r#"{"assigned":true}"#;
+    // A model may write the word where it means null. The reply shows the difference.
+    for to in [r#""box""#, r#""pc/alice""#, "null", r#""null""#] {
+        let sent = line.replace(r#""box""#, to);
+        let says = format!(r#"{{"assigned":true,"version":5,"assignee":{to}}}"#);
+        check_call(
+            "task_assign",
+            &args.replace(r#""box""#, to),
+            &[(&sent, assigned)],
+            &Says::Json(&says),
+        );
+    }
+    // An empty name is not null: that would open the task to everyone.
+    let empty = |text: &str| text.replace(r#""box""#, r#""""#);
+    let refused = r#"{"error":"`assignee` must be 1 to 200 bytes, not 0","code":"invalid"}"#;
+    check_call(
+        "task_assign",
+        &empty(args),
+        &[(&empty(line), refused)],
+        &Says::Error("`assignee` must be 1 to 200 bytes, not 0"),
+    );
+
+    let task = |state: &str, owner: &str, version: i64, lease: &str| {
+        format!(
+            r#"{{"task":{{"id":"t1","title":"x","state":"{state}","owner":{owner},"version":{version},"lease_until":{lease}}}}}"#
+        )
+    };
+    let ann = r#""pc/ann""#;
+    let changed = "t1 is at version 5 now, not 4; read it again with task_get";
+    for (stored, why) in [
+        (task("open", "null", 5, "null"), changed),
+        (task("claimed", ann, 5, "4102444800"), changed),
+        (
+            task("claimed", ann, 4, "4102444800"),
+            "t1 is held by pc/ann until 4102444800",
+        ),
+        (
+            task("claimed", ann, 4, "null"),
+            "t1 is held by pc/ann with no lease",
+        ),
+        (task("done", ann, 4, "null"), "t1 is already done"),
+        (task("failed", ann, 5, "null"), "t1 is already failed"),
+        (r#"{"task":null}"#.into(), "there is no task t1"),
+    ] {
+        let wire = [
+            (line, r#"{"assigned":false}"#),
+            (r#"{"op":"get_task","id":"t1"}"#, stored.as_str()),
+        ];
+        check_call("task_assign", args, &wire, &Says::Error(why));
+    }
+    for (reply, why) in [
+        (
+            r#"{"error":"`assignee` must have text on both sides of a `/`","code":"invalid"}"#,
+            "`assignee` must have text on both sides of a `/`",
+        ),
+        (
+            r#"{"error":"bad request: unknown variant `assign_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+            "nothing was changed: the harbormaster server is too old for task_assign; upgrade the server",
+        ),
+    ] {
+        check_call("task_assign", args, &[(line, reply)], &Says::Error(why));
+    }
+}
+
 /// The state goes to the server, as before. The other two are applied to its answer.
 #[test]
 fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
@@ -1034,6 +1108,26 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
         ),
         ("task_claim", r#"{"id":"t1","owner":"alice"}"#, "owner"),
         (
+            "task_assign",
+            r#"{"id":"t1","expected_version":0}"#,
+            "assignee",
+        ),
+        (
+            "task_assign",
+            r#"{"id":"t1","assignee":5,"expected_version":0}"#,
+            "assignee",
+        ),
+        (
+            "task_assign",
+            r#"{"id":"t1","assignee":"pc"}"#,
+            "expected_version",
+        ),
+        (
+            "task_assign",
+            r#"{"id":"t1","assignee":"pc","expected_version":0,"version":0}"#,
+            "version",
+        ),
+        (
             "task_done",
             r#"{"id":"t1","owner":"a","version":"1"}"#,
             "version",
@@ -1074,7 +1168,7 @@ fn a_missing_name_is_named_with_an_example_of_a_right_one() {
 }
 
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 12] = {
+const CALLS: [(&str, &str, &[&str]); 13] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
@@ -1108,6 +1202,11 @@ const CALLS: [(&str, &str, &[&str]); 12] = {
         ("task_done", HELD, &[r#"{"finished":true}"#]),
         ("task_fail", HELD, &[r#"{"finished":true}"#]),
         ("task_release", HELD, &[r#"{"released":true}"#]),
+        (
+            "task_assign",
+            r#"{"id":"t1","assignee":"pc","expected_version":0}"#,
+            &[r#"{"assigned":true}"#],
+        ),
     ]
 };
 
@@ -1199,6 +1298,7 @@ fn only_that_name_is_let_through() {
         ),
         ("task_list", "state, repo, for"),
         ("task_notes", "id"),
+        ("task_assign", "id, assignee, expected_version"),
     ] {
         for (arguments, unknown) in [
             (r#"{"wait_for_previous":true,"breif":"x"}"#, "breif"),
@@ -1215,7 +1315,13 @@ fn only_that_name_is_let_through() {
 
 #[test]
 fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
-    for tool in ["note_add", "task_create", "task_list", "task_notes"] {
+    for tool in [
+        "note_add",
+        "task_create",
+        "task_list",
+        "task_notes",
+        "task_assign",
+    ] {
         let mut mcp = Mcp::start(&[]);
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":tool,"arguments":{"wait_for_previous":true,"z":1}}});

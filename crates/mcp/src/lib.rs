@@ -27,7 +27,7 @@ const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// How long a client may cache the tool list and discovery result, which only
 /// change with the binary.
 const CACHE_TTL_MS: u64 = 3_600_000;
-const TOOL_NAMES: [&str; 12] = [
+const TOOL_NAMES: [&str; 13] = [
     "note_add",
     "note_get",
     "note_search",
@@ -40,6 +40,7 @@ const TOOL_NAMES: [&str; 12] = [
     "task_done",
     "task_fail",
     "task_release",
+    "task_assign",
 ];
 /// The tools that write nothing, so that a call without an answer is safe to repeat.
 const READ_ONLY_TOOLS: [&str; 5] = [
@@ -125,6 +126,8 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
         {"name": "task_release", "description": "Give your claim back so the task is open again. Pass the claim's version.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
+        {"name": "task_assign", "description": "Change whom a task is for, while nobody holds it. If a claim on it has expired, the task is open again.",
+         "inputSchema": s(json!({"id": {"type": "string"}, "assignee": {"type": ["string", "null"], "description": "a machine (pc), one session (pc/alice), or null for anyone"}, "expected_version": {"type": "integer", "description": "the version task_get shows"}}), &["id", "assignee", "expected_version"])},
     ])
 }
 
@@ -195,6 +198,19 @@ fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, Strin
     }
 }
 
+/// Whom to assign a task to; `None` is anyone. A call that leaves it out must not open the
+/// task to everyone.
+fn assignee_arg(args: &Map<String, Value>) -> Result<Option<String>, String> {
+    match args.get("assignee") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => Ok(Some(name.clone())),
+        _ => Err(
+            "`assignee` must be a machine (`pc`), one session (`pc/alice`), or null for anyone"
+                .into(),
+        ),
+    }
+}
+
 fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("version")
         .and_then(Value::as_i64)
@@ -252,6 +268,18 @@ fn why_refused(t: &Task) -> String {
         ("open", _) => format!("{id} was given back a moment ago; try again"),
         (state, _) => format!("{id} is already {state}"),
     }
+}
+
+/// Why a task that was to be assigned at version `expected` was not.
+fn why_not_assigned(t: &Task, expected: i64) -> String {
+    let finished = !matches!(t.state.as_str(), "open" | "claimed");
+    if finished || t.version == expected {
+        return why_refused(t);
+    }
+    format!(
+        "{} is at version {} now, not {expected}; read it again with task_get",
+        t.id, t.version
+    )
 }
 
 /// Whether `id` is a string or an integer; 1.0 is an integer, 1.5 is not.
@@ -635,6 +663,27 @@ impl McpServer {
                 match client.release_task(&id, &owner, version).await {
                     Ok(true) => Ok(json!({"state": "open"})),
                     Ok(false) => Err(not_your_claim(&owner, &id, version)),
+                    Err(e) => Err(fail(&e)),
+                }
+            }
+            "task_assign" => {
+                only_args(args, &["id", "assignee", "expected_version"])?;
+                let (id, assignee) = (str_arg(args, "id")?, assignee_arg(args)?);
+                let version = args
+                    .get("expected_version")
+                    .and_then(Value::as_i64)
+                    .ok_or("`expected_version` must be the integer task_get shows as `version`")?;
+                match client.assign_task(&id, assignee.as_deref(), version).await {
+                    Ok(true) => Ok(
+                        json!({"assigned": true, "version": version + 1, "assignee": assignee}),
+                    ),
+                    Ok(false) => {
+                        let task = Self::read_task(client, &id).await?;
+                        Err(why_not_assigned(&task, version))
+                    }
+                    Err(e) if is_too_old(&e, "assign_task") => {
+                        Err("nothing was changed: the harbormaster server is too old for task_assign; upgrade the server".into())
+                    }
                     Err(e) => Err(fail(&e)),
                 }
             }
