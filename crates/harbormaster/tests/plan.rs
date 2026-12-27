@@ -80,6 +80,7 @@ fn refuses_any_other_dependency_line() {
         "_Depends on: nothing (yet)._",
         "_Depends on: B-1 (a) (b)._",
         "_Depends on: B-1 (a (b))._",
+        "_Depends on: B-1 (a (b)._",
         "_Depends on: B-1 (a_b)._",
         "_Depends on: B-1 (open._",
         "_Depends on: B-1 (after B-1)._",
@@ -107,6 +108,8 @@ fn reports_depends_on_anywhere_else() {
         assert_eq!(lines(&plan), [line], "{body}");
         assert!(!item(&plan, "A-1").importable);
     }
+    let plan = after_b("  Depends on: q.\n  _Depends on: B-1_");
+    assert_eq!(lines(&plan), [3, 4]);
     let plan = read("- [ ] **A-1. T.** Depends on: x.\n");
     assert_eq!(lines(&plan), [1]);
     assert!(!item(&plan, "A-1").importable);
