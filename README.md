@@ -139,4 +139,4 @@ Versions released before this licence change, and every commit before it, stay u
 
 ---
 
-Oakprow™ is the software arm of [Tiphys Labs™](https://github.com/tiphyslabs).
+Oakprow™ is the software arm of [Tiphys Labs™](https://github.com/tiphyslabs). See [TRADEMARKS.md](https://github.com/oakprow-labs/harbormaster/blob/main/TRADEMARKS.md).
