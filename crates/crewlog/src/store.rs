@@ -46,7 +46,9 @@ impl Note {
 pub struct Task {
     pub id: String,
     pub title: String,
-    /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
+    /// `open`, `claimed`, then `done` or `failed` (ADR 0043). An open task with a blocker
+    /// that is not `done` is `waiting`. That word is worked out on each read and is not
+    /// stored, so a [`Snapshot`] has `open` (ADR 0067).
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0 and only rises: by one on each claim, takeover, release and
@@ -68,6 +70,9 @@ pub struct Task {
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
+    /// The tasks that must be `done` before this one goes on, in the order of their ids'
+    /// bytes. Empty in a [`Snapshot`], which has them as `links`.
+    pub blocked_by: Vec<Blocker>,
 }
 
 impl Task {
@@ -86,8 +91,19 @@ impl Task {
             created_at: None,
             updated_at: None,
             brief: None,
+            blocked_by: Vec::new(),
         }
     }
+}
+
+/// A task that another one waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Blocker {
+    pub id: String,
+    /// The state that [`Store::get_task`] gives for it, or `missing` if someone deleted its
+    /// row by hand. The other task waits until it is `done`.
+    pub state: String,
 }
 
 /// A task to make with [`Store::create_task`].
@@ -165,7 +181,24 @@ pub struct Repo {
     pub claimed: i64,
 }
 
-/// Every task, note and limit of a board, all as they were at one moment.
+/// A link in a [`Snapshot`]: `task` waits until `blocker` is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Link {
+    pub task: String,
+    pub blocker: String,
+}
+
+impl Link {
+    pub fn new(task: impl Into<String>, blocker: impl Into<String>) -> Self {
+        Self {
+            task: task.into(),
+            blocker: blocker.into(),
+        }
+    }
+}
+
+/// Every task, note, limit and link of a board, all as they were at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
@@ -175,6 +208,9 @@ pub struct Snapshot {
     pub notes: Vec<Note>,
     /// In the order of the repos' bytes.
     pub repo_limits: Vec<RepoLimit>,
+    /// In the order of the bytes of `task`, then of `blocker`. Either can be the id of a task
+    /// that someone deleted by hand.
+    pub links: Vec<Link>,
 }
 
 impl Snapshot {
@@ -192,6 +228,9 @@ impl Snapshot {
             .notes
             .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
         board.repo_limits.sort_by(|a, b| a.repo.cmp(&b.repo));
+        board
+            .links
+            .sort_by(|a, b| (&a.task, &a.blocker).cmp(&(&b.task, &b.blocker)));
         board
     }
 }
@@ -334,7 +373,8 @@ pub trait Store {
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Tasks in id order, without their briefs; with `state`, only those in that state.
+    /// Tasks in id order, without their briefs; with `state`, only those in that state. A
+    /// task that waits for another one is in `waiting` and not in `open`.
     fn list_tasks(
         &self,
         state: Option<&str>,
@@ -343,9 +383,10 @@ pub trait Store {
     /// All of it is held in memory, and the transaction is over when this returns.
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
-    /// they are missing. A database that has a task, a note or a limit is left as it is and
-    /// gives `Error::Refused` with the code `not_empty` (ADR 0063). A limit below 0 in
-    /// `board` is refused with the code `invalid`, before anything is made.
+    /// they are missing. A database that has a task, a note, a limit or a link is left as it
+    /// is and gives `Error::Refused` with the code `not_empty` (ADR 0063). These in `board`
+    /// are refused with the code `invalid`, before anything is made: a limit below 0, and a
+    /// task that is `waiting` or has a `blocked_by`.
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if

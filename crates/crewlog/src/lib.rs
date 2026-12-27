@@ -28,6 +28,7 @@ pub fn numbered_placeholders(sql: &str) -> String {
 }
 
 mod db;
+mod links;
 mod new_mvcc;
 mod pg_store;
 mod readers;
@@ -38,7 +39,9 @@ mod turso_store;
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
-pub use store::{Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task};
+pub use store::{
+    Blocker, Created, Error, Link, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
+};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
@@ -173,7 +176,21 @@ pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Err
 /// ADR 0060, and Turso must take them back.
 pub(crate) fn check_board(board: &Snapshot) -> Result<(), Error> {
     let mut limits = board.repo_limits.iter();
-    limits.try_for_each(|l| check_limit(l.max_claims))
+    limits.try_for_each(|l| check_limit(l.max_claims))?;
+    board.tasks.iter().try_for_each(check_stored)
+}
+
+/// Refuses a task as a reader sees it: what only a reader sees would be lost, or stored as
+/// if it were a state.
+fn check_stored(task: &Task) -> Result<(), Error> {
+    let message = if task.state == "waiting" {
+        "the state `waiting` is not stored; it follows from `links`"
+    } else if !task.blocked_by.is_empty() {
+        "the blockers of a task go in `links`, not in `blocked_by`"
+    } else {
+        return Ok(());
+    };
+    Err(invalid(message.into()))
 }
 
 fn check_limit(limit: i64) -> Result<(), Error> {
@@ -222,14 +239,16 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
 }
 
 /// Refuses to restore into a database that has rows.
-pub(crate) fn check_empty(tasks: i64, notes: i64, limits: i64) -> Result<(), Error> {
-    if (tasks, notes, limits) == (0, 0, 0) {
+pub(crate) fn check_empty(tasks: i64, notes: i64, limits: i64, links: i64) -> Result<(), Error> {
+    if [tasks, notes, limits, links] == [0; 4] {
         return Ok(());
     }
     let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let mut has = format!("{} and {}", count(tasks, "task"), count(notes, "note"));
-    if limits > 0 {
-        has += &format!(", and {}", count(limits, "repo limit"));
+    for (n, what) in [(limits, "repo limit"), (links, "task link")] {
+        if n > 0 {
+            has += &format!(", and {}", count(n, what));
+        }
     }
     Err(Error::Refused {
         code: "not_empty".into(),
@@ -280,7 +299,7 @@ fn is_for(assignee: &str, owner: &str) -> bool {
 
 /// `stored` if it is a task that a claim at `expected_version` could have had.
 pub(crate) fn claimable(stored: Option<Task>, expected_version: i64) -> Option<Task> {
-    stored.filter(|t| t.state == "open" && t.version == expected_version)
+    stored.filter(|t| matches!(&*t.state, "open" | "waiting") && t.version == expected_version)
 }
 
 /// `stored` if it is a task that a takeover at `version` could have had.
