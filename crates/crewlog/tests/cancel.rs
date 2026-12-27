@@ -253,6 +253,13 @@ async fn a_cancelled_task_is_listed_as_cancelled_and_its_repo_has_no_work_from_i
             s.create_task(&full("v"), 501).await.unwrap().new_repo,
             "{name}"
         );
+
+        // Now `web` and `api` have only cancelled tasks, so no repo is beside `docs`.
+        cancel(&s, "u", name).await;
+        cancel(&s, "v", name).await;
+        let mut docs = full("w");
+        docs.repo = Some("docs".into());
+        assert!(!s.create_task(&docs, 502).await.unwrap().new_repo, "{name}");
     }
 }
 
@@ -267,7 +274,7 @@ async fn columns(place: &Place) -> Vec<(String, String, bool)> {
 /// Number 5 changed no table: it keeps a build that does not know `cancelled` out. Number 6
 /// adds `task_ends` and changes no other one.
 #[tokio::test]
-async fn an_upgrade_from_number_4_keeps_every_row_and_table() {
+async fn an_upgrade_from_the_links_keeps_every_row_and_table() {
     for place in Place::all("number_4") {
         let s = place.unmigrated().await;
         place.sql(&NUMBER_4.map(str::to_owned)).await;

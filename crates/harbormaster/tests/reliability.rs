@@ -6,6 +6,8 @@
 //! dropped while the server runs is a failure too.
 //! `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch the crash tests into a soak run.
 
+mod hang;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
@@ -127,6 +129,13 @@ fn timed_out(e: &std::io::Error) -> bool {
     matches!(e.kind(), WouldBlock | TimedOut)
 }
 
+/// A reply that is no refusal, so that a race test does not report one as a task
+/// without a winner.
+fn accepted(reply: Value) -> Value {
+    assert!(reply["error"].is_null(), "refused: {reply}");
+    reply
+}
+
 /// The database a test runs on: a fresh Turso file, or, when
 /// `HARBORMASTER_TEST_PG_URL` is set, a fresh schema in that Postgres
 /// (`psql` creates it; `HARBORMASTER_TEST_PSQL` names the binary).
@@ -200,10 +209,13 @@ fn check_notes(addr: &str, acked: &BTreeSet<String>, sent: &BTreeSet<String>) {
 
 type Ids = Arc<Mutex<BTreeSet<String>>>;
 
-fn is_done(reply: &Value) -> bool {
-    ["ok", "assigned", "claimed"]
-        .iter()
-        .any(|key| reply[key] == true)
+fn is_done(request: &Value, reply: &Value) -> bool {
+    let key = match request["op"].as_str() {
+        Some("assign_task") => "assigned",
+        Some("claim_task") => "claimed",
+        _ => "ok",
+    };
+    reply[key] == true
 }
 
 /// A client that writes until a call fails.
@@ -238,7 +250,7 @@ impl Writer {
             loop {
                 let (id, request) = next();
                 match c.ask(&request) {
-                    Ok(r) if is_done(&r) => acks.lock().unwrap().insert(id),
+                    Ok(r) if is_done(&request, &r) => acks.lock().unwrap().insert(id),
                     Ok(refusal) => return std::io::Error::other(refusal.to_string()),
                     Err(e) => return e,
                 };
@@ -372,7 +384,7 @@ fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
         let r = setup
             .ask(&json!({"op":"insert_task","id":format!("t{t}"),"title":"race"}))
             .unwrap();
-        assert_eq!(r["ok"], true);
+        assert_eq!(accepted(r)["ok"], true);
     }
     let wins: Vec<_> = (0..claimers)
         .map(|k| {
@@ -385,7 +397,7 @@ fn many_claimers_racing_for_many_tasks_give_each_task_one_winner() {
                         .ask(&json!({"op":"claim_task","id":format!("t{t}"),
                             "owner":format!("w{k}"),"expected_version":0}))
                         .unwrap();
-                    if r["claimed"] == true {
+                    if accepted(r)["claimed"] == true {
                         won.push(t);
                     }
                 }
@@ -658,9 +670,10 @@ fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
     let mut setup = Conn::open(&server.addr).unwrap();
     let tasks = 100;
     for t in 0..tasks {
-        setup
+        let r = setup
             .ask(&json!({"op":"insert_task","id":format!("t{t}"),"title":"r"}))
             .unwrap();
+        accepted(r);
     }
     let handles: Vec<_> = links
         .iter()
@@ -671,10 +684,11 @@ fn two_machines_racing_through_separate_links_get_one_winner_per_task() {
                 let mut c = Conn::open(&addr).unwrap();
                 (0..tasks)
                     .filter(|t| {
-                        c.ask(&json!({"op":"claim_task_leased","id":format!("t{t}"),
-                            "owner":format!("machine-{m}"),"expected_version":0,"ttl":600}))
-                            .unwrap()["claimed"]
-                            == true
+                        let r = c
+                            .ask(&json!({"op":"claim_task_leased","id":format!("t{t}"),
+                                "owner":format!("machine-{m}"),"expected_version":0,"ttl":600}))
+                            .unwrap();
+                        accepted(r)["claimed"] == true
                     })
                     .collect::<BTreeSet<_>>()
             })
@@ -764,7 +778,8 @@ fn exit_code(server: &mut Server) -> Option<i32> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("the server did not exit");
+    let threads = hang::report(server.child.id());
+    panic!("the server did not exit\n{threads}");
 }
 
 #[test]

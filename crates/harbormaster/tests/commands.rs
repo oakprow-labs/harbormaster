@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crewlog::{Note, RepoLimit, Snapshot, Store, Task, connect};
+use crewlog::{NewTask, Note, RepoLimit, Snapshot, Store, Task, connect};
 use harbormaster::backup::{self, Backup};
 use serde_json::{Value, json};
 
@@ -386,8 +386,61 @@ fn a_created_task_comes_back_whole_and_asking_for_it_again_is_still_safe() {
     }
 }
 
+/// The links are made in the store, without the server.
 #[test]
 fn tasks_that_wait_for_others_move_between_any_two_databases() {
+    let files = Dir::new("files");
+    for from in Database::all() {
+        run(async {
+            let db = connect(&from.url).await.unwrap();
+            db.migrate().await.unwrap();
+            let blockers = [
+                ("a", vec![]),
+                ("b", vec![]),
+                ("c", vec!["a", "b"]),
+                ("d", vec!["c"]),
+            ];
+            for (id, blockers) in blockers {
+                let mut new = NewTask::new(id, "work", "lead");
+                new.blocked_by = blockers.into_iter().map(str::to_owned).collect();
+                assert!(db.create_task(&new, 5).await.unwrap().created);
+            }
+        });
+        let board = from.board();
+        assert_eq!(board.links.len(), 3, "{}", from.kind);
+
+        let file = files.file(from.kind);
+        let server = Server::start(&from.url);
+        succeeds(&["backup", &server.addr, &file]);
+        drop(server);
+        assert_eq!(read(&file), board, "{}", from.kind);
+
+        for to in Database::all() {
+            succeeds(&["restore", &file, &to.url]);
+            assert_eq!(
+                without_versions(to.board()),
+                without_versions(board.clone()),
+                "{} to {}",
+                from.kind,
+                to.kind
+            );
+            let server = Server::start(&to.url);
+            let mut c = Conn::open(&server.addr);
+            let waiting = c.ask(&json!({"op":"list_tasks","state":"waiting"}));
+            let ids: Vec<_> = (0..3).map(|i| &waiting["tasks"][i]["id"]).collect();
+            assert_eq!(
+                json!(ids),
+                json!(["c", "d", null]),
+                "{} to {}",
+                from.kind,
+                to.kind
+            );
+        }
+    }
+}
+
+#[test]
+fn links_made_by_requests_move_between_databases_and_can_be_taken_away() {
     let files = Dir::new("files");
     for from in Database::all() {
         let server = Server::start(&from.url);
@@ -1011,6 +1064,30 @@ fn a_restore_into_memory_leaves_nothing_behind() {
     let told = String::from_utf8(out.stdout).unwrap();
     assert!(told.contains("3 tasks and 3 notes"), "{told}");
     assert_eq!(dir.names(), ["board"]);
+}
+
+#[test]
+fn backup_and_restore_say_how_many_repo_limits_they_wrote() {
+    let dir = Dir::new("counted");
+    for (limits, says) in [
+        (0, "3 tasks and 3 notes"),
+        (1, "3 tasks and 3 notes, and 1 repo limit"),
+        (2, "3 tasks and 3 notes, and 2 repo limits"),
+    ] {
+        let mut board = large_board(3);
+        let repos = ["api", "web"].into_iter().take(limits);
+        board.repo_limits = repos.map(|repo| RepoLimit::new(repo, 1)).collect();
+        let start = dir.file(&format!("start{limits}"));
+        write(&start, &board);
+        let db = Database::new("turso").unwrap();
+        let (told, _) = tells(&["restore", &start, &db.url]);
+        assert_eq!(told, format!("restored {says}\n"));
+
+        let server = Server::start(&db.url);
+        let file = dir.file(&format!("board{limits}"));
+        let (told, _) = tells(&["backup", &server.addr, &file]);
+        assert_eq!(told, format!("backed up {says} to {file}\n"));
+    }
 }
 
 #[test]
