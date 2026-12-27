@@ -320,10 +320,11 @@ async fn a_create_does_not_read_every_unfinished_task() {
         .into_iter()
         .zip(Place::all("many_busy"))
     {
-        let boards = [
-            busy_board(&small, FEW).await,
-            busy_board(&big, 40_000).await,
-        ];
+        let many = match big {
+            Place::Turso { .. } => 120_000,
+            Place::Postgres { .. } => 40_000,
+        };
+        let boards = [busy_board(&small, FEW).await, busy_board(&big, many).await];
         let mut least = [[Duration::MAX; 2]; 2];
         for i in 0..SAMPLES {
             for (s, least) in boards.iter().zip(&mut least) {
