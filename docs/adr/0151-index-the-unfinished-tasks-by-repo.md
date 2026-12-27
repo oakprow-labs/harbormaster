@@ -42,3 +42,5 @@ Sources: [PostgreSQL, partial indexes](https://www.postgresql.org/docs/18/indexe
 Revisit: if the creates on a board with many unfinished tasks are too slow. `LIMIT 1` in each subquery of `new_repo` is the first thing to try: in one trial of the subqueries on their own in a `RETURNING`, on plain Turso, it took the slow ones from 233 ms and 38 ms to under 7 ms. It is not in this change and no test covers it.
 
 Revisit: if the list of the states that have ended changes. The index then has to be dropped and made again under a new name, and the queries changed with it. Removing the index costs one `DROP INDEX` and the calls are slow again.
+
+Edit (2026-12-27): each subquery of `new_repo` now has `LIMIT 1`, so a create no longer grows with the unfinished tasks, and `list_tasks` no longer works out `waiting` for every row. With 100,000 unfinished tasks of one repo a create in it took 3 ms (4 ms with MVCC) where it took 218 ms (889 ms). The first item of the consequences, the last one before the tests and the first "Revisit" are thereby done.
