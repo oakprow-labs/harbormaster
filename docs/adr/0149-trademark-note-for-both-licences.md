@@ -9,11 +9,12 @@ rcad-kernel has a `TRADEMARKS.md` that says the Oakprow and Tiphys Labs names an
 ## Decision
 
 - harbormaster gets the same note, at the root. Its licence paragraph names both licences and says that neither licenses the names and logos.
-- The note names Oakprow and Tiphys Labs. Whether it also covers the name "Harbormaster" is asked in the pull request.
+- The note names Oakprow and Tiphys Labs, and not "Harbormaster". The owner decided this on 2026-12-27.
 - The README footer links it. The `NOTICE` files stay as they are.
 
 ## Rejected
 
+- Covering the name "Harbormaster" as well: it is a common name for software, and Oakprow is what tells this project apart.
 - Copying rcad-kernel's text unchanged: it would say that the whole repository is under the AGPL, which is wrong for `crates/client`.
 - One note in the client crate as well: the names are the same, and a second copy can drift (the author's own).
 - A trademark line in `NOTICE`, as rcad-kernel has: the AGPL crates link to that file, so it would change what each of them ships, for a line that this note already has (the author's own).
