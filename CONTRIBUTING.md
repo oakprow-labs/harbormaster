@@ -24,7 +24,7 @@ cargo test --doc --workspace
 
 `HARBORMASTER_REQUIRE_PG=1` makes the Postgres tests fail instead of being skipped when no server is named ([below](#postgres-for-the-tests)). `cargo deny` and `cargo nextest` are [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and [cargo-nextest](https://nexte.st). On a pull request that changes only `docs/` or top-level Markdown files, CI skips the tests.
 
-Other workflows run on some pull requests too, and `ci.yml` does not wait for them: [Windows](.github/workflows/windows.yml) and [Linux on Arm](.github/workflows/linux-arm.yml) unless only `docs/` or top-level Markdown files change, [macOS](.github/workflows/macos.yml) on such code changes in pull requests into `main`, and [Binaries](.github/workflows/binaries.yml) when what goes into the release programs changes.
+Other workflows run on some pull requests too, and `ci.yml` does not wait for them: [Windows](.github/workflows/windows.yml) and [Linux on Arm](.github/workflows/linux-arm.yml) unless only `docs/` or top-level Markdown files change, [macOS](.github/workflows/macos.yml) on such code changes in pull requests into `main`, and [Binaries](.github/workflows/binaries.yml) when the release workflow or its scripts, `Cargo.toml`, `Cargo.lock`, a crate's `Cargo.toml` or `deny.toml` change.
 
 Each change that adds behaviour comes with its tests, written first, as [docs/SPEC.md](docs/SPEC.md) says.
 

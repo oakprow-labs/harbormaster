@@ -65,9 +65,9 @@ These are how harbormaster works today. They are not vulnerabilities to report:
 - No limit on how many connections the server takes, so a peer that may
   connect can use up its resources.
 - Not every size is bounded. The server reads request lines of at most 1 MiB,
-  but builds each reply whole, however large the board is. The client library
+  but reads and builds each reply in memory, however large the board is. The client library
   reads a reply of any length unless the caller sets `set_reply_limit`, and
-  waits for it unless the caller sets a timeout. The `harbormaster` commands
+  waits for it unless the caller puts a timeout around the call. The `harbormaster` commands
   that ask a server, and `harbormaster-mcp`, put no size limit on a reply;
   `harbormaster-mcp` puts none on a line from its standard input, and
   `harbormaster restore` none on a backup file, which it reads into memory.
