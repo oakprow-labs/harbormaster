@@ -14,7 +14,7 @@ use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, links,
+    Store, Task, TaskEnd, UNFINISHED_INDEX, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -93,7 +93,8 @@ const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?1
 /// Whether the task's repo has no limit or a place left at `?5`.
 const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
-       AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?5)))";
+       AND c.state = 'claimed' AND c.state NOT IN ('done', 'failed', 'cancelled')
+       AND (c.lease_until IS NULL OR c.lease_until > ?5)))";
 
 /// Whether the id in `?1` is in no link.
 const NOT_IN_A_LINK: &str =
@@ -646,7 +647,8 @@ impl TursoStore {
         };
         let sql = "SELECT (SELECT max_claims FROM repo_limits WHERE repo = ?1), COUNT(*),
              MIN(lease_until) FROM tasks
-             WHERE repo = ?1 AND state = 'claimed' AND (lease_until IS NULL OR lease_until > ?2)";
+             WHERE repo = ?1 AND state = 'claimed' AND state NOT IN ('done', 'failed', 'cancelled')
+             AND (lease_until IS NULL OR lease_until > ?2)";
         for claims in self
             .rows(sql, vec![s(repo), Value::Integer(now)], claims)
             .await?
@@ -792,6 +794,23 @@ impl TursoStore {
         }
         // A newer build may have upgraded the database in the meantime.
         schema::missing(steps, self.schema_number().await?).map(drop)
+    }
+
+    /// Also for a database that has the number already: the index is no step (ADR 0151).
+    async fn add_index(&self) -> Result<(), Error> {
+        if self.has_index().await? {
+            return Ok(());
+        }
+        match self.run(UNFINISHED_INDEX, vec![]).await {
+            // Another store may have made it in the meantime.
+            Err(failed) if !self.has_index().await? => Err(failed),
+            _ => Ok(()),
+        }
+    }
+
+    async fn has_index(&self) -> Result<bool, Error> {
+        let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'tasks_unfinished'";
+        Ok(!self.look_up(sql, vec![], |_| Ok(())).await?.is_empty())
     }
 
     async fn columns(&self, table: &str) -> Result<Vec<String>, Error> {
@@ -1058,7 +1077,8 @@ fn s(v: &str) -> Value {
 
 impl Store for TursoStore {
     async fn migrate(&self) -> Result<(), Error> {
-        self.upgrade(&STEPS).await
+        self.upgrade(&STEPS).await?;
+        self.add_index().await
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
@@ -1423,7 +1443,7 @@ impl Store for TursoStore {
             "SELECT repo, MAX(max_claims), SUM(live) FROM (
                SELECT repo, NULL AS max_claims, CASE WHEN state = 'claimed'
                  AND (lease_until IS NULL OR lease_until > ?1) THEN 1 ELSE 0 END AS live
-               FROM tasks WHERE repo IS NOT NULL AND state NOT IN ('done', 'failed', 'cancelled')
+               FROM tasks WHERE repo >= '' AND state NOT IN ('done', 'failed', 'cancelled')
                UNION ALL SELECT repo, max_claims, 0 FROM repo_limits)
              GROUP BY repo ORDER BY repo",
             vec![Value::Integer(now)],
