@@ -1,0 +1,313 @@
+name: Nightly
+
+# Looks for what one CI pass can miss: crashes and timing. It tests one commit
+# of gpullela/dev, the same in every job:
+# - the full suite, once, in a release build, on both Postgres versions;
+# - the crash, race, busy, checkpoint, two-writer, hold, stop and long-read
+#   test files again and again for 30 minutes (Turso, both Postgres versions,
+#   and a few of them on Windows). One failure in any repeat makes the night
+#   red: nothing is retried;
+# - cargo-mutants on the source changed since the head that the last scheduled
+#   run mutated. Survivors are listed and do not make the night red.
+# The result is on the "Nightly CI" issue, which the report job opens by itself,
+# and on the run's summary page. Nothing has to be set up by hand, and nothing
+# here writes to the repository's contents. Not a required check.
+#
+# The repeated test files are listed in scripts/repeat-tests.txt and
+# scripts/repeat-tests-windows.txt of the tested commit, so that a file renamed
+# on gpullela/dev does not turn the night red until the next release.
+#
+# The base for the mutants: a scheduled run whose report read a result from every
+# mutant shard leaves an artifact named after the commit it tested; the next run
+# asks the API for the newest one that is in the tested history. A shard that
+# stopped at its time cap counts: the mutants it did not try are dropped, and the
+# run's summary says how many it tried. Without an artifact (the first night, or
+# after 90 days) the base is the commit of 24 hours ago. A tag would need write
+# access to the contents, and "since the last run" skips no night that failed.
+#
+# GitHub runs a schedule, and offers "Run workflow", only for a workflow file
+# that is on the default branch (main).
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+      base: ${{ steps.pin.outputs.base }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Pin the commit of gpullela/dev and the base for the mutants
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/nightly.py base "$(git rev-parse origin/gpullela/dev)"
+
+  # About 10 minutes each.
+  suite:
+    needs: prepare
+    name: suite (postgres ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["18.7", "19.0"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      HARBORMASTER_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+      HARBORMASTER_REQUIRE_PG: "1"
+      LEG: suite-${{ matrix.postgres }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Test
+        timeout-minutes: 35
+        run: |
+          set -o pipefail
+          {
+            cargo nextest run --workspace --release --profile ci --color never --retries 0
+            # nextest does not run doctests.
+            cargo test --doc --workspace --release
+          } 2>&1 | tee "$LEG.log"
+      # ci.yml does not run these.
+      - name: Tests of the nightly's own scripts
+        run: python3 -m unittest test_nightly
+        working-directory: scripts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: nightly-leg-${{ env.LEG }}
+          path: ${{ env.LEG }}.log
+          overwrite: true
+
+  # nextest's own --stress-duration runs the selected tests again and again,
+  # finishes every round even after a failure and ends red if any test failed.
+  # On a 4-core Linux box a round took about 43 s on Turso, and with Postgres
+  # 65 s before the store tests were added, so expect about 40 rounds on Turso
+  # and 20 or more with Postgres; the report gives the real counts.
+  repeat-pg:
+    needs: prepare
+    name: repeat (postgres ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["18.7", "19.0"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      HARBORMASTER_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+      HARBORMASTER_REQUIRE_PG: "1"
+      LEG: repeat-${{ matrix.postgres }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Repeat
+        timeout-minutes: 55
+        run: |
+          set -o pipefail
+          # Whole test files, so that a new test in one of them is repeated too.
+          filter=$(tr -d '\r' < scripts/repeat-tests.txt | sed 's/.*/binary_id(=&)/' | paste -sd+ -)
+          cargo nextest run -p crewlog -p harbormaster --release --profile ci --color never \
+            --retries 0 --status-level fail -E "$filter" --stress-duration 30m \
+            2>&1 | tee "$LEG.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: nightly-leg-${{ env.LEG }}
+          path: ${{ env.LEG }}.log
+          overwrite: true
+
+  # Without HARBORMASTER_TEST_PG_URL the tests run on Turso, plain and, where a
+  # test covers it, ?mvcc. Linux in release; Windows in debug as windows.yml
+  # does, since that is where it failed (slower writes, more often busy).
+  repeat-turso:
+    needs: prepare
+    name: repeat (${{ matrix.leg }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: turso, os: ubuntu-latest, release: --release, list: repeat-tests.txt }
+          - { leg: windows, os: windows-latest, release: "", list: repeat-tests-windows.txt }
+    env:
+      LEG: repeat-${{ matrix.leg }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Repeat
+        timeout-minutes: 70
+        shell: bash
+        env:
+          RELEASE: ${{ matrix.release }}
+          LIST: scripts/${{ matrix.list }}
+        run: |
+          set -o pipefail
+          filter=$(tr -d '\r' < "$LIST" | sed 's/.*/binary_id(=&)/' | paste -sd+ -)
+          cargo nextest run -p crewlog -p harbormaster $RELEASE --profile ci --color never \
+            --retries 0 --status-level fail -E "$filter" --stress-duration 30m \
+            2>&1 | tee "$LEG.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: nightly-leg-${{ env.LEG }}
+          path: ${{ env.LEG }}.log
+          overwrite: true
+
+  # cargo-mutants (MIT) in four shards, each stopped after 75 minutes. Each
+  # mutant runs the whole workspace (about 200 s here when all pass), two at a
+  # time, up to its first failure. About 80 mutants should fit even if all
+  # survive, more when most are caught; after a large merge the report says how
+  # many did not.
+  mutants:
+    needs: prepare
+    name: mutants (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    services:
+      postgres:
+        image: postgres:19.0-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      HARBORMASTER_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+      HARBORMASTER_REQUIRE_PG: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      # The scripts of this workflow's own commit, as in the other jobs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: .nightly
+          sparse-checkout: scripts
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152,cargo-mutants@27.1.0
+      - name: Mutate the changed source
+        timeout-minutes: 85
+        env:
+          BASE: ${{ needs.prepare.outputs.base }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          SHARD: ${{ matrix.shard }}
+          CAP_SECONDS: "4500"
+        run: python3 .nightly/scripts/nightly.py mutants "$SHARD/4"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: nightly-leg-mutants-${{ matrix.shard }}
+          path: mutants-${{ matrix.shard }}.txt
+          overwrite: true
+
+  # Reads the results from the artifacts and job results, never from job logs,
+  # so that running only this job again gives the same report.
+  report:
+    needs: [prepare, suite, repeat-pg, repeat-turso, mutants]
+    if: always() && needs.prepare.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Report on the Nightly CI issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/nightly.py report
+      # The next run's base for the mutants: see the top of this file. The script
+      # writes the file only when the base may move.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: nightly-mutated-${{ needs.prepare.outputs.sha }}
+          path: mutated.txt
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
