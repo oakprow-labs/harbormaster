@@ -68,7 +68,7 @@ A task can wait for other tasks. The design is proposed and not yet accepted.
   Done when tests cover each refusal, and a task and its links are written together or not at all.
   _Depends on: LINK-1._
 
-- [ ] **LINK-3. Refuse to claim a task that waits.**
+- [x] **LINK-3. Refuse to claim a task that waits.**
   A claim or takeover is refused as `waiting` until every blocker is `done`.
   Done when tests cover each state of a blocker, and claims that race with a blocker that ends.
   _Depends on: LINK-2._
