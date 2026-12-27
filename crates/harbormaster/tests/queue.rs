@@ -190,3 +190,14 @@ async fn a_link_that_is_taken_away_does_not_hold_up_the_next_claim_in_the_queue(
     );
     assert!(removed.unwrap() && claimed.unwrap());
 }
+
+#[tokio::test]
+async fn a_cancellation_is_a_write_of_the_queue() {
+    let q = queue().await;
+    q.insert_task("t1", "x", 0).await.unwrap();
+    assert!(q.cancel_task("t1", 0, 7).await.unwrap());
+    assert!(!q.cancel_task("t1", 1, 8).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.state.as_str(), t.version), ("cancelled", 1));
+    assert_eq!(t.updated_at, Some(7));
+}

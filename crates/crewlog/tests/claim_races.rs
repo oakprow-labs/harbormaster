@@ -24,6 +24,7 @@ enum Op {
     Assign(Option<&'static str>, i64, i64),
     /// With the outcome last.
     Finish(&'static str, i64, i64, &'static str),
+    Cancel(i64, i64),
     /// Takes away the blocker that `blocker_of` names.
     Unblock,
 }
@@ -44,6 +45,7 @@ async fn run<S: Store>(s: &S, id: &str, op: Op) -> bool {
             Op::Assign(to, v, now) => s.assign_task(id, to, v, now).await,
             Op::Finish(who, v, now, how) => s.finish_task(id, who, v, now, how).await,
             Op::Unblock => s.remove_blocker(id, &blocker_of(id)).await,
+            Op::Cancel(v, now) => s.cancel_task(id, v, now).await,
         };
         match done {
             Err(Error::Busy { .. }) => {}
@@ -220,6 +222,60 @@ async fn reassignments_against_a_renewal_and_takeovers<S: Store + Send + Sync + 
             t.lease_until,
         );
         assert_eq!(stored, expected, "{id}: {won:?}");
+    }
+}
+
+/// The open task: a cancellation, a reassignment or a claim, never two of them.
+async fn a_cancellation_against_claims<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        stores[0].insert_task(&id, "contested", 0).await.unwrap();
+        let mut ops = claims(0);
+        ops[round % OWNERS.len()] = Op::Cancel(0, 100);
+        ops[(round + 3) % OWNERS.len()] = Op::Assign(Some("box"), 0, 100);
+        let won = race(stores, &id, ops).await;
+        assert_eq!(wins(&won), 1, "{id}: {won:?}");
+        let t = the_task(stores, &id).await;
+        let winner = ops[won.iter().position(|w| *w).unwrap()];
+        let state = match winner {
+            Op::Cancel(..) => "cancelled",
+            Op::ClaimLeased(..) => "claimed",
+            _ => "open",
+        };
+        assert_eq!((t.state.as_str(), t.version), (state, 1), "{id}: {won:?}");
+    }
+}
+
+/// A claim in its last second: the holder finishes or renews it by a clock that still has it
+/// live, while others cancel it and take it over by one that has it ended.
+async fn a_cancellation_against_the_holder_and_takeovers<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+) {
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        stores[0].insert_task(&id, "contested", 0).await.unwrap();
+        assert!(run(&*stores[0], &id, Op::ClaimLeased("ann", 0, 100, 30)).await);
+        let ops = [
+            Op::Cancel(1, 130),
+            Op::Cancel(1, 130),
+            Op::Finish("ann", 1, 129, "done"),
+            Op::Renew("ann", 1, 129, 500),
+            Op::Reclaim("bob", 1, 130, 30),
+            Op::Release("ann", 1, 129),
+        ];
+        let won = race(stores, &id, ops).await;
+        let t = the_task(stores, &id).await;
+        let cancels = wins(&won[..2]);
+        match (t.state.as_str(), t.owner.as_deref(), t.version) {
+            ("cancelled", None, 2) => assert_eq!((cancels, wins(&won)), (1, 1), "{id}: {won:?}"),
+            // A renewal can come first and leave the others nothing to end, or be followed
+            // by the finish or the release.
+            ("done", Some("ann"), 1) => assert!(won[2] && cancels == 0, "{id}: {won:?}"),
+            ("open", None, 2) => assert!(won[5] && cancels == 0, "{id}: {won:?}"),
+            ("claimed", Some("ann"), 1) => assert_eq!(wins(&won), 1, "{id}: {won:?}"),
+            ("claimed", Some("bob"), 2) => assert!(won[4] && wins(&won) == 1, "{id}: {won:?}"),
+            other => panic!("{id}: {other:?} {won:?}"),
+        }
     }
 }
 
@@ -867,6 +923,8 @@ macro_rules! on_every_backend {
 }
 
 on_every_backend!(
+    a_cancellation_against_claims,
+    a_cancellation_against_the_holder_and_takeovers,
     many_claimers,
     one_addressee_among_others,
     reassignments_against_claims,

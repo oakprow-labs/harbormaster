@@ -257,6 +257,13 @@ impl Store for Db {
         }
     }
 
+    async fn cancel_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.cancel_task(id, expected_version, now).await,
+            Db::Postgres(s) => s.cancel_task(id, expected_version, now).await,
+        }
+    }
+
     async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
         match self {
             Db::Turso(s) => s.set_repo_limit(repo, limit).await,

@@ -49,7 +49,7 @@ async fn an_upgrade_from_alpha_2_keeps_every_row_and_adds_the_new_tables() {
         let s = place.store().await;
 
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 4);
+        assert_eq!(SCHEMA_NUMBER, 5);
         let mut after = columns(&place).await;
         assert_eq!(after.len(), before.len() + 4, "{name}");
         after.retain(|c| !before.contains(c));
