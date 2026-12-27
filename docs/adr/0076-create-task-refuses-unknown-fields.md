@@ -31,3 +31,5 @@ Tests: `harbormaster/tests/server.rs`, `harbormaster/tests/queue.rs`, `client/te
 Revisit: a `code` for a bad request, if programs need to tell one apart. Adding it breaks nobody. Tolerating unknown fields later would break nobody either; the reverse would.
 
 Edit (2026-12-24): not every operation added since refuses a field it does not know. `insert_note_on_task` and `list_notes` do ([ADR 0081](0081-notes-by-task.md)). `backup` ([ADR 0063](0063-backup-file.md)) does not: it takes no fields, ignores any that come with it, and sends the whole board. It only reads, so nothing is stored without the field. But a field that a later version adds to it, for example to leave something out, would be ignored by a server that does not know it.
+
+Edit (2026-12-24): the answer of `create_task` can have a second field, `hint`, a text that asks whether the repo is spelled right ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). A client that does not know it ignores it. Unknown fields are refused only in requests.

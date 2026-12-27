@@ -51,14 +51,16 @@ fn the_frontmatter_names_the_skill_and_says_when_to_use_it() {
 }
 
 /// Words that may stand in backticks although they are no tool, argument or argument's value:
-/// the server's name, the kinds of note, and what the reply to `task_claim` calls its fields.
-const OTHER_WORDS: [&str; 6] = [
+/// the server's name, the kinds of note, and what the replies to `task_claim` and `task_create`
+/// call their fields.
+const OTHER_WORDS: [&str; 7] = [
     "harbormaster",
     "decision",
     "handoff",
     "observation",
     "notes",
     "taken_over",
+    "hint",
 ];
 
 /// The server's own names for its tools, their arguments and the values it lists for those,
@@ -230,6 +232,20 @@ fn it_says_how_to_assign_a_task_and_not_to_get_someone_elses_that_way() {
     assert!(s.contains("as `expected_version` the `version` that `task_get`"));
     assert!(s.contains("the reply's `assignee` is whom it is for now"));
     assert!(s.contains("never assign a task to yourself to get round a refusal"));
+}
+
+#[test]
+fn it_says_what_to_do_when_a_repo_is_full_and_not_to_change_its_limit() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("full or paused"));
+    assert!(s.contains("never change the limit of a repo yourself"));
+}
+
+#[test]
+fn it_says_what_to_do_about_a_task_in_a_misspelled_repo() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("if the reply has a `hint`"));
+    assert!(s.contains("create it again with the right `repo` and another `id`"));
 }
 
 fn clients_page() -> String {

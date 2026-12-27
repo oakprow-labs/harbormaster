@@ -4,6 +4,7 @@
 //! repo that has a limit.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crewlog::{Error, NewTask, Note, PgStore, Store, Task, TursoStore};
 use tokio::sync::Barrier;
@@ -306,6 +307,111 @@ async fn many_creators<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
     assert_eq!(stores[0].list_tasks(None).await.unwrap().len(), ROUNDS);
 }
 
+/// A task that waits for `blockers`.
+fn blocked(id: &str, blockers: &[&str]) -> NewTask {
+    let mut new = NewTask::new(id, "contested", "ann");
+    new.blocked_by = blockers.iter().map(|b| (*b).into()).collect();
+    new
+}
+
+/// Runs a creation on each store, all at the same moment. True for the one that made its
+/// task, false for a task that was there, and `None` if a blocker was not. With `again` it
+/// asks until the blocker is there.
+async fn create_each<S: Store + Send + Sync + 'static>(
+    stores: &[Arc<S>],
+    new: [NewTask; OWNERS.len()],
+    again: bool,
+) -> Vec<Option<bool>> {
+    let start = Arc::new(Barrier::new(new.len()));
+    let running: Vec<_> = new
+        .into_iter()
+        .zip(stores)
+        .map(|(new, s)| {
+            let (start, s) = (Arc::clone(&start), Arc::clone(s));
+            tokio::spawn(async move {
+                start.wait().await;
+                loop {
+                    match s.create_task(&new, 0).await {
+                        Ok(answer) => return Some(answer.created),
+                        Err(Error::Refused { code, .. }) if code == "no_such_task" => {
+                            if !again {
+                                return None;
+                            }
+                            // Without a pause the ones that are too early keep the
+                            // file busy for the one they wait for.
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        Err(Error::Busy { .. }) => {}
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            })
+        })
+        .collect();
+    let mut made = Vec::new();
+    for r in running {
+        made.push(r.await.unwrap());
+    }
+    made
+}
+
+async fn blockers_of<S: Store>(stores: &[Arc<S>], id: &str) -> Option<Vec<String>> {
+    let t = stores[0].get_task(id).await.unwrap()?;
+    Some(t.blocked_by.into_iter().map(|b| b.id).collect())
+}
+
+/// Six callers send one task, each with other blockers. The task gets those of the one that
+/// made it and no others.
+async fn many_creators_with_links<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    let ids = ["b0", "b1", "b2", "b3", "b4", "b5"];
+    for id in ids {
+        assert_eq!(create(&*stores[0], &blocked(id, &[])).await, Some(true));
+    }
+    for round in 0..ROUNDS {
+        let id = format!("t{round}");
+        let of = |i: usize| -> Vec<&str> { ids[..i].to_vec() };
+        let new = std::array::from_fn(|i| blocked(&id, &of(i)));
+        let made = create_each(stores, new, false).await;
+        let winners: Vec<_> = (0..ids.len()).filter(|i| made[*i] == Some(true)).collect();
+        assert_eq!(winners.len(), 1, "{id}: {made:?}");
+        assert!(made.iter().all(Option::is_some), "{id}: {made:?}");
+        let kept = blockers_of(stores, &id).await.unwrap();
+        assert_eq!(kept, of(winners[0]), "{id}: {made:?}");
+    }
+}
+
+/// A chain whose six tasks are all made at one moment. A task is there with its link, or it
+/// was refused because the one before it was not there yet. Whoever asks again gets it.
+async fn a_chain_that_is_made_at_one_moment<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let again = round % 2 == 0;
+        let id = |i: usize| format!("t{round}-{i}");
+        let new = std::array::from_fn(|i| match i {
+            0 => blocked(&id(0), &[]),
+            _ => blocked(&id(i), &[&id(i - 1)]),
+        });
+        let made = create_each(stores, new, again).await;
+        assert_eq!(made[0], Some(true));
+        for i in 1..made.len() {
+            assert!(!again || made[i] == Some(true), "{}: {made:?}", id(i));
+            let there = blockers_of(stores, &id(i)).await;
+            let wanted = made[i].map(|_| vec![id(i - 1)]);
+            assert_eq!(there, wanted, "{}: {made:?}", id(i));
+        }
+    }
+}
+
+/// Each of three pairs asks for two tasks that wait for each other. Neither can be first.
+async fn two_tasks_that_name_each_other<S: Store + Send + Sync + 'static>(stores: &[Arc<S>]) {
+    for round in 0..ROUNDS {
+        let id = |i: usize| format!("t{round}-{i}");
+        let new = std::array::from_fn(|i| blocked(&id(i), &[&id(i ^ 1)]));
+        let made = create_each(stores, new, false).await;
+        assert_eq!(made, [None; OWNERS.len()]);
+    }
+    assert!(stores[0].list_tasks(None).await.unwrap().is_empty());
+}
+
 /// Whether this call was told that the note is there.
 async fn put_on_task<S: Store>(s: &S, note: &Note, task: &str) -> bool {
     loop {
@@ -537,28 +643,43 @@ async fn postgres(tag: &str) -> Option<Vec<Arc<PgStore>>> {
     Some(vec![s; OWNERS.len()])
 }
 
+/// The isolation levels that a database can have by default.
+const LEVELS: [&str; 3] = ["read committed", "repeatable read", "serializable"];
+
 /// Two stores as two servers would have them, one that holds its database and one that does
 /// not. A database can have a stricter isolation level than Postgres has by itself.
+async fn two_postgres_stores(tag: &str, level: &str) -> Option<[Arc<PgStore>; OWNERS.len()]> {
+    let tag = format!("{tag}_{}", level.replace(' ', "_"));
+    let (url, schema) = url_and_schema(&tag)?;
+    let holder = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    holder.hold().await.unwrap();
+    holder.migrate().await.unwrap();
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let level = level.replace(' ', "%5C%20");
+    let options = format!("-csearch_path%3D{schema}%20-cdefault_transaction_isolation%3D{level}");
+    let other = PgStore::open(&format!("{url}{sep}options={options}")).await;
+    let (holder, other) = (Arc::new(holder), Arc::new(other.unwrap()));
+    Some(std::array::from_fn(|i| {
+        Arc::clone(if i < 2 { &holder } else { &other })
+    }))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_postgres_stores_keep_one_limit() {
-    for level in ["read committed", "repeatable read", "serializable"] {
-        let tag = format!("two_{}", level.replace(' ', "_"));
-        let Some((url, schema)) = url_and_schema(&tag) else {
-            return;
-        };
-        let holder = PgStore::open_in_schema(&url, &schema).await.unwrap();
-        holder.hold().await.unwrap();
-        holder.migrate().await.unwrap();
-        let sep = if url.contains('?') { '&' } else { '?' };
-        let level = level.replace(' ', "%5C%20");
-        let options =
-            format!("-csearch_path%3D{schema}%20-cdefault_transaction_isolation%3D{level}");
-        let other = PgStore::open(&format!("{url}{sep}options={options}")).await;
-        let (holder, other) = (Arc::new(holder), Arc::new(other.unwrap()));
-        let stores = std::array::from_fn::<_, { OWNERS.len() }, _>(|i| {
-            Arc::clone(if i < 2 { &holder } else { &other })
-        });
-        claims_and_takeovers_under_one_limit(&stores).await;
+    for level in LEVELS {
+        if let Some(stores) = two_postgres_stores("limit", level).await {
+            claims_and_takeovers_under_one_limit(&stores).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_postgres_stores_make_tasks_with_all_their_links() {
+    for level in LEVELS {
+        if let Some(stores) = two_postgres_stores("links", level).await {
+            two_tasks_that_name_each_other(&stores).await;
+            a_chain_that_is_made_at_one_moment(&stores).await;
+        }
     }
 }
 
@@ -597,6 +718,9 @@ on_every_backend!(
     a_renewal_against_takeovers,
     a_release_against_renewals,
     many_creators,
+    many_creators_with_links,
+    a_chain_that_is_made_at_one_moment,
+    two_tasks_that_name_each_other,
     notes_against_the_creation_of_their_task,
     claims_and_takeovers_under_one_limit,
     claims_of_tasks_that_are_being_made,

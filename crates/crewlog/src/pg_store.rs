@@ -8,8 +8,8 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Claims, Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task,
-    numbered_placeholders,
+    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
+    Store, Task, links, numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -55,11 +55,16 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         repo TEXT PRIMARY KEY,
         max_claims BIGINT NOT NULL
     )"],
+    &["CREATE TABLE IF NOT EXISTS task_blockers (
+        task TEXT NOT NULL,
+        blocker TEXT NOT NULL,
+        PRIMARY KEY (task, blocker)
+    )"],
 ];
 
 /// The columns `note` reads.
 const NOTE: &str = "id, ts, author, kind, body, task, received_at";
-/// The columns `task` reads, but for the last one, which is the brief.
+/// The columns `stored_task` reads, but for the last one, which is the brief.
 const TASK: &str = "id, title, state, owner, version, lease_until, repo, assignee,
      created_by, created_at, updated_at";
 
@@ -72,10 +77,15 @@ const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = t
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
        AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?)))";
 
-/// Begins a claim. At a stricter level the statement would count what was there before the
-/// wait. Postgres ends the connection of a program that stops in the middle of a claim: it
-/// would keep the lock, and a server that waits for it does no other write.
-const BEGIN_CLAIM: &str = "BEGIN ISOLATION LEVEL READ COMMITTED;
+/// Whether the id in `$1` is in no link.
+const NOT_IN_A_LINK: &str =
+    "NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = $1 OR blocker = $1)";
+
+/// Begins a claim, or the creation of a task with links. At a stricter level a claim would
+/// count what was there before the wait. Postgres ends the connection of a program that stops
+/// in the middle of one: it would keep the lock, and a server that waits for it does no other
+/// write.
+const BEGIN_WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED;
      SET LOCAL lock_timeout = '5s';
      SET LOCAL idle_in_transaction_session_timeout = '3s'";
 
@@ -127,7 +137,8 @@ fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
     })
 }
 
-fn task(row: &PgRow) -> Result<Task, sqlx::Error> {
+/// A task as its row is, without its blockers.
+fn stored_task(row: &PgRow) -> Result<Task, sqlx::Error> {
     Ok(Task {
         id: row.try_get(0)?,
         title: row.try_get(1)?,
@@ -141,13 +152,40 @@ fn task(row: &PgRow) -> Result<Task, sqlx::Error> {
         created_at: row.try_get(9)?,
         updated_at: row.try_get(10)?,
         brief: row.try_get(11)?,
+        blocked_by: Vec::new(),
     })
+}
+
+/// A row of `links::select`: the task as a caller sees it, and one of its blockers.
+fn task(row: &PgRow) -> Result<(Task, Option<Blocker>), sqlx::Error> {
+    let mut task = stored_task(row)?;
+    task.state = row.try_get(12)?;
+    let blocker = match row.try_get(13)? {
+        Some(id) => Some(Blocker {
+            id,
+            state: row.try_get(14)?,
+        }),
+        None => None,
+    };
+    Ok((task, blocker))
+}
+
+fn tasks(rows: &[PgRow]) -> Result<Vec<Task>, Error> {
+    let rows = rows.iter().map(task).collect::<Result<_, _>>();
+    rows.map(links::gather).map_err(backend)
 }
 
 fn repo_limit(row: &PgRow) -> Result<RepoLimit, sqlx::Error> {
     Ok(RepoLimit {
         repo: row.try_get(0)?,
         max_claims: row.try_get(1)?,
+    })
+}
+
+fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
+    Ok(Link {
+        task: row.try_get(0)?,
+        blocker: row.try_get(1)?,
     })
 }
 
@@ -356,12 +394,82 @@ impl PgStore {
         crate::check_room(repo, &claims(&row).map_err(backend)?)?;
         Ok(false)
     }
+
+    /// Refuses the id of a new task that is still in a link.
+    async fn check_none_left(&self, id: &str) -> Result<(), Error> {
+        let sql = "SELECT task, blocker FROM task_blockers WHERE task = $1 OR blocker = $1
+             ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
+        let left = sqlx::query(sql).bind(id).fetch_all(&self.pool).await;
+        let left = left.map_err(backend)?;
+        let left = left.iter().map(link).collect::<Result<Vec<_>, _>>();
+        links::check_none_left(id, &left.map_err(backend)?)
+    }
+}
+
+/// Adds the task with its links and gives its `new_repo`. `None` if the id has a task or is
+/// in a link.
+async fn create(conn: &mut PgConnection, new: &NewTask, now: i64) -> Result<Option<bool>, Error> {
+    if new.blocked_by.is_empty() {
+        return insert_new(conn, new, now).await;
+    }
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
+    let made = insert_linked(&mut tx, new, now).await;
+    end(tx, made).await
+}
+
+/// `create` without the links.
+async fn insert_new(
+    conn: &mut PgConnection,
+    new: &NewTask,
+    now: i64,
+) -> Result<Option<bool>, Error> {
+    let sql = format!(
+        "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
+         created_by, created_at, updated_at, brief)
+         SELECT $1, $2, 'open', NULL, 0, $3, $4, $5, $6, $6, $7 WHERE {NOT_IN_A_LINK}
+         ON CONFLICT (id) DO NOTHING RETURNING {NEW_REPO}"
+    );
+    sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(&new.id)
+        .bind(&new.title)
+        .bind(&new.repo)
+        .bind(&new.assignee)
+        .bind(&new.created_by)
+        .bind(now)
+        .bind(&new.brief)
+        .fetch_optional(conn)
+        .await
+        .map_err(busy_or_backend)
+}
+
+/// `insert_new` with the links. The caller rolls back if a blocker does not exist.
+async fn insert_linked(
+    tx: &mut PgConnection,
+    new: &NewTask,
+    now: i64,
+) -> Result<Option<bool>, Error> {
+    let made = insert_new(tx, new, now).await?;
+    if made.is_some() {
+        let there: Vec<String> = sqlx::query_scalar(
+            "INSERT INTO task_blockers (task, blocker)
+             SELECT $1, id FROM tasks WHERE id = ANY($2) RETURNING blocker",
+        )
+        .bind(&new.id)
+        .bind(&new.blocked_by)
+        .fetch_all(tx)
+        .await
+        .map_err(busy_or_backend)?;
+        if let Some(gone) = new.blocked_by.iter().find(|b| !there.contains(b)) {
+            return Err(crate::no_such_task(gone));
+        }
+    }
+    Ok(made)
 }
 
 /// Runs the statement of a claim. In a repo with a limit it first waits for every other
 /// claim there: two at once would not see each other, and each could take the last place.
 async fn claim(conn: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
-    let mut tx = conn.begin_with(BEGIN_CLAIM).await.map_err(backend)?;
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
     let changed = claim_in(&mut tx, id, query).await;
     end(tx, changed).await
 }
@@ -496,7 +604,8 @@ async fn count(conn: &mut PgConnection, table: &str) -> Result<i64, Error> {
 
 async fn check_empty(conn: &mut PgConnection) -> Result<(), Error> {
     let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
-    crate::check_empty(tasks, notes, count(conn, "repo_limits").await?)
+    let limits = count(conn, "repo_limits").await?;
+    crate::check_empty(tasks, notes, limits, count(conn, "task_blockers").await?)
 }
 
 async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
@@ -530,12 +639,19 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
         .await
         .map_err(backend)?;
     let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo COLLATE \"C\"";
-    let limits = sqlx::query(limits).fetch_all(conn).await.map_err(backend)?;
+    let limits = sqlx::query(limits)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(backend)?;
+    let links = "SELECT task, blocker FROM task_blockers
+         ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
+    let links = sqlx::query(links).fetch_all(conn).await.map_err(backend)?;
     let read = || {
         Ok(Snapshot {
-            tasks: tasks.iter().map(task).collect::<Result<_, _>>()?,
+            tasks: tasks.iter().map(stored_task).collect::<Result<_, _>>()?,
             notes: notes.iter().map(note).collect::<Result<_, _>>()?,
             repo_limits: limits.iter().map(repo_limit).collect::<Result<_, _>>()?,
+            links: links.iter().map(link).collect::<Result<_, _>>()?,
         })
     };
     read().map_err(backend)
@@ -585,6 +701,14 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
             .execute(&mut *conn)
             .await
             .map_err(|e| refused_row("repo limit", &l.repo, &e))?;
+    }
+    for l in &board.links {
+        sqlx::query("INSERT INTO task_blockers (task, blocker) VALUES ($1, $2)")
+            .bind(&l.task)
+            .bind(&l.blocker)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| refused_row("task link", &l.task, &e))?;
     }
     Ok(())
 }
@@ -661,49 +785,57 @@ impl Store for PgStore {
 
     async fn insert_task(&self, id: &str, title: &str, now: i64) -> Result<(), Error> {
         crate::check_task(id, title)?;
-        self.run(
+        // If there is such a task, the insert goes ahead and gives the error for that.
+        let sql = format!(
             "INSERT INTO tasks (id, title, state, owner, version, created_at, updated_at)
-             VALUES (?, ?, 'open', NULL, 0, ?, ?)",
-            |q| q.bind(id).bind(title).bind(now).bind(now),
-        )
-        .await
-        .map(drop)
+             SELECT $1, $2, 'open', NULL, 0, $3, $3
+             WHERE {NOT_IN_A_LINK} OR EXISTS (SELECT 1 FROM tasks WHERE id = $1)"
+        );
+        if self.run(&sql, |q| q.bind(id).bind(title).bind(now)).await? == 1 {
+            return Ok(());
+        }
+        self.check_none_left(id).await?;
+        Err(crate::deleted_meanwhile())
     }
 
     async fn create_task(&self, new: &NewTask, now: i64) -> Result<Created, Error> {
         crate::check_new_task(new)?;
-        let changed = self
-            .run(
-                "INSERT INTO tasks (id, title, state, owner, version, repo, assignee,
-                 created_by, created_at, updated_at, brief)
-                 VALUES (?, ?, 'open', NULL, 0, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (id) DO NOTHING",
-                |q| {
-                    q.bind(&new.id)
-                        .bind(&new.title)
-                        .bind(&new.repo)
-                        .bind(&new.assignee)
-                        .bind(&new.created_by)
-                        .bind(now)
-                        .bind(now)
-                        .bind(&new.brief)
-                },
-            )
-            .await?;
-        if changed == 1 {
-            return Ok(Created { created: true });
+        let made = if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            create(self.locked(&mut holder).await?, new, now).await?
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            create(&mut conn, new, now).await?
+        };
+        match made {
+            Some(new_repo) => Ok(Created {
+                created: true,
+                new_repo,
+            }),
+            None => {
+                let stored = self.get_task(&new.id).await?;
+                if stored.is_none() {
+                    self.check_none_left(&new.id).await?;
+                }
+                crate::already_there(new, stored)
+            }
         }
-        crate::already_there(new, self.get_task(&new.id).await?)
+    }
+
+    async fn remove_blocker(&self, id: &str, blocker: &str) -> Result<bool, Error> {
+        let sql = "DELETE FROM task_blockers WHERE task = ? AND blocker = ?";
+        let changed = self.run(sql, |q| q.bind(id).bind(blocker)).await?;
+        Ok(changed == 1)
     }
 
     async fn get_task(&self, id: &str) -> Result<Option<Task>, Error> {
-        let sql = numbered_placeholders(&format!("SELECT {TASK}, brief FROM tasks WHERE id = ?"));
-        let row = sqlx::query(AssertSqlSafe(sql))
+        let sql = links::select(&format!("{TASK}, brief"), "WHERE id = $1");
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(backend)?;
-        row.as_ref().map(task).transpose().map_err(backend)
+        Ok(tasks(&rows)?.into_iter().next())
     }
 
     async fn claim_task_leased(
@@ -804,28 +936,18 @@ impl Store for PgStore {
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
+        let filter = match state {
+            None => String::new(),
+            Some(_) => format!("WHERE {} = $1", links::reported("tasks")),
+        };
         // Cast, so that the empty column is text like the brief that `task` expects.
-        let select = format!("SELECT {TASK}, CAST(NULL AS TEXT) FROM tasks");
-        let rows = match state {
-            None => {
-                sqlx::query(AssertSqlSafe(format!("{select} ORDER BY id")))
-                    .fetch_all(&self.pool)
-                    .await
-            }
-            Some(st) => {
-                sqlx::query(AssertSqlSafe(format!(
-                    "{select} WHERE state = $1 ORDER BY id"
-                )))
-                .bind(st)
-                .fetch_all(&self.pool)
-                .await
-            }
+        let sql = links::select(&format!("{TASK}, CAST(NULL AS TEXT)"), &filter);
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        if let Some(state) = state {
+            query = query.bind(state);
         }
-        .map_err(backend)?;
-        rows.iter()
-            .map(task)
-            .collect::<Result<_, _>>()
-            .map_err(backend)
+        let rows = query.fetch_all(&self.pool).await.map_err(backend)?;
+        tasks(&rows)
     }
 
     async fn snapshot(&self) -> Result<Snapshot, Error> {

@@ -1,4 +1,6 @@
 mod commands;
+mod hint;
+mod repos;
 #[cfg(unix)]
 mod signal_mask;
 
@@ -14,7 +16,9 @@ use harbormaster::{Access, Server, WriterQueue};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster backup <127.0.0.1:port> <new-file>
-       harbormaster restore <file> <database-url>";
+       harbormaster restore <file> <database-url>
+       harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
+       harbormaster list-repos <127.0.0.1:port>";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,9 +26,16 @@ fn main() {
     match args[..] {
         ["backup", addr, file] => block_on(commands::backup(addr, Path::new(file))),
         ["restore", file, url] => block_on(commands::restore(Path::new(file), url)),
-        ["backup" | "restore", ..] | [] | [_] => {
-            eprintln!("{USAGE}");
-            std::process::exit(2);
+        ["set-repo-limit", addr, repo, limit] => match repos::limit(limit) {
+            Ok(limit) => block_on(repos::set_limit(addr, repo, limit)),
+            Err(e) => {
+                commands::warn(&e);
+                exit_with_usage()
+            }
+        },
+        ["list-repos", addr] => block_on(repos::list(addr)),
+        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] => {
+            exit_with_usage()
         }
         [url, addr, ..] => {
             // The runtime starts threads, and each of them must hold the signals back too.
@@ -33,6 +44,11 @@ fn main() {
             block_on(async { Ok(run(url, addr).await?) });
         }
     }
+}
+
+fn exit_with_usage() -> ! {
+    eprintln!("{USAGE}");
+    std::process::exit(2);
 }
 
 fn block_on(work: impl Future<Output = Result<(), Box<dyn Error>>>) {

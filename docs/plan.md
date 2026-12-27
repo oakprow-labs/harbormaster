@@ -24,13 +24,13 @@ No date. The rest of the one-machine features, then the runs and the release.
   Done in #130 ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)).
   _Depends on: LIMIT-1._
 
-- [ ] **LIMIT-3. Set and list the limits.**
+- [x] **LIMIT-3. Set and list the limits.**
   The server gets requests to set a limit and to list repositories, and the program gets the commands
   `set-repo-limit` and `list-repos`. The skill says not to change a limit.
   Done when tests run both commands against a real server on Turso, MVCC and Postgres.
   _Depends on: LIMIT-2._
 
-- [ ] **LIMIT-4. Hint at a repository name that may be a mistake.**
+- [x] **LIMIT-4. Hint at a repository name that may be a mistake.**
   Proposed. When a new task names a repository that is new beside others, the reply says so, in the
   client library and the MCP tool too. The task is still made.
   Done when tests show the hint for a new name and none for a known one.
@@ -57,13 +57,13 @@ No date. The rest of the one-machine features, then the runs and the release.
 
 A task can wait for other tasks. The design is proposed and not yet accepted.
 
-- [ ] **LINK-1. Keep which tasks a task waits for.**
+- [x] **LINK-1. Keep which tasks a task waits for.**
   A new table in both databases. An open task that waits is reported as `waiting`, and snapshots and
   backup files carry the links.
   Done when an older database upgrades with every row kept and links survive a backup and restore.
   _Depends on: LIMIT-1._
 
-- [ ] **LINK-2. Make and remove links in the store.**
+- [x] **LINK-2. Make and remove links in the store.**
   A new task can name its blockers, which must exist, so no circle can form. A link can be removed.
   Done when tests cover each refusal, and a task and its links are written together or not at all.
   _Depends on: LINK-1._

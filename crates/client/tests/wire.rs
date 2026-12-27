@@ -321,6 +321,38 @@ async fn a_task_is_created_as_documented_and_sends_only_the_fields_that_are_set(
     finish(c, server);
 }
 
+/// The task is made by then, so nothing in the place of the hint is an error. A server up to
+/// `0.2.0-alpha.2` sends none.
+#[tokio::test]
+async fn a_created_task_brings_the_hint_that_the_server_sends_with_it() {
+    let request = r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead","repo":"Web"}"#;
+    let hint = "is Web spelled right? The repos that have either: web";
+    let (mut c, server) = scripted(vec![
+        (
+            request,
+            r#"{"created":true,"hint":"is Web spelled right? The repos that have either: web"}"#,
+        ),
+        (request, r#"{"created":true}"#),
+        (request, r#"{"created":false}"#),
+        (request, r#"{"created":true,"hint":null}"#),
+        (request, r#"{"created":true,"hint":["web"]}"#),
+    ])
+    .await;
+    let mut task = NewTask::new("t1", "x", "lead");
+    task.repo = Some("Web".into());
+    for want in [
+        (true, Some(hint)),
+        (true, None),
+        (false, None),
+        (true, None),
+        (true, None),
+    ] {
+        let made = c.create_task(&task).await.unwrap();
+        assert_eq!((made.created, made.hint.as_deref()), want);
+    }
+    finish(c, server);
+}
+
 /// The client must not fall back to `insert_task`: that would drop the brief.
 #[tokio::test]
 async fn a_server_without_create_task_is_an_error_and_nothing_else_is_sent() {

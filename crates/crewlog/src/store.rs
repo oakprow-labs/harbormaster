@@ -46,7 +46,9 @@ impl Note {
 pub struct Task {
     pub id: String,
     pub title: String,
-    /// `open`, `claimed`, then `done` or `failed` (ADR 0043).
+    /// `open`, `claimed`, then `done` or `failed` (ADR 0043). An open task with a blocker
+    /// that is not `done` is `waiting`. That word is worked out on each read and is not
+    /// stored, so a [`Snapshot`] has `open` (ADR 0067).
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0 and only rises: by one on each claim, takeover, release and
@@ -68,6 +70,9 @@ pub struct Task {
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
+    /// The tasks that must be `done` before this one goes on, in the order of their ids'
+    /// bytes. Empty in a [`Snapshot`], which has them as `links`.
+    pub blocked_by: Vec<Blocker>,
 }
 
 impl Task {
@@ -86,8 +91,19 @@ impl Task {
             created_at: None,
             updated_at: None,
             brief: None,
+            blocked_by: Vec::new(),
         }
     }
+}
+
+/// A task that another one waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Blocker {
+    pub id: String,
+    /// The state that [`Store::get_task`] gives for it, or `missing` if someone deleted its
+    /// row by hand. The other task waits until it is `done`.
+    pub state: String,
 }
 
 /// A task to make with [`Store::create_task`].
@@ -104,10 +120,13 @@ pub struct NewTask {
     /// Who the task is for: a machine such as `pc`, or one session such as `pc/alice`.
     /// Only they can claim it or take it over. `None` is anyone.
     pub assignee: Option<String>,
+    /// The ids of the tasks that must be `done` before this one goes on, at most 100 (ADR
+    /// 0067).
+    pub blocked_by: Vec<String>,
 }
 
 impl NewTask {
-    /// A task with no brief, repo or assignee.
+    /// A task with no brief, repo, assignee or blockers.
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -120,6 +139,7 @@ impl NewTask {
             brief: None,
             repo: None,
             assignee: None,
+            blocked_by: Vec::new(),
         }
     }
 }
@@ -130,6 +150,10 @@ impl NewTask {
 pub struct Created {
     /// False if an earlier call had made the same task.
     pub created: bool,
+    /// Whether the name of the task's repo may be misspelled: the repo had no limit and no
+    /// unfinished task, and another repo has one of them. [`Store::list_repos`] gives the
+    /// names of those. Always false if `created` is false or the task has no repo.
+    pub new_repo: bool,
 }
 
 /// How many tasks of one repo may be claimed at once.
@@ -161,7 +185,24 @@ pub struct Repo {
     pub claimed: i64,
 }
 
-/// Every task, note and limit of a board, all as they were at one moment.
+/// A link in a [`Snapshot`]: `task` waits until `blocker` is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Link {
+    pub task: String,
+    pub blocker: String,
+}
+
+impl Link {
+    pub fn new(task: impl Into<String>, blocker: impl Into<String>) -> Self {
+        Self {
+            task: task.into(),
+            blocker: blocker.into(),
+        }
+    }
+}
+
+/// Every task, note, limit and link of a board, all as they were at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
@@ -171,6 +212,9 @@ pub struct Snapshot {
     pub notes: Vec<Note>,
     /// In the order of the repos' bytes.
     pub repo_limits: Vec<RepoLimit>,
+    /// In the order of the bytes of `task`, then of `blocker`. Either can be the id of a task
+    /// that someone deleted by hand.
+    pub links: Vec<Link>,
 }
 
 impl Snapshot {
@@ -189,6 +233,9 @@ impl Snapshot {
             .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
         board.repo_limits.sort_by(|a, b| a.repo.cmp(&b.repo));
         board
+            .links
+            .sort_by(|a, b| (&a.task, &a.blocker).cmp(&(&b.task, &b.blocker)));
+        board
     }
 }
 
@@ -196,8 +243,9 @@ impl Snapshot {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// The database stayed busy through every retry. On Postgres a claim or takeover gives
-    /// this if it waited 5 seconds for a lock (ADR 0066); it has written nothing.
+    /// The database stayed busy through every retry. On Postgres a claim, a takeover or a
+    /// creation with blockers gives this if it waited 5 seconds for a lock (ADR 0066, 0067);
+    /// it has written nothing.
     Busy { attempts: u32 },
     /// The connection URL is not understood.
     Config(String),
@@ -266,7 +314,8 @@ pub trait Store {
         &self,
         pattern: &str,
     ) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
-    /// Adds an open, unowned task at version 0, made at `now`.
+    /// Adds an open, unowned task at version 0, made at `now`. An id that is still in a link
+    /// is refused as in `create_task`.
     fn insert_task(
         &self,
         id: &str,
@@ -277,17 +326,33 @@ pub trait Store {
     ///
     /// Asking again is safe. If the id has a task with the same title, brief, repo and
     /// maker, the answer is `created: false` and nothing changes, whatever happened to
-    /// the task since. The assignee is not compared. If one of the four differs, it is
-    /// `Error::Refused` with the code `already_exists`.
+    /// the task since. The assignee and the blockers are not compared. If one of the four
+    /// differs, it is `Error::Refused` with the code `already_exists`.
     ///
     /// `Error::Refused` with the code `invalid`: a brief that is empty or over 32,768
     /// bytes, or a `created_by`, `repo` or `assignee` that is empty, over 200 bytes, or
-    /// has a space, a control character or an empty part around a `/` (ADR 0071).
+    /// has a space, a control character or an empty part around a `/` (ADR 0071). Also a
+    /// `blocked_by` with more than 100 ids, with one of them twice or with the task's own.
+    ///
+    /// The task and its links are stored together or not at all. If a blocker does not
+    /// exist it is `Error::Refused` with the code `no_such_task`. If the id has no task but
+    /// is still in a link, because someone deleted its row by hand, the code is `has_links`.
+    /// The message names the links, and [`remove_blocker`](Self::remove_blocker) removes
+    /// them (ADR 0067). On Postgres a task with blockers can give `Error::Busy`, as a claim
+    /// can.
     fn create_task(
         &self,
         task: &NewTask,
         now: i64,
     ) -> impl Future<Output = Result<Created, Error>> + Send;
+    /// Makes `id` no longer wait for `blocker`, whatever the state of either; false if it did
+    /// not. If that was the last blocker that is not done, the task is `open`. The task itself
+    /// does not change: neither its version nor `updated_at` (ADR 0067).
+    fn remove_blocker(
+        &self,
+        id: &str,
+        blocker: &str,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
     fn get_task(&self, id: &str) -> impl Future<Output = Result<Option<Task>, Error>> + Send;
     /// Claims an open task if its version is still `expected_version`; true means this
     /// call won (ADR 0052). The claim ends at `now + ttl`, so a claimer that crashes does
@@ -302,6 +367,9 @@ pub trait Store {
     /// If only the limit of the task's repo is in the way, it is `Error::Refused` with the
     /// code `repo_full`, here and in `reclaim_expired`. The message says when the next lease
     /// in that repo ends, if a claim there has one and the limit is not 0 (ADR 0066).
+    ///
+    /// A task that is `waiting` can still be claimed: no claim looks at the links yet (ADR
+    /// 0067).
     fn claim_task_leased(
         &self,
         id: &str,
@@ -330,7 +398,8 @@ pub trait Store {
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-    /// Tasks in id order, without their briefs; with `state`, only those in that state.
+    /// Tasks in id order, without their briefs; with `state`, only those in that state. A
+    /// task that waits for another one is in `waiting` and not in `open`.
     fn list_tasks(
         &self,
         state: Option<&str>,
@@ -339,9 +408,10 @@ pub trait Store {
     /// All of it is held in memory, and the transaction is over when this returns.
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
-    /// they are missing. A database that has a task, a note or a limit is left as it is and
-    /// gives `Error::Refused` with the code `not_empty` (ADR 0063). A limit below 0 in
-    /// `board` is refused with the code `invalid`, before anything is made.
+    /// they are missing. A database that has a task, a note, a limit or a link is left as it
+    /// is and gives `Error::Refused` with the code `not_empty` (ADR 0063). These in `board`
+    /// are refused with the code `invalid`, before anything is made: a limit below 0, and a
+    /// task that is `waiting` or has a `blocked_by`.
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
     /// finished. That becomes `now` (Unix seconds) times 1000, or one more than it was if

@@ -316,6 +316,19 @@ async fn a_created_task_comes_back_whole_and_a_list_leaves_its_brief_out() {
     assert_eq!(c.list_tasks(None).await.unwrap(), [stored]);
 }
 
+#[tokio::test]
+async fn a_task_in_a_repo_that_is_new_beside_others_comes_with_a_hint() {
+    let mut c = start().await;
+    assert_eq!(c.create_task(&with_brief()).await.unwrap().hint, None);
+    let mut other = NewTask::new("t2", "x", "server/lead");
+    other.repo = Some("Web".into());
+    let made = c.create_task(&other).await.unwrap();
+    assert!(made.created);
+    let hint = made.hint.unwrap();
+    assert!(hint.starts_with("is Web spelled right? "), "{hint}");
+    assert!(hint.ends_with(": web"), "{hint}");
+}
+
 /// This is what a caller does whose connection broke before the reply.
 #[tokio::test]
 async fn creating_a_task_again_is_safe_and_another_task_is_a_refusal() {

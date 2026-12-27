@@ -128,6 +128,13 @@ impl WriterQueue {
         self.tx.max_capacity() - self.tx.capacity()
     }
 
+    /// Writes go where they went before, and reads go to `store`.
+    #[cfg(test)]
+    pub(crate) fn reading(self, store: Db) -> Self {
+        let store = Arc::new(store);
+        Self { store, ..self }
+    }
+
     pub fn store(&self) -> &Db {
         &self.store
     }

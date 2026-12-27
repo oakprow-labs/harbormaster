@@ -37,12 +37,11 @@ async fn columns(place: &Place) -> Vec<(String, String, bool)> {
 }
 
 #[tokio::test]
-async fn an_upgrade_from_alpha_2_adds_an_empty_table_and_keeps_every_row() {
+async fn an_upgrade_from_alpha_2_keeps_every_row_and_adds_the_new_tables() {
     for place in Place::all("alpha_2") {
         let s = place.unmigrated().await;
         place.sql(&ALPHA_2.map(str::to_owned)).await;
         let before = columns(&place).await;
-        let t1 = s.get_task("t1").await.unwrap().unwrap();
         let n1 = s.get_note("n1").await.unwrap().unwrap();
 
         s.migrate().await.unwrap();
@@ -50,16 +49,26 @@ async fn an_upgrade_from_alpha_2_adds_an_empty_table_and_keeps_every_row() {
         let s = place.store().await;
 
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 3);
+        assert_eq!(SCHEMA_NUMBER, 4);
         let mut after = columns(&place).await;
-        assert_eq!(after.len(), before.len() + 2, "{name}");
+        assert_eq!(after.len(), before.len() + 4, "{name}");
         after.retain(|c| !before.contains(c));
-        let limits = [("repo", true), ("max_claims", false)]
-            .map(|(column, is_text)| ("repo_limits".to_owned(), column.to_owned(), is_text));
-        assert_eq!(after, limits, "{name}");
+        let new = [
+            ("repo_limits", "repo", true),
+            ("repo_limits", "max_claims", false),
+            ("task_blockers", "task", true),
+            ("task_blockers", "blocker", true),
+        ];
+        let new = new.map(|(table, column, is_text)| (table.into(), column.into(), is_text));
+        assert_eq!(after, new, "{name}");
 
         let board = s.snapshot().await.unwrap();
-        assert_eq!((t1.version, t1.brief.as_deref()), (3, Some("do this")));
+        let mut t1 = Task::new("t1", "x");
+        (t1.state, t1.owner) = ("claimed".into(), Some("pc/ann".into()));
+        (t1.version, t1.lease_until) = (3, Some(130));
+        (t1.repo, t1.assignee) = (Some("web".into()), Some("pc".into()));
+        (t1.created_by, t1.brief) = (Some("lead".into()), Some("do this".into()));
+        (t1.created_at, t1.updated_at) = (Some(10), Some(100));
         assert_eq!(board.tasks[0], t1, "{name}");
         assert_eq!(board.tasks[1].id, "t2", "{name}");
         let mut kept = Note::new("n1", 7, "pc/ann", "handoff", "keep me");
@@ -392,6 +401,91 @@ async fn repos_with_a_limit_or_an_unfinished_task_are_listed() {
             repos(&s, 110).await,
             [row("api", None, 1), row("web", Some(2), 0)]
         );
+    }
+}
+
+/// Makes the task and gives `new_repo`: whether its repo is new beside others.
+async fn makes_new_repo(s: &Db, repo: Option<&str>, id: &str) -> bool {
+    let mut new = NewTask::new(id, "x", "lead");
+    new.repo = repo.map(Into::into);
+    let made = s.create_task(&new, 0).await.unwrap();
+    assert!(made.created, "{id}");
+    let again = s.create_task(&new, 0).await.unwrap();
+    assert!(!again.created && !again.new_repo, "{id}: nothing was made");
+    made.new_repo
+}
+
+#[tokio::test]
+async fn a_new_task_says_if_its_repo_is_new_beside_others() {
+    for (_place, s) in boards("new_repo").await {
+        assert!(!makes_new_repo(&s, None, "none").await);
+        assert!(
+            !makes_new_repo(&s, Some("web"), "t1").await,
+            "the only repo"
+        );
+        assert!(!makes_new_repo(&s, Some("web"), "t2").await);
+        assert!(!makes_new_repo(&s, None, "t3").await);
+        assert!(makes_new_repo(&s, Some("Web"), "t4").await);
+        assert!(!makes_new_repo(&s, Some("Web"), "t5").await, "there by now");
+        s.set_repo_limit("api", Some(1)).await.unwrap();
+        assert!(!makes_new_repo(&s, Some("api"), "t6").await, "a limit");
+        assert!(makes_new_repo(&s, Some("docs"), "t7").await);
+        assert!(claim(&s, "t7", 5).await.unwrap());
+        assert!(!makes_new_repo(&s, Some("docs"), "t8").await, "a claim");
+    }
+}
+
+/// A claimed task is unfinished too, and it is all that the board has.
+#[tokio::test]
+async fn a_repo_whose_only_task_is_claimed_is_another_repo() {
+    for (place, s) in boards("claimed_only").await {
+        create(&s, Some("web"), &["t1"]).await;
+        assert!(claim(&s, "t1", 5).await.unwrap());
+        let hinted = makes_new_repo(&s, Some("Web"), "t2").await;
+        assert!(hinted, "{}", place.name());
+    }
+}
+
+/// The answer to each create is worked out from the list before it.
+#[tokio::test]
+async fn a_repo_is_new_exactly_if_the_list_has_others_and_not_this_one() {
+    const NAMES: [Option<&str>; 4] = [Some("web"), Some("Web"), Some("api"), None];
+    for (place, s) in boards("agrees").await {
+        let mut rolls = Rolls(1);
+        let mut seen = [0; 3];
+        for step in 0..300 {
+            let name = NAMES[rolls.below(4)];
+            let unfinished = s.list_tasks(Some("open")).await.unwrap();
+            match (rolls.below(6), name, unfinished.first()) {
+                (0, Some(repo), _) => {
+                    let limit = [None, None, None, Some(3)][rolls.below(4)];
+                    s.set_repo_limit(repo, limit).await.unwrap();
+                }
+                (1..4, _, Some(task)) => {
+                    s.claim_task_leased(&task.id, "ann", 0, 5, 30)
+                        .await
+                        .unwrap();
+                    let outcome = ["done", "failed"][rolls.below(2)];
+                    let done = s.finish_task(&task.id, "ann", 1, 6, outcome).await;
+                    assert!(done.unwrap());
+                }
+                _ => {
+                    let there = repos(&s, 5).await;
+                    let known = there.iter().any(|r| Some(r.0.as_str()) == name);
+                    let expected = name.is_some() && !known && !there.is_empty();
+                    let got = makes_new_repo(&s, name, &format!("t{step:03}")).await;
+                    let at = format!("{}, step {step}: {name:?} beside {there:?}", place.name());
+                    assert_eq!(got, expected, "{at}");
+                    let case = if there.is_empty() {
+                        0
+                    } else {
+                        1 + usize::from(got)
+                    };
+                    seen[case] += usize::from(name.is_some());
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n >= 10), "{}: {seen:?}", place.name());
     }
 }
 

@@ -3,7 +3,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Snapshot, Store, Task};
+use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Repo, Snapshot, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup};
+use crate::{Access, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -95,6 +95,8 @@ enum Request {
         version: i64,
     },
     AssignTask(AssignTask),
+    SetRepoLimit(SetRepoLimit),
+    ListRepos(ListRepos),
     Backup,
 }
 
@@ -152,6 +154,20 @@ struct AssignTask {
     expected_version: i64,
 }
 
+/// Refuses a field it does not know, as `CreateTask` does. `limit` must be there, and null
+/// is no limit: a sender that forgot it must not lift the limit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetRepoLimit {
+    repo: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRepos {}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -185,6 +201,18 @@ async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> R
     Ok(task.is_some())
 }
 
+/// Asks whether a repo that is new beside others is spelled right. Its task is made by then,
+/// so a list that cannot be read is no error.
+async fn spelling_hint(q: &WriterQueue, repo: &str) -> Option<String> {
+    let listed = q.store().list_repos(now()).await.ok()?;
+    let others: Vec<_> = listed
+        .iter()
+        .map(|r| r.repo.as_str())
+        .filter(|name| *name != repo)
+        .collect();
+    hint::about(repo, "has no limit and no other unfinished task", &others)
+}
+
 fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
     let mut reply = json!({ key: granted });
     if granted {
@@ -210,6 +238,10 @@ fn task_json(t: &Task) -> Value {
     let mut task = listed_json(t);
     task["brief"] = json!(t.brief);
     task
+}
+
+fn repo_json(r: &Repo) -> Value {
+    json!({"repo": r.repo, "limit": r.limit, "claimed": r.claimed})
 }
 
 /// How much of a list is written, in bytes, before other tasks get a turn.
@@ -303,7 +335,16 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             json!({"ok": true})
         }
         Request::CreateTask(task) => {
-            json!({"created": q.create_task(&task.into(), now()).await?.created})
+            let task = NewTask::from(task);
+            let made = q.create_task(&task, now()).await?;
+            let mut reply = json!({"created": made.created});
+            if made.new_repo
+                && let Some(repo) = &task.repo
+                && let Some(hint) = spelling_hint(q, repo).await
+            {
+                reply["hint"] = hint.into();
+            }
+            reply
         }
         Request::GetTask { id } => {
             json!({"task": q.store().get_task(&id).await?.as_ref().map(task_json)})
@@ -364,6 +405,14 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::AssignTask(t) => {
             let to = t.assignee.as_deref();
             json!({"assigned": q.assign_task(&t.id, to, t.expected_version, now()).await?})
+        }
+        Request::SetRepoLimit(l) => {
+            q.set_repo_limit(&l.repo, l.limit).await?;
+            json!({"ok": true})
+        }
+        Request::ListRepos(ListRepos {}) => {
+            let repos = q.store().list_repos(now()).await?;
+            return Ok(Reply::List(list_line("repos", &repos, repo_json).await));
         }
         Request::Backup => {
             let taken_at = now();
@@ -699,6 +748,46 @@ mod tests {
         assert_eq!(unanswered, 0, "of {CLIENTS} clients");
     }
 
+    /// A write that went straight to the store would still be done after the writer task died.
+    #[tokio::test]
+    async fn every_write_goes_through_the_writer_task() {
+        let q = queue().await;
+        for id in ["open", "held", "over"] {
+            q.insert_task(id, "x", 0).await.unwrap();
+        }
+        for (id, at) in [("held", now()), ("over", 0)] {
+            assert!(q.claim_task_leased(id, "ann", 0, at, 900).await.unwrap());
+        }
+        let before = q.store().snapshot().await.unwrap();
+        q.crash().await;
+
+        let note = r#""id":"n","ts":1,"author":"ann","kind":"k","body":"b""#;
+        let held = r#""id":"held","owner":"ann","version":1"#;
+        for write in [
+            format!(r#"{{"op":"insert_note",{note}}}"#),
+            format!(
+                r#"{{"op":"insert_note_fenced",{note},"task":"held","owner":"ann","version":1}}"#
+            ),
+            format!(r#"{{"op":"insert_note_on_task",{note},"task":"open"}}"#),
+            r#"{"op":"insert_task","id":"new","title":"x"}"#.into(),
+            r#"{"op":"create_task","id":"new","title":"x","created_by":"ann"}"#.into(),
+            r#"{"op":"claim_task","id":"open","owner":"bob","expected_version":0}"#.into(),
+            format!(r#"{{"op":"renew_lease",{held},"ttl":1000}}"#),
+            r#"{"op":"reclaim_expired","id":"over","owner":"bob","version":1,"ttl":9}"#.into(),
+            format!(r#"{{"op":"finish_task",{held},"outcome":"done"}}"#),
+            format!(r#"{{"op":"release_task",{held}}}"#),
+            r#"{"op":"assign_task","id":"open","assignee":"pc","expected_version":0}"#.into(),
+            r#"{"op":"set_repo_limit","repo":"web","limit":1}"#.into(),
+        ] {
+            let (Reply::Line(reply), _) = answer(&q, &write).await else {
+                panic!("{write}: a backup");
+            };
+            let stopped = json!({"error": "storage error: the writer queue has stopped"});
+            assert_eq!(reply, stopped, "{write}");
+        }
+        assert_eq!(q.store().snapshot().await.unwrap(), before);
+    }
+
     /// `list_line` of `rows`, and how many turns it took.
     async fn turns(rows: &[Note]) -> (String, usize) {
         let mut line = std::pin::pin!(list_line("notes", rows, note_json));
@@ -722,6 +811,28 @@ mod tests {
             assert!(line == format!("{whole}\n"), "{} rows", rows.len());
             assert_eq!(turns, expected);
         }
+    }
+
+    /// The task is made by then, so the caller must not get an error.
+    #[tokio::test]
+    async fn a_new_task_has_no_hint_if_the_list_of_repos_cannot_be_read() {
+        async fn create(q: &WriterQueue, id: &str) -> Value {
+            let task = json!({"op":"create_task","id":id,"title":"x","created_by":"ann","repo":id});
+            let (Reply::Line(reply), _) = answer(q, &task.to_string()).await else {
+                panic!("a backup");
+            };
+            reply
+        }
+        let q = queue().await;
+        q.set_repo_limit("web", Some(1)).await.unwrap();
+        let hinted = create(&q, "Web").await;
+        assert!(hinted["hint"].is_string(), "{hinted}");
+
+        let no_tables = connect("turso://:memory:").await.unwrap();
+        assert!(no_tables.list_repos(0).await.is_err());
+        let blind = q.clone().reading(no_tables);
+        assert_eq!(create(&blind, "wEb").await, json!({"created": true}));
+        assert!(q.store().get_task("wEb").await.unwrap().is_some());
     }
 
     #[tokio::test]
