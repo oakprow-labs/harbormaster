@@ -144,7 +144,7 @@ async fn what_a_call_takes_does_not_grow_with_the_tasks_that_have_ended() {
     for (small, big) in Place::all("few").into_iter().zip(Place::all("many")) {
         let many = match big {
             Place::Turso { .. } => 120_000,
-            Place::Postgres { .. } => 200_000,
+            Place::Postgres { .. } => 1_000_000,
         };
         let boards = [
             ended_board(&small, FEW).await,
@@ -189,7 +189,7 @@ async fn a_create_without_a_repo_does_not_read_the_unfinished_tasks_of_a_repo() 
     {
         let many = match big {
             Place::Turso { .. } => 120_000,
-            Place::Postgres { .. } => 40_000,
+            Place::Postgres { .. } => 1_000_000,
         };
         let boards = [
             one_repo_board(&small, FEW).await,

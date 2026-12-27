@@ -313,6 +313,8 @@ async fn time_create(s: &Db, id: String, repo: String, new_repo: bool) -> Durati
     took
 }
 
+/// Postgres still reads them all for a new repo beside one that holds nearly every task, in
+/// about 2 ms here (ADR 0151). Its board shows only what is much slower than that.
 #[tokio::test]
 async fn a_create_does_not_read_every_unfinished_task() {
     let mut slow = Vec::new();
