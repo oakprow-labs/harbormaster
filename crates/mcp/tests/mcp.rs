@@ -1279,3 +1279,25 @@ async fn a_chain_goes_on_once_its_failed_first_task_is_reopened_and_done() {
     let done = call(&mut m, reopen(5)).await;
     assert_eq!(text(&done), "t1 is done, and a done task stays done");
 }
+
+#[tokio::test]
+async fn a_waiting_task_is_cancelled_and_reopened_by_the_tools_and_keeps_its_name() {
+    let mut m = McpServer::connect(start_server().await).await.unwrap();
+    for (id, blocked_by) in [("t1", json!([])), ("t2", json!(["t1"]))] {
+        let args = json!({"id":id,"title":"x","created_by":"pc/lead","assignee":"box",
+            "blocked_by":blocked_by});
+        assert!(!is_error(&call(&mut m, tool("task_create", args)).await));
+    }
+    let at = |name: &str, version: i64| tool(name, json!({"id":"t2","expected_version":version}));
+    let r = call(&mut m, at("task_cancel", 0)).await;
+    assert_eq!(text(&r), json!({"cancelled":true,"version":1}));
+    let assign = json!({"id":"t2","assignee":"pc","expected_version":1});
+    let refused = call(&mut m, tool("task_assign", assign)).await;
+    assert_eq!(text(&refused), "t2 is already cancelled");
+    let r = call(&mut m, at("task_reopen", 1)).await;
+    assert_eq!(text(&r), json!({"reopened":true,"version":2}));
+    let task = text(&call(&mut m, tool("task_get", json!({"id":"t2"}))).await);
+    assert_eq!(task["state"], "waiting", "{task}");
+    assert_eq!(task["assignee"], "box", "{task}");
+    assert_eq!(task["blocked_by"], json!([{"id":"t1","state":"open"}]));
+}
