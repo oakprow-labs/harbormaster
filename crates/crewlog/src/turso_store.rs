@@ -250,6 +250,15 @@ fn added_column(sql: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// The table that a `CREATE TABLE IF NOT EXISTS ..` statement makes.
+fn created_table(sql: &str) -> Option<&str> {
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    match words[..] {
+        ["CREATE", "TABLE", "IF", "NOT", "EXISTS", table, ..] => table.split('(').next(),
+        _ => None,
+    }
+}
+
 fn note(row: &Row) -> Result<Note, turso::Error> {
     Ok(Note {
         id: text(row.get_value(0)?)?,
@@ -757,10 +766,10 @@ impl TursoStore {
             if self.has_its_column(sql).await? {
                 continue;
             }
-            let done = self.run(sql, vec![]).await;
-            // Another store may have added the column since the check.
-            if done.is_err() && !self.has_its_column(sql).await? {
-                return done.map(drop);
+            if let Err(failed) = self.run(sql, vec![]).await
+                && !self.was_done_meanwhile(sql, &failed).await?
+            {
+                return Err(failed);
             }
         }
         // A newer build may have upgraded the database in the meantime.
@@ -780,6 +789,19 @@ impl TursoStore {
             return Ok(false);
         };
         Ok(self.columns(table).await?.iter().any(|c| c == column))
+    }
+
+    /// Whether another store has done what `sql` does, so that its failure does not matter.
+    async fn was_done_meanwhile(&self, sql: &str, failed: &Error) -> Result<bool, Error> {
+        let Some(table) = created_table(sql) else {
+            return self.has_its_column(sql).await;
+        };
+        // A table that was there all along also meets a busy file, which must stay busy.
+        if matches!(failed, Error::Busy { .. }) {
+            return Ok(false);
+        }
+        self.reading(|| async { table_exists(&self.db.connect()?, table).await })
+            .await
     }
 
     pub(crate) async fn run(&self, sql: &str, params: Vec<Value>) -> Result<u64, Error> {

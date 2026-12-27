@@ -446,6 +446,61 @@ mod tests {
         }
     }
 
+    /// The statement fails and the table is there, as after a lost race. Here it fails
+    /// because the connection may not write.
+    #[tokio::test]
+    async fn a_turso_upgrade_goes_on_if_a_table_it_failed_to_create_is_there() {
+        for mvcc in [false, true] {
+            let file = TursoFile::new("there", mvcc);
+            let s = file.store().await;
+            s.upgrade(&NEWER).await.unwrap();
+            s.run("PRAGMA query_only = 1", vec![]).await.unwrap();
+            for sql in [
+                "CREATE TABLE IF NOT EXISTS notes (id TEXT)",
+                TABLE,
+                "CREATE TABLE IF NOT EXISTS extra(id TEXT)",
+            ] {
+                assert!(s.run(sql, vec![]).await.is_err(), "{sql}");
+                s.apply(&NEWER, &[sql.to_owned()]).await.unwrap();
+            }
+            let missing = "CREATE TABLE IF NOT EXISTS absent (id TEXT)".to_owned();
+            let result = s.apply(&NEWER, &[missing]).await;
+            assert!(matches!(result, Err(Error::Backend(_))), "{result:?}");
+        }
+    }
+
+    /// An index has the name, so there is no table of that name after the failure.
+    #[tokio::test]
+    async fn a_turso_upgrade_stops_if_a_table_it_failed_to_create_is_missing() {
+        for mvcc in [false, true] {
+            let file = TursoFile::new("missing", mvcc);
+            let s = file.store().await;
+            s.upgrade(&OLDER).await.unwrap();
+            s.run("CREATE INDEX extra ON notes (id)", vec![])
+                .await
+                .unwrap();
+            let result = s.upgrade(&NEWER).await;
+            assert!(matches!(result, Err(Error::Backend(_))), "{result:?}");
+            assert_eq!(s.schema_number().await.unwrap(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turso_upgrade_of_a_busy_file_stays_busy_at_a_table_that_is_there() {
+        for mvcc in [false, true] {
+            let file = TursoFile::new("held", mvcc);
+            let s = file.store().await;
+            s.upgrade(&OLDER).await.unwrap();
+            let path = file.0.join("crew.db").display().to_string();
+            let db = turso::Builder::new_local(&path).build().await.unwrap();
+            let holder = db.connect().unwrap();
+            holder.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+            let result = s.apply(&OLDER, &[TABLE.to_owned()]).await;
+            assert!(matches!(result, Err(Error::Busy { .. })), "{result:?}");
+            holder.execute("ROLLBACK", ()).await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn a_turso_upgrade_overtaken_by_a_newer_build_refuses_and_keeps_its_number() {
         for mvcc in [false, true] {
