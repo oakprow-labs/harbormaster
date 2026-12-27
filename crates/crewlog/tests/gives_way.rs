@@ -179,11 +179,21 @@ async fn a_write_that_is_dropped_at_its_first_pause_stores_nothing() {
         assert!(s.count_notes().await.is_err(), "there is a table");
 
         s.migrate().await.unwrap();
-        for id in ["open", "claimed"] {
+        for id in ["open", "claimed", "failed"] {
             s.insert_task(id, "work", 0).await.unwrap();
         }
         assert!(
             s.claim_task_leased("claimed", "ann", 0, 0, 10)
+                .await
+                .unwrap()
+        );
+        assert!(
+            s.claim_task_leased("failed", "ann", 0, 0, 10)
+                .await
+                .unwrap()
+        );
+        assert!(
+            s.finish_task("failed", "ann", 1, 1, "failed")
                 .await
                 .unwrap()
         );
@@ -205,6 +215,7 @@ async fn a_write_that_is_dropped_at_its_first_pause_stores_nothing() {
         )
         .await;
         drop_at_first_pause("note on task", s.insert_note_on_task(&note("c"), "open", 1)).await;
+        drop_at_first_pause("reopen", s.reopen_task("failed", 2, 5)).await;
         assert_eq!(s.snapshot().await.unwrap(), before);
 
         let other = Folder::new(&format!("restore-{mvcc}"));

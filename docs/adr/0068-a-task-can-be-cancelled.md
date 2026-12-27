@@ -29,3 +29,25 @@ The only way to end a task was to claim it and finish it. A task can be waiting,
 - Whoever has their own `Store` must add the method.
 
 Revisit: if a task with a live claim must be stopped at once, `cancel_task` could also take a claim at its version; the holder's next call would then be false.
+
+Edit (2026-12-25): a task can now be reopened too, so this entry also covers reopening. Under Decision, these replace the bullets on the version at a restore, on `reopen_task` not being built yet and on who may cancel:
+- `reopen_task(id, expected_version, now) -> bool` in `Store`. It works on a `failed` or `cancelled` task, never a `done` one, because tasks behind a done one may already be running. The task is `open` and unowned, its version rises by one, and everything else stays.
+- A reopen would lose who failed the task and when. So the same transaction first writes a row to `task_ends (task, version, state, owner, ended_at)` with the key `(task, version)`. `ended_at` is the `updated_at` from before; `owner` is empty for a cancelled task. A row with the same key can only be left by a task that was deleted by hand, and is written over.
+- Schema number 6 adds that table. It is a step of its own, because a build from between the two changes can already have left a database at number 5 without it.
+- A restore raises the version of every task that is not `done`, failed ones too, so that numbers from before it do not come back after a reopen. This changes [ADR 0063](0063-backup-file.md).
+- The backup file has a `task_end` line for each row, counted by `task_ends` in the last line. A file with a schema below 6 that has one is refused.
+- Nothing reads `task_ends` except a backup.
+- Anyone who reaches the store may cancel or reopen. Who did it is not recorded until callers have an identity.
+
+Edit (2026-12-25): also rejected, for reopening:
+- Reopening a `done` task: the tasks behind it may already have started.
+- Making a new task in place of a failed one: the links to the old one would have to be made again.
+- A history row for every change: each claim and finish would become two writes. Only a reopen loses anything.
+- Putting `task_ends` into step 5: a database at 5 without the table would never get it.
+
+Edit (2026-12-25): consequences with reopening. The first two bullets here replace the ones on `failed` blocking and on the later change over the wire, and the third replaces the one on your own `Store`:
+- A failed or cancelled task blocks the tasks behind it until it is reopened and done; `remove_blocker` is the other way past it.
+- A server, client and MCP tools that offer cancelling and reopening over the wire are a later change. Until then only a program that uses `crewlog` or the writer queue can do them.
+- Whoever has their own `Store` must add the two methods.
+- `0.2.0-alpha.2`, and every later build that does not know schema number 6, refuse a backup file with schema 6.
+- A record stays if its task is deleted by hand.

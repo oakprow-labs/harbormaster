@@ -9,7 +9,7 @@ use tokio::time::{sleep, timeout};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, links, numbered_placeholders,
+    Store, Task, TaskEnd, links, numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -63,6 +63,14 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
     // No table changes. From this number on a task can be `cancelled`, which an older
     // build must not meet (ADR 0068).
     &[],
+    &["CREATE TABLE IF NOT EXISTS task_ends (
+        task TEXT NOT NULL,
+        version BIGINT NOT NULL,
+        state TEXT NOT NULL,
+        owner TEXT,
+        ended_at BIGINT,
+        PRIMARY KEY (task, version)
+    )"],
 ];
 
 /// The columns `note` reads.
@@ -189,6 +197,16 @@ fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
     Ok(Link {
         task: row.try_get(0)?,
         blocker: row.try_get(1)?,
+    })
+}
+
+fn task_end(row: &PgRow) -> Result<TaskEnd, sqlx::Error> {
+    Ok(TaskEnd {
+        task: row.try_get(0)?,
+        version: row.try_get(1)?,
+        state: row.try_get(2)?,
+        owner: row.try_get(3)?,
+        ended_at: row.try_get(4)?,
     })
 }
 
@@ -470,6 +488,51 @@ async fn insert_linked(
     Ok(made)
 }
 
+/// Writes how the task had ended and then reopens it. It locks the row first, so that of two
+/// calls the second sees what the first did. `tasks` comes before `task_ends`, as in an
+/// upgrade. A record with the same key can only be one that a task left whose row was
+/// deleted by hand.
+async fn reopen(conn: &mut PgConnection, id: &str, version: i64, now: i64) -> Result<bool, Error> {
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
+    let done = reopen_in(&mut tx, id, version, now).await;
+    end(tx, done).await
+}
+
+async fn reopen_in(tx: &mut PgConnection, id: &str, version: i64, now: i64) -> Result<bool, Error> {
+    let there = sqlx::query(
+        "SELECT 1 FROM tasks WHERE id = $1 AND version = $2
+         AND state IN ('failed', 'cancelled') FOR UPDATE",
+    )
+    .bind(id)
+    .bind(version)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(busy_or_backend)?;
+    if there.is_none() {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO task_ends (task, version, state, owner, ended_at)
+         SELECT id, version, state, owner, updated_at FROM tasks WHERE id = $1
+         ON CONFLICT (task, version) DO UPDATE SET state = excluded.state,
+         owner = excluded.owner, ended_at = excluded.ended_at",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(busy_or_backend)?;
+    sqlx::query(
+        "UPDATE tasks SET state = 'open', owner = NULL, version = version + 1,
+         lease_until = NULL, updated_at = $2 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(now)
+    .execute(tx)
+    .await
+    .map_err(busy_or_backend)?;
+    Ok(true)
+}
+
 /// Runs the statement of a claim. In a repo with a limit it first waits for every other
 /// claim there: two at once would not see each other, and each could take the last place.
 async fn claim(conn: &mut PgConnection, id: &str, query: Query<'_>) -> Result<u64, Error> {
@@ -609,7 +672,9 @@ async fn count(conn: &mut PgConnection, table: &str) -> Result<i64, Error> {
 async fn check_empty(conn: &mut PgConnection) -> Result<(), Error> {
     let (tasks, notes) = (count(conn, "tasks").await?, count(conn, "notes").await?);
     let limits = count(conn, "repo_limits").await?;
-    crate::check_empty(tasks, notes, limits, count(conn, "task_blockers").await?)
+    let links = count(conn, "task_blockers").await?;
+    let ends = count(conn, "task_ends").await?;
+    crate::check_empty(tasks, notes, limits, links, ends)
 }
 
 async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
@@ -649,13 +714,20 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
         .map_err(backend)?;
     let links = "SELECT task, blocker FROM task_blockers
          ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
-    let links = sqlx::query(links).fetch_all(conn).await.map_err(backend)?;
+    let links = sqlx::query(links)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(backend)?;
+    let ends = "SELECT task, version, state, owner, ended_at FROM task_ends
+         ORDER BY task COLLATE \"C\", version";
+    let ends = sqlx::query(ends).fetch_all(conn).await.map_err(backend)?;
     let read = || {
         Ok(Snapshot {
             tasks: tasks.iter().map(stored_task).collect::<Result<_, _>>()?,
             notes: notes.iter().map(note).collect::<Result<_, _>>()?,
             repo_limits: limits.iter().map(repo_limit).collect::<Result<_, _>>()?,
             links: links.iter().map(link).collect::<Result<_, _>>()?,
+            task_ends: ends.iter().map(task_end).collect::<Result<_, _>>()?,
         })
     };
     read().map_err(backend)
@@ -713,6 +785,20 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
             .execute(&mut *conn)
             .await
             .map_err(|e| refused_row("task link", &l.task, &e))?;
+    }
+    for e in &board.task_ends {
+        sqlx::query(
+            "INSERT INTO task_ends (task, version, state, owner, ended_at)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(&e.task)
+        .bind(e.version)
+        .bind(&e.state)
+        .bind(&e.owner)
+        .bind(e.ended_at)
+        .execute(&mut *conn)
+        .await
+        .map_err(|cause| refused_row("task end", &e.task, &cause))?;
     }
     Ok(())
 }
@@ -1064,6 +1150,16 @@ impl Store for PgStore {
             )
             .await?;
         Ok(changed == 1)
+    }
+
+    async fn reopen_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            reopen(self.locked(&mut holder).await?, id, expected_version, now).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            reopen(&mut conn, id, expected_version, now).await
+        }
     }
 
     async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {

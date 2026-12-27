@@ -11,7 +11,8 @@ mod place;
 
 use place::Place;
 
-/// The time of the restore, in Unix seconds, and the number it gives an unfinished task.
+/// The time of the restore, in Unix seconds, and the number it gives each task that is not
+/// `done`.
 const NOW: i64 = 1_767_000_000;
 const RAISED: i64 = 1_767_000_000_000;
 
@@ -72,10 +73,10 @@ fn odd_board() -> Snapshot {
 }
 
 /// `board` as a restore at `NOW` leaves it: in the order of a snapshot, and with a new
-/// number on each task that is not finished.
+/// number on each task that is not done.
 fn restored(mut board: Snapshot) -> Snapshot {
     for t in &mut board.tasks {
-        if t.state == "open" || t.state == "claimed" {
+        if t.state != "done" {
             t.version = RAISED;
         }
     }

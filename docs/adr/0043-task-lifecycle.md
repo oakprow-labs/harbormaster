@@ -23,3 +23,5 @@ Rejected (the author's own alternative, no source): one `complete_task` and one 
 `Store` gains three methods, the wire format three ops, the client three methods, the MCP server four tools (`task_list`, `task_done`, `task_fail`, `task_release`). `Task.state` documents four values. Existing databases need no migration: no new column. Fencing of notes written under a claim is a separate step (next ADR). Revisit: if agents find the required `version` too heavy, the MCP tools could cache it per owner and id; the cost is the same stale-holder risk after a restart.
 
 Edit (2026-12-24): a reader can see a fifth state. An open task that waits for another one is reported as `waiting` ([ADR 0067](0067-a-task-can-wait-for-other-tasks.md)). The four states here are still all that is stored.
+
+Edit (2026-12-25): `failed` is no longer final. A `failed` or `cancelled` task can be reopened, a `done` one never, which replaces the rejection of a reopen operation above. `cancelled` is a new stored state, so there are now five, and a claim refuses a cancelled task too ([ADR 0068](0068-a-task-can-be-cancelled.md)).

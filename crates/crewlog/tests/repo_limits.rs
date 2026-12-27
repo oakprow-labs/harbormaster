@@ -49,15 +49,20 @@ async fn an_upgrade_from_alpha_2_keeps_every_row_and_adds_the_new_tables() {
         let s = place.store().await;
 
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 5);
+        assert_eq!(SCHEMA_NUMBER, 6);
         let mut after = columns(&place).await;
-        assert_eq!(after.len(), before.len() + 4, "{name}");
+        assert_eq!(after.len(), before.len() + 9, "{name}");
         after.retain(|c| !before.contains(c));
         let new = [
             ("repo_limits", "repo", true),
             ("repo_limits", "max_claims", false),
             ("task_blockers", "task", true),
             ("task_blockers", "blocker", true),
+            ("task_ends", "task", true),
+            ("task_ends", "version", false),
+            ("task_ends", "state", true),
+            ("task_ends", "owner", true),
+            ("task_ends", "ended_at", false),
         ];
         let new = new.map(|(table, column, is_text)| (table.into(), column.into(), is_text));
         assert_eq!(after, new, "{name}");

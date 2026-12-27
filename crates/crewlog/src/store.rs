@@ -53,7 +53,7 @@ pub struct Task {
     pub state: String,
     pub owner: Option<String>,
     /// Starts at 0 and only rises: by one on each claim, takeover, release,
-    /// assignment and cancellation, and by more in a restore (ADR 0063).
+    /// assignment, cancellation and reopen, and by more in a restore (ADR 0063).
     pub version: i64,
     /// Unix seconds at which the claim ends. `None` for a task nobody holds, and for
     /// a claim that `0.1.0-alpha.1` or older stored without a lease, which has no end.
@@ -66,8 +66,8 @@ pub struct Task {
     /// existed (ADR 0062).
     pub created_at: Option<i64>,
     /// Unix seconds at which the task was last made, claimed, taken over, released,
-    /// assigned, finished or cancelled. A renewal is not a change. `None` if nothing
-    /// happened to the task since before the column existed.
+    /// assigned, finished, cancelled or reopened. A renewal is not a change. `None` if
+    /// nothing happened to the task since before the column existed.
     pub updated_at: Option<i64>,
     /// What to do, in full. [`Store::list_tasks`] leaves it out.
     pub brief: Option<String>,
@@ -203,7 +203,37 @@ impl Link {
     }
 }
 
-/// Every task, note, limit and link of a board, all as they were at one moment.
+/// How a task had ended before it was reopened (ADR 0068).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TaskEnd {
+    pub task: String,
+    /// The version the task had when it was reopened.
+    pub version: i64,
+    /// `failed` or `cancelled`.
+    pub state: String,
+    /// Who failed the task. `None` for a cancelled one.
+    pub owner: Option<String>,
+    /// The task's `updated_at` before it was reopened: Unix seconds, `None` if it ended
+    /// before the column existed (ADR 0062).
+    pub ended_at: Option<i64>,
+}
+
+impl TaskEnd {
+    /// A record with no owner and no time.
+    pub fn new(task: impl Into<String>, version: i64, state: impl Into<String>) -> Self {
+        Self {
+            task: task.into(),
+            version,
+            state: state.into(),
+            owner: None,
+            ended_at: None,
+        }
+    }
+}
+
+/// Every task, note, limit, link and record of an ended task of a board, all as they were at
+/// one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
@@ -216,6 +246,8 @@ pub struct Snapshot {
     /// In the order of the bytes of `task`, then of `blocker`. Either can be the id of a task
     /// that someone deleted by hand.
     pub links: Vec<Link>,
+    /// In the order of the bytes of `task`, then of `version`.
+    pub task_ends: Vec<TaskEnd>,
 }
 
 impl Snapshot {
@@ -223,9 +255,9 @@ impl Snapshot {
     pub(crate) fn restored(&self, now: i64) -> Self {
         let mut board = self.clone();
         for t in &mut board.tasks {
-            // A done or failed task cannot be claimed, so no number was given after its
-            // last. A cancelled one gets a new number like any other.
-            if !matches!(t.state.as_str(), "done" | "failed") {
+            // A done task stays done, so no number was given after its last. A failed
+            // or cancelled one may have been reopened and claimed since the backup.
+            if t.state != "done" {
                 t.version = t.version.saturating_add(1).max(now.saturating_mul(1000));
             }
         }
@@ -237,6 +269,9 @@ impl Snapshot {
         board
             .links
             .sort_by(|a, b| (&a.task, &a.blocker).cmp(&(&b.task, &b.blocker)));
+        board
+            .task_ends
+            .sort_by(|a, b| (&a.task, a.version).cmp(&(&b.task, b.version)));
         board
     }
 }
@@ -409,23 +444,24 @@ pub trait Store {
     /// All of it is held in memory, and the transaction is over when this returns.
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
-    /// they are missing. A database that has a task, a note, a limit or a link is left as it
-    /// is and gives `Error::Refused` with the code `not_empty` (ADR 0063). These in `board`
-    /// are refused with the code `invalid`, before anything is made: a limit below 0, and a
-    /// task that is `waiting` or has a `blocked_by`.
+    /// they are missing. A database that has a task, a note, a limit, a link or a record of
+    /// an ended task is left as it is and gives `Error::Refused` with the code `not_empty`
+    /// (ADR 0063). These in `board` are refused with the code `invalid`, before anything is
+    /// made: a limit below 0, and a task that is `waiting` or has a `blocked_by`.
     ///
     /// Every field is stored as `board` has it, except the version of a task that is not
-    /// `done` or `failed`. That becomes `now` (Unix seconds) times 1000, or one more than
-    /// it was if that is higher, so no claim from before the restore still counts. If the
-    /// same board is restored a second time, that needs a `now` that is later than the last
-    /// one and past the versions in `board`.
+    /// `done`. That becomes `now` (Unix seconds) times 1000, or one more than it was if
+    /// that is higher, so no claim from before the restore still counts. If the same board
+    /// is restored a second time, that needs a `now` that is later than the last one and
+    /// past the versions in `board`.
     ///
     /// On Postgres this takes the lock that `migrate` takes, with the same errors.
     fn restore(&self, board: &Snapshot, now: i64)
     -> impl Future<Output = Result<(), Error>> + Send;
     /// Ends `owner`'s claim as `outcome` (`done` or `failed`) if `version` is the
     /// claim's version and its lease is live or absent. Any other outcome is
-    /// `Error::Config`. The task is final: it can no longer be claimed.
+    /// `Error::Config`. A finished task cannot be claimed. A `done` one is final, and a
+    /// `failed` one can be reopened with [`reopen_task`](Self::reopen_task).
     fn finish_task(
         &self,
         id: &str,
@@ -469,8 +505,22 @@ pub trait Store {
     ///
     /// `expected_version` is the version the caller read. False means that nothing changed:
     /// the version is another one, the claim is live or has no lease, or the task is done,
-    /// failed, cancelled or does not exist. Anyone may cancel a task.
+    /// failed, cancelled or does not exist. Anyone may cancel a task, and
+    /// [`reopen_task`](Self::reopen_task) takes a cancellation back.
     fn cancel_task(
+        &self,
+        id: &str,
+        expected_version: i64,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Makes a `failed` or `cancelled` task open again, with no owner, and raises its version
+    /// by one. Its title, brief, repo, assignee, links and notes stay. How it had ended is
+    /// kept as a [`TaskEnd`], written together with the change or not at all (ADR 0068).
+    ///
+    /// `expected_version` is the version the caller read. False means that nothing changed:
+    /// the version is another one, or the task is open, claimed, done or does not exist.
+    /// Anyone may reopen a task. On Postgres this can give `Error::Busy`, as a claim can.
+    fn reopen_task(
         &self,
         id: &str,
         expected_version: i64,
