@@ -23,7 +23,18 @@ Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept curren
 
 ## Install
 
-harbormaster is an early alpha for people to try; see the warning above. It needs Rust 1.95 or newer. Pre-release versions are only picked when you name them, so give the version:
+harbormaster is an early alpha for people to try; see the warning above.
+
+**Without Rust (Linux x86-64, from `0.2.0-alpha.3` on).** The [release page](https://github.com/oakprow-labs/harbormaster/releases) of a version has `harbormaster-<version>-x86_64-linux.tar.gz` with `harbormaster` and `harbormaster-mcp`, and its checksum file. They need glibc 2.34 or newer (for example Ubuntu 22.04, Debian 12, RHEL 9). Download both files into one folder, then:
+
+```
+sha256sum -c harbormaster-<version>-x86_64-linux.tar.gz.sha256   # must say OK
+tar -xzf harbormaster-<version>-x86_64-linux.tar.gz
+```
+
+The checksum finds a damaged download. To check that the archive was built by this repository's release workflow: `gh attestation verify harbormaster-<version>-x86_64-linux.tar.gz --repo oakprow-labs/harbormaster`. There are no ready-made programs for macOS, Arm Linux or Windows yet.
+
+**With Rust**, 1.95 or newer. Pre-release versions are only picked when you name them, so give the version:
 
 ```
 cargo install harbormaster --version 0.2.0-alpha.2       # the server (binary: harbormaster)
