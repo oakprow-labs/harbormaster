@@ -98,7 +98,7 @@ The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds
   Done when the old holder cannot finish a reopened task, and the record survives a backup and restore.
   _Depends on: CANCEL-1._
 
-- [ ] **CANCEL-3. Cancel and reopen over the wire and for agents.**
+- [x] **CANCEL-3. Cancel and reopen over the wire and for agents.**
   The server, the client library, the MCP tools and the skill.
   Done when a test reopens the failed first task of a chain and the rest follows, its links unchanged.
   _Depends on: CANCEL-2, LINK-5._
