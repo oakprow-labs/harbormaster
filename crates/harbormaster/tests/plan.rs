@@ -107,15 +107,24 @@ fn reports_depends_on_anywhere_else() {
     }
     let plan = read("- [ ] **A-1. T.** Depends on: x.\n");
     assert_eq!(lines(&plan), [1]);
+    assert!(!item(&plan, "A-1").importable);
     assert!(after_b("  It depends on: nothing.").problems.is_empty());
 }
 
 #[test]
-fn reports_a_dependency_line_that_lost_its_indent() {
-    let plan = after_b("  Text.\n_Depends on: B-1._");
-    assert_eq!(lines(&plan), [4]);
-    assert!(!item(&plan, "A-1").importable);
-    assert_eq!(deps(&plan, "A-1"), None);
+fn reports_a_dependency_line_that_no_item_holds() {
+    for body in [
+        "  Text.\n_Depends on: B-1._",
+        "  Text,\nwrapped.\n  _Depends on: B-1._",
+    ] {
+        let plan = after_b(body);
+        assert_eq!(plan.problems.len(), 1, "{body}");
+        assert!(!item(&plan, "A-1").importable, "{body}");
+        assert_eq!(deps(&plan, "A-1"), None, "{body}");
+    }
+    let plan = after_b("  Text.\n## Next\n  _Depends on: B-1._");
+    assert_eq!(lines(&plan), [5]);
+    assert!(item(&plan, "A-1").importable);
 }
 
 #[test]
@@ -196,7 +205,7 @@ fn reports_circles_and_keeps_the_order() {
         ]
         .concat(),
     );
-    assert_eq!(ids(&plan), ["B", "C", "A"]);
+    assert_eq!(ids(&plan), ["C", "A", "B"]);
     let plan = read(
         &[
             entry("D", "A"),
@@ -359,8 +368,10 @@ fn reads_large_files_of_each_repeated_unit() {
 #[test]
 fn reads_the_plan_of_this_repository() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plan.md");
-    let plan = read(&std::fs::read_to_string(path).unwrap());
+    let text = std::fs::read_to_string(path).unwrap();
+    let plan = read(&text);
     assert!(plan.problems.is_empty(), "{:?}", plan.problems);
-    assert!(plan.items.len() > 40);
+    let boxes = text.lines().filter(|line| line.starts_with("- [")).count();
+    assert_eq!(plan.items.len(), boxes);
     assert!(plan.items.iter().all(|item| item.importable));
 }
