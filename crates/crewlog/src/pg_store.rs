@@ -9,7 +9,7 @@ use tokio::time::{sleep, timeout};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, links, numbered_placeholders,
+    Store, Task, TaskEnd, UNFINISHED_INDEX, links, numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -86,7 +86,8 @@ const FOR_OWNER: &str = "(assignee IS NULL OR assignee = ?
 /// Whether the task's repo has no limit or a place left at the time that is bound.
 const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo
      AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
-       AND c.state = 'claimed' AND (c.lease_until IS NULL OR c.lease_until > ?)))";
+       AND c.state = 'claimed' AND c.state NOT IN ('done', 'failed', 'cancelled')
+       AND (c.lease_until IS NULL OR c.lease_until > ?)))";
 
 /// Whether the id in `$1` is in no link.
 const NOT_IN_A_LINK: &str =
@@ -343,6 +344,17 @@ impl PgStore {
         }
     }
 
+    /// Also for a database that has the number already: the index is no step (ADR 0151).
+    async fn add_index(&self) -> Result<(), Error> {
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            add_index(self.locked(&mut holder).await?).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            add_index(&mut conn).await
+        }
+    }
+
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
         let sql = numbered_placeholders(&format!(
             "SELECT {NOTE} FROM notes
@@ -406,7 +418,8 @@ impl PgStore {
         let row = sqlx::query(
             "SELECT (SELECT max_claims FROM repo_limits WHERE repo = $1), COUNT(*),
              MIN(lease_until) FROM tasks
-             WHERE repo = $1 AND state = 'claimed' AND (lease_until IS NULL OR lease_until > $2)",
+             WHERE repo = $1 AND state = 'claimed' AND state NOT IN ('done', 'failed', 'cancelled')
+             AND (lease_until IS NULL OR lease_until > $2)",
         )
         .bind(repo)
         .bind(now)
@@ -610,6 +623,22 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
     }
     let mut tx = begin_locked(conn).await?;
     let done = upgrade_in(&mut tx, steps).await;
+    end(tx, done).await
+}
+
+async fn add_index(conn: &mut PgConnection) -> Result<(), Error> {
+    let there: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM pg_indexes
+         WHERE schemaname = current_schema() AND indexname = 'tasks_unfinished'",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(backend)?;
+    if there.is_some() {
+        return Ok(());
+    }
+    let mut tx = begin_locked(conn).await?;
+    let done = execute(&mut tx, UNFINISHED_INDEX.into()).await;
     end(tx, done).await
 }
 
@@ -827,7 +856,8 @@ type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArgume
 
 impl Store for PgStore {
     async fn migrate(&self) -> Result<(), Error> {
-        self.upgrade(&STEPS).await
+        self.upgrade(&STEPS).await?;
+        self.add_index().await
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {

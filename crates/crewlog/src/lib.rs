@@ -200,14 +200,22 @@ fn check_limit(limit: i64) -> Result<(), Error> {
     Ok(())
 }
 
+/// The unfinished tasks by repo. What asks for them says `state NOT IN` in the same words,
+/// or Turso does not use the index, and reads every task that has ever ended.
+pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfinished
+     ON tasks (repo) WHERE state NOT IN ('done', 'failed', 'cancelled')";
+
 /// Whether the task that a statement inserts is in a repo that is new beside others: one
 /// that [`Store::list_repos`] did not give, while it gave another. For a `RETURNING`, where a
-/// subquery may or may not see the new row, so that row is left out.
+/// subquery may or may not see the new row, so that row is left out. "Another repo" is two
+/// ranges: with `<>`, Turso reads every unfinished task, the repo's own too.
 pub(crate) const NEW_REPO: &str = "tasks.repo IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.repo = tasks.repo AND t.id <> tasks.id
        AND t.state NOT IN ('done', 'failed', 'cancelled'))
      AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo)
-     AND (EXISTS (SELECT 1 FROM tasks t WHERE t.repo <> tasks.repo
+     AND (EXISTS (SELECT 1 FROM tasks t WHERE t.repo < tasks.repo
+         AND t.state NOT IN ('done', 'failed', 'cancelled'))
+       OR EXISTS (SELECT 1 FROM tasks t WHERE t.repo > tasks.repo
          AND t.state NOT IN ('done', 'failed', 'cancelled'))
        OR EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo <> tasks.repo))";
 

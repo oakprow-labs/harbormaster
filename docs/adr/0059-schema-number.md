@@ -41,3 +41,5 @@ Tests: `crewlog/tests/schema_version.rs`, `crewlog/tests/hold_pg.rs`, the unit t
 Sources: [PostgreSQL, transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html), [advisory locks](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS), [`lock_timeout`](https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-LOCK-TIMEOUT).
 
 Revisit: if a database must be opened by two versions at once. The number would then have to say which older versions may still write.
+
+Edit (2026-12-27): `migrate` also makes a missing index, and that alone changes no number ([ADR 0151](0151-index-the-unfinished-tasks-by-repo.md)).
