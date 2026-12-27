@@ -146,7 +146,10 @@ async fn what_a_call_takes_does_not_grow_with_the_tasks_that_have_ended() {
             Place::Turso { .. } => 120_000,
             Place::Postgres { .. } => 200_000,
         };
-        let boards = [ended_board(&small, FEW).await, ended_board(&big, many).await];
+        let boards = [
+            ended_board(&small, FEW).await,
+            ended_board(&big, many).await,
+        ];
         let mut least = [[Duration::MAX; 5]; 2];
         for i in 0..SAMPLES {
             for (s, least) in boards.iter().zip(&mut least) {
