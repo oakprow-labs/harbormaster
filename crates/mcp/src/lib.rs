@@ -27,7 +27,7 @@ const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// How long a client may cache the tool list and discovery result, which only
 /// change with the binary.
 const CACHE_TTL_MS: u64 = 3_600_000;
-const TOOL_NAMES: [&str; 13] = [
+const TOOL_NAMES: [&str; 14] = [
     "note_add",
     "note_get",
     "note_search",
@@ -41,6 +41,7 @@ const TOOL_NAMES: [&str; 13] = [
     "task_fail",
     "task_release",
     "task_assign",
+    "task_unblock",
 ];
 /// The tools that write nothing, so that a call without an answer is safe to repeat.
 const READ_ONLY_TOOLS: [&str; 5] = [
@@ -109,15 +110,15 @@ fn tool_defs() -> Value {
         {"name": "note_search", "description": "Find notes whose body contains a keyword.",
          "inputSchema": s(json!({"keyword": {"type": "string"}}), &["keyword"])},
         {"name": "task_create", "description": "Create an open task; returns its id. Say in `brief` what to do: it cannot be changed later.",
-         "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web; if the reply has a `hint`, check the spelling"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
+         "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web; if the reply has a `hint`, check the spelling"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "blocked_by": {"type": "array", "items": {"type": "string"}, "description": "ids of existing tasks, at most 100; it cannot be claimed until all are done. No link can be added later"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its brief (what to do) and how many notes task_notes will show.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
-        {"name": "task_get", "description": "Read a task: its brief, repo, assignee, state, owner, version, lease expiry, when it was made and last changed.",
+        {"name": "task_get", "description": "Read a task: its brief, repo, assignee, blockers, state, owner, version, lease expiry, when it was made and last changed.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_list", "description": "List tasks in id order, without their briefs; optionally only those in one state, of one repo or for one name.",
-         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "claimed", "done", "failed"]}, "repo": {"type": "string"}, "for": {"type": "string", "description": "only tasks meant for this name; for pc/alice, those for pc and for pc/alice"}}), &[])},
+         "inputSchema": s(json!({"state": {"type": "string", "enum": ["open", "waiting", "claimed", "done", "failed"], "description": "waiting: has a blocker that is not done; not listed as open"}, "repo": {"type": "string"}, "for": {"type": "string", "description": "only tasks meant for this name; for pc/alice, those for pc and for pc/alice"}}), &[])},
         {"name": "task_notes", "description": "Read the notes on a task, oldest first: what earlier holders left, and corrections to its brief.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
         {"name": "task_done", "description": "Mark your claimed task done. Pass the version task_claim returned.",
@@ -128,6 +129,8 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}}), &["id", "owner", "version"])},
         {"name": "task_assign", "description": "Change whom a task is for, while nobody holds it. If a claim on it has expired, the task is open again.",
          "inputSchema": s(json!({"id": {"type": "string"}, "assignee": {"type": ["string", "null"], "description": "a machine (pc), one session (pc/alice), or null for anyone"}, "expected_version": {"type": "integer", "description": "the version task_get shows"}}), &["id", "assignee", "expected_version"])},
+        {"name": "task_unblock", "description": "Stop a task waiting for one of its blockers, for good. `removed` false: there was no such link.",
+         "inputSchema": s(json!({"id": {"type": "string", "description": "the task that waits"}, "blocker": {"type": "string", "description": "the task it waits for"}}), &["id", "blocker"])},
     ])
 }
 
@@ -211,6 +214,19 @@ fn assignee_arg(args: &Map<String, Value>) -> Result<Option<String>, String> {
     }
 }
 
+/// The blockers of a new task. Left out, `null` and `[]` all mean none.
+fn blocked_by_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
+    const FORM: &str = "`blocked_by` must be a list of task ids";
+    match args.get("blocked_by") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|id| id.as_str().map(str::to_owned).ok_or_else(|| FORM.into()))
+            .collect(),
+        Some(_) => Err(FORM.into()),
+    }
+}
+
 fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("version")
         .and_then(Value::as_i64)
@@ -249,7 +265,10 @@ fn listed_json(t: &Task) -> Value {
     json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
         "version": t.version, "lease_until": t.lease_until, "repo": t.repo,
         "assignee": t.assignee, "created_by": t.created_by,
-        "created_at": t.created_at, "updated_at": t.updated_at})
+        "created_at": t.created_at, "updated_at": t.updated_at,
+        "blocked_by": t.blocked_by.iter()
+            .map(|b| json!({"id": b.id, "state": b.state}))
+            .collect::<Vec<_>>()})
 }
 
 fn task_json(t: &Task) -> Value {
@@ -265,14 +284,14 @@ fn why_refused(t: &Task) -> String {
     match (t.state.as_str(), t.lease_until) {
         ("claimed", Some(until)) => format!("{id} is held by {by} until {until}"),
         ("claimed", None) => format!("{id} is held by {by} with no lease"),
-        ("open", _) => format!("{id} was given back a moment ago; try again"),
+        ("open" | "waiting", _) => format!("{id} was given back a moment ago; try again"),
         (state, _) => format!("{id} is already {state}"),
     }
 }
 
 /// Why a task that was to be assigned at version `expected` was not.
 fn why_not_assigned(t: &Task, expected: i64) -> String {
-    let finished = !matches!(t.state.as_str(), "open" | "claimed");
+    let finished = !matches!(t.state.as_str(), "open" | "claimed" | "waiting");
     if finished || t.version == expected {
         return why_refused(t);
     }
@@ -321,6 +340,12 @@ fn fail(e: &Error) -> String {
 /// Whether this is the answer of a server from before the request `op`. It did nothing.
 fn is_too_old(e: &Error, op: &str) -> bool {
     matches!(e, Error::Server(said) if said.starts_with(&format!("bad request: unknown variant `{op}`")))
+}
+
+/// Whether this is the answer of a server that knows the request but not `field` in it.
+/// Only a request that refuses unknown fields gets one. It did nothing.
+fn lacks_field(e: &Error, field: &str) -> bool {
+    matches!(e, Error::Server(said) if said.starts_with(&format!("bad request: unknown field `{field}`")))
 }
 
 fn no_answer(tool: &str) -> String {
@@ -562,7 +587,15 @@ impl McpServer {
             "task_create" => {
                 only_args(
                     args,
-                    &["title", "created_by", "brief", "repo", "assignee", "id"],
+                    &[
+                        "title",
+                        "created_by",
+                        "brief",
+                        "repo",
+                        "assignee",
+                        "blocked_by",
+                        "id",
+                    ],
                 )?;
                 let title = str_arg(args, "title")?;
                 let created_by = session_arg(args, "created_by")?;
@@ -571,6 +604,7 @@ impl McpServer {
                 task.brief = optional_arg(args, "brief")?;
                 task.repo = optional_arg(args, "repo")?;
                 task.assignee = optional_arg(args, "assignee")?;
+                task.blocked_by = blocked_by_arg(args)?;
                 match client.create_task(&task).await {
                     Ok(made) => {
                         let mut reply = json!({"id": task.id, "created": made.created});
@@ -581,6 +615,9 @@ impl McpServer {
                     }
                     Err(e) if is_too_old(&e, "create_task") => {
                         Err("no task was created: the harbormaster server is too old for task_create; upgrade the server".into())
+                    }
+                    Err(e) if lacks_field(&e, "blocked_by") => {
+                        Err("no task was created: the harbormaster server is too old for `blocked_by`; upgrade the server".into())
                     }
                     Err(e) => Err(fail(&e)),
                 }
@@ -614,8 +651,10 @@ impl McpServer {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(
                         v.as_str()
-                            .filter(|s| ["open", "claimed", "done", "failed"].contains(s))
-                            .ok_or("`state` must be open, claimed, done or failed")?,
+                            .filter(|s| {
+                                ["open", "waiting", "claimed", "done", "failed"].contains(s)
+                            })
+                            .ok_or("`state` must be open, waiting, claimed, done or failed")?,
                     ),
                 };
                 let repo = optional_arg(args, "repo")?;
@@ -693,6 +732,17 @@ impl McpServer {
                     Err(e) => Err(fail(&e)),
                 }
             }
+            "task_unblock" => {
+                only_args(args, &["id", "blocker"])?;
+                let (id, blocker) = (str_arg(args, "id")?, str_arg(args, "blocker")?);
+                match client.remove_blocker(&id, &blocker).await {
+                    Ok(removed) => Ok(json!({"removed": removed})),
+                    Err(e) if is_too_old(&e, "remove_blocker") => {
+                        Err("nothing was changed: the harbormaster server is too old for task_unblock; upgrade the server".into())
+                    }
+                    Err(e) => Err(fail(&e)),
+                }
+            }
             other => Err(format!("unknown tool: {other}")),
         }
     }
@@ -727,7 +777,9 @@ impl McpServer {
         let task = Self::read_task(client, id).await?;
         let version = task.version;
         let lease = match (task.state.as_str(), task.lease_until) {
-            ("open", _) => {
+            // The server refuses a waiting task and says why, after any reason that
+            // comes first.
+            ("open" | "waiting", _) => {
                 client
                     .claim_task_leased_until(id, owner, version, ttl)
                     .await
@@ -741,7 +793,7 @@ impl McpServer {
                 "version": version + 1, "lease_until": lease.lease_until,
                 "title": task.title, "repo": task.repo, "brief": task.brief,
                 "taken_over": task.state == "claimed"}))
-        } else if task.state == "open" {
+        } else if task.state != "claimed" {
             Err(format!(
                 "{id} was claimed by someone else first; list the open tasks again and pick another one at random"
             ))

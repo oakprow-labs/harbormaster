@@ -221,3 +221,20 @@ Edit (2026-12-24): tests for the requests: `harbormaster/tests/server.rs` (99, 1
 Edit (2026-12-25): one more known limit. The dashboard reads at most 16 MiB of `list_tasks` ([ADR 0072](0072-dashboard-shared-copy.md)). A link with short ids adds about 33 bytes to that reply, so a board on which every task has 100 blockers would pass the limit at about 5,000 tasks. This is worked out from the sizes above and was not run.
 
 Edit (2026-12-26): beside the records named above, this one also updates [ADR 0071](0071-create-a-task-with-its-brief.md), from step 2 on, and [ADR 0076](0076-create-task-refuses-unknown-fields.md), from step 4 on.
+
+Edit (2026-12-25): step 4, the MCP tools and the skill.
+- `task_create` takes `blocked_by`, and a new tool, `task_unblock {id, blocker}`, answers as `remove_blocker` does. That makes fourteen tools.
+- `task_get` and `task_list` show `blocked_by` on every task, and `task_list` filters by `waiting`.
+- `task_claim` of a waiting task sends the claim, so that the reason and its place before or after the other reasons are the server's. The text names the blockers that are not `done`, at most five; `task_get` shows all of them.
+- `task_assign` of a waiting task at an old version says that the version is another one, as for an open task.
+- The skill says how to order tasks, what a worker does with a task that waits, and when a link may be taken away.
+
+Edit (2026-12-25): with a server of `0.2.0-alpha.2`, `task_create` with `blocked_by` makes no task, and it and `task_unblock` say to upgrade the server. `task_list` with `waiting` is an empty list.
+
+Edit (2026-12-25): rejected for the MCP tools:
+- Removing a link with an argument of `task_assign`: that tool needs `expected_version` and changes whom a task is for, so one call would have two meanings. A tool more costs some context in every session.
+- An error for `{"removed":false}`: repeating a call whose answer was lost would look like a failure.
+- Writing the refusal of a claim in the MCP server from the `blocked_by` it has read: it could be out of date, and it would come before `not_for_you`.
+- Leaving out an empty `blocked_by`: the replies of the tools and of the server would differ, and every other field of a task is always there.
+
+Edit (2026-12-25): tests for the MCP tools: `mcp/tests/spec.rs` (the lines sent and the answers, older servers, bad arguments), `mcp/tests/mcp.rs` (a task with two blockers, one of which fails, against the real server), `no_server.rs` and `skill.rs`.

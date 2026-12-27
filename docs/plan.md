@@ -78,7 +78,7 @@ A task can wait for other tasks. The design is proposed and not yet accepted.
   Done when tests show both, and what an older server or client does.
   _Depends on: LINK-3._
 
-- [ ] **LINK-5. Links for agents.**
+- [x] **LINK-5. Links for agents.**
   The MCP tools make, show and remove links, and the skill says how to order tasks.
   Done when a test runs a task with two blockers through the tools against a real server.
   _Depends on: LINK-4._

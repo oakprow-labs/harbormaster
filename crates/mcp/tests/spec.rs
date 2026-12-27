@@ -342,7 +342,7 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ("note_search", "keyword:string", json!(["keyword"])),
         (
             "task_create",
-            "assignee:string brief:string created_by:string id:string repo:string title:string",
+            "assignee:string blocked_by:array brief:string created_by:string id:string repo:string title:string",
             json!(["title", "created_by"]),
         ),
         ("task_claim", lease, json!(["id", "owner"])),
@@ -366,9 +366,21 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
             "assignee:[string,null] expected_version:integer id:string",
             json!(["id", "assignee", "expected_version"]),
         ),
+        (
+            "task_unblock",
+            "blocker:string id:string",
+            json!(["id", "blocker"]),
+        ),
     ]
     .map(|(name, args, required)| (name, args.to_owned(), required));
     assert_eq!(schemas, expected);
+
+    let tools = result["tools"].as_array().unwrap();
+    let list = tools.iter().find(|t| t["name"] == "task_list").unwrap();
+    assert_eq!(
+        list["inputSchema"]["properties"]["state"]["enum"],
+        json!(["open", "waiting", "claimed", "done", "failed"])
+    );
     mcp.finish();
 }
 
@@ -588,8 +600,8 @@ fn task_notes_lists_the_notes_on_a_task() {
 
 #[test]
 fn task_tools_send_the_documented_lines() {
-    const TASK: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"do this"}"#;
-    const LISTED: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300}"#;
+    const TASK: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"blocked_by":[],"brief":"do this"}"#;
+    const LISTED: &str = r#"{"id":"t1","title":"fix CI","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"blocked_by":[]}"#;
     let get = r#"{"op":"get_task","id":"t1"}"#;
     check_call(
         "task_get",
@@ -605,7 +617,7 @@ fn task_tools_send_the_documented_lines() {
             r#"{"task":{"id":"t1","title":"from an older server","state":"open","owner":null,"version":0,"lease_until":null}}"#,
         )],
         &Says::Json(
-            r#"{"id":"t1","title":"from an older server","state":"open","owner":null,"version":0,"lease_until":null,"repo":null,"assignee":null,"created_by":null,"created_at":null,"updated_at":null,"brief":null}"#,
+            r#"{"id":"t1","title":"from an older server","state":"open","owner":null,"version":0,"lease_until":null,"repo":null,"assignee":null,"created_by":null,"created_at":null,"updated_at":null,"blocked_by":[],"brief":null}"#,
         ),
     );
     check_call(
@@ -620,6 +632,23 @@ fn task_tools_send_the_documented_lines() {
         &[(
             r#"{"op":"list_tasks","state":"open"}"#,
             &format!(r#"{{"tasks":[{LISTED}]}}"#),
+        )],
+        &Says::Json(&format!(r#"{{"tasks":[{LISTED}]}}"#)),
+    );
+    // A server without links leaves `blocked_by` out.
+    let without_links = |task: &str| task.replace(r#","blocked_by":[]"#, "");
+    check_call(
+        "task_get",
+        r#"{"id":"t1"}"#,
+        &[(get, &format!(r#"{{"task":{}}}"#, without_links(TASK)))],
+        &Says::Json(TASK),
+    );
+    check_call(
+        "task_list",
+        r#"{"state":"open"}"#,
+        &[(
+            r#"{"op":"list_tasks","state":"open"}"#,
+            &format!(r#"{{"tasks":[{}]}}"#, without_links(LISTED)),
         )],
         &Says::Json(&format!(r#"{{"tasks":[{LISTED}]}}"#)),
     );
@@ -768,6 +797,11 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
     let changed = "t1 is at version 5 now, not 4; read it again with task_get";
     for (stored, why) in [
         (task("open", "null", 5, "null"), changed),
+        (task("waiting", "null", 5, "null"), changed),
+        (
+            task("waiting", "null", 4, "null"),
+            "t1 was given back a moment ago; try again",
+        ),
         (task("claimed", ann, 5, "4102444800"), changed),
         (
             task("claimed", ann, 4, "4102444800"),
@@ -806,7 +840,7 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
 fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
     let row = |id: &str, repo: &str, assignee: &str| {
         format!(
-            r#"{{"id":"{id}","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":{repo},"assignee":{assignee},"created_by":null,"created_at":null,"updated_at":null}}"#
+            r#"{{"id":"{id}","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":{repo},"assignee":{assignee},"created_by":null,"created_at":null,"updated_at":null,"blocked_by":[]}}"#
         )
     };
     let rows = [
@@ -825,6 +859,8 @@ fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
         format!(r#"{{"tasks":[{}]}}"#, rows.join(","))
     };
     let all = tasks(&rows.map(|(id, ..)| id));
+    // A server without links leaves `blocked_by` out.
+    let without_links = all.replace(r#","blocked_by":[]"#, "");
     let list = r#"{"op":"list_tasks"}"#;
     let open = r#"{"op":"list_tasks","state":"open"}"#;
     for (args, sent, ids) in [
@@ -845,7 +881,14 @@ fn task_list_shows_only_the_tasks_of_a_repo_or_for_a_name() {
             &["t1", "t2"],
         ),
     ] {
-        check_call("task_list", args, &[(sent, &all)], &Says::Json(&tasks(ids)));
+        for reply in [&all, &without_links] {
+            check_call(
+                "task_list",
+                args,
+                &[(sent, reply)],
+                &Says::Json(&tasks(ids)),
+            );
+        }
     }
 }
 
@@ -925,6 +968,7 @@ fn task_claim_reads_the_task_then_claims_reclaims_or_reports_the_holder() {
                 "held by cat until 4102444801".into(),
             ),
             (task("open", "null", "null"), "try again".into()),
+            (task("waiting", "null", "null"), "try again".into()),
             (task("done", r#""bob""#, "null"), "already done".into()),
         ] {
             check_call(
@@ -1112,6 +1156,23 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             r#"{"title":"x","created_by":"pc/a","breif":"Run it."}"#,
             "breif",
         ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","blocked_by":"t1"}"#,
+            "blocked_by",
+        ),
+        (
+            "task_create",
+            r#"{"title":"x","created_by":"pc/a","blocked_by":["t1",2]}"#,
+            "blocked_by",
+        ),
+        ("task_unblock", r#"{"id":"t1"}"#, "blocker"),
+        ("task_unblock", r#"{"blocker":"t1"}"#, "id"),
+        (
+            "task_unblock",
+            r#"{"id":"t1","blocker":"t2","version":1}"#,
+            "version",
+        ),
         ("task_claim", r#"{"id":"t1","owner":"alice"}"#, "owner"),
         (
             "task_assign",
@@ -1173,8 +1234,110 @@ fn a_missing_name_is_named_with_an_example_of_a_right_one() {
     }
 }
 
+#[test]
+fn task_create_sends_its_blockers_and_says_if_the_server_is_too_old_for_them() {
+    let args =
+        r#"{"id":"t3","title":"release","created_by":"server/lead","blocked_by":["t1","t2"]}"#;
+    let sent = r#"{"op":"create_task","id":"t3","title":"release","created_by":"server/lead","blocked_by":["t1","t2"]}"#;
+    for (reply, says) in [
+        (
+            r#"{"created":true}"#,
+            Says::Json(r#"{"id":"t3","created":true}"#),
+        ),
+        (
+            r#"{"error":"there is no task t2","code":"no_such_task"}"#,
+            Says::Error("there is no task t2"),
+        ),
+        // What `0.2.0-alpha.2` answers.
+        (
+            r#"{"error":"bad request: unknown field `blocked_by`, expected one of `id`, `title` at line 1 column 80"}"#,
+            Says::Error(
+                "no task was created: the harbormaster server is too old for `blocked_by`; upgrade the server",
+            ),
+        ),
+    ] {
+        check_call("task_create", args, &[(sent, reply)], &says);
+    }
+    let short = r#"{"op":"create_task","id":"<id>","title":"x","created_by":"server/lead"}"#;
+    for blocked_by in ["null", "[]"] {
+        check_call(
+            "task_create",
+            &format!(r#"{{"title":"x","created_by":"server/lead","blocked_by":{blocked_by}}}"#),
+            &[(short, r#"{"created":true}"#)],
+            &Says::Json(r#"{"id":"<id>","created":true}"#),
+        );
+    }
+}
+
+#[test]
+fn a_waiting_task_shows_its_state_and_what_it_waits_for() {
+    const ROW: &str = r#""id":"t3","title":"x","state":"waiting","owner":null,"version":0,"lease_until":null,"repo":null,"assignee":null,"created_by":null,"created_at":null,"updated_at":null,"blocked_by":[{"id":"t1","state":"done"},{"id":"t2","state":"failed"}]"#;
+    check_call(
+        "task_get",
+        r#"{"id":"t3"}"#,
+        &[(
+            r#"{"op":"get_task","id":"t3"}"#,
+            &format!(r#"{{"task":{{{ROW}}}}}"#),
+        )],
+        &Says::Json(&format!(r#"{{{ROW},"brief":null}}"#)),
+    );
+    let list = format!(r#"{{"tasks":[{{{ROW}}}]}}"#);
+    check_call(
+        "task_list",
+        r#"{"state":"waiting"}"#,
+        &[(r#"{"op":"list_tasks","state":"waiting"}"#, &list)],
+        &Says::Json(&list),
+    );
+}
+
+/// The server says which of several reasons comes first, so the claim is sent.
+#[test]
+fn task_claim_of_a_waiting_task_is_sent_and_the_servers_reason_is_passed_on() {
+    let get = r#"{"op":"get_task","id":"t3"}"#;
+    let task = r#"{"task":{"id":"t3","title":"x","state":"waiting","owner":null,"version":4,"lease_until":null,"blocked_by":[{"id":"t2","state":"failed"}]}}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t3","owner":"pc/ann","expected_version":4,"ttl":900,"shows_brief":true}"#;
+    let args = r#"{"id":"t3","owner":"pc/ann"}"#;
+    for (reply, says) in [
+        (
+            r#"{"error":"t3 is waiting for t2 (failed)","code":"waiting"}"#,
+            "server: t3 is waiting for t2 (failed)",
+        ),
+        (
+            r#"{"error":"t3 is for box, not pc/ann","code":"not_for_you"}"#,
+            "server: t3 is for box, not pc/ann",
+        ),
+        (r#"{"claimed":false}"#, "claimed by someone else first"),
+    ] {
+        check_call(
+            "task_claim",
+            args,
+            &[(get, task), (claim, reply)],
+            &Says::Error(says),
+        );
+    }
+}
+
+#[test]
+fn task_unblock_removes_one_link_and_says_if_there_was_one() {
+    let args = r#"{"id":"t3","blocker":"t2"}"#;
+    let sent = r#"{"op":"remove_blocker","id":"t3","blocker":"t2"}"#;
+    for (reply, says) in [
+        (r#"{"removed":true}"#, Says::Json(r#"{"removed":true}"#)),
+        (r#"{"removed":false}"#, Says::Json(r#"{"removed":false}"#)),
+        (r#"{"error":"disk full"}"#, Says::Error("disk full")),
+        (
+            r#"{"error":"bad request: unknown variant `remove_blocker`, expected one of `insert_note`, `insert_task` at line 1 column 21"}"#,
+            Says::Error(
+                "nothing was changed: the harbormaster server is too old for task_unblock; upgrade the server",
+            ),
+        ),
+    ] {
+        check_call("task_unblock", args, &[(sent, reply)], &says);
+    }
+}
+
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 13] = {
+const CALLS: [(&str, &str, &[&str]); 14] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
@@ -1212,6 +1375,11 @@ const CALLS: [(&str, &str, &[&str]); 13] = {
             "task_assign",
             r#"{"id":"t1","assignee":"pc","expected_version":0}"#,
             &[r#"{"assigned":true}"#],
+        ),
+        (
+            "task_unblock",
+            r#"{"id":"t3","blocker":"t2"}"#,
+            &[r#"{"removed":true}"#],
         ),
     ]
 };
@@ -1300,11 +1468,12 @@ fn only_that_name_is_let_through() {
         ("note_add", "author, kind, body, about, task, version"),
         (
             "task_create",
-            "title, created_by, brief, repo, assignee, id",
+            "title, created_by, brief, repo, assignee, blocked_by, id",
         ),
         ("task_list", "state, repo, for"),
         ("task_notes", "id"),
         ("task_assign", "id, assignee, expected_version"),
+        ("task_unblock", "id, blocker"),
     ] {
         for (arguments, unknown) in [
             (r#"{"wait_for_previous":true,"breif":"x"}"#, "breif"),
@@ -1327,6 +1496,7 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         "task_list",
         "task_notes",
         "task_assign",
+        "task_unblock",
     ] {
         let mut mcp = Mcp::start(&[]);
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",

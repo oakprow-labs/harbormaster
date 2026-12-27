@@ -7,7 +7,7 @@ use harbormaster_mcp::McpServer;
 use serde_json::{Value, json};
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
-const TOOLS: [&str; 13] = [
+const TOOLS: [&str; 14] = [
     "note_add",
     "note_get",
     "note_search",
@@ -21,6 +21,7 @@ const TOOLS: [&str; 13] = [
     "task_fail",
     "task_release",
     "task_assign",
+    "task_unblock",
 ];
 
 fn frontmatter(text: &str) -> &str {
@@ -246,6 +247,17 @@ fn it_says_what_to_do_about_a_task_in_a_misspelled_repo() {
     let s = SKILL.to_lowercase();
     assert!(s.contains("if the reply has a `hint`"));
     assert!(s.contains("create it again with the right `repo` and another `id`"));
+}
+
+#[test]
+fn it_tells_a_lead_and_a_worker_what_a_waiting_task_and_a_failed_blocker_mean() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("`blocked_by`"));
+    assert!(s.contains("a link cannot be added later"));
+    assert!(s.contains("refused as `waiting`"));
+    assert!(s.contains("a failed blocker holds up everything behind it until its link is removed"));
+    assert!(s.contains("`task_fail` holds up every task that waits for it"));
+    assert!(s.contains("never remove a link to get round a refusal"));
 }
 
 fn clients_page() -> String {
