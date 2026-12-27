@@ -4,6 +4,7 @@
 
 A local coordination board for agent swarms: agents on one machine share notes and claim tasks through one small binary and one file, so they don't step on each other or redo work. It is a developer tool, not long-term agent memory or recall.
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18860/badge)](https://www.bestpractices.dev/projects/18860)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
