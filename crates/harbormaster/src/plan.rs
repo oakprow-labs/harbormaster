@@ -68,8 +68,8 @@ pub fn read(text: &str) -> Plan {
     let mut problems = Vec::new();
     // Each item with the words after its title and where its lines end.
     let mut found: Vec<(Item, &str, usize)> = Vec::new();
-    // Whether the line may belong to the last item, and whether a heading has
-    // come since that item began.
+    // Whether the line may belong to the last item, and whether no heading or
+    // broken box has come since that item began.
     let (mut inside, mut near) = (false, false);
     let mut supported = true;
     for (line, &raw) in (1..).zip(&lines) {
@@ -101,6 +101,7 @@ pub fn read(text: &str) -> Plan {
             inside = false;
             let starts = ["- [", "* [", "+ ["];
             if starts.iter().any(|start| raw.starts_with(start)) {
+                near = false;
                 report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
             }
         }
