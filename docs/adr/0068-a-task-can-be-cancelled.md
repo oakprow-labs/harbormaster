@@ -60,7 +60,6 @@ Edit (2026-12-25): cancelling and reopening in the server, the client library, t
 - **Tests:** for the requests, `harbormaster/tests/server.rs`, `client/tests/client.rs` and `client/tests/wire.rs`; for the tools, `mcp/tests/spec.rs`, `mcp/tests/mcp.rs`, `mcp/tests/no_server.rs` and `mcp/tests/skill.rs`.
 
 Edit (2026-12-25): older versions, tried with programs built from `0.2.0-alpha.2` and from this change, on Turso and Postgres:
-
 - **`harbormaster-mcp` `0.2.0-alpha.2` with this server:** `task_list` shows the state `cancelled` but cannot filter by it. `task_claim` says `c1 is already cancelled`. A reopened task is claimed as usual.
 - **This `harbormaster-mcp` with a `0.2.0-alpha.2` server:** `task_cancel` and `task_reopen` say that the server is too old, and nothing changes. A list of `cancelled` tasks is empty.
 
