@@ -122,9 +122,15 @@ fn reports_a_dependency_line_that_no_item_holds() {
         assert!(!item(&plan, "A-1").importable, "{body}");
         assert_eq!(deps(&plan, "A-1"), None, "{body}");
     }
-    let plan = after_b("  Text.\n## Next\n  _Depends on: B-1._");
-    assert_eq!(lines(&plan), [5]);
-    assert!(item(&plan, "A-1").importable);
+    for between in [
+        "## Next",
+        "- [ ] **C-1. A title that",
+        "- [ ] C-1. No bold.",
+    ] {
+        let plan = after_b(&format!("  Text.\n{between}\n  _Depends on: B-1._"));
+        assert_eq!(*lines(&plan).last().unwrap(), 5, "{between}");
+        assert!(item(&plan, "A-1").importable, "{between}");
+    }
 }
 
 #[test]
