@@ -240,7 +240,8 @@ fn grown<const N: usize>(
         .collect()
 }
 
-/// A board with `ended` tasks that have ended and a few that have not.
+/// A board with `ended` tasks that have ended, each but the first of its state with a link,
+/// and a few that have not.
 async fn list_board(place: &Place, ended: usize) -> Db {
     let s = place.store().await;
     for state in ["done", "failed", "cancelled"] {
@@ -248,6 +249,13 @@ async fn list_board(place: &Place, ended: usize) -> Db {
     }
     add_tasks(place, "open", 10, "'web'").await;
     add_tasks(place, "claimed", 10, "NULL").await;
+    let links = "INSERT INTO task_blockers (task, blocker)
+        SELECT id, state || '1' FROM tasks
+        WHERE state IN ('done', 'failed', 'cancelled') AND id <> state || '1'";
+    place.sql(&[links.into()]).await;
+    if matches!(place, Place::Postgres { .. }) {
+        place.sql(&["ANALYZE task_blockers".into()]).await;
+    }
     let mut new = NewTask::new("held", "x", "lead");
     new.blocked_by = vec!["open1".into()];
     s.create_task(&new, 0).await.unwrap();
