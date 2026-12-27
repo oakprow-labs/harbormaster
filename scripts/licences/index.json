@@ -1,0 +1,141 @@
+{
+  "anodized": {
+    "declared": "MIT OR Apache-2.0",
+    "dir": "anodized",
+    "source": "https://github.com/anodized-rs/anodized/tree/02cb1b2becec92946104e4e5685cc817f0709ea2"
+  },
+  "anodized-logic": {
+    "declared": "MIT OR Apache-2.0",
+    "dir": "anodized",
+    "source": "https://github.com/anodized-rs/anodized/tree/02cb1b2becec92946104e4e5685cc817f0709ea2"
+  },
+  "aristo": {
+    "declared": "MIT",
+    "dir": "aristo",
+    "source": "https://github.com/aretta-ai/aristo/tree/b6f9585a26a5ff2064134143aa10c813d2795546"
+  },
+  "cfg_block": {
+    "declared": null,
+    "license": "Apache-2.0"
+  },
+  "crc-catalog": {
+    "declared": "MIT OR Apache-2.0",
+    "dir": "crc-catalog",
+    "source": "https://github.com/akhilles/crc-catalog/tree/ed4ad631f22b05055c21a3a4127eb7cf6d75bb62"
+  },
+  "datasketches": {
+    "declared": "Apache-2.0",
+    "dir": "datasketches",
+    "source": "https://github.com/apache/datasketches-rust/tree/fdb38b85d22e6549ab283bf3b9b133659267d19f"
+  },
+  "genawaiter": {
+    "declared": "MIT",
+    "dir": "genawaiter",
+    "source": "https://github.com/whatisaphone/genawaiter (standard text, see the note in it)"
+  },
+  "genawaiter-macro": {
+    "declared": "MIT/Apache-2.0",
+    "dir": "genawaiter-macro",
+    "source": "https://github.com/whatisaphone/genawaiter (standard text, see the note in it)"
+  },
+  "htmlescape": {
+    "declared": "Apache-2.0 / MIT / MPL-2.0",
+    "dir": "htmlescape",
+    "source": "https://github.com/veddan/rust-htmlescape (standard text, see the note in it)"
+  },
+  "ownedbytes": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "pack1": {
+    "declared": "Zlib OR Apache-2.0 OR MIT",
+    "dir": "pack1",
+    "source": "https://github.com/Lokathor/pack1 (standard text, see the note in it)"
+  },
+  "simsimd": {
+    "declared": "Apache-2.0",
+    "dir": "simsimd",
+    "source": "https://github.com/ashvardanian/SimSIMD/tree/fb7cbdda3d187e4875cef71f2d16c1b739bff38f"
+  },
+  "tantivy-bitpacker": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "tantivy-columnar": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "tantivy-common": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "tantivy-query-grammar": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "tantivy-sstable": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "tantivy-stacker": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "tantivy-tokenizer-api": {
+    "declared": "MIT",
+    "dir": "tantivy",
+    "source": "https://github.com/quickwit-oss/tantivy/tree/9e63fc508153ef770f9ff980c8fa2f11e8e2e6db"
+  },
+  "turso": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_ast": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_core": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_ext": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_parser": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_sdk_kit": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_sqlite": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_sync_engine": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  },
+  "turso_sync_sdk_kit": {
+    "declared": "MIT",
+    "dir": "turso",
+    "source": "https://github.com/tursodatabase/turso/tree/36c1f3e6a3c6e17d1d8645cfc58405d15a8bab0e"
+  }
+}
