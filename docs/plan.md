@@ -87,7 +87,7 @@ A task can wait for other tasks. The design is proposed and not yet accepted.
 
 The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds up everything that waits for it.
 
-- [ ] **CANCEL-1. Cancel a task in the store.**
+- [x] **CANCEL-1. Cancel a task in the store.**
   A new final state `cancelled`, for a task that nobody holds. Tasks that wait for it go on waiting.
   Done when tests cover open, waiting, addressed and expired tasks, and a live claim is refused.
   _Depends on: LINK-3._
