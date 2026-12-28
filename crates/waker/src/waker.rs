@@ -52,6 +52,7 @@ pub(crate) async fn run<S: FnMut(&str)>(
     quit: impl Future<Output = ()>,
 ) -> Result<End, RunError> {
     let file = StateFile::open(&folder.join("state"))?;
+    file.sign().map_err(StateError::Io)?;
     let state = file.load()?;
     if !agent::can_end_groups().await {
         return Err(RunError::NoGroups);
@@ -193,15 +194,8 @@ impl<S: FnMut(&str)> Waker<'_, S> {
 
     /// Watches the runs that the state says are going on, which an earlier waker started.
     async fn watch_old_runs(&mut self) {
-        let old: Vec<_> = self
-            .state
-            .sessions
-            .iter()
-            .filter(|(_, past)| past.running)
-            .map(|(name, past)| (name.clone(), past.starts.last().map(|s| s.at), past.group))
-            .collect();
-        for (name, started, group) in old {
-            let (files, started) = (Files::new(&self.folder, &name), started.unwrap_or(0));
+        for (name, started, group) in self.state.runs() {
+            let files = Files::new(&self.folder, &name);
             let run = OldRun::find(files, group, started).await;
             let goes_on = match run.left {
                 Left::Nothing => None,
@@ -211,7 +205,7 @@ impl<S: FnMut(&str)> Waker<'_, S> {
                 }
                 Left::Unsure(group) => Some(format!(
                     "process group {group} may be a run from before; it has to end, or be ended \
-                     by hand, before the next start"
+                     by hand or let go of with `forget-run`, before the next start"
                 )),
             };
             if let Some(goes_on) = goes_on {
@@ -304,7 +298,7 @@ impl<S: FnMut(&str)> Waker<'_, S> {
     }
 }
 
-fn reason(start: &Start) -> String {
+pub(crate) fn reason(start: &Start) -> String {
     let mut reasons = Vec::new();
     if let Some(task) = &start.task {
         reasons.push(format!("task {} (of {})", shown(task), start.tasks));

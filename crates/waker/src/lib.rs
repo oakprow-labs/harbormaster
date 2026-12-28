@@ -1,10 +1,13 @@
 //! Decides when an agent on this machine is to be started, from what a harbormaster server
-//! has for it, and starts it. [`rules`] decides, [`run`] does the rest.
+//! has for it, and starts it. [`rules`] decides, [`run`] does the rest. [`switch`] and
+//! `commands` are for a person.
 
 #[cfg(unix)]
 mod agent;
 #[cfg(unix)]
 mod board;
+#[cfg(unix)]
+pub mod commands;
 pub mod config;
 mod fnv;
 pub mod pace;
@@ -13,6 +16,7 @@ pub mod rules;
 pub mod run;
 pub mod state;
 pub mod state_file;
+pub mod switch;
 #[cfg(unix)]
 mod waker;
 

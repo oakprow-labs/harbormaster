@@ -1,10 +1,11 @@
 //! Looks at the board again and again and starts agents, until it is told to stop.
 
 use std::fmt;
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use crate::config::Config;
+use crate::config::{Config, Session};
 use crate::state_file::StateError;
 
 /// Why [`run`] ended with nothing wrong.
@@ -70,4 +71,35 @@ pub async fn run(
         let _ = (server, config, folder, say, quit);
         Err(RunError::NoGroups)
     }
+}
+
+/// What keeps the program of `session` from being started here, as far as that shows
+/// without trying it.
+pub fn problem(session: &Session) -> Option<String> {
+    let Session {
+        name, program, dir, ..
+    } = session;
+    if let Err(e) = can_be_started(program) {
+        return Some(format!("{name}: the program {program:?}: {e}"));
+    }
+    let dir = dir.as_ref()?;
+    match dir.metadata() {
+        Ok(found) if found.is_dir() => None,
+        Ok(_) => Some(format!("{name}: the folder {dir:?} is not a folder")),
+        Err(e) => Some(format!("{name}: the folder {dir:?}: {e}")),
+    }
+}
+
+/// An error if there is no program here that may be started. The rest shows only when it is
+/// tried.
+pub(crate) fn can_be_started(program: &Path) -> io::Result<()> {
+    let found = program.metadata()?;
+    #[cfg(unix)]
+    let may_run = std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let may_run = true;
+    if found.is_file() && may_run {
+        return Ok(());
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
 }
