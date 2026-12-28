@@ -14,7 +14,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, PipeWriter, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -29,6 +28,7 @@ use tokio::time::{sleep, timeout};
 use crate::config::Session;
 use crate::fnv;
 use crate::rules::Start;
+use crate::run;
 use crate::state_file::private;
 use crate::waker::now;
 
@@ -134,7 +134,7 @@ impl Waiting {
 impl Run {
     /// Prepares the session's program. What woke it is only in its environment.
     pub(crate) fn prepare(session: &Session, start: &Start, files: Files) -> io::Result<Waiting> {
-        can_be_started(&session.program)?;
+        run::can_be_started(&session.program)?;
         let input = files.take()?;
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -214,16 +214,6 @@ impl Run {
         self.files.free().await;
         how
     }
-}
-
-/// An error if there is no program here that may be started. The rest shows only when the
-/// shell tries.
-fn can_be_started(program: &Path) -> io::Result<()> {
-    let meta = program.metadata()?;
-    if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
-        return Ok(());
-    }
-    Err(io::ErrorKind::PermissionDenied.into())
 }
 
 /// A run that another waker started.
@@ -341,7 +331,7 @@ async fn send(group: u32, name: &str) -> bool {
 }
 
 /// Whether there is a group with this number. If that is unknown, there may be.
-async fn may_exist(group: u32) -> bool {
+pub(crate) async fn may_exist(group: u32) -> bool {
     signal(group, "0").await != Some(false)
 }
 
@@ -353,8 +343,28 @@ async fn signal(group: u32, name: &str) -> Option<bool> {
     if group <= 1 {
         return Some(false);
     }
+    kill(&format!("-{group}"), name).await
+}
+
+/// Asks the waker with this process id to end. False if that process is no waker, or if
+/// that cannot be told.
+pub(crate) async fn ask_waker_to_end(id: u32) -> bool {
+    is_waker(id).await && kill(&id.to_string(), "TERM").await == Some(true)
+}
+
+/// Whether the process with this id is a waker, by the name of its program. The id was
+/// written by a waker that may be long gone.
+pub(crate) async fn is_waker(id: u32) -> bool {
+    // Linux cuts the name after 15 bytes; macOS gives the whole path.
+    const NAME: &str = "harbormaster-wa";
+    let name = ps(id, "comm=").await.unwrap_or_default();
+    let name = name.trim().rsplit('/').next();
+    id > 1 && name.is_some_and(|name| name.starts_with(NAME))
+}
+
+async fn kill(target: &str, name: &str) -> Option<bool> {
     let status = system("kill")?
-        .args(["-s", name, "--", &format!("-{group}")])
+        .args(["-s", name, "--", target])
         .stdout(Stdio::null())
         .status()
         .await;
@@ -367,20 +377,22 @@ async fn signal(group: u32, name: &str) -> Option<bool> {
 
 /// Whether the first process of the group is there and began when the run did. A number is
 /// given out again only after its group is gone, so a later group began later.
-async fn is_led_since(group: u32, started: i64) -> bool {
-    let Some(mut ps) = system("ps") else {
-        return false;
-    };
-    let output = ps.args(["-o", "etime=", "-p", &group.to_string()]);
-    let Ok(output) = output.output().await else {
-        return false;
-    };
-    let age = std::str::from_utf8(&output.stdout).ok().and_then(seconds);
+pub(crate) async fn is_led_since(group: u32, started: i64) -> bool {
+    let age = ps(group, "etime=").await.as_deref().and_then(seconds);
     age.is_some_and(|age| {
         let began = now().saturating_sub(age);
         // Both clocks are cut to whole seconds.
         (started.saturating_sub(1)..=started.saturating_add(START_TAKES)).contains(&began)
     })
+}
+
+/// What `ps` says about one process.
+async fn ps(id: u32, what: &str) -> Option<String> {
+    let output = system("ps")?
+        .args(["-o", what, "-p", &id.to_string()])
+        .output()
+        .await;
+    String::from_utf8(output.ok()?.stdout).ok()
 }
 
 /// The seconds in a time as `ps` writes it: `[[days-]hours:]minutes:seconds`.
@@ -442,7 +454,7 @@ mod tests {
 
     use tokio::time::timeout;
 
-    use super::{Files, Run, seconds};
+    use super::{Files, Run, ask_waker_to_end, seconds};
     use crate::config::Config;
     use crate::rules::Start;
 
@@ -475,6 +487,18 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(!ended.unwrap().unwrap().success());
         assert!(!began && is_free);
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_no_waker_is_not_asked_to_end() {
+        let mut other = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(!ask_waker_to_end(other.id()).await);
+        // It ends when its input does, and not by a signal.
+        drop(other.stdin.take());
+        assert!(other.wait().unwrap().success());
     }
 
     #[test]

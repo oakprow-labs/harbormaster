@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use harbormaster_client::{Client, Error};
+use harbormaster_client::{Client, Error, Task};
 
 use crate::config::Config;
 use crate::ping;
@@ -80,8 +80,12 @@ impl Reader {
 
 impl Connection {
     pub(crate) async fn is_switch_on(&mut self) -> Result<bool, Failure> {
-        let task = in_time(self.0.get_task(SWITCH_TASK)).await?;
-        Ok(is_switch_on(task.as_ref()))
+        Ok(is_switch_on(self.switch().await?.as_ref()))
+    }
+
+    /// The task that is the switch, if there is one.
+    pub(crate) async fn switch(&mut self) -> Result<Option<Task>, Failure> {
+        in_time(self.0.get_task(SWITCH_TASK)).await
     }
 }
 

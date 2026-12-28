@@ -181,6 +181,21 @@ fn a_second_waker_is_refused_until_the_first_is_gone() {
     assert!(StateFile::open(&folder.state()).is_ok());
 }
 
+/// The id of a waker that died may be that of any program by now.
+#[cfg(unix)]
+#[test]
+fn the_lock_file_names_only_the_waker_that_has_it() {
+    let folder = Folder::new("sign");
+    let path = folder.0.join("state");
+    let lock = folder.0.join("state.lock");
+    fs::write(&lock, "4321\n").unwrap();
+    let file = StateFile::open(&path).unwrap();
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "");
+    file.sign().unwrap();
+    let id = format!("{}\n", std::process::id());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), id);
+}
+
 #[test]
 fn a_write_that_fails_is_an_error_and_keeps_the_last_state() {
     let folder = Folder::new("failed-write");

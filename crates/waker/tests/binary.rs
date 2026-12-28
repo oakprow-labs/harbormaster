@@ -40,8 +40,66 @@ fn a_config_is_checked() {
 }
 
 #[test]
+fn a_check_looks_for_the_program_and_the_folder() {
+    let folder = std::env::temp_dir();
+    let (program, missing) = (
+        folder.join("no such program"),
+        folder.join("no such folder"),
+    );
+    let text = format!(
+        "[pc/a]\nprogram = {}\n[pc/b]\nprogram = {PROGRAM}\ndir = {}\n[pc/c]\nprogram = {}\n\
+         [pc/d]\nprogram = {PROGRAM}\ndir = {PROGRAM}\n[pc/e]\nprogram = {PROGRAM}\ndir = {}\n",
+        program.display(),
+        missing.display(),
+        folder.display(),
+        folder.display(),
+    );
+    let (code, _, error) = check("missing", &text);
+    assert_eq!(code, Some(1));
+    for name in [
+        "pc/a: the program ",
+        "pc/b: the folder ",
+        "pc/c: the program ",
+        "pc/d: the folder ",
+    ] {
+        assert!(error.contains(name), "no {name:?} in {error}");
+    }
+    assert!(!error.contains("pc/e"), "{error}");
+}
+
+/// An agent has this variable from its waker. What a person is to decide is not for it.
+#[test]
+fn an_agent_cannot_use_the_commands_of_a_person_by_mistake() {
+    for args in [
+        &["run", "127.0.0.1:9", "config", "folder"][..],
+        &["switch-on", "127.0.0.1:9"],
+        &["start", "127.0.0.1:9", "folder"],
+        &["reset", "folder", "pc/alice"],
+        &["forget-run", "folder", "pc/alice"],
+    ] {
+        let output = Command::new(PROGRAM)
+            .args(args)
+            .env("HARBORMASTER_WAKER_SESSION", "pc/alice")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("only a person"), "{error}");
+    }
+}
+
+#[test]
 fn anything_else_is_a_wrong_call() {
-    for args in [&[][..], &["check"], &["run", "x"], &["check", "a", "b"]] {
+    for args in [
+        &[][..],
+        &["check"],
+        &["run", "x"],
+        &["check", "a", "b"],
+        &["stop"],
+        &["stop", "--now", "127.0.0.1:9"],
+        &["stop", "localhost:7878"],
+        &["run", "--dry-run", "127.0.0.1:9", "config"],
+    ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         let error = String::from_utf8(output.stderr).unwrap();

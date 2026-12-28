@@ -219,6 +219,21 @@ fn a_session_gets_the_same_name_with_and_without_the_skill() {
     }
 }
 
+/// Two agents that thank each other by pings would start each other again and again.
+#[test]
+fn a_ping_is_only_for_a_session_that_has_something_to_do() {
+    let page = clients_page();
+    for text in [SKILL, blocks(&page, "md")[0]] {
+        for part in [
+            "Start a note with `@machine/session` only if that session has something to do, \
+             never to say thanks or that you are done",
+            "only a session that has a waker",
+        ] {
+            assert!(text.contains(part), "missing {part:?} in {text}");
+        }
+    }
+}
+
 #[test]
 fn it_says_where_a_tasks_notes_are_and_how_to_leave_one() {
     let s = SKILL.to_lowercase();

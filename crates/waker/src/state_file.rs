@@ -54,7 +54,8 @@ impl From<io::Error> for StateError {
 pub struct StateFile {
     folder: PathBuf,
     path: PathBuf,
-    _lock: File,
+    /// While a waker runs, its process id is in this file.
+    lock: File,
 }
 
 impl StateFile {
@@ -81,32 +82,19 @@ impl StateFile {
             Err(TryLockError::WouldBlock) => return Err(StateError::InUse),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
-        Ok(Self {
-            folder,
-            path,
-            _lock: lock,
-        })
+        // The id of a waker from before, which may be that of any program by now.
+        lock.set_len(0)?;
+        Ok(Self { folder, path, lock })
+    }
+
+    /// Notes in the lock file that this process is the waker, so that a person can end it.
+    pub fn sign(&self) -> io::Result<()> {
+        (&self.lock).write_all(format!("{}\n", std::process::id()).as_bytes())
     }
 
     /// The state that was written last; a new one if there never was a file.
     pub fn load(&self) -> Result<State, StateError> {
-        match fs::symlink_metadata(&self.path) {
-            Ok(found) if !found.is_file() => {
-                let kind = io::ErrorKind::InvalidInput;
-                return Err(io::Error::new(kind, "it is a link or not a file").into());
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
-            Err(e) => return Err(e.into()),
-        }
-        let mut bytes = Vec::new();
-        File::open(&self.path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(StateError::Damaged);
-        }
-        decode(&bytes)
+        read(&self.path)
     }
 
     /// Writes `state` in place of the last one. When this returns `Ok`, the state is on disk
@@ -140,6 +128,41 @@ impl StateFile {
     fn sync_folder(&self) -> io::Result<()> {
         fs::metadata(&self.folder).map(|_| ())
     }
+}
+
+/// Reads the state file at `path`, also while a waker has it: each write puts a whole new
+/// file in its place. A new state if there is no file.
+pub fn read(path: &Path) -> Result<State, StateError> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if !found.is_file() => {
+            let kind = io::ErrorKind::InvalidInput;
+            return Err(io::Error::new(kind, "it is a link or not a file").into());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(e) => return Err(e.into()),
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(StateError::Damaged);
+    }
+    decode(&bytes)
+}
+
+/// Whether a waker, or a command that changes its state, ever had the state file at `path`.
+#[cfg(unix)]
+pub(crate) fn was_used(path: &Path) -> bool {
+    beside(path, ".lock").exists()
+}
+
+/// The process id of the waker that had the state file at `path` last. It may be gone.
+#[cfg(unix)]
+pub(crate) fn waker_id(path: &Path) -> Option<u32> {
+    let text = fs::read_to_string(beside(path, ".lock")).ok()?;
+    text.strip_suffix('\n')?.parse().ok()
 }
 
 /// Only this user can read a new file.

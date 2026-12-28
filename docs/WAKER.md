@@ -1,0 +1,193 @@
+# Starting an agent when the board has work for it
+
+`harbormaster-waker` runs on a machine that has agents. It looks at the board every few seconds and starts an agent when a task or a note is for it. It is optional, and the server does not know about it: it asks like any other client.
+
+It is built to do too little rather than too much. Whenever something is unknown, nobody is started.
+
+It runs on Linux and macOS, not on Windows, where it could not end an agent with everything that the agent started. **It has only been run on Linux so far.** From a Windows machine, `stop` and `switch-on` work.
+
+## What starts an agent
+Only the sessions in the config file can be started, each at most once at a time. Two things start one:
+
+- **An open task whose `assignee` is the session**, such as `pc/alice`. A task for the bare machine `pc` starts nobody, unless one session has `machine-tasks = yes`. A task for nobody starts nobody.
+- **A ping**: a note whose text begins with `@pc/alice`, followed by white space, `:`, `,` or nothing. Put it on the task that it is about (`insert_note_on_task`, or `note_add` with `about`).
+
+A session's own note does not start it. The same text again, by the same author and about the same task, does not either. What arrives during a run is put together into one more run.
+
+When the waker looks for the first time for a session, the pings that are already there count as handled. Open tasks still start it.
+
+## Set it up
+1. Build it on the machine with the agents, from the same commit as the server. It is not on crates.io:
+
+   ```sh
+   cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-waker
+   ```
+
+2. Write a config file. This one has every key, and every number is the default:
+
+   ```ini
+   poll-seconds = 10
+   runs-per-hour = 20
+
+   [pc/alice]
+   program = /usr/local/bin/my-agent
+   arg = --once
+   arg = Your name on the board is in HARBORMASTER_WAKER_SESSION. Do what is there for you.
+   dir = /home/me/work
+   machine-tasks = no
+   runs-per-hour = 6
+   taskless-ping-runs-per-hour = 2
+   pings-per-task = 10
+   starts-per-task = 3
+   failures = 5
+   run-minutes = 60
+   ```
+
+3. Check it. `check` also looks whether each program and folder is there:
+
+   ```sh
+   harbormaster-waker check waker.conf
+   ```
+
+4. Make a folder for the waker's state, turn the switch on, see what would happen, and start it:
+
+   ```sh
+   mkdir -p ~/.local/state/harbormaster-waker
+   harbormaster-waker switch-on 127.0.0.1:7878
+   harbormaster-waker run --dry-run 127.0.0.1:7878 waker.conf ~/.local/state/harbormaster-waker
+   harbormaster-waker run 127.0.0.1:7878 waker.conf ~/.local/state/harbormaster-waker
+   ```
+
+The server is an IP address and a port, never a name. `--dry-run` looks once, says who would be started, and writes nothing. The config is read once, so start the waker again after a change.
+
+`program` and `dir` are whole paths. Each `arg` line is one argument, spaces included. No shell reads them, and nothing from the board is ever put into them.
+
+### What the agent gets
+| Variable | Value |
+|---|---|
+| `HARBORMASTER_WAKER_SESSION` | its name, such as `pc/alice` |
+| `HARBORMASTER_WAKER_TASK` | the id of one open task for it, if there is one |
+| `HARBORMASTER_WAKER_TASKS` | how many there are |
+| `HARBORMASTER_WAKER_NOTE` | the id of the first ping, if there is one |
+| `HARBORMASTER_WAKER_NOTE_TASK` | the task that this ping is about, if any |
+| `HARBORMASTER_WAKER_PINGS` | how many different pings this run answers |
+
+Where `/bin/sh` is dash, as on Debian and Ubuntu, environment variables whose names are not plain shell names, for example with a dot, do not reach the agent.
+
+It reads everything else from the board itself. It must work under the name in `HARBORMASTER_WAKER_SESSION`: a task for `pc/alice` cannot be claimed by `pc/alice-7f3c`. Its standard input is empty. What it prints goes to a file `output-….log` in the waker's folder, which holds the last run only, and at most its first 1 MiB.
+
+## The limits
+| Limit | Key | Default | Then |
+|---|---|---|---|
+| Runs of one session at a time | | 1 | the rest waits for one more run |
+| Runs of one session in any 60 minutes | `runs-per-hour` in its part | 6 | it waits |
+| Runs of all sessions in any 60 minutes | `runs-per-hour` at the top | 20 | all wait |
+| Runs in any 60 minutes because of pings about no task | `taskless-ping-runs-per-hour` | 2 | such pings wait |
+| Pings on one task, by anybody and for anybody | `pings-per-task` | 10 | from the 11th on, pings on it start nobody |
+| Starts for one open task at the same version | `starts-per-task` | 3 | it is left alone until it changes |
+| Failures in a row | `failures` | 5 | the session is left alone until a person uses `reset` |
+| Time of one run, in minutes | `run-minutes` | 60 | the run is ended, with its whole process group |
+| Time between two looks, in seconds | `poll-seconds` | 10 | at least ten times as long as the last look took |
+
+- A run fails if it cannot start, ends with an error or takes too long. After a failure the session waits one minute, then two, four and so on, up to an hour.
+- The pings on a task are counted on the board, so that limit also holds between two machines. The others are for one waker.
+- The counts are in the state folder and hold after a restart. If the clock is set back, earlier runs still count.
+- If the board cannot be read, nobody is started. The waker tries again, after longer and longer waits.
+- If the state cannot be read or written, the waker ends its runs and exits with an error.
+
+## Stop everything
+```sh
+harbormaster-waker stop 127.0.0.1:7878
+```
+
+**This stops the waking on every machine.** It cancels the task `harbormaster-waker-switch`. Every waker reads that task at each look and again right before each start. Agents are started only while it is open; if it is missing or in any other state, nobody is. Runs that are going on may finish, and then the waker exits.
+
+To end the agents on this machine too, at once:
+
+```sh
+harbormaster-waker stop --now 127.0.0.1:7878 ~/.local/state/harbormaster-waker
+```
+
+This also ends the waker here and the process groups of its runs, also of runs that an earlier waker left. It works without the board, but then it fails and says that other machines may go on. Agents on other machines finish by themselves; use `stop --now` there as well.
+
+**Do not interrupt `stop --now`.** A run that ignores the request to end is only ended by force a few seconds later. If you did interrupt it, run it again or use `status`, and end by hand the process groups that it names.
+
+**It does not see a program that an agent moved out of its process group**, for example with `setsid`. Such a program may go on after `stop --now` and after the time limit of a run. On Linux this lists the processes that still have the variable every agent gets, unless they removed it:
+
+```sh
+grep -lsz '^HARBORMASTER_WAKER_SESSION=' /proc/[0-9]*/environ
+```
+
+If a service manager starts the waker again at once, stop the service first. Otherwise `stop --now` can fail after a minute, and then the stop is not noted on this machine.
+
+Without the program, any client that cancels `harbormaster-waker-switch` does the same as `stop`. The switch is a task for `nobody:waker-switch`, so that nobody claims it by mistake.
+
+### Start again
+A waker that has seen the switch off stays stopped, also if somebody opens the switch again. A person has to start it on its machine:
+
+```sh
+harbormaster-waker switch-on 127.0.0.1:7878
+harbormaster-waker start 127.0.0.1:7878 ~/.local/state/harbormaster-waker
+```
+
+`switch-on` is for all machines, `start` for this one. After that use `run`. Tasks and pings that came meanwhile count then: at most one run for each session at first.
+
+A waker that did not run during the stop has not seen it. It starts agents as soon as the switch is on and it runs.
+
+`switch-on` cannot open the switch if somebody finished it as `done`, as such a task cannot be reopened. Then no waker of this board starts anybody any more.
+
+## See what it does
+```sh
+harbormaster-waker status 127.0.0.1:7878 waker.conf ~/.local/state/harbormaster-waker
+```
+
+It shows the switch, the waker, the runs, how much of each limit is used, and what is held back and why. The waker itself writes its log to standard error: each start and end, and each cause that holds somebody back, once.
+
+| What it says | What to do |
+|---|---|
+| failed too often in a row | read the `output-….log` of the session, see to the cause, end the waker, then `harbormaster-waker reset <folder> pc/alice` |
+| held back: process group 4321 is in use | see below |
+| the state file is damaged | see to it that no agent runs any more, then move the file `state` away. All counts start again, and a stop is forgotten too |
+
+`reset`, `forget-run` and `start` need the waker to be ended first: with Ctrl-C, or by its service manager. That ends its runs too.
+
+**A process group that is in use.** The waker was killed during a run, and the number of that run's group is still in use. That can be what is left of the run, or, after a restart of the machine, any other program. The waker cannot tell, so it neither ends it nor starts the session. Look at it:
+
+```sh
+ps -A -o pid,pgid,etime,args | awk '$2 == 4321'
+```
+
+If it is what is left of the run, end it. If it is another program, end the waker and use `harbormaster-waker forget-run <folder> pc/alice`. A run that surely goes on is not forgotten.
+
+## As a service
+**Do not let a service manager start it again whatever happened.** After a stop the waker exits without an error. A manager that always restarts it would do so again and again; nobody is started, but the log fills up. Restart it only after an error: `Restart=on-failure` in systemd, or `KeepAlive` with `SuccessfulExit` set to false in launchd.
+
+A systemd unit, `~/.config/systemd/user/harbormaster-waker.service`:
+
+```ini
+[Unit]
+Description=harbormaster waker
+
+[Service]
+ExecStart=%h/.cargo/bin/harbormaster-waker run 127.0.0.1:7878 %h/waker.conf %h/.local/state/harbormaster-waker
+Restart=on-failure
+RestartSec=60
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
+```
+
+`KillMode=mixed` lets the waker end its runs itself. **Not run:** the unit was only checked with `systemd-analyze verify`, and nothing was tried with launchd.
+
+## Known limits
+- **There is no login yet.** Whoever can reach the board can assign a task to a listed session, ping it, and turn the switch on or off.
+- **A ping gives no permission.** Notes and briefs come from other agents. What the agent may do is up to how you start it.
+- An agent runs as the same user as the waker. `run`, `switch-on`, `start`, `reset` and `forget-run` refuse if an agent of a waker calls them, but that only prevents mistakes. An agent that means it can get round it, or change the config and the state.
+- The same ping in other words is a new one. Only the limits hold it.
+- A waker that dies right between writing the state and starting the agent loses that start and counts it as a failed run, because it cannot know whether the agent began. A ping it answered is not tried again. An open task is, up to its limit.
+- The last 5000 different pings are remembered for each session. When older ones are forgotten, nothing that arrived as early as they did starts the session any more, but the same text in a later note counts as new.
+- One state folder is one waker. A second waker with another folder and the same sessions has its own counts and its own stop.
+- An agent can move a program out of its process group. The waker cannot end that program, and does not start the session again while it still has its standard input open. If it has closed that too, neither the waker nor `stop --now` sees it, and the session may be started again.
+- As long as the standard input of a run is open, the waker takes the process group in its state for that of the run. If a program left the group with that input, and the system has since given the number to another program of the same user, that program would be ended. This is very unlikely.
+- Each look searches all notes on the board. On a large board the waker therefore looks less often.

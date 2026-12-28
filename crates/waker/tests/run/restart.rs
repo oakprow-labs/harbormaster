@@ -17,11 +17,11 @@ use crate::place::{
 };
 
 /// The program itself, which is ended if a test fails.
-struct Program(Child);
+pub struct Program(pub Child);
 
 impl Program {
     /// Starts it with this config. What it says is added to the file `said` in `folder`.
-    fn start(server: SocketAddr, text: &str, folder: &Folder) -> Self {
+    pub fn start(server: SocketAddr, text: &str, folder: &Folder) -> Self {
         folder.write("config", &format!("poll-seconds = 2\n{text}"));
         let said = folder.0.join("said");
         let said = OpenOptions::new().create(true).append(true).open(said);
@@ -37,7 +37,7 @@ impl Program {
         Self(child)
     }
 
-    fn kill(mut self) {
+    pub fn kill(mut self) {
         self.0.kill().unwrap();
         self.0.wait().unwrap();
     }
@@ -51,25 +51,25 @@ impl Drop for Program {
 }
 
 /// Counts itself in `runs` and waits for the file `go`.
-const WAITS: &str =
+pub const WAITS: &str =
     "echo $$ > pid; echo run >> runs; while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done";
 
 /// A board with a task for pc/alice, and a config with that session and pc/marker.
-struct Scene {
-    server: SocketAddr,
-    client: Client,
-    state: Folder,
-    work: Folder,
-    text: String,
+pub struct Scene {
+    pub server: SocketAddr,
+    pub client: Client,
+    pub state: Folder,
+    pub work: Folder,
+    pub text: String,
 }
 
 impl Scene {
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         Self::with(WAITS).await
     }
 
     /// With another script for pc/alice.
-    async fn with(script: &str) -> Self {
+    pub async fn with(script: &str) -> Self {
         let (server, mut client) = board().await;
         task(&mut client, "t1", "pc/alice").await;
         let work = Folder::new();
@@ -85,12 +85,12 @@ impl Scene {
         }
     }
 
-    async fn runs(&self, times: usize) {
+    pub async fn runs(&self, times: usize) {
         until("a run", || self.work.lines("runs") >= times).await;
     }
 
     /// Starts pc/alice with a waker that then is killed, once it has written the group.
-    async fn outlives_its_waker(&self) {
+    pub async fn outlives_its_waker(&self) {
         let program = Program::start(self.server, &self.text, &self.state);
         self.runs(1).await;
         until("the group on disk", || {
@@ -101,7 +101,7 @@ impl Scene {
     }
 
     /// Starts pc/marker, which shows that the waker has looked at the board since.
-    async fn mark(&mut self) {
+    pub async fn mark(&mut self) {
         task(&mut self.client, "t2", "pc/marker").await;
         until("the marker", || self.work.lines("marks") >= 1).await;
     }
@@ -215,16 +215,7 @@ async fn an_agent_without_its_input_still_has_a_time_limit() {
 #[tokio::test]
 async fn a_group_that_may_be_another_ones_is_left_alone() {
     let mut scene = Scene::new().await;
-    dies_before_the_start(&mut scene).await;
-    let mut other = Command::new("cat");
-    other.stdin(Stdio::piped()).process_group(0);
-    let mut other = other.spawn().unwrap();
-    {
-        let file = StateFile::open(&scene.state.0.join("state")).unwrap();
-        let mut state = file.load().unwrap();
-        state.run_in_group("pc/alice", other.id());
-        file.save(&state).unwrap();
-    }
+    let mut other = leaves_its_number_to_another_program(&mut scene).await;
     let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
     let warning = format!("process group {} may be a run from before", other.id());
     waker.says(&warning).await;
@@ -242,11 +233,41 @@ async fn a_group_that_may_be_another_ones_is_left_alone() {
 
 /// Replaces the task by a ping, as if the waker saw that and died after it wrote that it
 /// starts pc/alice, and before it did.
-async fn dies_before_the_start(scene: &mut Scene) {
+pub async fn dies_before_the_start(scene: &mut Scene) {
     assert!(scene.client.cancel_task("t1", 0).await.unwrap());
     task(&mut scene.client, "about", "person").await;
     ping(&mut scene.client, "n1", "about", "@pc/alice look").await;
     write_start(scene).await;
+}
+
+/// A run is noted as going on, but its group is a program that is no agent. That ends when
+/// its input does.
+pub async fn leaves_its_number_to_another_program(scene: &mut Scene) -> Child {
+    dies_before_the_start(scene).await;
+    let mut other = Command::new("cat");
+    other.stdin(Stdio::piped()).process_group(0);
+    let other = other.spawn().unwrap();
+    let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+    let mut state = file.load().unwrap();
+    state.run_in_group("pc/alice", other.id());
+    file.save(&state).unwrap();
+    other
+}
+
+/// A run is noted as going on whose group nobody knows. Its input is locked until the file
+/// is dropped.
+pub async fn leaves_a_run_without_a_group(scene: &mut Scene) -> File {
+    dies_before_the_start(scene).await;
+    // Let a waker make the file whose lock shows that a run goes on, and take that lock.
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    waker.says("nobody saw how it ended").await;
+    waker.quit().await.unwrap();
+    let names = scene.state.names("run-pc_alice-");
+    assert_eq!(names.len(), 1, "{names:?}");
+    let held = File::open(scene.state.0.join(&names[0])).unwrap();
+    held.lock().unwrap();
+    write_start(scene).await;
+    held
 }
 
 async fn write_start(scene: &mut Scene) {
@@ -282,16 +303,7 @@ async fn a_start_that_a_crash_prevented_is_lost_and_not_made_up_for() {
 #[tokio::test]
 async fn a_run_with_an_unknown_group_holds_its_session() {
     let mut scene = Scene::new().await;
-    dies_before_the_start(&mut scene).await;
-    // Let a waker make the file whose lock shows that a run goes on, and take that lock.
-    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
-    waker.says("nobody saw how it ended").await;
-    waker.quit().await.unwrap();
-    let names = scene.state.names("run-pc_alice-");
-    assert_eq!(names.len(), 1, "{names:?}");
-    let held = File::open(scene.state.0.join(&names[0])).unwrap();
-    held.lock().unwrap();
-    write_start(&mut scene).await;
+    let held = leaves_a_run_without_a_group(&mut scene).await;
 
     let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
     waker

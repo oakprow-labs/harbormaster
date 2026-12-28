@@ -127,6 +127,19 @@ impl State {
         }
     }
 
+    /// The runs that are not noted as over: the session, when it was started, and its process
+    /// group if that is known.
+    #[cfg(unix)]
+    pub(crate) fn runs(&self) -> Vec<(String, i64, Option<u32>)> {
+        let running = self.sessions.iter().filter(|(_, past)| past.running);
+        running
+            .map(|(name, past)| {
+                let started = past.starts.last().map_or(0, |start| start.at);
+                (name.clone(), started, past.group)
+            })
+            .collect()
+    }
+
     /// The starts of all sessions in the last hour, also of those no longer listed.
     pub(crate) fn starts_in_hour(&self, now: i64) -> usize {
         self.sessions

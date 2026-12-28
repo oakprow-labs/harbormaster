@@ -202,7 +202,7 @@ For longer work, send a longer `ttl` or call `renew_lease` before the end. From 
 - Claims stored without a lease are left as they are. [RUNBOOK.md](RUNBOOK.md) says how to find and free them.
 
 ## Watch progress
-There is no wait or notify: the server never sends anything unasked. A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version`, `lease_until`, `updated_at` and `blocked_by`:
+There is no wait or notify: the server never sends anything unasked. A machine can run `harbormaster-waker`, which looks at the board and starts a listed agent when there is a task or a note for it: [WAKER.md](WAKER.md). A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version`, `lease_until`, `updated_at` and `blocked_by`:
 ```
 printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 ```
