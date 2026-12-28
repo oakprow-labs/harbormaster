@@ -146,6 +146,57 @@ async fn what_an_agent_leaves_behind_ends_with_its_run() {
     waker.quit().await.unwrap();
 }
 
+/// If the waker dies, the next one has to know of every agent that ever began.
+#[tokio::test]
+async fn an_agent_begins_only_when_its_group_is_on_disk() {
+    let (server, mut client) = board().await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let script = format!("cp {}/state seen; echo $$ > pid", state.0.display());
+    let waker = Waker::start(server, config(&shell("pc/alice", &work, &script)), &state);
+    task(&mut client, "t1", "pc/alice").await;
+    waker.says("pc/alice: the run is over").await;
+    let group = format!("\"group\":{}", work.read("pid").trim());
+    let seen = work.read("seen");
+    assert!(seen.contains(&group), "{group} is not in {seen}");
+    waker.quit().await.unwrap();
+}
+
+/// The shell that waits for the group on disk says why it could not start the program.
+#[tokio::test]
+async fn a_program_that_the_system_cannot_start_counts_as_a_failed_run() {
+    let (server, mut client) = board().await;
+    let (state, work) = (Folder::new(), Folder::new());
+    work.write("agent", "#!/nowhere/shell\n");
+    let agent = work.0.join("agent");
+    let text = format!("[pc/alice]\nprogram = {}\n", agent.display());
+    // First it may not be started at all.
+    let waker = Waker::start(server, config(&text), &state);
+    task(&mut client, "t1", "pc/alice").await;
+    waker.says("the run failed: could not start").await;
+    waker.quit().await.unwrap();
+
+    std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o700)).unwrap();
+    let state = Folder::new();
+    let waker = Waker::start(server, config(&text), &state);
+    waker.says("could not start, or ended as if: exit status: 12").await;
+    let logs = state.names("output-");
+    assert!(state.read(&logs[0]).contains("agent"), "{logs:?}");
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cause_that_went_away_is_said_again_when_it_is_back() {
+    let (server, mut client) = board().await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let script = "while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done; rm go";
+    let waker = Waker::start(server, config(&shell("pc/alice", &work, script)), &state);
+    task(&mut client, "t1", "pc/alice").await;
+    waker.says("pc/alice: a run is not over").await;
+    work.write("go", "");
+    waker.says_times("pc/alice: a run is not over", 2).await;
+    waker.quit().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_program_that_is_not_there_counts_as_a_failed_run() {
     let (server, mut client) = board().await;

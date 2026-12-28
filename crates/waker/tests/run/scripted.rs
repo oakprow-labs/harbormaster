@@ -90,6 +90,24 @@ async fn the_switch_is_read_again_right_before_a_start() {
     assert!(work.names("").is_empty() && state.names("output-").is_empty());
 }
 
+/// The first read is part of the look, the next one comes right before the start.
+#[tokio::test]
+async fn nobody_is_started_if_the_switch_cannot_be_read_right_before() {
+    let (addr, counts) = server(|op, number| match (op, number) {
+        ("get_task", 2..) => json!({"error": "no"}),
+        _ => one_task(op),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    waker.says("cannot read the board").await;
+    until("more looks", || count(&counts, "get_task") >= 4).await;
+    waker.quit().await.unwrap();
+    assert_eq!(count(&counts, "list_tasks"), 1);
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
+}
+
 #[tokio::test]
 async fn nobody_is_started_while_any_part_of_the_board_cannot_be_read() {
     for part in ["get_task", "list_tasks", "search_notes_pattern"] {
