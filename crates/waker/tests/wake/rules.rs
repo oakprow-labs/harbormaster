@@ -616,6 +616,65 @@ fn the_oldest_pings_are_forgotten_and_stay_too_old() {
     assert!(waker.runs(&seen, 1006));
 }
 
+/// With more pings than are remembered, the last copy of a text counts, not the first.
+#[test]
+fn a_copy_of_a_forgotten_ping_that_was_there_too_starts_nobody() {
+    let ping = |n: i64| note(&format!("n{n}"), "x", "", n, &format!("@pc/alice {n}"));
+    let most = REMEMBERED_PINGS as i64;
+    for count in [most - 1, most, most + 1] {
+        let mut all: Vec<Note> = (1..=count).map(ping).collect();
+        all.push(note("copy", "x", "", 9000, "@pc/alice 1"));
+        let seen = pings(all);
+
+        let mut first_look = Waker {
+            config: loose(""),
+            state: State::default(),
+        };
+        assert_eq!(first_look.look(&seen, 1000), None, "{count}");
+        assert_eq!(first_look.look(&seen, 1001), None, "{count}");
+
+        let mut waker = Waker::new(loose(""));
+        let start = waker.look(&seen, 1000).unwrap();
+        assert_eq!(start.note.as_deref(), Some("n1"), "the first one is named");
+        assert_eq!(start.pings, count as usize);
+        waker.state.run_ended("pc/alice", true, 1001);
+        assert_eq!(waker.look(&seen, 1002), None, "{count}");
+    }
+}
+
+/// Also at the very look at which the other session is new and is listed first.
+#[test]
+fn many_pings_for_one_session_do_not_change_what_another_has_seen() {
+    let both = config("", &[("pc/bob", ""), ("pc/alice", "")]);
+    let flood = |n: i64| {
+        let at = 1000 + n;
+        note(&format!("b{n}"), "x", "", at, &format!("@pc/bob {n}"))
+    };
+    let flood: Vec<Note> = (1..=REMEMBERED_PINGS as i64 + 1).map(flood).collect();
+    let first = note("n1", "x", "", 90, "@pc/alice one");
+
+    let mut waker = Waker::new(alice());
+    assert!(waker.runs(&pings(vec![first.clone()]), 1000));
+    waker.config = both.clone();
+    let mut seen = pings(flood.clone());
+    seen.notes.push(first);
+    seen.notes
+        .push(note("copy", "x", "", 9000, "@pc/alice one"));
+    assert_eq!(waker.look(&seen, 9000), None, "handled, so still handled");
+
+    let mut waker = Waker::new(alice());
+    assert!(waker.look(&tasks(&[("t1", "pc/alice", 0)]), 900).is_some());
+    waker.state.run_ended("pc/alice", false, 1000);
+    waker.config = both;
+    let mut seen = pings(flood);
+    seen.notes.push(note("n2", "x", "", 91, "@pc/alice two"));
+    assert_eq!(waker.causes(&seen, 1001), [Cause::Waits]);
+    assert_eq!(waker.look(&seen, 1001), None);
+    let start = waker.look(&seen, 1061).unwrap();
+    assert_eq!(start.session, "pc/alice", "what waited is not lost");
+    assert_eq!(start.note.as_deref(), Some("n2"));
+}
+
 /// Names of sessions, authors and bodies are not part of what a program or a log line gets.
 #[test]
 fn a_hostile_body_reaches_neither_the_start_nor_the_reports() {
