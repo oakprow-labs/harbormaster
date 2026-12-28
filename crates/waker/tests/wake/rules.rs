@@ -223,6 +223,18 @@ fn a_session_has_six_runs_in_an_hour() {
     assert!(!waker.runs(&seen(7), 1001 + HOUR));
 }
 
+/// The starts that are remembered have to reach the highest limit that can be set.
+#[test]
+fn the_highest_hourly_limit_of_a_session_still_holds() {
+    let mut waker = Waker::new(loose(""));
+    let seen = |n: i64| tasks(&[(&format!("t{n}"), "pc/alice", 0)]);
+    for n in 0..100 {
+        assert!(waker.runs(&seen(n), 1000 + n), "{n}");
+    }
+    assert!(!waker.runs(&seen(100), 1100));
+    assert_eq!(waker.causes(&seen(100), 1100), [Cause::Runs]);
+}
+
 #[test]
 fn runs_count_after_the_clock_is_set_back() {
     let mut waker = Waker::new(alice());

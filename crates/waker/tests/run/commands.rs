@@ -223,6 +223,74 @@ async fn stop_now_needs_no_waker_and_no_board() {
     assert!(file.load().unwrap().stopped());
 }
 
+/// A run may take long to end, and `stop --now` may be interrupted before it has.
+#[tokio::test]
+async fn stop_now_writes_the_stop_before_it_ends_a_run() {
+    // Asked to end, the agent keeps a copy of the state as it is then, and goes on.
+    let folder = Folder::new();
+    let state = folder.0.join("state");
+    // Its waker is gone, so what the shell says would end it.
+    let keeps = format!(
+        "exec > /dev/null 2>&1; trap 'cp {} seen' TERM",
+        state.display()
+    );
+    let mut scene = Scene::with(&format!("{keeps}; {WAITS}")).await;
+    scene.state = folder;
+    scene.outlives_its_waker().await;
+    refused(&["stop", "--now", "127.0.0.1:9", scene.folder()]).await;
+    let seen = scene.work.read("seen");
+    assert!(seen.contains("\"stopped\":true"), "{seen:?}");
+    let pid = scene.work.0.join("pid");
+    until("the end of the agent", || !is_running(&pid)).await;
+}
+
+#[tokio::test]
+async fn a_run_that_stop_now_ended_is_no_failure() {
+    let scene = Scene::new().await;
+    scene.outlives_its_waker().await;
+    // Without a board the switch stays on, so that the session can be started again.
+    refused(&["stop", "--now", "127.0.0.1:9", scene.folder()]).await;
+    well(&["start", &scene.addr(), scene.folder()]).await;
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    scene.runs(2).await;
+    let said = waker.said();
+    assert!(!said.contains("failed"), "{said}");
+    waker.quit().await.unwrap();
+    let status = scene.status().await;
+    let used = "pc/alice: 2 of 6 runs in the last hour, 0 of 2 for pings about no task, 0 of 5 \
+                failures";
+    assert!(status.contains(used), "{status}");
+}
+
+#[tokio::test]
+async fn a_run_that_an_ending_waker_cut_off_is_no_failure() {
+    let scene = Scene::new().await;
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    scene.runs(1).await;
+    waker.says("pc/alice: started").await;
+    waker.quit().await.unwrap();
+    let status = scene.status().await;
+    let used = "pc/alice: 1 of 6 runs in the last hour, 0 of 2 for pings about no task, 0 of 5 \
+                failures";
+    assert!(status.contains(used), "{status}");
+    assert!(!status.contains("pc/alice: runs"), "{status}");
+}
+
+/// The limit is reached only by the starts that the look itself would make.
+#[tokio::test]
+async fn a_dry_run_and_a_status_say_that_the_limit_for_all_holds_somebody() {
+    let mut scene = Scene::new().await;
+    scene.text = format!("runs-per-hour = 1\n{}", scene.text);
+    task(&mut scene.client, "t2", "pc/marker").await;
+    let (addr, config, folder) = (scene.addr(), scene.config(), scene.folder());
+    let said = well(&["run", "--dry-run", &addr, &config, folder]).await;
+    assert_eq!(said.matches("would be started for").count(), 1, "{said}");
+    let held = "all sessions together had their runs for this hour";
+    assert!(said.contains(held), "{said}");
+    let status = scene.status().await;
+    assert!(status.contains(held), "{status}");
+}
+
 /// Nothing shows that such a program is there, so the answer must not say that all is over.
 #[tokio::test]
 async fn stop_now_does_not_claim_more_than_the_process_groups() {
