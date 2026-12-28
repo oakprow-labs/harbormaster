@@ -454,7 +454,7 @@ mod tests {
 
     use tokio::time::timeout;
 
-    use super::{Files, Run, seconds};
+    use super::{Files, Run, ask_waker_to_end, seconds};
     use crate::config::Config;
     use crate::rules::Start;
 
@@ -487,6 +487,18 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(!ended.unwrap().unwrap().success());
         assert!(!began && is_free);
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_no_waker_is_not_asked_to_end() {
+        let mut other = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(!ask_waker_to_end(other.id()).await);
+        // It ends when its input does, and not by a signal.
+        drop(other.stdin.take());
+        assert!(other.wait().unwrap().success());
     }
 
     #[test]
