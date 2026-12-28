@@ -215,16 +215,7 @@ async fn an_agent_without_its_input_still_has_a_time_limit() {
 #[tokio::test]
 async fn a_group_that_may_be_another_ones_is_left_alone() {
     let mut scene = Scene::new().await;
-    dies_before_the_start(&mut scene).await;
-    let mut other = Command::new("cat");
-    other.stdin(Stdio::piped()).process_group(0);
-    let mut other = other.spawn().unwrap();
-    {
-        let file = StateFile::open(&scene.state.0.join("state")).unwrap();
-        let mut state = file.load().unwrap();
-        state.run_in_group("pc/alice", other.id());
-        file.save(&state).unwrap();
-    }
+    let mut other = leaves_its_number_to_another_program(&mut scene).await;
     let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
     let warning = format!("process group {} may be a run from before", other.id());
     waker.says(&warning).await;
@@ -247,6 +238,36 @@ pub async fn dies_before_the_start(scene: &mut Scene) {
     task(&mut scene.client, "about", "person").await;
     ping(&mut scene.client, "n1", "about", "@pc/alice look").await;
     write_start(scene).await;
+}
+
+/// A run is noted as going on, but its group is a program that is no agent. That ends when
+/// its input does.
+pub async fn leaves_its_number_to_another_program(scene: &mut Scene) -> Child {
+    dies_before_the_start(scene).await;
+    let mut other = Command::new("cat");
+    other.stdin(Stdio::piped()).process_group(0);
+    let other = other.spawn().unwrap();
+    let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+    let mut state = file.load().unwrap();
+    state.run_in_group("pc/alice", other.id());
+    file.save(&state).unwrap();
+    other
+}
+
+/// A run is noted as going on whose group nobody knows. Its input is locked until the file
+/// is dropped.
+pub async fn leaves_a_run_without_a_group(scene: &mut Scene) -> File {
+    dies_before_the_start(scene).await;
+    // Let a waker make the file whose lock shows that a run goes on, and take that lock.
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    waker.says("nobody saw how it ended").await;
+    waker.quit().await.unwrap();
+    let names = scene.state.names("run-pc_alice-");
+    assert_eq!(names.len(), 1, "{names:?}");
+    let held = File::open(scene.state.0.join(&names[0])).unwrap();
+    held.lock().unwrap();
+    write_start(scene).await;
+    held
 }
 
 async fn write_start(scene: &mut Scene) {
@@ -282,16 +303,7 @@ async fn a_start_that_a_crash_prevented_is_lost_and_not_made_up_for() {
 #[tokio::test]
 async fn a_run_with_an_unknown_group_holds_its_session() {
     let mut scene = Scene::new().await;
-    dies_before_the_start(&mut scene).await;
-    // Let a waker make the file whose lock shows that a run goes on, and take that lock.
-    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
-    waker.says("nobody saw how it ended").await;
-    waker.quit().await.unwrap();
-    let names = scene.state.names("run-pc_alice-");
-    assert_eq!(names.len(), 1, "{names:?}");
-    let held = File::open(scene.state.0.join(&names[0])).unwrap();
-    held.lock().unwrap();
-    write_start(&mut scene).await;
+    let held = leaves_a_run_without_a_group(&mut scene).await;
 
     let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
     waker

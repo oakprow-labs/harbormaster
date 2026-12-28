@@ -1,8 +1,7 @@
 //! What a person does with the waker, through the program itself.
 
 use std::fs;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use harbormaster_client::Client;
 use harbormaster_waker::rules::SWITCH_TASK;
@@ -12,7 +11,9 @@ use serde_json::json;
 use crate::place::{
     Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, server, task, until,
 };
-use crate::restart::{Program, Scene, WAITS, dies_before_the_start};
+use crate::restart::{
+    Program, Scene, WAITS, leaves_a_run_without_a_group, leaves_its_number_to_another_program,
+};
 use crate::scripted;
 
 /// Runs one command to its end: whether it went well, and all that it said.
@@ -187,7 +188,8 @@ async fn stop_now_ends_the_waker_and_all_that_its_runs_started() {
         status.contains("pc/alice: runs, as process group"),
         "{status}"
     );
-    assert!(status.contains("pc/alice: 1 of 6 runs"), "{status}");
+    let used = "pc/alice: 1 of 6 runs in the last hour, 0 of 2 for pings about no task";
+    assert!(status.contains(used), "{status}");
 
     well(&["stop", "--now", &scene.addr(), scene.folder()]).await;
     scene.ended(&mut program).await;
@@ -221,6 +223,95 @@ async fn stop_now_needs_no_waker_and_no_board() {
     assert!(file.load().unwrap().stopped());
 }
 
+/// Nothing shows that such a program is there, so the answer must not say that all is over.
+#[tokio::test]
+async fn stop_now_does_not_claim_more_than_the_process_groups() {
+    // With `set -m` each program in the background gets a group of its own.
+    let leaves = "bash -c 'set -m; (while [ -e $PWD ]; do sleep 1; done) < /dev/null & \
+                  echo $! > outside'";
+    let scene = Scene::with(&format!("{leaves}; {WAITS}")).await;
+    let mut program = Program::start(scene.server, &scene.text, &scene.state);
+    scene.runs(1).await;
+    let said = well(&["stop", "--now", &scene.addr(), scene.folder()]).await;
+    scene.ended(&mut program).await;
+    assert!(!is_running(&scene.work.0.join("pid")));
+    assert!(is_running(&scene.work.0.join("outside")));
+    assert!(
+        said.contains("a program that left its group is not seen"),
+        "{said}"
+    );
+    assert!(!said.contains("nothing"), "{said}");
+}
+
+/// A service manager may start another waker as soon as the first one has ended.
+#[tokio::test]
+async fn stop_now_asks_each_waker_that_takes_the_folder() {
+    let (scene, folder) = (Scene::with("echo run >> runs").await, Folder::new());
+    let file = StateFile::open(&folder.0.join("state")).unwrap();
+    let path = folder.0.to_str().unwrap();
+    let args = ["stop", "--now", "127.0.0.1:9", path];
+    let both = async {
+        for _ in 0..2 {
+            // Each has its own state; only its id is where the command looks.
+            let state = Folder::new();
+            let mut program = Program::start(scene.server, &scene.text, &state);
+            until("the waker", || state.read("said").contains("started")).await;
+            folder.write("state.lock", &format!("{}\n", program.0.id()));
+            scene.ended(&mut program).await;
+        }
+        drop(file);
+    };
+    let (said, ()) = tokio::join!(refused(&args), both);
+    assert_eq!(said.matches("was asked to end").count(), 2, "{said}");
+}
+
+#[tokio::test]
+async fn stop_now_leaves_another_program_alone_and_says_so() {
+    let mut scene = Scene::new().await;
+    let mut other = leaves_its_number_to_another_program(&mut scene).await;
+    let said = refused(&["stop", "--now", &scene.addr(), scene.folder()]).await;
+    let cause = format!("process group {} may be", other.id());
+    assert!(said.contains(&cause), "{said}");
+    assert!(said.contains("not every run here is surely over"), "{said}");
+    assert_eq!(other.try_wait().unwrap(), None);
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+}
+
+/// Something has the input of the run, so a second agent could be started beside it.
+#[tokio::test]
+async fn a_run_without_a_known_group_is_neither_forgotten_nor_taken_as_over() {
+    let mut scene = Scene::new().await;
+    let held = leaves_a_run_without_a_group(&mut scene).await;
+    let forget = ["forget-run", scene.folder(), "pc/alice"];
+    let said = refused(&forget).await;
+    assert!(said.contains("ended by hand"), "{said}");
+    let said = refused(&["stop", "--now", &scene.addr(), scene.folder()]).await;
+    assert!(said.contains("pc/alice: its run has to be ended"), "{said}");
+    assert!(said.contains("not every run here is surely over"), "{said}");
+    drop(held);
+    well(&forget).await;
+}
+
+/// The time of a healthy run does not fit either once somebody has set the clock.
+#[tokio::test]
+async fn a_status_beside_a_waker_does_not_tell_a_person_to_forget_a_run() {
+    let mut scene = Scene::new().await;
+    let mut other = leaves_its_number_to_another_program(&mut scene).await;
+    let _program = Program::start(scene.server, &scene.text, &scene.state);
+    until("the waker", || {
+        scene.state.read("said").contains("may be a run")
+    })
+    .await;
+    let status = scene.status().await;
+    let cause = format!("process group {} is in use", other.id());
+    assert!(status.contains(&cause), "{status}");
+    assert!(!status.contains("forget-run"), "{status}");
+    assert!(status.contains("the log of the waker"), "{status}");
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+}
+
 /// A mistyped folder must not look like a success, and nothing is made there.
 #[tokio::test]
 async fn a_folder_without_a_waker_is_refused() {
@@ -244,16 +335,7 @@ async fn a_folder_without_a_waker_is_refused() {
 #[tokio::test]
 async fn a_group_of_another_program_is_shown_and_a_person_can_let_go_of_it() {
     let mut scene = Scene::with("echo run >> runs").await;
-    dies_before_the_start(&mut scene).await;
-    let mut other = Command::new("cat");
-    other.stdin(Stdio::piped()).process_group(0);
-    let mut other = other.spawn().unwrap();
-    {
-        let file = StateFile::open(&scene.state.0.join("state")).unwrap();
-        let mut state = file.load().unwrap();
-        state.run_in_group("pc/alice", other.id());
-        file.save(&state).unwrap();
-    }
+    let mut other = leaves_its_number_to_another_program(&mut scene).await;
     let status = scene.status().await;
     let cause = format!("process group {} is in use", other.id());
     assert!(status.contains(&cause), "{status}");
