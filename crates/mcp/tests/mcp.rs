@@ -1301,3 +1301,48 @@ async fn a_waiting_task_is_cancelled_and_reopened_by_the_tools_and_keeps_its_nam
     assert_eq!(task["assignee"], "box", "{task}");
     assert_eq!(task["blocked_by"], json!([{"id":"t1","state":"open"}]));
 }
+
+#[tokio::test]
+async fn a_task_whose_lease_has_ended_is_still_listed_as_claimed_and_can_be_claimed() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    let claim = |owner: &str, ttl: i64| {
+        tool(
+            "task_claim",
+            json!({"id": id, "owner": owner, "ttl_seconds": ttl}),
+        )
+    };
+    let first = call(&mut m, claim("pc/a", 0)).await;
+    assert!(!is_error(&first), "{first}");
+
+    let open = text(&call(&mut m, tool("task_list", json!({"state":"open"}))).await);
+    assert_eq!(open["tasks"], json!([]));
+    let claimed = text(&call(&mut m, tool("task_list", json!({"state":"claimed"}))).await);
+    assert_eq!(claimed["tasks"][0]["id"], id.as_str(), "{claimed}");
+
+    let got = text(&call(&mut m, claim("pc/b", 60)).await);
+    assert_eq!(
+        (&got["claimed"], &got["taken_over"]),
+        (&json!(true), &json!(true)),
+        "{got}"
+    );
+}
+
+#[tokio::test]
+async fn a_search_finds_only_notes_that_contain_the_text_whatever_the_case_of_a_to_z() {
+    let mut m = mcp().await;
+    let note = json!({"author":"pc/a","kind":"decision","body":"api: Retry the upload twice"});
+    let added = call(&mut m, tool("note_add", note)).await;
+    assert!(!is_error(&added), "{added}");
+    for (keyword, hits) in [
+        ("retry the UPLOAD", 1),
+        ("plo", 1),
+        ("upload retry", 0),
+        ("retries", 0),
+        ("Retry  the", 0),
+    ] {
+        let found = call(&mut m, tool("note_search", json!({"keyword": keyword}))).await;
+        let found = text(&found);
+        assert_eq!(found.as_array().unwrap().len(), hits, "{keyword}: {found}");
+    }
+}
