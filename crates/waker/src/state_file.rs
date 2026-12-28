@@ -16,7 +16,7 @@ use crate::state::State;
 const FORMAT: &str = "harbormaster-waker state ";
 const NUMBER: &str = "1";
 
-/// Far more than a state can fill.
+/// Room for the most that is remembered for more than a hundred sessions.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]

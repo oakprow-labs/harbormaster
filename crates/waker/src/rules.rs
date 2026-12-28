@@ -8,7 +8,7 @@ use harbormaster_client::{Note, Task};
 use crate::config::{Config, Session};
 use crate::ping::pinged;
 use crate::shown;
-use crate::state::{State, ping_key};
+use crate::state::{SessionState, State, ping_key};
 
 /// The id of the task that is the switch: agents are started only while it is open.
 pub const SWITCH_TASK: &str = "harbormaster-waker-switch";
@@ -137,8 +137,8 @@ pub fn tasks_to_count(config: &Config, state: &State, notes: &[Note]) -> BTreeSe
     let mut state = state.clone();
     let mut found = BTreeSet::new();
     for session in &config.sessions {
-        if state.sessions.contains_key(&session.name) {
-            let new = new_pings(&mut state, session, notes);
+        if let Some(past) = state.sessions.get_mut(&session.name) {
+            let new = new_pings(past, session, notes);
             found.extend(new.into_iter().filter_map(|ping| ping.note.task.clone()));
         }
     }
@@ -165,19 +165,13 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
 
     let mut ready = Vec::new();
     for session in &config.sessions {
-        let mut pings = new_pings(&mut state, session, &board.notes);
-        let past = match state.sessions.get(&session.name) {
-            Some(past) => past.clone(),
-            None => {
-                let there_before = std::mem::take(&mut pings);
-                state.remember(there_before.into_iter().map(Ping::handled));
-                state
-                    .sessions
-                    .entry(session.name.clone())
-                    .or_default()
-                    .clone()
-            }
-        };
+        let is_first_look = !state.sessions.contains_key(&session.name);
+        let past = state.sessions.entry(session.name.clone()).or_default();
+        let mut pings = new_pings(past, session, &board.notes);
+        if is_first_look {
+            past.remember(pings.drain(..).map(Ping::handled));
+        }
+        let past = past.clone();
         let mut hold = |cause| hold(Some(session), cause);
 
         let limits = &session.limits;
@@ -268,37 +262,50 @@ fn record(
         state.count_task_start(&task.id, task.version);
     }
     let taskless_ping = pings.iter().any(|ping| ping.note.task.is_none());
-    state.remember(pings.into_iter().map(Ping::handled));
     let past = state.sessions.entry(session.name.clone()).or_default();
+    past.remember(pings.into_iter().map(Ping::handled));
     past.started(now, taskless_ping);
     start
 }
 
 struct Ping<'a> {
     key: String,
+    /// The first note with this key.
     note: &'a Note,
+    /// When the last one arrived.
+    last_arrival: i64,
 }
 
 impl Ping<'_> {
     fn handled(self) -> (String, i64) {
-        (self.key, self.note.received_at.unwrap_or(0))
+        (self.key, self.last_arrival)
     }
 }
 
 /// The pings for `session` by others that were not handled, one for each key, in the order
 /// they arrived.
-fn new_pings<'a>(state: &mut State, session: &Session, notes: &'a [Note]) -> Vec<Ping<'a>> {
+fn new_pings<'a>(past: &mut SessionState, session: &Session, notes: &'a [Note]) -> Vec<Ping<'a>> {
     let mut notes: Vec<&Note> = notes
         .iter()
         .filter(|note| pinged(&note.body) == Some(&session.name) && note.author != session.name)
         .collect();
     notes.sort_by_key(|note| (note.received_at, &note.id));
-    let mut keys = BTreeSet::new();
-    let mut new = Vec::new();
+    let mut places = BTreeMap::new();
+    let mut new: Vec<Ping<'a>> = Vec::new();
     for note in notes {
         let key = ping_key(note);
-        if !state.seen(&key, note.received_at) && keys.insert(key.clone()) {
-            new.push(Ping { key, note });
+        if past.seen(&key, note.received_at) {
+            continue;
+        }
+        let last_arrival = note.received_at.unwrap_or(0);
+        let place = *places.entry(key.clone()).or_insert(new.len());
+        match new.get_mut(place) {
+            Some(ping) => ping.last_arrival = last_arrival,
+            None => new.push(Ping {
+                key,
+                note,
+                last_arrival,
+            }),
         }
     }
     new

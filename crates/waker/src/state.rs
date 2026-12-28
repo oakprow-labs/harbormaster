@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::MAX_RUNS_PER_HOUR;
 use crate::fnv;
 
-/// How many different pings are remembered. When there are more, the ones that arrived
-/// first are forgotten, and from then on no ping that arrived at that time or before
-/// starts anybody. The same text in a later note counts as new again.
+/// How many different pings are remembered for each session. When there are more, the ones
+/// that arrived first are forgotten, and from then on no ping that arrived at that time or
+/// before starts the session. The same text in a later note counts as new again.
 pub const REMEMBERED_PINGS: usize = 5000;
 
 /// From this many tasks on, the ones that are no longer open are forgotten.
@@ -30,10 +30,6 @@ const HOUR: i64 = 60 * 60;
 pub struct State {
     /// The switch was seen off, and no person has started this waker again since.
     pub(crate) stopped: bool,
-    /// Pings that arrived up to this moment are too old to start anybody.
-    pub(crate) forgotten_until: i64,
-    /// For each ping that was handled, the last arrival of a note with its key.
-    pub(crate) pings: BTreeMap<String, i64>,
     pub(crate) tasks: BTreeMap<String, TaskStarts>,
     pub(crate) sessions: BTreeMap<String, SessionState>,
 }
@@ -56,6 +52,10 @@ pub(crate) struct SessionState {
     /// In a row.
     pub(crate) failures: u32,
     pub(crate) failed_at: i64,
+    /// For each ping that was handled, the last arrival of a note with its key.
+    pub(crate) pings: BTreeMap<String, i64>,
+    /// Pings that arrived up to this moment are too old to start the session.
+    pub(crate) forgotten_until: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,7 +132,9 @@ impl State {
             self.tasks.retain(|id, _| is_open(id));
         }
     }
+}
 
+impl SessionState {
     /// Whether the ping was handled or is too old. If it was handled, this arrival is kept,
     /// so that the text is remembered for as long as notes with it are new.
     pub(crate) fn seen(&mut self, key: &str, arrived: Option<i64>) -> bool {
@@ -154,9 +156,7 @@ impl State {
         let until = self.forgotten_until;
         self.pings.retain(|_, arrived| *arrived > until);
     }
-}
 
-impl SessionState {
     pub(crate) fn starts_in_hour(&self, now: i64) -> usize {
         self.count_starts(now, |_| true)
     }
