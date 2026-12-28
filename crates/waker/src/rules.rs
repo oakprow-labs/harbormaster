@@ -1,0 +1,336 @@
+//! Who is started next, and why somebody is not.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use harbormaster_client::{Note, Task};
+
+use crate::config::{Config, Session};
+use crate::ping::pinged;
+use crate::shown;
+use crate::state::{State, ping_key};
+
+/// The id of the task that is the switch: agents are started only while it is open.
+pub const SWITCH_TASK: &str = "harbormaster-waker-switch";
+
+/// The longest id that is given to a program, in bytes: the longest that a server takes.
+const MAX_ID_BYTES: usize = 1024;
+
+/// Reads the board's answer to a question for [`SWITCH_TASK`]. No such task is off, and so
+/// is every state but `open`.
+pub fn is_switch_on(task: Option<&Task>) -> bool {
+    task.is_some_and(|task| task.id == SWITCH_TASK && task.state == "open")
+}
+
+/// One whole look at the board. If any part of it could not be read there is no `Board`, so
+/// nothing is decided and nobody is started.
+#[derive(Debug, Clone)]
+pub struct Board {
+    /// What [`is_switch_on`] said.
+    pub switch_on: bool,
+    pub open_tasks: Vec<Task>,
+    /// Notes that may be pings, old ones too.
+    pub notes: Vec<Note>,
+    /// How many pings each task has, for the tasks that [`tasks_to_count`] gave.
+    pub pings_on_task: BTreeMap<String, usize>,
+}
+
+/// A session to start, and what for. The ids are safe to hand to a program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub session: String,
+    /// An open task for the session: the one that was the reason for the fewest starts.
+    pub task: Option<String>,
+    /// How many open tasks there are for it.
+    pub tasks: usize,
+    /// The ping that arrived first.
+    pub note: Option<String>,
+    /// The task that this ping is about.
+    pub note_task: Option<String>,
+    /// How many different pings this start answers.
+    pub pings: usize,
+}
+
+/// Something that starts nobody for now. It reads the same as long as the cause does, so it
+/// can be reported once.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Held {
+    /// `None` if it holds for every session.
+    pub session: Option<String>,
+    pub cause: Cause,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cause {
+    /// The switch is off, or was off and nobody has started this waker again.
+    Stopped,
+    /// All sessions together had as many runs in an hour as they may.
+    AllRuns,
+    /// The session's run is not over.
+    Running,
+    /// Too many failures in a row.
+    Failures,
+    /// The last run failed not long ago.
+    Waits,
+    /// The session had as many runs in an hour as it may.
+    Runs,
+    /// The same, for runs because of pings about no task.
+    TasklessPingRuns,
+    /// The task has too many pings.
+    PingsOnTask { task: String },
+    /// Nobody counted the pings on the task.
+    PingsNotCounted { task: String },
+    /// The open task was the reason for as many starts as it may be.
+    TaskStarts { task: String, version: i64 },
+    /// The server did not say when the note arrived.
+    NoArrival { note: String },
+    /// An id that is not handed to a program.
+    OddId { id: String },
+}
+
+impl fmt::Display for Held {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(session) = &self.session {
+            write!(f, "{session}: ")?;
+        }
+        match &self.cause {
+            Cause::Stopped => write!(f, "stopped by the switch, until a person starts it here"),
+            Cause::AllRuns => write!(f, "all sessions together had their runs for this hour"),
+            Cause::Running => write!(f, "a run is not over; the rest waits for one more"),
+            Cause::Failures => write!(f, "failed too often in a row, until a person resets it"),
+            Cause::Waits => write!(f, "waits after a run that failed"),
+            Cause::Runs => write!(f, "had its runs for this hour"),
+            Cause::TasklessPingRuns => {
+                write!(f, "had its runs for pings about no task for this hour")
+            }
+            Cause::PingsOnTask { task } => write!(f, "too many pings on task {}", shown(task)),
+            Cause::PingsNotCounted { task } => {
+                write!(f, "the pings on task {} are not counted", shown(task))
+            }
+            Cause::TaskStarts { task, version } => write!(
+                f,
+                "task {} at version {version} had all its starts",
+                shown(task)
+            ),
+            Cause::NoArrival { note } => {
+                write!(f, "note {} has no time of arrival", shown(note))
+            }
+            Cause::OddId { id } => write!(f, "the id {} is not handed on", shown(id)),
+        }
+    }
+}
+
+/// What to do after a look at the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    /// What to remember from now on, with the start already in it. If it differs from what
+    /// is on disk, write it first. Start nobody if that fails.
+    pub state: State,
+    /// At most one. For the next, read the switch again and decide again with `state`.
+    pub start: Option<Start>,
+    pub held: BTreeSet<Held>,
+}
+
+/// The tasks whose pings have to be counted before [`decide`]: those that a new ping for a
+/// listed session is about.
+pub fn tasks_to_count(config: &Config, state: &State, notes: &[Note]) -> BTreeSet<String> {
+    let mut state = state.clone();
+    let mut found = BTreeSet::new();
+    for session in &config.sessions {
+        if state.sessions.contains_key(&session.name) {
+            let new = new_pings(&mut state, session, notes);
+            found.extend(new.into_iter().filter_map(|ping| ping.note.task.clone()));
+        }
+    }
+    found
+}
+
+/// Decides whom to start, if anybody. `now` is in Unix seconds, by this machine's clock.
+///
+/// Once a run has ended, take a new look at the board first: an old one may still show the
+/// task that the run has done.
+pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decision {
+    let mut state = state.clone();
+    let mut held = BTreeSet::new();
+    let mut hold = |session: Option<&Session>, cause| {
+        let session = session.map(|session| session.name.clone());
+        held.insert(Held { session, cause });
+    };
+
+    state.stopped |= !board.switch_on;
+    let mut may_start = !state.stopped;
+    if state.stopped {
+        hold(None, Cause::Stopped);
+    }
+
+    let mut ready = Vec::new();
+    for session in &config.sessions {
+        let mut pings = new_pings(&mut state, session, &board.notes);
+        let past = match state.sessions.get(&session.name) {
+            Some(past) => past.clone(),
+            None => {
+                let there_before = std::mem::take(&mut pings);
+                state.remember(there_before.into_iter().map(Ping::handled));
+                state
+                    .sessions
+                    .entry(session.name.clone())
+                    .or_default()
+                    .clone()
+            }
+        };
+        let mut hold = |cause| hold(Some(session), cause);
+
+        let limits = &session.limits;
+        let taskless_left =
+            past.taskless_ping_starts_in_hour(now) < limits.taskless_ping_runs_per_hour as usize;
+        pings.retain(|ping| {
+            let cause =
+                ping_cause(ping.note, board, limits.pings_per_task)
+                    .or((ping.note.task.is_none() && !taskless_left)
+                        .then_some(Cause::TasklessPingRuns));
+            cause.map(&mut hold).is_none()
+        });
+        let mut tasks: Vec<&Task> = Vec::new();
+        for task in board.open_tasks.iter().filter(|task| is_for(task, session)) {
+            if !is_plain_id(&task.id) {
+                hold(Cause::OddId {
+                    id: task.id.clone(),
+                });
+            } else if state.task_starts(&task.id, task.version) >= limits.starts_per_task {
+                let (task, version) = (task.id.clone(), task.version);
+                hold(Cause::TaskStarts { task, version });
+            } else {
+                tasks.push(task);
+            }
+        }
+        if pings.is_empty() && tasks.is_empty() {
+            continue;
+        }
+
+        let cause = if past.running {
+            Some(Cause::Running)
+        } else if past.failures >= limits.failures {
+            Some(Cause::Failures)
+        } else if past.waits(now) {
+            Some(Cause::Waits)
+        } else if past.starts_in_hour(now) >= limits.runs_per_hour as usize {
+            Some(Cause::Runs)
+        } else {
+            None
+        };
+        match cause {
+            Some(cause) => hold(cause),
+            None => ready.push((
+                past.starts.last().map(|start| start.at),
+                session,
+                tasks,
+                pings,
+            )),
+        }
+    }
+
+    if !ready.is_empty() && state.starts_in_hour(now) >= config.runs_per_hour as usize {
+        hold(None, Cause::AllRuns);
+        may_start = false;
+    }
+    // Whoever has waited longest goes first, so that the limit for all is shared.
+    let next = ready
+        .into_iter()
+        .filter(|_| may_start)
+        .min_by_key(|(last_start, ..)| *last_start);
+    let start = next.map(|(_, session, tasks, pings)| {
+        state.forget_tasks(|id| board.open_tasks.iter().any(|task| task.id == id));
+        record(&mut state, session, &tasks, pings, now)
+    });
+    Decision { state, start, held }
+}
+
+fn record(
+    state: &mut State,
+    session: &Session,
+    tasks: &[&Task],
+    pings: Vec<Ping<'_>>,
+    now: i64,
+) -> Start {
+    let task = tasks
+        .iter()
+        .min_by_key(|task| (state.task_starts(&task.id, task.version), &task.id));
+    let first = pings.first().map(|ping| ping.note);
+    let start = Start {
+        session: session.name.clone(),
+        task: task.map(|task| task.id.clone()),
+        tasks: tasks.len(),
+        note: first.map(|note| note.id.clone()),
+        note_task: first.and_then(|note| note.task.clone()),
+        pings: pings.len(),
+    };
+    if let Some(task) = task {
+        state.count_task_start(&task.id, task.version);
+    }
+    let taskless_ping = pings.iter().any(|ping| ping.note.task.is_none());
+    state.remember(pings.into_iter().map(Ping::handled));
+    let past = state.sessions.entry(session.name.clone()).or_default();
+    past.started(now, taskless_ping);
+    start
+}
+
+struct Ping<'a> {
+    key: String,
+    note: &'a Note,
+}
+
+impl Ping<'_> {
+    fn handled(self) -> (String, i64) {
+        (self.key, self.note.received_at.unwrap_or(0))
+    }
+}
+
+/// The pings for `session` by others that were not handled, one for each key, in the order
+/// they arrived.
+fn new_pings<'a>(state: &mut State, session: &Session, notes: &'a [Note]) -> Vec<Ping<'a>> {
+    let mut notes: Vec<&Note> = notes
+        .iter()
+        .filter(|note| pinged(&note.body) == Some(&session.name) && note.author != session.name)
+        .collect();
+    notes.sort_by_key(|note| (note.received_at, &note.id));
+    let mut keys = BTreeSet::new();
+    let mut new = Vec::new();
+    for note in notes {
+        let key = ping_key(note);
+        if !state.seen(&key, note.received_at) && keys.insert(key.clone()) {
+            new.push(Ping { key, note });
+        }
+    }
+    new
+}
+
+/// Why a ping starts nobody, whatever the session has done so far.
+fn ping_cause(note: &Note, board: &Board, pings_per_task: u32) -> Option<Cause> {
+    if note.received_at.is_none() {
+        let note = note.id.clone();
+        return Some(Cause::NoArrival { note });
+    }
+    let ids = std::iter::once(&note.id).chain(&note.task);
+    if let Some(id) = ids.into_iter().find(|id| !is_plain_id(id)) {
+        return Some(Cause::OddId { id: id.clone() });
+    }
+    let task = note.task.clone()?;
+    match board.pings_on_task.get(&task) {
+        // The ping itself is on the task.
+        None | Some(0) => Some(Cause::PingsNotCounted { task }),
+        Some(count) if *count > pings_per_task as usize => Some(Cause::PingsOnTask { task }),
+        Some(_) => None,
+    }
+}
+
+fn is_for(task: &Task, session: &Session) -> bool {
+    task.state == "open"
+        && task.id != SWITCH_TASK
+        && task.assignee.as_deref().is_some_and(|assignee| {
+            assignee == session.name || (session.machine_tasks && assignee == session.machine())
+        })
+}
+
+fn is_plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.contains(char::is_control)
+}
