@@ -7,10 +7,14 @@
 //!
 //! An agent can let go of its input and go on. So a run that another waker started is over
 //! only if the lock is gone and its process group too.
+//!
+//! The next waker has to know that group whenever this one dies. So a run begins as a shell
+//! that waits: it becomes the program once the group is on disk, and ends if the waker does.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, PipeWriter, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -40,6 +44,12 @@ const START_TAKES: i64 = 10;
 
 /// How much of a run's output is kept, in bytes.
 const MOST_OUTPUT: usize = 1 << 20;
+
+/// Waits for the word, then becomes the program, which has the same process id. If the waker
+/// is gone there is no word, and it ends. The program and its arguments are parameters, so
+/// the shell reads nothing in them. Until the word the lock is where errors go, as a program
+/// can be given no other open file.
+const WAIT_FOR_THE_WORD: &str = r#"read -r word && [ "$word" = go ] && exec "$@" <&2 2>&1"#;
 
 /// How a run went.
 #[derive(Debug)]
@@ -102,9 +112,29 @@ pub(crate) struct Run {
     files: Files,
 }
 
+/// A run whose program has not begun. Dropping it ends it.
+pub(crate) struct Waiting {
+    run: Run,
+    word: PipeWriter,
+}
+
+impl Waiting {
+    pub(crate) fn group(&self) -> u32 {
+        self.run.group
+    }
+
+    /// Lets the program begin. The state on disk must have the group by now.
+    pub(crate) fn go(mut self) -> Run {
+        // An error means that the shell has ended, which `finish` sees.
+        let _ = self.word.write_all(b"go\n");
+        self.run
+    }
+}
+
 impl Run {
-    /// Starts the session's program. What woke it is only in its environment.
-    pub(crate) fn start(session: &Session, start: &Start, files: Files) -> io::Result<Self> {
+    /// Prepares the session's program. What woke it is only in its environment.
+    pub(crate) fn prepare(session: &Session, start: &Start, files: Files) -> io::Result<Waiting> {
+        can_be_started(&session.program)?;
         let input = files.take()?;
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -112,12 +142,16 @@ impl Run {
         let (from, to) = io::pipe()?;
         let from = Receiver::from_owned_fd(OwnedFd::from(from))?;
 
-        let mut command = Command::new(&session.program);
+        let (wait, word) = io::pipe()?;
+
+        let mut command = Command::new("/bin/sh");
         command
+            .args(["-c", WAIT_FOR_THE_WORD, "sh"])
+            .arg(&session.program)
             .args(&session.args)
-            .stdin(input)
-            .stdout(to.try_clone()?)
-            .stderr(to)
+            .stdin(wait)
+            .stdout(to)
+            .stderr(input)
             .process_group(0)
             .kill_on_drop(true);
         if let Some(dir) = &session.dir {
@@ -141,16 +175,13 @@ impl Run {
         let group = child
             .id()
             .ok_or_else(|| io::Error::other("it has no process id"))?;
-        Ok(Self {
+        let run = Self {
             child,
             group,
             output: tokio::spawn(keep(from, log)),
             files,
-        })
-    }
-
-    pub(crate) fn group(&self) -> u32 {
-        self.group
+        };
+        Ok(Waiting { run, word })
     }
 
     /// Waits for the end of the run, or ends it after `limit` or on `cut`. When this
@@ -159,6 +190,10 @@ impl Run {
         let how = tokio::select! {
             status = self.child.wait() => match status {
                 Ok(status) if status.success() => How::Well,
+                // The shell gives these; its reason is in the output.
+                Ok(status) if matches!(status.code(), Some(126 | 127)) => {
+                    How::Failed(format!("could not start, or ended as if: {status}"))
+                }
                 Ok(status) => How::Failed(status.to_string()),
                 Err(e) => How::Failed(e.to_string()),
             },
@@ -181,10 +216,20 @@ impl Run {
     }
 }
 
+/// An error if there is no program here that may be started. The rest shows only when the
+/// shell tries.
+fn can_be_started(program: &Path) -> io::Result<()> {
+    let meta = program.metadata()?;
+    if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+        return Ok(());
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
 /// A run that another waker started.
 pub(crate) struct OldRun {
     files: Files,
-    /// As the state has it. Not known if that waker died right after the start.
+    /// As the state has it. If it has none, the program never began.
     group: Option<u32>,
     pub(crate) left: Left,
 }
@@ -195,7 +240,8 @@ pub(crate) enum Left {
     Nothing,
     /// It goes on, and this is its group.
     Group(u32),
-    /// It goes on, but its group is not known.
+    /// Something has the lock, but no group is known. The shell that waits has it for a
+    /// moment after its waker died.
     NoGroup,
     /// The number of its group is in use, by the run or by something that got it later.
     Unsure(u32),
@@ -392,7 +438,44 @@ pub(crate) async fn can_end_groups() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::seconds;
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::{Files, Run, seconds};
+    use crate::config::Config;
+    use crate::rules::Start;
+
+    /// As when the waker is killed before it has written the group.
+    #[tokio::test]
+    async fn a_program_does_not_begin_if_its_waker_dies_first() {
+        let name = format!("harbormaster-waker-agent-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let dir = folder.display();
+        let text = format!("[pc/a]\nprogram = /bin/sh\narg = -c\narg = touch began\ndir = {dir}");
+        let session = &Config::parse(&text).unwrap().sessions[0];
+        let start = Start {
+            session: "pc/a".into(),
+            task: None,
+            tasks: 0,
+            note: None,
+            note_task: None,
+            pings: 0,
+        };
+        let files = Files::new(&folder, "pc/a");
+        let waiting = Run::prepare(session, &start, files.clone()).unwrap();
+        assert!(!files.is_free());
+        // Only the pipe is closed here, as nobody else would end the shell.
+        let mut run = waiting.run;
+        drop(waiting.word);
+        let ended = timeout(Duration::from_secs(60), run.child.wait()).await;
+        let began = folder.join("began").exists();
+        let is_free = files.is_free();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!ended.unwrap().unwrap().success());
+        assert!(!began && is_free);
+    }
 
     #[test]
     fn a_time_of_ps_is_read_in_all_its_forms() {

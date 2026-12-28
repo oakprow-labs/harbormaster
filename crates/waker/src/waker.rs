@@ -172,21 +172,23 @@ impl<S: FnMut(&str)> Waker<'_, S> {
             return Ok(());
         };
         let files = Files::new(&self.folder, name);
-        let run = match Run::start(session, start, files) {
-            Ok(run) => run,
+        let waiting = match Run::prepare(session, start, files) {
+            Ok(waiting) => waiting,
             Err(e) => {
                 let how = How::Failed(format!("could not start: {e}"));
                 return self.over(Ok((name.clone(), how)));
             }
         };
-        self.say(&format!("{name}: started for {}", reason(start)));
         let mut state = self.state.clone();
-        state.run_in_group(name, run.group());
-        // The run is watched before the write, so that it is ended if the write fails.
+        state.run_in_group(name, waiting.group());
+        // If this fails, the program never begins.
+        self.keep(state)?;
+        let run = waiting.go();
+        self.say(&format!("{name}: started for {}", reason(start)));
         let (name, limit, cut) = (name.clone(), session.limits.run_time, self.cut.subscribe());
         self.runs
             .spawn(async move { (name, run.finish(limit, cut).await) });
-        self.keep(state)
+        Ok(())
     }
 
     /// Watches the runs that the state says are going on, which an earlier waker started.

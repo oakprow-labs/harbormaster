@@ -178,7 +178,9 @@ async fn a_program_that_the_system_cannot_start_counts_as_a_failed_run() {
     std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o700)).unwrap();
     let state = Folder::new();
     let waker = Waker::start(server, config(&text), &state);
-    waker.says("could not start, or ended as if: exit status: 12").await;
+    waker
+        .says("could not start, or ended as if: exit status: 12")
+        .await;
     let logs = state.names("output-");
     assert!(state.read(&logs[0]).contains("agent"), "{logs:?}");
     waker.quit().await.unwrap();
