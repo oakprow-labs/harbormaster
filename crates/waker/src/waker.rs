@@ -1,0 +1,307 @@
+//! The loop: look at the board, decide, write the state, start.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::watch;
+use tokio::task::{JoinError, JoinSet};
+use tokio::time::{Instant, sleep_until, timeout};
+
+use crate::agent::{self, Files, How, Run};
+use crate::board::{Failure, Reader};
+use crate::config::{Config, Limits};
+use crate::pace::next_look;
+use crate::rules::{Held, Start, decide};
+use crate::run::{End, RunError};
+use crate::shown;
+use crate::state::State;
+use crate::state_file::{StateError, StateFile};
+
+/// How long the runs have to end when the waker ends. One that is not over then stays in the
+/// state as running.
+const LAST_WAIT: Duration = Duration::from_secs(20);
+
+/// The wait if the one that is wanted is more than the clock can tell.
+const LONGEST_REST: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The most lines about sessions that are held back after one decision.
+const MOST_LINES: usize = 20;
+
+struct Waker<'a, S> {
+    config: &'a Config,
+    folder: PathBuf,
+    file: StateFile,
+    /// What is on disk.
+    state: State,
+    reader: Reader,
+    /// Each gives the session's name when its run is over.
+    runs: JoinSet<(String, How)>,
+    cut: watch::Sender<bool>,
+    /// What the last decision held back.
+    held: BTreeSet<Held>,
+    say: S,
+}
+
+pub(crate) async fn run<S: FnMut(&str)>(
+    server: SocketAddr,
+    config: &Config,
+    folder: &Path,
+    say: S,
+    quit: impl Future<Output = ()>,
+) -> Result<End, RunError> {
+    let file = StateFile::open(&folder.join("state"))?;
+    let state = file.load()?;
+    if !agent::can_end_groups().await {
+        return Err(RunError::NoGroups);
+    }
+    let mut waker = Waker {
+        config,
+        folder: folder.to_owned(),
+        file,
+        state,
+        reader: Reader::new(server),
+        runs: JoinSet::new(),
+        cut: watch::Sender::new(false),
+        held: BTreeSet::new(),
+        say,
+    };
+    waker.watch_old_runs();
+    let end = tokio::select! {
+        biased;
+        () = quit => Ok(End::Quit),
+        worked = waker.work() => worked.map(|()| End::Switch),
+    };
+    // Nobody would watch the runs that are left, also after an error.
+    let cut_off = waker.cut_off().await;
+    let end = end?;
+    cut_off?;
+    Ok(end)
+}
+
+impl<S: FnMut(&str)> Waker<'_, S> {
+    /// Returns when the switch is off and all runs are over.
+    async fn work(&mut self) -> Result<(), StateError> {
+        let mut failures = 0;
+        let mut last = Failure::new();
+        while !self.state.stopped() {
+            let began = Instant::now();
+            match self.look().await? {
+                Ok(()) if failures > 0 => {
+                    self.say("reads the board again");
+                    failures = 0;
+                    last.clear();
+                }
+                Ok(()) => {}
+                Err(failure) => {
+                    failures += 1;
+                    if failure != last {
+                        self.say(&format!("cannot read the board: {failure}"));
+                        last = failure;
+                    }
+                }
+            }
+            let wait = next_look(self.config.poll, began.elapsed(), failures);
+            if !self.state.stopped() {
+                self.rest(wait).await?;
+            }
+        }
+        self.say("stopped by the switch: nobody is started here until a person starts it again");
+        self.drain().await
+    }
+
+    /// One look at the board, and the starts that come of it. The inner error is one of the
+    /// server and worth another try.
+    async fn look(&mut self) -> Result<Result<(), Failure>, StateError> {
+        while let Some(over) = self.runs.try_join_next() {
+            self.over(over)?;
+        }
+        let mut connection = match self.reader.connect().await {
+            Ok(connection) => connection,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        match connection.is_switch_on().await {
+            Ok(true) => {}
+            Ok(false) => return self.stop().map(Ok),
+            Err(failure) => return Ok(Err(failure)),
+        }
+        let board = self
+            .reader
+            .board(&mut connection, self.config, &self.state)
+            .await;
+        let board = match board {
+            Ok(board) => board,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        loop {
+            let decision = decide(self.config, &self.state, &board, now());
+            self.report(decision.held);
+            let Some(start) = decision.start else {
+                return self.keep(decision.state).map(Ok);
+            };
+            match connection.is_switch_on().await {
+                Ok(true) => {}
+                Ok(false) => return self.stop().map(Ok),
+                Err(failure) => return Ok(Err(failure)),
+            }
+            self.keep(decision.state)?;
+            self.start(&start)?;
+        }
+    }
+
+    fn stop(&mut self) -> Result<(), StateError> {
+        let mut state = self.state.clone();
+        state.stop();
+        self.keep(state)
+    }
+
+    /// Writes the state if it is not what is on disk already.
+    fn keep(&mut self, state: State) -> Result<(), StateError> {
+        if state != self.state {
+            self.file.save(&state)?;
+            self.state = state;
+        }
+        Ok(())
+    }
+
+    /// Starts what the state on disk already says is started.
+    fn start(&mut self, start: &Start) -> Result<(), StateError> {
+        let name = &start.session;
+        let Some(session) = self.config.sessions.iter().find(|s| s.name == *name) else {
+            return Ok(());
+        };
+        let files = Files::new(&self.folder, name);
+        let run = match Run::start(session, start, files) {
+            Ok(run) => run,
+            Err(e) => {
+                let how = How::Failed(format!("could not start: {e}"));
+                return self.over(Ok((name.clone(), how)));
+            }
+        };
+        self.say(&format!("{name}: started for {}", reason(start)));
+        let mut state = self.state.clone();
+        state.run_in_group(name, run.group());
+        // The run is watched before the write, so that it is ended if the write fails.
+        let (name, limit, cut) = (name.clone(), session.limits.run_time, self.cut.subscribe());
+        self.runs
+            .spawn(async move { (name, run.finish(limit, cut).await) });
+        self.keep(state)
+    }
+
+    /// Watches the runs that the state says are going on, which an earlier waker started.
+    fn watch_old_runs(&mut self) {
+        let old: Vec<_> = self
+            .state
+            .sessions
+            .iter()
+            .filter(|(_, past)| past.running)
+            .map(|(name, past)| (name.clone(), past.starts.last().map(|s| s.at), past.group))
+            .collect();
+        for (name, started, group) in old {
+            let files = Files::new(&self.folder, &name);
+            if !files.is_free() {
+                let rest = match group {
+                    Some(_) => "",
+                    None => ", and has to be ended by hand",
+                };
+                self.say(&format!("{name}: a run from before is not over{rest}"));
+            }
+            let session = self.config.sessions.iter().find(|s| s.name == name);
+            let limits = session.map_or_else(Limits::default, |session| session.limits);
+            // By a clock that was set back it could have longer than a new run.
+            let had = now().saturating_sub(started.unwrap_or(0)).max(0);
+            let left = limits
+                .run_time
+                .saturating_sub(Duration::from_secs(had.unsigned_abs()));
+            let cut = self.cut.subscribe();
+            self.runs
+                .spawn(async move { (name, agent::finish_old(files, group, left, cut).await) });
+        }
+    }
+
+    /// Waits until the next look, and notes the runs that end meanwhile.
+    async fn rest(&mut self, wait: Duration) -> Result<(), StateError> {
+        let now = Instant::now();
+        let until = now.checked_add(wait).unwrap_or(now + LONGEST_REST);
+        loop {
+            tokio::select! {
+                () = sleep_until(until) => return Ok(()),
+                Some(over) = self.runs.join_next() => self.over(over)?,
+            }
+        }
+    }
+
+    async fn drain(&mut self) -> Result<(), StateError> {
+        while let Some(over) = self.runs.join_next().await {
+            self.over(over)?;
+        }
+        Ok(())
+    }
+
+    /// Ends all runs.
+    async fn cut_off(&mut self) -> Result<(), StateError> {
+        self.cut.send_replace(true);
+        match timeout(LAST_WAIT, self.drain()).await {
+            Ok(drained) => drained,
+            Err(_) => {
+                self.say("a run is still not over; the next start waits for it");
+                Ok(())
+            }
+        }
+    }
+
+    fn over(&mut self, over: Result<(String, How), JoinError>) -> Result<(), StateError> {
+        let Ok((name, how)) = over else {
+            // Its session stays marked as running, so it is not started again.
+            self.say("a run is not watched any more");
+            return Ok(());
+        };
+        let mut state = self.state.clone();
+        match &how {
+            How::CutOff => state.run_cut_off(&name),
+            _ => state.run_ended(&name, matches!(how, How::Well), now()),
+        }
+        self.say(&match how {
+            How::Well => format!("{name}: the run is over"),
+            How::Failed(why) => format!("{name}: the run failed: {why}"),
+            How::CutOff => format!("{name}: the run was ended, as this program ends"),
+        });
+        self.keep(state)
+    }
+
+    /// Says what is held back, but not again what the last decision held back already.
+    fn report(&mut self, held: BTreeSet<Held>) {
+        let new: Vec<_> = held.difference(&self.held).map(Held::to_string).collect();
+        for line in new.iter().take(MOST_LINES) {
+            self.say(line);
+        }
+        if let Some(more @ 1..) = new.len().checked_sub(MOST_LINES) {
+            self.say(&format!("{more} more are held back"));
+        }
+        self.held = held;
+    }
+
+    fn say(&mut self, line: &str) {
+        (self.say)(line);
+    }
+}
+
+fn reason(start: &Start) -> String {
+    let mut reasons = Vec::new();
+    if let Some(task) = &start.task {
+        reasons.push(format!("task {} (of {})", shown(task), start.tasks));
+    }
+    if let Some(note) = &start.note {
+        reasons.push(format!("note {} (of {})", shown(note), start.pings));
+    }
+    reasons.join(" and ")
+}
+
+/// Unix seconds. A clock from before 1970 gives 0, so that all earlier runs still count.
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+    })
+}
