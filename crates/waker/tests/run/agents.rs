@@ -253,6 +253,22 @@ async fn an_end_that_cannot_be_written_ends_the_waker() {
 }
 
 #[tokio::test]
+async fn a_waker_that_is_asked_to_end_says_if_it_cannot_write_that() {
+    let (server, mut client) = board().await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let script = "while [ -e $PWD ]; do sleep 0.1; done";
+    let waker = Waker::start(server, config(&shell("pc/alice", &work, script)), &state);
+    task(&mut client, "t1", "pc/alice").await;
+    until("the group on disk", || {
+        state.read("state").contains("group")
+    })
+    .await;
+    std::fs::create_dir(state.0.join("state.new")).unwrap();
+    let ended = waker.quit().await;
+    assert!(matches!(ended, Err(RunError::State(_))), "{ended:?}");
+}
+
+#[tokio::test]
 async fn a_damaged_state_starts_nobody() {
     let (server, mut client) = board().await;
     let (state, work) = (Folder::new(), Folder::new());
