@@ -172,7 +172,7 @@ async fn a_program_that_the_system_cannot_start_counts_as_a_failed_run() {
     // First it may not be started at all.
     let waker = Waker::start(server, config(&text), &state);
     task(&mut client, "t1", "pc/alice").await;
-    waker.says("the run failed: could not start").await;
+    waker.says("the run failed: could not start: ").await;
     waker.quit().await.unwrap();
 
     std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o700)).unwrap();
