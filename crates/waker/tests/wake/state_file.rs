@@ -109,7 +109,7 @@ fn the_format_stays_the_same() {
 #[test]
 fn the_group_of_a_run_is_kept_until_the_run_is_over() {
     let folder = Folder::new("group");
-    let text = include_str!("state-1-running.txt").replace("\r\n", "\n");
+    let text = saved(include_str!("state-1-running.txt"));
     fs::write(folder.state(), &text).unwrap();
     let file = StateFile::open(&folder.state()).unwrap();
 
