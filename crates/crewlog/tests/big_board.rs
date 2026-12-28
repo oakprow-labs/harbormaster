@@ -71,6 +71,21 @@ async fn columns(place: &Place) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+/// The databases of `Place::all`, for timing. By default Postgres starts to read a big table
+/// where the last read stopped, and reads it with several workers. A call that reads the
+/// whole table could then have one short time by luck.
+fn timed_places(test: &str) -> Vec<Place> {
+    let mut places = Place::all(test);
+    for place in &mut places {
+        if let Place::Postgres { url, .. } = place {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str("options[synchronize_seqscans]=off");
+            url.push_str("&options[max_parallel_workers_per_gather]=0");
+        }
+    }
+    places
+}
+
 async fn timed<T>(call: impl Future<Output = T>) -> Duration {
     let asked = Instant::now();
     call.await;
@@ -141,7 +156,7 @@ async fn time_calls(s: &Db, i: usize) -> [Duration; 5] {
 #[tokio::test]
 async fn what_a_call_takes_does_not_grow_with_the_tasks_that_have_ended() {
     let mut slow = Vec::new();
-    for (small, big) in Place::all("few").into_iter().zip(Place::all("many")) {
+    for (small, big) in timed_places("few").into_iter().zip(timed_places("many")) {
         let many = match big {
             Place::Turso { .. } => 120_000,
             Place::Postgres { .. } => 1_000_000,
@@ -183,9 +198,9 @@ async fn one_repo_board(place: &Place, open: usize) -> Db {
 #[tokio::test]
 async fn a_create_without_a_repo_does_not_read_the_unfinished_tasks_of_a_repo() {
     let mut slow = Vec::new();
-    for (small, big) in Place::all("few_open")
+    for (small, big) in timed_places("few_open")
         .into_iter()
-        .zip(Place::all("many_open"))
+        .zip(timed_places("many_open"))
     {
         let many = match big {
             Place::Turso { .. } => 120_000,

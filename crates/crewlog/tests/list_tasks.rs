@@ -266,9 +266,9 @@ async fn list_board(place: &Place, ended: usize) -> Db {
 async fn a_list_of_unfinished_tasks_does_not_grow_with_the_tasks_that_have_ended() {
     const LISTS: [(&str, usize); 3] = [("open", 10), ("claimed", 10), ("waiting", 1)];
     let mut slow = Vec::new();
-    for (small, big) in Place::all("few_ended")
+    for (small, big) in timed_places("few_ended")
         .into_iter()
-        .zip(Place::all("many_ended"))
+        .zip(timed_places("many_ended"))
     {
         let many = match big {
             Place::Turso { .. } => 30_000,
@@ -318,9 +318,9 @@ async fn time_create(s: &Db, id: String, repo: String, new_repo: bool) -> Durati
 #[tokio::test]
 async fn a_create_does_not_read_every_unfinished_task() {
     let mut slow = Vec::new();
-    for (small, big) in Place::all("few_busy")
+    for (small, big) in timed_places("few_busy")
         .into_iter()
-        .zip(Place::all("many_busy"))
+        .zip(timed_places("many_busy"))
     {
         let many = match big {
             Place::Turso { .. } => 120_000,
@@ -340,6 +340,21 @@ async fn a_create_does_not_read_every_unfinished_task() {
         drop_schema(&big).await;
     }
     assert!(slow.is_empty(), "{slow:#?}");
+}
+
+/// The databases of `Place::all`, for timing. By default Postgres starts to read a big table
+/// where the last read stopped, and reads it with several workers. A call that reads the
+/// whole table could then have one short time by luck.
+fn timed_places(test: &str) -> Vec<Place> {
+    let mut places = Place::all(test);
+    for place in &mut places {
+        if let Place::Postgres { url, .. } = place {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str("options[synchronize_seqscans]=off");
+            url.push_str("&options[max_parallel_workers_per_gather]=0");
+        }
+    }
+    places
 }
 
 async fn timed<T>(call: impl Future<Output = T>) -> (Duration, T) {
