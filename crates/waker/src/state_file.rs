@@ -87,9 +87,8 @@ impl StateFile {
         Ok(Self { folder, path, lock })
     }
 
-    /// Notes that this process is the waker, so that [`waker_id`] finds it.
-    #[cfg(unix)]
-    pub(crate) fn sign(&self) -> io::Result<()> {
+    /// Notes in the lock file that this process is the waker, so that a person can end it.
+    pub fn sign(&self) -> io::Result<()> {
         (&self.lock).write_all(format!("{}\n", std::process::id()).as_bytes())
     }
 
