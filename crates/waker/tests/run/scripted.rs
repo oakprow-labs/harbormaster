@@ -14,10 +14,10 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::place::{Folder, Waker, config, shell, until};
 
 /// When each request came.
-type Counts = Arc<Mutex<BTreeMap<String, Vec<Instant>>>>;
+pub type Counts = Arc<Mutex<BTreeMap<String, Vec<Instant>>>>;
 
 /// A server whose answers are what `answer` gives for a request and its number, from 1.
-async fn server(answer: fn(&str, usize) -> Value) -> (SocketAddr, Counts) {
+pub async fn server(answer: fn(&str, usize) -> Value) -> (SocketAddr, Counts) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let counts = Counts::default();
@@ -49,7 +49,7 @@ async fn serve(stream: TcpStream, answer: fn(&str, usize) -> Value, counts: Coun
     }
 }
 
-fn count(counts: &Counts, op: &str) -> usize {
+pub fn count(counts: &Counts, op: &str) -> usize {
     counts.lock().unwrap().get(op).map_or(0, Vec::len)
 }
 
@@ -60,7 +60,7 @@ async fn time_until(counts: &Counts, op: &str, number: usize) -> Duration {
     counts[op][number - 1] - counts[op][0]
 }
 
-fn switch(state: &str) -> Value {
+pub fn switch(state: &str) -> Value {
     json!({"task": {"id": SWITCH_TASK, "title": "T", "state": state, "version": 0}})
 }
 

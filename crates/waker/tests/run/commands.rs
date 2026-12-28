@@ -1,0 +1,345 @@
+//! What a person does with the waker, through the program itself.
+
+use std::fs;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+
+use harbormaster_client::Client;
+use harbormaster_waker::rules::SWITCH_TASK;
+use harbormaster_waker::state_file::StateFile;
+use serde_json::json;
+
+use crate::place::{
+    Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, server, task, until,
+};
+use crate::restart::{Program, Scene, WAITS, dies_before_the_start};
+use crate::scripted;
+
+/// Runs one command to its end: whether it went well, and all that it said.
+async fn command(args: &[&str]) -> (bool, String) {
+    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+    let run = move || {
+        let program = env!("CARGO_BIN_EXE_harbormaster-waker");
+        Command::new(program).args(args).output().unwrap()
+    };
+    let output = tokio::task::spawn_blocking(run).await.unwrap();
+    let said = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(said).unwrap())
+}
+
+async fn well(args: &[&str]) -> String {
+    let (well, said) = command(args).await;
+    assert!(well, "{args:?}: {said}");
+    said
+}
+
+async fn refused(args: &[&str]) -> String {
+    let (well, said) = command(args).await;
+    assert!(!well, "{args:?}: {said}");
+    said
+}
+
+async fn switch(client: &mut Client) -> Option<String> {
+    let task = client.get_task(SWITCH_TASK).await.unwrap();
+    task.map(|task| task.state)
+}
+
+impl Scene {
+    fn addr(&self) -> String {
+        self.server.to_string()
+    }
+
+    fn folder(&self) -> &str {
+        self.state.0.to_str().unwrap()
+    }
+
+    /// The path of a config with the text of this scene.
+    fn config(&self) -> String {
+        self.state.write("config", &self.text);
+        format!("{}/config", self.folder())
+    }
+
+    async fn status(&self) -> String {
+        well(&["status", &self.addr(), &self.config(), self.folder()]).await
+    }
+
+    async fn ended(&self, program: &mut Program) {
+        until("the end of the waker", || {
+            let status = program.0.try_wait().unwrap();
+            status.is_some_and(|status| {
+                assert!(status.success(), "{status}: {}", self.state.read("said"));
+                true
+            })
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn the_switch_is_made_turned_off_and_turned_on_again() {
+    let addr = server().await;
+    let mut client = Client::connect(addr).await.unwrap();
+    let addr = &addr.to_string();
+
+    // To make it would turn it on for a moment.
+    let said = well(&["stop", addr]).await;
+    assert!(said.contains("already off"), "{said}");
+    assert_eq!(switch(&mut client).await, None);
+
+    well(&["switch-on", addr]).await;
+    assert_eq!(switch(&mut client).await.as_deref(), Some("open"));
+    let said = well(&["switch-on", addr]).await;
+    assert!(said.contains("already on"), "{said}");
+
+    // Nobody takes it by mistake, whatever name of a session they have.
+    for name in ["pc/alice", "nobody", "nobody/x", "harbormaster-waker/x"] {
+        let claim = client.claim_task_leased(SWITCH_TASK, name, 0, 60).await;
+        assert!(claim.is_err(), "{name}: {claim:?}");
+    }
+
+    well(&["stop", addr]).await;
+    assert_eq!(switch(&mut client).await.as_deref(), Some("cancelled"));
+    well(&["stop", addr]).await;
+    well(&["switch-on", addr]).await;
+    assert_eq!(switch(&mut client).await.as_deref(), Some("open"));
+}
+
+#[tokio::test]
+async fn a_switch_that_somebody_took_is_reported() {
+    let addr = server().await;
+    let mut client = Client::connect(addr).await.unwrap();
+    task(&mut client, SWITCH_TASK, "pc").await;
+    let claim = client.claim_task_leased(SWITCH_TASK, "pc/alice", 0, 600);
+    assert!(claim.await.unwrap());
+    let addr = &addr.to_string();
+    // It is off, but would be on again once the claim is given back.
+    for command in ["stop", "switch-on"] {
+        let said = refused(&[command, addr]).await;
+        assert!(said.contains("pc/alice"), "{said}");
+    }
+    assert!(
+        client
+            .finish_task(SWITCH_TASK, "pc/alice", 1, "done")
+            .await
+            .unwrap()
+    );
+    well(&["stop", addr]).await;
+    let said = refused(&["switch-on", addr]).await;
+    assert!(said.contains("done"), "{said}");
+}
+
+/// Somebody changes the task between the question and the answer.
+#[tokio::test]
+async fn a_stop_tries_again_if_the_switch_changed_meanwhile() {
+    let (addr, counts) = scripted::server(|op, number| match (op, number) {
+        ("cancel_task", 1) => json!({"cancelled": false}),
+        ("cancel_task", _) => json!({"cancelled": true}),
+        _ => scripted::switch("open"),
+    })
+    .await;
+    well(&["stop", &addr.to_string()]).await;
+    assert_eq!(scripted::count(&counts, "cancel_task"), 2);
+}
+
+#[tokio::test]
+async fn a_stop_that_does_not_reach_the_board_fails() {
+    let said = refused(&["stop", "127.0.0.1:9"]).await;
+    assert!(said.contains("may still be on"), "{said}");
+}
+
+/// An agent can open the switch again, but not start this waker.
+#[tokio::test]
+async fn only_a_start_by_a_person_undoes_a_stop() {
+    let mut scene = Scene::with("echo run >> runs").await;
+    let addr = &scene.addr();
+    well(&["stop", addr]).await;
+    let mut program = Program::start(scene.server, &scene.text, &scene.state);
+    scene.ended(&mut program).await;
+
+    let folder = scene.folder().to_owned();
+    let start = ["start", addr, &folder];
+    let said = refused(&start).await;
+    assert!(said.contains("switch-on"), "{said}");
+    assert!(scene.client.reopen_task(SWITCH_TASK, 1).await.unwrap());
+    let mut program = Program::start(scene.server, &scene.text, &scene.state);
+    scene.ended(&mut program).await;
+    assert_eq!(scene.work.lines("runs"), 0);
+    let status = scene.status().await;
+    assert!(status.contains("the switch on the board: on"), "{status}");
+    assert!(status.contains("until a person starts it here"), "{status}");
+
+    well(&start).await;
+    let _program = Program::start(scene.server, &scene.text, &scene.state);
+    scene.runs(1).await;
+    let said = refused(&start).await;
+    assert!(said.contains("another waker uses"), "{said}");
+}
+
+#[tokio::test]
+async fn stop_now_ends_the_waker_and_all_that_its_runs_started() {
+    let mut scene = Scene::with(&format!("{LEAVES_A_STUBBORN_ONE}; {WAITS}")).await;
+    let mut program = Program::start(scene.server, &scene.text, &scene.state);
+    scene.runs(1).await;
+    let pid = program.0.id();
+    let status = scene.status().await;
+    assert!(status.contains(&format!("process {pid}")), "{status}");
+    assert!(
+        status.contains("pc/alice: runs, as process group"),
+        "{status}"
+    );
+    assert!(status.contains("pc/alice: 1 of 6 runs"), "{status}");
+
+    well(&["stop", "--now", &scene.addr(), scene.folder()]).await;
+    scene.ended(&mut program).await;
+    for name in ["pid", "inner"] {
+        let file = scene.work.0.join(name);
+        until(name, || !is_running(&file)).await;
+    }
+    assert_eq!(
+        switch(&mut scene.client).await.as_deref(),
+        Some("cancelled")
+    );
+    let status = scene.status().await;
+    assert!(status.contains("no waker runs"), "{status}");
+    assert!(!status.contains("pc/alice: runs"), "{status}");
+    assert!(status.contains("until a person starts it here"), "{status}");
+}
+
+/// The waker was killed and the board is gone. The agent is ended all the same, and the
+/// answer says that other machines may go on.
+#[tokio::test]
+async fn stop_now_needs_no_waker_and_no_board() {
+    let scene = Scene::with(&format!("{LEAVES_A_STUBBORN_ONE}; {WAITS}")).await;
+    scene.outlives_its_waker().await;
+    let said = refused(&["stop", "--now", "127.0.0.1:9", scene.folder()]).await;
+    assert!(said.contains("may still be on"), "{said}");
+    for name in ["pid", "inner"] {
+        let file = scene.work.0.join(name);
+        until(name, || !is_running(&file)).await;
+    }
+    let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+    assert!(file.load().unwrap().stopped());
+}
+
+/// A mistyped folder must not look like a success, and nothing is made there.
+#[tokio::test]
+async fn a_folder_without_a_waker_is_refused() {
+    let (addr, mut client) = board().await;
+    let (addr, folder) = (&addr.to_string(), Folder::new());
+    let path = folder.0.to_str().unwrap();
+    for args in [
+        &["stop", "--now", addr, path][..],
+        &["start", addr, path],
+        &["reset", path, "pc/alice"],
+        &["forget-run", path, "pc/alice"],
+    ] {
+        let said = refused(args).await;
+        assert!(said.contains("no waker has run"), "{said}");
+    }
+    assert!(folder.names("").is_empty());
+    // The other machines are to stop in any case.
+    assert_eq!(switch(&mut client).await.as_deref(), Some("cancelled"));
+}
+
+#[tokio::test]
+async fn a_group_of_another_program_is_shown_and_a_person_can_let_go_of_it() {
+    let mut scene = Scene::with("echo run >> runs").await;
+    dies_before_the_start(&mut scene).await;
+    let mut other = Command::new("cat");
+    other.stdin(Stdio::piped()).process_group(0);
+    let mut other = other.spawn().unwrap();
+    {
+        let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+        let mut state = file.load().unwrap();
+        state.run_in_group("pc/alice", other.id());
+        file.save(&state).unwrap();
+    }
+    let status = scene.status().await;
+    let cause = format!("process group {} is in use", other.id());
+    assert!(status.contains(&cause), "{status}");
+    assert!(status.contains("forget-run"), "{status}");
+
+    well(&["forget-run", scene.folder(), "pc/alice"]).await;
+    let said = refused(&["forget-run", scene.folder(), "pc/alice"]).await;
+    assert!(said.contains("no run"), "{said}");
+    task(&mut scene.client, "t3", "pc/alice").await;
+    let _program = Program::start(scene.server, &scene.text, &scene.state);
+    scene.runs(1).await;
+    assert_eq!(other.try_wait().unwrap(), None);
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn a_run_that_goes_on_cannot_be_forgotten() {
+    let scene = Scene::new().await;
+    scene.outlives_its_waker().await;
+    let said = refused(&["forget-run", scene.folder(), "pc/alice"]).await;
+    assert!(said.contains("stop --now"), "{said}");
+    let status = scene.status().await;
+    assert!(
+        status.contains("pc/alice: runs, as process group"),
+        "{status}"
+    );
+    scene.work.write("go", "");
+}
+
+#[tokio::test]
+async fn a_session_that_failed_too_often_starts_again_after_a_reset() {
+    let mut scene = Scene::with("echo run >> runs; exit 3").await;
+    scene.text = scene.text.replacen("dir = ", "failures = 1\ndir = ", 1);
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    waker.says("failed too often").await;
+    waker.quit().await.unwrap();
+    let status = scene.status().await;
+    assert!(status.contains("1 of 1 failures"), "{status}");
+    assert!(status.contains("pc/alice: failed too often"), "{status}");
+
+    let said = refused(&["reset", scene.folder(), "pc/bob"]).await;
+    assert!(said.contains("\"pc/bob\""), "{said}");
+    well(&["reset", scene.folder(), "pc/alice"]).await;
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    scene.runs(2).await;
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_dry_run_says_who_would_be_started_and_changes_nothing() {
+    let mut scene = Scene::new().await;
+    task(&mut scene.client, "t\u{202e}2", "pc/marker").await;
+    let (addr, config, folder) = (scene.addr(), scene.config(), scene.folder());
+    let dry_run = ["run", "--dry-run", &addr, &config, folder];
+    let said = well(&dry_run).await;
+    assert!(
+        said.contains("pc/alice: would be started for task \"t1\""),
+        "{said}"
+    );
+    assert!(
+        said.contains("pc/marker: would be started for task"),
+        "{said}"
+    );
+    assert!(!said.contains('\u{202e}'), "{said:?}");
+    assert_eq!(scene.state.names(""), ["config"]);
+    assert!(scene.work.names("").is_empty());
+
+    well(&["stop", &addr]).await;
+    let said = well(&dry_run).await;
+    assert!(!said.contains("started for"), "{said}");
+    assert!(said.contains("stopped by the switch"), "{said}");
+}
+
+#[tokio::test]
+async fn a_status_needs_no_board_and_shows_a_damaged_state() {
+    let scene = Scene::new().await;
+    let config = scene.config();
+    let status = ["status", "127.0.0.1:9", &config, scene.folder()];
+    let said = refused(&status).await;
+    assert!(
+        said.contains("the switch on the board: not known"),
+        "{said}"
+    );
+    assert!(said.contains("0 of 20 runs"), "{said}");
+    fs::write(scene.state.0.join("state"), "nonsense").unwrap();
+    let said = refused(&status).await;
+    assert!(said.contains("the state file is damaged"), "{said}");
+}

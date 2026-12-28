@@ -40,6 +40,36 @@ fn a_short_file_gets_the_cautious_defaults() {
     assert_eq!(alice.limits, limits);
 }
 
+/// The example in the manual has every number there is, at its default.
+#[cfg(unix)]
+#[test]
+fn the_example_in_the_manual_is_right() {
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/WAKER.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    let (_, example) = page.split_once("```ini\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+    let config = Config::parse(example).unwrap();
+    assert_eq!(config.poll, Duration::from_secs(10));
+    assert_eq!(config.runs_per_hour, 20);
+    assert_eq!(config.sessions[0].limits, Limits::default());
+    for key in [
+        "poll-seconds",
+        "arg",
+        "dir",
+        "machine-tasks",
+        "runs-per-hour",
+        "taskless-ping-runs-per-hour",
+        "pings-per-task",
+        "starts-per-task",
+        "failures",
+        "run-minutes",
+    ] {
+        let line = |line: &str| line.trim_start().starts_with(&format!("{key} = "));
+        assert!(example.lines().any(line), "no {key} in the example");
+        assert!(page.contains(&format!("`{key}")), "nothing about {key}");
+    }
+}
+
 #[test]
 fn every_key_is_read() {
     let text = format!(
