@@ -87,7 +87,7 @@ async fn two_agents_on_two_machines_stop_at_the_same_limit() {
 
 /// Says how it was woken, then waits until `go` has as many lines as there were runs.
 const WAITS: &str = "echo $HARBORMASTER_WAKER_PINGS >> runs; \
-    while [ $(cat go | wc -l) -lt $(cat runs | wc -l) ]; do sleep 0.1; done";
+    while [ -e $PWD ] && [ $(cat go | wc -l) -lt $(cat runs | wc -l) ]; do sleep 0.1; done";
 
 #[tokio::test]
 async fn five_pings_during_a_run_give_one_more_run() {

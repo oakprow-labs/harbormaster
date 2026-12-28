@@ -101,7 +101,7 @@ async fn the_output_that_is_kept_has_a_limit_and_a_file_in_the_folder() {
 async fn a_run_past_its_time_ends_with_everything_it_started() {
     let (server, mut client) = board().await;
     let (state, work) = (Folder::new(), Folder::new());
-    let forever = "trap '' TERM; while :; do sleep 1; done";
+    let forever = "trap '' TERM; while [ -e $PWD ]; do sleep 1; done";
     let script = format!("({forever}) & echo $! > inner; echo $$ > outer; {forever}");
     let mut config = config(&shell("pc/alice", &work, &script));
     config.sessions[0].limits.run_time = Duration::from_secs(3);
@@ -121,7 +121,7 @@ async fn a_run_past_its_time_ends_with_everything_it_started() {
 async fn what_an_agent_leaves_behind_ends_with_its_run() {
     let (server, mut client) = board().await;
     let (state, work) = (Folder::new(), Folder::new());
-    let script = "(while :; do sleep 1; done) & echo $! > inner";
+    let script = "(while [ -e $PWD ]; do sleep 1; done) & echo $! > inner";
     let waker = Waker::start(server, config(&shell("pc/alice", &work, script)), &state);
     task(&mut client, "t1", "pc/alice").await;
     waker.says("the run is over").await;
@@ -163,7 +163,7 @@ async fn a_state_that_cannot_be_written_starts_nobody() {
 async fn a_write_that_fails_later_ends_the_runs_too() {
     let (server, mut client) = board().await;
     let (state, work) = (Folder::new(), Folder::new());
-    let script = "echo $$ > pid; while :; do sleep 1; done";
+    let script = "echo $$ > pid; while [ -e $PWD ]; do sleep 1; done";
     let text = shell("pc/alice", &work, script) + &shell("pc/bob", &work, "touch bob");
     let waker = Waker::start(server, config(&text), &state);
     task(&mut client, "t1", "pc/alice").await;

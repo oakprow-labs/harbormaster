@@ -46,7 +46,8 @@ impl Drop for Program {
 }
 
 /// Counts itself in `runs` and waits for the file `go`.
-const WAITS: &str = "echo $$ > pid; echo run >> runs; while [ ! -e go ]; do sleep 0.1; done";
+const WAITS: &str =
+    "echo $$ > pid; echo run >> runs; while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done";
 
 /// A board with a task for pc/alice, and a config with that session and pc/marker.
 struct Scene {
