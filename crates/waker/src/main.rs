@@ -165,7 +165,10 @@ async fn stop_now(server: SocketAddr, folder: &Path) -> Answer {
         say(&e.to_string());
     }
     here?;
-    print("nothing that a waker started here runs any more");
+    print(
+        "the waker here and the process groups of its runs are over; a program that left its \
+         group is not seen, and may go on",
+    );
     board.map_err(|_| "other machines may go on".into())
 }
 

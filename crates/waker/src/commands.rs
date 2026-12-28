@@ -49,12 +49,14 @@ pub async fn status(
             Err(e) => format!("not known: {e}"),
         }
     ));
-    match state_file::waker_id(&path) {
-        Some(id) if agent::is_waker(id).await => {
-            say(&format!("a waker runs with this folder: process {id}"));
-        }
-        _ if state_file::was_used(&path) => say("no waker runs with this folder"),
-        _ => say("no waker has run with this folder yet"),
+    let waker = match state_file::waker_id(&path) {
+        Some(id) if agent::is_waker(id).await => Some(id),
+        _ => None,
+    };
+    match waker {
+        Some(id) => say(&format!("a waker runs with this folder: process {id}")),
+        None if state_file::was_used(&path) => say("no waker runs with this folder"),
+        None => say("no waker has run with this folder yet"),
     }
     if state.stopped() {
         say("stopped by the switch, until a person starts it here");
@@ -82,7 +84,8 @@ pub async fn status(
         ));
     }
     for (name, started, group) in state.runs() {
-        say(&format!("{name}: {}", run_text(started, group).await));
+        let run = run_text(started, group, waker.is_some()).await;
+        say(&format!("{name}: {run}"));
     }
     let look = look?;
     // Its own line says that already.
@@ -93,7 +96,7 @@ pub async fn status(
     Ok(())
 }
 
-async fn run_text(started: i64, group: Option<u32>) -> String {
+async fn run_text(started: i64, group: Option<u32>, has_waker: bool) -> String {
     match group {
         None => "a run was about to begin".into(),
         Some(group) if !agent::may_exist(group).await => {
@@ -102,6 +105,11 @@ async fn run_text(started: i64, group: Option<u32>) -> String {
         Some(group) if agent::is_led_since(group, started).await => {
             format!("runs, as process group {group}")
         }
+        // The clock may have been set since, so this can be a healthy run.
+        Some(group) if has_waker => format!(
+            "process group {group} is in use, by its run or by another program; the log of the \
+             waker says so if it does not know that group"
+        ),
         Some(group) => format!(
             "held back: process group {group} is in use, by what is left of the last run or by \
              another program; end it, or end the waker and use `forget-run`"
@@ -223,8 +231,8 @@ pub async fn forget_run(folder: &Path, session: &str) -> Answer {
     Ok(file.save(&state)?)
 }
 
-/// Ends this machine's waker and all runs it started, also those that an earlier waker left
-/// behind. No waker with this folder starts anybody until a person starts it again.
+/// Ends this machine's waker and the process groups of all runs, also of those that an
+/// earlier waker left behind. A program that left its group is not seen. No waker with this folder starts anybody until a person starts it again.
 pub async fn end_here(folder: &Path, mut say: impl FnMut(&str)) -> Answer {
     let path = folder.join("state");
     let until = Instant::now() + WAKER_ENDS;
@@ -234,7 +242,12 @@ pub async fn end_here(folder: &Path, mut say: impl FnMut(&str)) -> Answer {
             Ok(opened) => break opened,
             Err(e) if !matches!(e.downcast_ref(), Some(StateError::InUse)) => return Err(e),
             Err(_) if Instant::now() > until => {
-                return Err("the waker here did not end; end it by hand".into());
+                return Err(
+                    "the waker here did not end, or another one took its place; stop the \
+                     service that starts it, or end it by hand, then try again: the stop is not \
+                     noted here yet"
+                        .into(),
+                );
             }
             Err(_) => {}
         }

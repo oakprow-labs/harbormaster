@@ -84,7 +84,7 @@ It reads everything else from the board itself. It must work under the name in `
 | Pings on one task, by anybody and for anybody | `pings-per-task` | 10 | from the 11th on, pings on it start nobody |
 | Starts for one open task at the same version | `starts-per-task` | 3 | it is left alone until it changes |
 | Failures in a row | `failures` | 5 | the session is left alone until a person uses `reset` |
-| Time of one run, in minutes | `run-minutes` | 60 | the run is ended, with everything it started |
+| Time of one run, in minutes | `run-minutes` | 60 | the run is ended, with its whole process group |
 | Time between two looks, in seconds | `poll-seconds` | 10 | at least ten times as long as the last look took |
 
 - A run fails if it cannot start, ends with an error or takes too long. After a failure the session waits one minute, then two, four and so on, up to an hour.
@@ -106,7 +106,15 @@ To end the agents on this machine too, at once:
 harbormaster-waker stop --now 127.0.0.1:7878 ~/.local/state/harbormaster-waker
 ```
 
-This also ends the waker here and what an earlier one left running. It works without the board, but then it fails and says that other machines may go on. Agents on other machines finish by themselves; use `stop --now` there as well.
+This also ends the waker here and the process groups of its runs, also of runs that an earlier waker left. It works without the board, but then it fails and says that other machines may go on. Agents on other machines finish by themselves; use `stop --now` there as well.
+
+**It does not see a program that an agent moved out of its process group**, for example with `setsid`. Such a program may go on after `stop --now` and after the time limit of a run. On Linux this lists the processes that still have the variable every agent gets, unless they removed it:
+
+```sh
+grep -lsz '^HARBORMASTER_WAKER_SESSION=' /proc/[0-9]*/environ
+```
+
+If a service manager starts the waker again at once, stop the service first. Otherwise `stop --now` can fail after a minute, and then the stop is not noted on this machine.
 
 Without the program, any client that cancels `harbormaster-waker-switch` does the same as `stop`. The switch is a task for `nobody:waker-switch`, so that nobody claims it by mistake.
 
@@ -176,5 +184,6 @@ WantedBy=default.target
 - A waker that dies right between writing the state and starting the agent loses that start. It never makes up for it, because it cannot know.
 - The last 5000 different pings are remembered for each session. When older ones are forgotten, nothing that arrived as early as they did starts the session any more, but the same text in a later note counts as new.
 - One state folder is one waker. A second waker with another folder and the same sessions has its own counts and its own stop.
-- An agent can move a program out of its process group. The waker cannot end that program, and does not start the session again while it still has its standard input open. If it has closed that too, the waker does not see it.
+- An agent can move a program out of its process group. The waker cannot end that program, and does not start the session again while it still has its standard input open. If it has closed that too, neither the waker nor `stop --now` sees it, and the session may be started again.
+- As long as the standard input of a run is open, the waker takes the process group in its state for that of the run. If a program left the group with that input, and the system has since given the number to another program of the same user, that program would be ended. This is very unlikely.
 - Each look searches all notes on the board. On a large board the waker therefore looks less often.
