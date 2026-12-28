@@ -4,6 +4,9 @@
 //! The standard input of a run is an empty file that the run has locked. The lock is gone
 //! when the last process that has it open is gone, whoever started that and whether the
 //! waker still lives or not. A process id could not show that, as ids are used again.
+//!
+//! An agent can let go of its input and go on. So a run that another waker started is over
+//! only if the lock is gone and its process group too.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -23,9 +26,17 @@ use crate::config::Session;
 use crate::fnv;
 use crate::rules::Start;
 use crate::state_file::private;
+use crate::waker::now;
 
 /// How long a run has between the request to end and the end by force.
 const GRACE: Duration = Duration::from_secs(5);
+
+/// How long to wait before another look at whether a run is over.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+
+/// How much later than the start in the state, in seconds, a run may have begun. The write
+/// of the state is between the two.
+const START_TAKES: i64 = 10;
 
 /// How much of a run's output is kept, in bytes.
 const MOST_OUTPUT: usize = 1 << 20;
@@ -78,7 +89,7 @@ impl Files {
 
     async fn free(&self) {
         while !self.is_free() {
-            sleep(Duration::from_millis(500)).await;
+            sleep(LOOK_AGAIN).await;
         }
     }
 }
@@ -170,27 +181,74 @@ impl Run {
     }
 }
 
-/// Waits for the end of a run that another waker started, or ends it after `limit` or on
-/// `cut`, if its group is known.
-pub(crate) async fn finish_old(
+/// A run that another waker started.
+pub(crate) struct OldRun {
     files: Files,
+    /// As the state has it. Not known if that waker died right after the start.
     group: Option<u32>,
-    limit: Duration,
-    mut cut: Cut,
-) -> How {
-    let how = tokio::select! {
-        biased;
-        () = files.free() => return How::Failed("nobody saw how it ended".into()),
-        () = sleep(limit) => too_long(),
-        () = is_cut(&mut cut) => How::CutOff,
-    };
-    // The lock is held, so something of the run is left. Only if all of that has left the
-    // group could the number be that of another one by now.
-    if let Some(group) = group {
-        end_group(group).await;
+    pub(crate) left: Left,
+}
+
+/// What there was of an old run when this waker began.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Left {
+    Nothing,
+    /// It goes on, and this is its group.
+    Group(u32),
+    /// It goes on, but its group is not known.
+    NoGroup,
+    /// The number of its group is in use, by the run or by something that got it later.
+    Unsure(u32),
+}
+
+impl OldRun {
+    /// `started` is when it was started, in Unix seconds.
+    pub(crate) async fn find(files: Files, group: Option<u32>, started: i64) -> Self {
+        let left = match (files.is_free(), group) {
+            (false, Some(group)) => Left::Group(group),
+            (false, None) => Left::NoGroup,
+            (true, Some(group)) if may_exist(group).await => {
+                if is_led_since(group, started).await {
+                    Left::Group(group)
+                } else {
+                    Left::Unsure(group)
+                }
+            }
+            (true, _) => Left::Nothing,
+        };
+        Self { files, group, left }
     }
-    files.free().await;
-    how
+
+    /// Waits until nothing is left of the run and its group.
+    async fn over(&self) {
+        loop {
+            self.files.free().await;
+            match self.group {
+                Some(group) if may_exist(group).await => sleep(LOOK_AGAIN).await,
+                _ => return,
+            }
+        }
+    }
+
+    /// Waits for the end of the run, or ends it after `limit` or on `cut`, if its group is
+    /// known for sure.
+    pub(crate) async fn finish(self, limit: Duration, mut cut: Cut) -> How {
+        let unseen = How::Failed("nobody saw how it ended".into());
+        if self.left == Left::Nothing {
+            return unseen;
+        }
+        let how = tokio::select! {
+            biased;
+            () = self.over() => return unseen,
+            () = sleep(limit) => too_long(),
+            () = is_cut(&mut cut) => How::CutOff,
+        };
+        if let Left::Group(group) = self.left {
+            end_group(group).await;
+        }
+        self.over().await;
+        how
+    }
 }
 
 fn too_long() -> How {
@@ -219,36 +277,93 @@ async fn keep(mut from: Receiver, mut to: File) {
 
 /// Asks every process of the group to end, and ends what is left after a while.
 async fn end_group(group: u32) {
-    if signal(group, "TERM").await {
+    if send(group, "TERM").await {
         sleep(GRACE).await;
-        signal(group, "KILL").await;
+        send(group, "KILL").await;
     }
 }
 
-/// Sends a signal to a whole group; false if there is none, or if it did not work. The
-/// standard library cannot do this, so the system's `kill` program does.
-async fn signal(group: u32, name: &str) -> bool {
+/// Sends a signal to a whole group; false if there is none. While `kill` cannot be started,
+/// as on a machine with no room for more processes, it is tried again.
+async fn send(group: u32, name: &str) -> bool {
+    loop {
+        match signal(group, name).await {
+            Some(sent) => return sent,
+            None => sleep(LOOK_AGAIN).await,
+        }
+    }
+}
+
+/// Whether there is a group with this number. If that is unknown, there may be.
+async fn may_exist(group: u32) -> bool {
+    signal(group, "0").await != Some(false)
+}
+
+/// Sends a signal to a whole group, or none if the name is `0`: whether there is a group to
+/// send it to, if that can be told. The standard library cannot do this, so the system's
+/// `kill` program does.
+async fn signal(group: u32, name: &str) -> Option<bool> {
     // To `kill`, 0 is the waker's own group and -1 is every process there is.
     if group <= 1 {
-        return false;
+        return Some(false);
     }
-    let program = ["/bin/kill", "/usr/bin/kill"]
-        .into_iter()
-        .find(|path| Path::new(path).exists());
-    let Some(program) = program else {
-        return false;
-    };
-    let status = Command::new(program)
+    let status = system("kill")?
         .args(["-s", name, "--", &format!("-{group}")])
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
         .await;
-    status.is_ok_and(|status| status.success())
+    match status.ok()?.code()? {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
 }
 
-/// Tries it out: whether a process in a group of its own can be ended through its group.
+/// Whether the first process of the group is there and began when the run did. A number is
+/// given out again only after its group is gone, so a later group began later.
+async fn is_led_since(group: u32, started: i64) -> bool {
+    let Some(mut ps) = system("ps") else {
+        return false;
+    };
+    let output = ps.args(["-o", "etime=", "-p", &group.to_string()]);
+    let Ok(output) = output.output().await else {
+        return false;
+    };
+    let age = std::str::from_utf8(&output.stdout).ok().and_then(seconds);
+    age.is_some_and(|age| {
+        let began = now().saturating_sub(age);
+        // Both clocks are cut to whole seconds.
+        (started.saturating_sub(1)..=started.saturating_add(START_TAKES)).contains(&began)
+    })
+}
+
+/// The seconds in a time as `ps` writes it: `[[days-]hours:]minutes:seconds`.
+fn seconds(time: &str) -> Option<i64> {
+    let (days, time) = time.trim().split_once('-').unwrap_or(("0", time.trim()));
+    let mut seconds: i64 = days.parse().ok()?;
+    let parts: Vec<_> = time.split(':').collect();
+    let hours = match parts.len() {
+        2 => &["0"][..],
+        3 => &[],
+        _ => return None,
+    };
+    for (part, size) in hours.iter().chain(&parts).zip([24, 60, 60]) {
+        let part = part.parse().ok().filter(|part| (0..size).contains(part))?;
+        seconds = seconds.checked_mul(size)?.checked_add(part)?;
+    }
+    Some(seconds)
+}
+
+/// A program of the system, not one that the search path names.
+fn system(name: &str) -> Option<Command> {
+    let path = ["/bin", "/usr/bin"].map(|folder| Path::new(folder).join(name));
+    let mut command = Command::new(path.into_iter().find(|path| path.exists())?);
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    Some(command)
+}
+
+/// Tries it out: whether a process in a group of its own can be ended through its group, and
+/// whether it shows that the group is there and then gone.
 pub(crate) async fn can_end_groups() -> bool {
     use std::os::unix::process::ExitStatusExt;
 
@@ -267,9 +382,37 @@ pub(crate) async fn can_end_groups() -> bool {
     let Some(group) = child.id() else {
         return false;
     };
-    let sent = signal(group, "KILL").await;
+    let sent = signal(group, "0").await == Some(true) && signal(group, "KILL").await == Some(true);
     let ended = sent
-        && matches!(timeout(GRACE, child.wait()).await, Ok(Ok(status)) if status.signal() == Some(9));
+        && matches!(timeout(GRACE, child.wait()).await, Ok(Ok(status)) if status.signal() == Some(9))
+        && signal(group, "0").await == Some(false);
     drop(input);
     ended
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds;
+
+    #[test]
+    fn a_time_of_ps_is_read_in_all_its_forms() {
+        for (time, expected) in [
+            ("   00:00\n", Some(0)),
+            ("01:09", Some(69)),
+            ("59:59", Some(3599)),
+            ("01:00:00", Some(3600)),
+            ("23:59:59", Some(86_399)),
+            ("1-00:00:00", Some(86_400)),
+            ("123-04:05:06", Some(123 * 86_400 + 4 * 3600 + 5 * 60 + 6)),
+            ("", None),
+            ("7", None),
+            ("00:60", None),
+            ("24:00:00", None),
+            ("-1:00", None),
+            ("1:2:3:4", None),
+            ("9223372036854775807-00:00:00", None),
+        ] {
+            assert_eq!(seconds(time), expected, "{time:?}");
+        }
+    }
 }

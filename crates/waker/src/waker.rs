@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::agent::{self, Files, How, Run};
+use crate::agent::{self, Files, How, Left, OldRun, Run};
 use crate::board::{Failure, Reader};
 use crate::config::{Config, Limits};
 use crate::pace::next_look;
@@ -67,7 +67,7 @@ pub(crate) async fn run<S: FnMut(&str)>(
         held: BTreeSet::new(),
         say,
     };
-    waker.watch_old_runs();
+    waker.watch_old_runs().await;
     let end = tokio::select! {
         biased;
         () = quit => Ok(End::Quit),
@@ -190,7 +190,7 @@ impl<S: FnMut(&str)> Waker<'_, S> {
     }
 
     /// Watches the runs that the state says are going on, which an earlier waker started.
-    fn watch_old_runs(&mut self) {
+    async fn watch_old_runs(&mut self) {
         let old: Vec<_> = self
             .state
             .sessions
@@ -199,24 +199,32 @@ impl<S: FnMut(&str)> Waker<'_, S> {
             .map(|(name, past)| (name.clone(), past.starts.last().map(|s| s.at), past.group))
             .collect();
         for (name, started, group) in old {
-            let files = Files::new(&self.folder, &name);
-            if !files.is_free() {
-                let rest = match group {
-                    Some(_) => "",
-                    None => ", and has to be ended by hand",
-                };
-                self.say(&format!("{name}: a run from before is not over{rest}"));
+            let (files, started) = (Files::new(&self.folder, &name), started.unwrap_or(0));
+            let run = OldRun::find(files, group, started).await;
+            let goes_on = match run.left {
+                Left::Nothing => None,
+                Left::Group(_) => Some("a run from before is not over".to_owned()),
+                Left::NoGroup => {
+                    Some("a run from before is not over, and has to be ended by hand".to_owned())
+                }
+                Left::Unsure(group) => Some(format!(
+                    "process group {group} may be a run from before; it has to end, or be ended \
+                     by hand, before the next start"
+                )),
+            };
+            if let Some(goes_on) = goes_on {
+                self.say(&format!("{name}: {goes_on}"));
             }
             let session = self.config.sessions.iter().find(|s| s.name == name);
             let limits = session.map_or_else(Limits::default, |session| session.limits);
             // By a clock that was set back it could have longer than a new run.
-            let had = now().saturating_sub(started.unwrap_or(0)).max(0);
+            let had = now().saturating_sub(started).max(0);
             let left = limits
                 .run_time
                 .saturating_sub(Duration::from_secs(had.unsigned_abs()));
             let cut = self.cut.subscribe();
             self.runs
-                .spawn(async move { (name, agent::finish_old(files, group, left, cut).await) });
+                .spawn(async move { (name, run.finish(left, cut).await) });
         }
     }
 
@@ -239,16 +247,23 @@ impl<S: FnMut(&str)> Waker<'_, S> {
         Ok(())
     }
 
-    /// Ends all runs.
+    /// Ends all runs. An end that cannot be written is an error, but only after the others
+    /// have been ended too.
     async fn cut_off(&mut self) -> Result<(), StateError> {
         self.cut.send_replace(true);
-        match timeout(LAST_WAIT, self.drain()).await {
-            Ok(drained) => drained,
-            Err(_) => {
-                self.say("a run is still not over; the next start waits for it");
-                Ok(())
+        let mut written = Ok(());
+        let all = async {
+            while let Some(over) = self.runs.join_next().await {
+                let kept = self.over(over);
+                if written.is_ok() {
+                    written = kept;
+                }
             }
+        };
+        if timeout(LAST_WAIT, all).await.is_err() {
+            self.say("a run is still not over; the next start waits for it");
         }
+        written
     }
 
     fn over(&mut self, over: Result<(String, How), JoinError>) -> Result<(), StateError> {
@@ -299,7 +314,7 @@ fn reason(start: &Start) -> String {
 }
 
 /// Unix seconds. A clock from before 1970 gives 0, so that all earlier runs still count.
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| {
         i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
