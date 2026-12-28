@@ -1,9 +1,11 @@
+use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgExecutor, PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Postgres, Row, Transaction};
 use tokio::sync::Mutex;
+use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
@@ -187,6 +189,27 @@ fn tasks(rows: &[PgRow]) -> Result<Vec<Task>, Error> {
     rows.map(links::gather).map_err(backend)
 }
 
+/// How many rows a read takes before it lets others go first.
+const TURN: usize = 128;
+
+/// Every row of `query`, each made by `read`. sqlx itself only stops to wait for Postgres, so
+/// a read of many rows would hold up everybody else on the runtime (ADR 0089).
+async fn read_all<'e, T>(
+    query: Query<'e>,
+    db: impl PgExecutor<'e>,
+    read: fn(&PgRow) -> Result<T, sqlx::Error>,
+) -> Result<Vec<T>, Error> {
+    let mut rows = query.fetch(db);
+    let mut all = Vec::new();
+    while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+        all.push(read(&row.map_err(backend)?).map_err(backend)?);
+        if all.len() % TURN == 0 {
+            yield_now().await;
+        }
+    }
+    Ok(all)
+}
+
 fn repo_limit(row: &PgRow) -> Result<RepoLimit, sqlx::Error> {
     Ok(RepoLimit {
         repo: row.try_get(0)?,
@@ -360,15 +383,8 @@ impl PgStore {
             "SELECT {NOTE} FROM notes
              WHERE lower(body) LIKE lower(?) ESCAPE '\\' ORDER BY ts, id"
         ));
-        let rows = sqlx::query(AssertSqlSafe(sql))
-            .bind(pattern)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(backend)?;
-        rows.iter()
-            .map(note)
-            .collect::<Result<_, _>>()
-            .map_err(backend)
+        let query = sqlx::query(AssertSqlSafe(sql)).bind(pattern);
+        read_all(query, &self.pool, note).await
     }
 
     async fn run(
@@ -727,39 +743,24 @@ async fn restore_in(tx: &mut PgConnection, board: &Snapshot) -> Result<(), Error
 async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
     // "C" is the order of the bytes, as on Turso, whatever the database's locale is.
     let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id COLLATE \"C\"");
-    let tasks = sqlx::query(AssertSqlSafe(tasks))
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(backend)?;
+    let tasks = read_all(sqlx::query(AssertSqlSafe(tasks)), &mut *conn, stored_task).await?;
     let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\"");
-    let notes = sqlx::query(AssertSqlSafe(notes))
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(backend)?;
+    let notes = read_all(sqlx::query(AssertSqlSafe(notes)), &mut *conn, note).await?;
     let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo COLLATE \"C\"";
-    let limits = sqlx::query(limits)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(backend)?;
+    let limits = read_all(sqlx::query(limits), &mut *conn, repo_limit).await?;
     let links = "SELECT task, blocker FROM task_blockers
          ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
-    let links = sqlx::query(links)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(backend)?;
+    let links = read_all(sqlx::query(links), &mut *conn, link).await?;
     let ends = "SELECT task, version, state, owner, ended_at FROM task_ends
          ORDER BY task COLLATE \"C\", version";
-    let ends = sqlx::query(ends).fetch_all(conn).await.map_err(backend)?;
-    let read = || {
-        Ok(Snapshot {
-            tasks: tasks.iter().map(stored_task).collect::<Result<_, _>>()?,
-            notes: notes.iter().map(note).collect::<Result<_, _>>()?,
-            repo_limits: limits.iter().map(repo_limit).collect::<Result<_, _>>()?,
-            links: links.iter().map(link).collect::<Result<_, _>>()?,
-            task_ends: ends.iter().map(task_end).collect::<Result<_, _>>()?,
-        })
-    };
-    read().map_err(backend)
+    let ends = read_all(sqlx::query(ends), conn, task_end).await?;
+    Ok(Snapshot {
+        tasks,
+        notes,
+        repo_limits: limits,
+        links,
+        task_ends: ends,
+    })
 }
 
 async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
@@ -1065,8 +1066,8 @@ impl Store for PgStore {
         if let Some(state) = state {
             query = query.bind(state);
         }
-        let rows = query.fetch_all(&self.pool).await.map_err(backend)?;
-        tasks(&rows)
+        let rows = read_all(query, &self.pool, task).await?;
+        Ok(links::gather(rows))
     }
 
     async fn snapshot(&self) -> Result<Snapshot, Error> {
@@ -1290,14 +1291,7 @@ impl Store for PgStore {
 
     async fn list_notes(&self, task_id: &str) -> Result<Vec<Note>, Error> {
         let sql = format!("SELECT {NOTE} FROM notes WHERE task = $1 ORDER BY ts, id");
-        let rows = sqlx::query(AssertSqlSafe(sql))
-            .bind(task_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(backend)?;
-        rows.iter()
-            .map(note)
-            .collect::<Result<_, _>>()
-            .map_err(backend)
+        let query = sqlx::query(AssertSqlSafe(sql)).bind(task_id);
+        read_all(query, &self.pool, note).await
     }
 }
