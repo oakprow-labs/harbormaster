@@ -708,3 +708,26 @@ fn a_task_that_is_still_open_keeps_its_count_however_many_there_were() {
     let kept = format!("{:?}", waker.state);
     assert!(!kept.contains("t1."), "a task that is gone is forgotten");
 }
+
+#[test]
+fn a_run_that_was_cut_off_is_no_failure_and_no_good_run() {
+    let mut waker = Waker::new(alice());
+    let seen = tasks(&[("t1", "pc/alice", 0)]);
+    assert!(waker.look(&seen, 1000).is_some());
+    waker.state.run_ended("pc/alice", false, 1000);
+    assert!(waker.look(&seen, 1061).is_some());
+    waker.state.run_cut_off("pc/alice");
+    // One failure is left, from 1000, and its minute is over.
+    assert!(waker.look(&seen, 1062).is_some());
+}
+
+#[test]
+fn a_waker_that_was_stopped_stays_stopped_with_the_switch_on() {
+    let mut waker = Waker::new(alice());
+    let seen = tasks(&[("t1", "pc/alice", 0)]);
+    waker.state.stop();
+    assert!(waker.state.stopped());
+    assert_eq!(waker.look(&seen, 1000), None);
+    waker.state.resume();
+    assert!(waker.look(&seen, 1001).is_some());
+}

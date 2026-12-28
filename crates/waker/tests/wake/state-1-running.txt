@@ -1,0 +1,3 @@
+harbormaster-waker state 1
+e77ebe1dc23cdcbd4d80bda40716d067
+{"stopped":false,"tasks":{"t ‮1":{"version":2,"starts":2}},"sessions":{"pc/alice":{"starts":[{"at":1000,"taskless_ping":true},{"at":1003,"taskless_ping":false}],"running":true,"group":4321,"failures":0,"failed_at":1001,"pings":{"7f23c70ac445e43f8c87b00dda1f6fe1":90},"forgotten_until":0}}}

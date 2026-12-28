@@ -98,6 +98,28 @@ fn the_format_stays_the_same() {
     assert_eq!(fs::read_to_string(folder.state()).unwrap(), text);
 }
 
+/// A run that is going on has its process group in the file, and one that is over has none.
+#[test]
+fn the_group_of_a_run_is_kept_until_the_run_is_over() {
+    let folder = Folder::new("group");
+    let text = include_str!("state-1-running.txt").replace("\r\n", "\n");
+    fs::write(folder.state(), &text).unwrap();
+    let file = StateFile::open(&folder.state()).unwrap();
+
+    let (mut waker, seen) = full();
+    waker.state.run_ended("pc/alice", true, 1002);
+    assert!(waker.look(&seen, 1003).is_some());
+    waker.state.run_in_group("pc/alice", 4321);
+    assert_eq!(file.load().unwrap(), waker.state);
+    file.save(&waker.state).unwrap();
+    assert_eq!(fs::read_to_string(folder.state()).unwrap(), text);
+
+    waker.state.run_cut_off("pc/alice");
+    file.save(&waker.state).unwrap();
+    let written = fs::read_to_string(folder.state()).unwrap();
+    assert!(!written.contains("group"), "{written}");
+}
+
 #[test]
 fn a_damaged_file_is_never_an_empty_state() {
     let folder = Folder::new("damaged");
