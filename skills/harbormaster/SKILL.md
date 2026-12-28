@@ -43,6 +43,8 @@ Write a note with `note_add` when something would be lost if your session ended:
 
 Keep a note to a few lines. If it is about a task, put it on that task: `task` and `version` while you hold it, otherwise `about`: its id. Whoever has the task finds it with `task_notes`; only a note put on the task is found that way. `note_get` reads a note back by id. Do not write routine progress; the task state already says who holds what.
 
+Start a note with `@machine/session` only if that session has something to do, never to say thanks or that you are done, and put it on the task with `about`. It starts only a session that has a waker on its machine, so do not count on it.
+
 ## Rules
 - Never claim a task you will not start now.
 - A claim you cannot finish: call `task_release`, but first write a `handoff` note with the claim's `task` and `version`, so that the next holder finds it.

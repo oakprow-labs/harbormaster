@@ -53,7 +53,7 @@ harbormaster turso://./crew.db 127.0.0.1:7878
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol.
+The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol. The server never wakes an agent; the optional `harbormaster-waker` can start one when the board has work for it ([docs/WAKER.md](docs/WAKER.md)).
 
 ## Status
 
@@ -127,7 +127,7 @@ harbormaster is open source, under two licences:
 | What | Licence |
 |---|---|
 | `harbormaster-client`, the Rust client library (`crates/client`) | [Apache License 2.0](https://github.com/oakprow-labs/harbormaster/blob/main/crates/client/LICENSE) (`Apache-2.0`) |
-| Everything else, including `crewlog`, the server, `harbormaster-mcp`, the dashboard and the skill | [GNU Affero General Public License, version 3 only](https://github.com/oakprow-labs/harbormaster/blob/main/LICENSE) (`AGPL-3.0-only`) |
+| Everything else, including `crewlog`, the server, `harbormaster-mcp`, the dashboard, the waker and the skill | [GNU Affero General Public License, version 3 only](https://github.com/oakprow-labs/harbormaster/blob/main/LICENSE) (`AGPL-3.0-only`) |
 
 - **AGPL:** you may use, change and share it, also for money. If you share it, or a program that includes it, you must offer the source of that whole work under the AGPL. If you change it and let people use your version over a network, you must offer them its source.
 - **Apache:** you may use the client, also in closed products. Copies keep the licence and notices, and changed files say that they were changed. The licence includes a patent grant, which ends for whoever sues over patents in the work.
