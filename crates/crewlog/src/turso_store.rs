@@ -313,6 +313,50 @@ fn task(row: &Row) -> Result<(Task, Option<Blocker>), turso::Error> {
     Ok((task, blocker))
 }
 
+/// A row of `list_sql`: a task, or a link if the column of the blocker has one.
+fn listed(row: &Row) -> Result<links::Listed, turso::Error> {
+    let Some(id) = nullable(row.get_value(12)?, text)? else {
+        return stored_task(row).map(links::Listed::Task);
+    };
+    let state = text(row.get_value(13)?)?;
+    let task = text(row.get_value(0)?)?;
+    Ok(links::Listed::Link(task, Blocker { id, state }))
+}
+
+/// The tasks of a list and, as rows of their own, their links. It is one statement, so they
+/// are from one moment. It does not ask for an order, which Turso gives far more slowly than
+/// the rows, or whether a task waits, a subquery that Turso runs for every row of a `CASE`.
+/// `links::assemble` does both.
+fn list_sql(state: Option<&str>) -> String {
+    let unfinished = links::unfinished(state);
+    // The index of the unfinished tasks is by repo, and Turso seeks in it only with a
+    // condition on the repo.
+    let repos: &[&str] = if unfinished {
+        &[" AND tasks.repo >= ''", " AND tasks.repo IS NULL"]
+    } else {
+        &[""]
+    };
+    // `CROSS JOIN` keeps the order: a few unfinished tasks find their links, and a longer
+    // list is read from the links, of which there may be none.
+    let joined = if unfinished {
+        "tasks CROSS JOIN task_blockers k"
+    } else {
+        "task_blockers k CROSS JOIN tasks"
+    };
+    let (filter, blocker_state) = (links::filter(state, "?1"), links::blocker_state());
+    let parts = repos.iter().flat_map(|repo| {
+        [
+            format!("SELECT {TASK}, NULL, NULL, NULL FROM tasks WHERE {filter}{repo}"),
+            format!(
+                "SELECT k.task, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, k.blocker, {blocker_state}
+                 FROM {joined} ON tasks.id = k.task WHERE {filter}{repo}"
+            ),
+        ]
+    });
+    parts.collect::<Vec<_>>().join(" UNION ALL ")
+}
+
 fn repo_limit(row: &Row) -> Result<RepoLimit, turso::Error> {
     Ok(RepoLimit {
         repo: text(row.get_value(0)?)?,
@@ -1275,15 +1319,9 @@ impl Store for TursoStore {
     }
 
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
-        let (filter, params) = match state {
-            None => (String::new(), vec![]),
-            Some(st) => (
-                format!("WHERE {} = ?1", links::reported("tasks")),
-                vec![s(st)],
-            ),
-        };
-        let sql = links::select(&format!("{TASK}, NULL"), &filter);
-        self.rows(&sql, params, task).await.map(links::gather)
+        let params = state.map(s).into_iter().collect();
+        let rows = self.rows(&list_sql(state), params, listed).await?;
+        Ok(links::assemble(rows))
     }
 
     async fn snapshot(&self) -> Result<Snapshot, Error> {
