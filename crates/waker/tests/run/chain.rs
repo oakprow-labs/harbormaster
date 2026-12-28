@@ -147,6 +147,25 @@ async fn a_switch_that_was_off_is_not_turned_on_again_from_the_board() {
     assert_eq!(work.lines("runs"), 1);
 }
 
+/// No run ends later that would write the state as well.
+#[tokio::test]
+async fn a_switch_seen_off_while_nobody_runs_is_remembered_too() {
+    let (server, mut client) = board().await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let text = shell("pc/alice", &work, "touch started");
+    let waker = Waker::start(server, config(&text), &state);
+    first_look(&state).await;
+    assert!(client.cancel_task(SWITCH_TASK, 0).await.unwrap());
+    assert!(matches!(waker.end().await, Ok(End::Switch)));
+
+    let version = switch(&mut client).await.version;
+    assert!(client.reopen_task(SWITCH_TASK, version).await.unwrap());
+    task(&mut client, "t1", "pc/alice").await;
+    let again = Waker::start(server, config(&text), &state);
+    assert!(matches!(again.end().await, Ok(End::Switch)));
+    assert!(work.names("").is_empty());
+}
+
 #[tokio::test]
 async fn a_board_without_the_switch_starts_nobody() {
     let server = crate::place::server().await;

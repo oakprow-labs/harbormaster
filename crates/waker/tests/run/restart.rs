@@ -2,6 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::net::SocketAddr;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -11,7 +12,9 @@ use harbormaster_waker::run::End;
 use harbormaster_waker::state::State;
 use harbormaster_waker::state_file::StateFile;
 
-use crate::place::{Folder, Waker, board, config, is_running, ping, shell, task, until};
+use crate::place::{
+    Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, ping, shell, task, until,
+};
 
 /// The program itself, which is ended if a test fails.
 struct Program(Child);
@@ -25,6 +28,8 @@ impl Program {
         let child = Command::new(env!("CARGO_BIN_EXE_harbormaster-waker"))
             .args(["run", &server.to_string()])
             .args([folder.0.join("config"), folder.0.clone()])
+            // As if an agent had started it.
+            .env("HARBORMASTER_WAKER_NOTE", "inherited")
             .stdin(Stdio::null())
             .stderr(said.unwrap())
             .spawn()
@@ -60,11 +65,16 @@ struct Scene {
 
 impl Scene {
     async fn new() -> Self {
+        Self::with(WAITS).await
+    }
+
+    /// With another script for pc/alice.
+    async fn with(script: &str) -> Self {
         let (server, mut client) = board().await;
         task(&mut client, "t1", "pc/alice").await;
         let work = Folder::new();
         let marker = shell("pc/marker", &work, "echo run >> marks");
-        let text = shell("pc/alice", &work, WAITS) + &marker;
+        let text = shell("pc/alice", &work, script) + &marker;
         let state = Folder::new();
         Self {
             server,
@@ -77,6 +87,17 @@ impl Scene {
 
     async fn runs(&self, times: usize) {
         until("a run", || self.work.lines("runs") >= times).await;
+    }
+
+    /// Starts pc/alice with a waker that then is killed, once it has written the group.
+    async fn outlives_its_waker(&self) {
+        let program = Program::start(self.server, &self.text, &self.state);
+        self.runs(1).await;
+        until("the group on disk", || {
+            self.state.read("state").contains("group")
+        })
+        .await;
+        program.kill();
     }
 
     /// Starts pc/marker, which shows that the waker has looked at the board since.
@@ -151,6 +172,74 @@ async fn an_agent_that_outlives_its_waker_still_has_a_time_limit() {
     assert_eq!(scene.work.lines("runs"), 1);
 }
 
+/// The start of a script whose agent has let go of its input, and with it of the lock, once
+/// it counts itself in `runs`.
+const LETS_GO: &str = "exec < /dev/null; ";
+
+#[tokio::test]
+async fn an_agent_without_its_input_is_not_started_a_second_time() {
+    let mut scene = Scene::with(&format!("{LETS_GO}{WAITS}")).await;
+    scene.outlives_its_waker().await;
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    waker.says("pc/alice: a run from before is not over").await;
+    scene.mark().await;
+    assert!(is_running(&scene.work.0.join("pid")));
+    assert!(!waker.said().contains("nobody saw"), "{}", waker.said());
+    scene.work.write("go", "");
+    waker.says("nobody saw how it ended").await;
+    assert_eq!(scene.work.lines("runs"), 1);
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_without_its_input_still_has_a_time_limit() {
+    let script = format!("{LETS_GO}{LEAVES_A_STUBBORN_ONE}; {WAITS}");
+    let scene = Scene::with(&script).await;
+    scene.outlives_its_waker().await;
+    let mut config = config(&scene.text);
+    config.sessions[0].limits.run_time = Duration::ZERO;
+    let waker = Waker::start(scene.server, config, &scene.state);
+    waker
+        .says("pc/alice: the run failed: it took too long")
+        .await;
+    for name in ["pid", "inner"] {
+        let file = scene.work.0.join(name);
+        until(name, || !is_running(&file)).await;
+    }
+    waker.quit().await.unwrap();
+    assert_eq!(scene.work.lines("runs"), 1);
+}
+
+/// After a restart of the machine the number of a group can be that of any program. It is
+/// not ended, though the time of the run is long over, and nobody is started beside it.
+#[tokio::test]
+async fn a_group_that_may_be_another_ones_is_left_alone() {
+    let mut scene = Scene::new().await;
+    dies_before_the_start(&mut scene).await;
+    let mut other = Command::new("cat");
+    other.stdin(Stdio::piped()).process_group(0);
+    let mut other = other.spawn().unwrap();
+    {
+        let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+        let mut state = file.load().unwrap();
+        state.run_in_group("pc/alice", other.id());
+        file.save(&state).unwrap();
+    }
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    let warning = format!("process group {} may be a run from before", other.id());
+    waker.says(&warning).await;
+    task(&mut scene.client, "t3", "pc/alice").await;
+    waker.says("pc/alice: a run is not over").await;
+    scene.mark().await;
+    assert_eq!(other.try_wait().unwrap(), None);
+    // It ends when its input does.
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+    waker.says("pc/alice: the run failed").await;
+    waker.quit().await.unwrap();
+    assert_eq!(scene.work.lines("runs"), 0);
+}
+
 /// Replaces the task by a ping, as if the waker saw that and died after it wrote that it
 /// starts pc/alice, and before it did.
 async fn dies_before_the_start(scene: &mut Scene) {
@@ -215,6 +304,52 @@ async fn a_run_with_an_unknown_group_holds_its_session() {
     assert!(matches!(waker.quit().await, Ok(End::Quit)));
     assert_eq!(scene.work.lines("runs"), 0);
     drop(held);
+}
+
+/// The time of a run counts from its start, not from that of the waker that watches it.
+#[tokio::test]
+async fn the_time_of_a_run_from_before_counts_from_its_start() {
+    let mut scene = Scene::new().await;
+    dies_before_the_start(&mut scene).await;
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    waker.says("nobody saw how it ended").await;
+    waker.quit().await.unwrap();
+    let names = scene.state.names("run-pc_alice-");
+    let held = File::open(scene.state.0.join(&names[0])).unwrap();
+    held.lock().unwrap();
+    // This start was in 1970.
+    write_start(&mut scene).await;
+
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    scene.mark().await;
+    drop(held);
+    waker
+        .says("pc/alice: the run failed: it took too long")
+        .await;
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_gets_no_ids_that_its_waker_was_started_with() {
+    let script = "env > env; echo run >> runs";
+    let scene = Scene::with(script).await;
+    let _program = Program::start(scene.server, &scene.text, &scene.state);
+    scene.runs(1).await;
+    let env = scene.work.read("env");
+    assert!(env.contains("HARBORMASTER_WAKER_TASK=t1\n"), "{env}");
+    assert!(!env.contains("inherited"), "{env}");
+}
+
+/// The main program of a run ends with the waker in any case; what it started does not.
+#[tokio::test]
+async fn a_waker_that_ends_takes_all_that_its_runs_started_with_it() {
+    let scene = Scene::with(&format!("{LEAVES_A_STUBBORN_ONE}; {WAITS}")).await;
+    let waker = Waker::start(scene.server, config(&scene.text), &scene.state);
+    scene.runs(1).await;
+    waker.says("started").await;
+    assert!(matches!(waker.quit().await, Ok(End::Quit)));
+    let inner = scene.work.0.join("inner");
+    until("the end of the inner process", || !is_running(&inner)).await;
 }
 
 /// A waker that is asked to end takes its runs with it, as nobody would watch them. That

@@ -98,6 +98,11 @@ pub fn shell(name: &str, folder: &Folder, script: &str) -> String {
     format!("[{name}]\nprogram = /bin/sh\narg = -c\narg = {script}\ndir = {dir}\n")
 }
 
+/// A script that leaves a process behind which ignores the request to end, with its id in
+/// the file `inner`.
+pub const LEAVES_A_STUBBORN_ONE: &str =
+    "(trap '' TERM; while [ -e $PWD ]; do sleep 1; done) & echo $! > inner";
+
 /// The config with this text, for tests that do not wait two seconds for each look.
 pub fn config(text: &str) -> Config {
     let mut config = Config::parse(text).unwrap();

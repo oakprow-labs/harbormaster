@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use harbormaster_waker::run::{End, RunError};
 
-use crate::place::{Folder, Waker, board, config, is_running, ping, shell, task, until};
+use crate::place::{
+    Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, ping, shell, task, until,
+};
 
 #[tokio::test]
 async fn an_agent_gets_the_ids_in_its_environment_and_nothing_else_from_the_board() {
@@ -96,6 +98,20 @@ async fn the_output_that_is_kept_has_a_limit_and_a_file_in_the_folder() {
     waker.quit().await.unwrap();
 }
 
+/// The rest is read too: an agent whose output has no reader is ended by its next line.
+#[tokio::test]
+async fn an_agent_with_more_output_than_is_kept_can_go_on() {
+    let (server, mut client) = board().await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let script = "exec head -c 3000000 /dev/zero";
+    let waker = Waker::start(server, config(&shell("pc/alice", &work, script)), &state);
+    task(&mut client, "t1", "pc/alice").await;
+    waker.says("pc/alice: the run").await;
+    let said = waker.said();
+    assert!(said.contains("the run is over"), "{said}");
+    waker.quit().await.unwrap();
+}
+
 /// The agent and what it started ignore the request to end.
 #[tokio::test]
 async fn a_run_past_its_time_ends_with_everything_it_started() {
@@ -178,6 +194,62 @@ async fn a_write_that_fails_later_ends_the_runs_too() {
     assert!(matches!(ended, Err(RunError::State(_))), "{ended:?}");
     until("the end of the agent", || !is_running(&pid)).await;
     assert!(work.names("bob").is_empty());
+}
+
+/// The runs end at different times, and no end can be written.
+#[tokio::test]
+async fn a_failed_write_ends_every_run_whole_and_not_only_the_first() {
+    let (server, mut client) = board().await;
+    let state = Folder::new();
+    let (first, early, late) = (Folder::new(), Folder::new(), Folder::new());
+    let waits = "while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done";
+    let stays = format!("{LEAVES_A_STUBBORN_ONE}; {waits}");
+    let text = shell("pc/first", &first, waits)
+        + &shell("pc/early", &early, &stays)
+        + &shell("pc/late", &late, &stays);
+    let waker = Waker::start(server, config(&text), &state);
+    for name in ["first", "early", "late"] {
+        task(&mut client, name, &format!("pc/{name}")).await;
+    }
+    until("three groups on disk", || {
+        state.read("state").matches("group").count() == 3
+    })
+    .await;
+    for folder in [&early, &late] {
+        until("the inner process", || folder.lines("inner") == 1).await;
+    }
+    std::fs::create_dir(state.0.join("state.new")).unwrap();
+    // What this one leaves is ended by force some seconds from now, and what the late one
+    // has started some seconds after the first one has ended.
+    early.write("go", "");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    first.write("go", "");
+    let ended = waker.end().await;
+    assert!(matches!(ended, Err(RunError::State(_))), "{ended:?}");
+    for folder in [&early, &late] {
+        let inner = folder.0.join("inner");
+        until("the end of the inner process", || !is_running(&inner)).await;
+    }
+}
+
+/// The next look is far away, so the end of the run is all that happens.
+#[tokio::test]
+async fn an_end_that_cannot_be_written_ends_the_waker() {
+    let (server, mut client) = board().await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let script = "while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done";
+    let mut config = config(&shell("pc/alice", &work, script));
+    config.poll = Duration::from_secs(600);
+    task(&mut client, "t1", "pc/alice").await;
+    let waker = Waker::start(server, config, &state);
+    until("the group on disk", || {
+        state.read("state").contains("group")
+    })
+    .await;
+    std::fs::create_dir(state.0.join("state.new")).unwrap();
+    work.write("go", "");
+    let ended = waker.end().await;
+    assert!(matches!(ended, Err(RunError::State(_))), "{ended:?}");
 }
 
 #[tokio::test]

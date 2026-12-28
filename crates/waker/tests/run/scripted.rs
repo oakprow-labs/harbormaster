@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use harbormaster_waker::rules::SWITCH_TASK;
 use harbormaster_waker::run::End;
@@ -12,8 +13,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::place::{Folder, Waker, config, shell, until};
 
-/// How often each request came.
-type Counts = Arc<Mutex<BTreeMap<String, usize>>>;
+/// When each request came.
+type Counts = Arc<Mutex<BTreeMap<String, Vec<Instant>>>>;
 
 /// A server whose answers are what `answer` gives for a request and its number, from 1.
 async fn server(answer: fn(&str, usize) -> Value) -> (SocketAddr, Counts) {
@@ -37,9 +38,9 @@ async fn serve(stream: TcpStream, answer: fn(&str, usize) -> Value, counts: Coun
         let op = request["op"].as_str().unwrap().to_owned();
         let number = {
             let mut counts = counts.lock().unwrap();
-            let count = counts.entry(op.clone()).or_default();
-            *count += 1;
-            *count
+            let times = counts.entry(op.clone()).or_default();
+            times.push(Instant::now());
+            times.len()
         };
         let reply = format!("{}\n", answer(&op, number));
         if to.write_all(reply.as_bytes()).await.is_err() {
@@ -49,7 +50,14 @@ async fn serve(stream: TcpStream, answer: fn(&str, usize) -> Value, counts: Coun
 }
 
 fn count(counts: &Counts, op: &str) -> usize {
-    counts.lock().unwrap().get(op).copied().unwrap_or(0)
+    counts.lock().unwrap().get(op).map_or(0, Vec::len)
+}
+
+/// The time from the first request of this kind to the one with this number.
+async fn time_until(counts: &Counts, op: &str, number: usize) -> Duration {
+    until("more requests", || count(counts, op) >= number).await;
+    let counts = counts.lock().unwrap();
+    counts[op][number - 1] - counts[op][0]
 }
 
 fn switch(state: &str) -> Value {
@@ -142,5 +150,37 @@ async fn a_task_with_too_many_pings_is_counted_once() {
     assert_eq!(count(&counts, "list_notes"), 1);
     assert_eq!(waker.said().matches("too many pings").count(), 1);
     assert!(work.names("").is_empty());
+    waker.quit().await.unwrap();
+}
+
+/// A loaded machine can only make these waits longer.
+#[tokio::test]
+async fn a_slow_look_is_followed_by_a_long_wait() {
+    const SLOW: Duration = Duration::from_millis(200);
+    let (addr, counts) = server(|op, _| {
+        if op == "list_tasks" {
+            std::thread::sleep(SLOW);
+            return json!({"tasks": []});
+        }
+        one_task(op)
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    let time = time_until(&counts, "list_tasks", 2).await;
+    assert!(time >= 10 * SLOW, "{time:?}");
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn looks_that_fail_come_less_and_less_often() {
+    let (addr, counts) = server(|_, _| json!({"error": "no"})).await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let mut config = config(&shell("pc/alice", &work, "touch started"));
+    config.poll = Duration::from_millis(100);
+    let waker = Waker::start(addr, config, &state);
+    let time = time_until(&counts, "get_task", 4).await;
+    assert!(time >= Duration::from_millis(200 + 400 + 800), "{time:?}");
     waker.quit().await.unwrap();
 }
