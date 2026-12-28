@@ -72,6 +72,8 @@ The server is an IP address and a port, never a name. `--dry-run` looks once, sa
 | `HARBORMASTER_WAKER_NOTE_TASK` | the task that this ping is about, if any |
 | `HARBORMASTER_WAKER_PINGS` | how many different pings this run answers |
 
+Where `/bin/sh` is dash, as on Debian and Ubuntu, environment variables whose names are not plain shell names, for example with a dot, do not reach the agent.
+
 It reads everything else from the board itself. It must work under the name in `HARBORMASTER_WAKER_SESSION`: a task for `pc/alice` cannot be claimed by `pc/alice-7f3c`. Its standard input is empty. What it prints goes to a file `output-….log` in the waker's folder, which holds the last run only, and at most its first 1 MiB.
 
 ## The limits
@@ -107,6 +109,8 @@ harbormaster-waker stop --now 127.0.0.1:7878 ~/.local/state/harbormaster-waker
 ```
 
 This also ends the waker here and the process groups of its runs, also of runs that an earlier waker left. It works without the board, but then it fails and says that other machines may go on. Agents on other machines finish by themselves; use `stop --now` there as well.
+
+**Do not interrupt `stop --now`.** A run that ignores the request to end is only ended by force a few seconds later. If you did interrupt it, run it again or use `status`, and end by hand the process groups that it names.
 
 **It does not see a program that an agent moved out of its process group**, for example with `setsid`. Such a program may go on after `stop --now` and after the time limit of a run. On Linux this lists the processes that still have the variable every agent gets, unless they removed it:
 

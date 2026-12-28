@@ -232,7 +232,8 @@ pub async fn forget_run(folder: &Path, session: &str) -> Answer {
 }
 
 /// Ends this machine's waker and the process groups of all runs, also of those that an
-/// earlier waker left behind. A program that left its group is not seen. No waker with this folder starts anybody until a person starts it again.
+/// earlier waker left behind. A program that left its group is not seen. No waker with this
+/// folder starts anybody until a person starts it again.
 pub async fn end_here(folder: &Path, mut say: impl FnMut(&str)) -> Answer {
     let path = folder.join("state");
     let until = Instant::now() + WAKER_ENDS;
