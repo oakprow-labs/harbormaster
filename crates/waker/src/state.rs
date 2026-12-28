@@ -47,8 +47,11 @@ pub(crate) struct TaskStarts {
 pub(crate) struct SessionState {
     /// In the order they happened.
     pub(crate) starts: Vec<StartedAt>,
-    /// Set together with the start and cleared by [`State::run_ended`].
+    /// Set together with the start and cleared when the run is over.
     pub(crate) running: bool,
+    /// The process group of the run, for a waker that did not start it itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) group: Option<u32>,
     /// In a row.
     pub(crate) failures: u32,
     pub(crate) failed_at: i64,
@@ -77,6 +80,11 @@ impl State {
         self.stopped
     }
 
+    /// Notes that the switch was seen off. Only [`State::resume`] undoes it.
+    pub fn stop(&mut self) {
+        self.stopped = true;
+    }
+
     /// For a person who starts this waker again after the switch was off.
     pub fn resume(&mut self) {
         self.stopped = false;
@@ -95,12 +103,27 @@ impl State {
         let Some(session) = self.sessions.get_mut(session) else {
             return;
         };
-        session.running = false;
+        session.over();
         if well {
             session.failures = 0;
         } else {
             session.failures = session.failures.saturating_add(1);
             session.failed_at = now;
+        }
+    }
+
+    /// Notes the process group of the run of `session`, once it has one.
+    pub fn run_in_group(&mut self, session: &str, group: u32) {
+        if let Some(session) = self.sessions.get_mut(session) {
+            session.group = session.running.then_some(group);
+        }
+    }
+
+    /// Notes that the waker ended the run of `session` because it ends itself. That says
+    /// nothing about how the run went.
+    pub fn run_cut_off(&mut self, session: &str) {
+        if let Some(session) = self.sessions.get_mut(session) {
+            session.over();
         }
     }
 
@@ -135,6 +158,11 @@ impl State {
 }
 
 impl SessionState {
+    fn over(&mut self) {
+        self.running = false;
+        self.group = None;
+    }
+
     /// Whether the ping was handled or is too old. If it was handled, this arrival is kept,
     /// so that the text is remembered for as long as notes with it are new.
     pub(crate) fn seen(&mut self, key: &str, arrived: Option<i64>) -> bool {
@@ -174,6 +202,7 @@ impl SessionState {
 
     pub(crate) fn started(&mut self, at: i64, taskless_ping: bool) {
         self.running = true;
+        self.group = None;
         self.starts.push(StartedAt { at, taskless_ping });
         let extra = self.starts.len().saturating_sub(REMEMBERED_STARTS);
         self.starts.drain(..extra);

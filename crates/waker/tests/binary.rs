@@ -49,3 +49,20 @@ fn anything_else_is_a_wrong_call() {
     }
     assert_eq!(run(&["check", "no such file"]).status.code(), Some(1));
 }
+
+#[test]
+fn a_run_needs_an_address_and_a_config() {
+    // A name could lead to another server tomorrow.
+    let output = run(&["run", "localhost:7878", "config", "folder"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("is not an address with a port"), "{error}");
+
+    let output = run(&["run", "127.0.0.1:9", "no such file", "folder"]);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("nobody is started: \"no such file\""),
+        "{error}"
+    );
+}

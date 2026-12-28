@@ -1,0 +1,501 @@
+//! One run of an agent: starting it, keeping its output and ending it with everything it
+//! started.
+//!
+//! The standard input of a run is an empty file that the run has locked. The lock is gone
+//! when the last process that has it open is gone, whoever started that and whether the
+//! waker still lives or not. A process id could not show that, as ids are used again.
+//!
+//! An agent can let go of its input and go on. So a run that another waker started is over
+//! only if the lock is gone and its process group too.
+//!
+//! The next waker has to know that group whenever this one dies. So a run begins as a shell
+//! that waits: it becomes the program once the group is on disk, and ends if the waker does.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, PipeWriter, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
+use tokio::net::unix::pipe::Receiver;
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::{sleep, timeout};
+
+use crate::config::Session;
+use crate::fnv;
+use crate::rules::Start;
+use crate::state_file::private;
+use crate::waker::now;
+
+/// How long a run has between the request to end and the end by force.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// How long to wait before another look at whether a run is over.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+
+/// How much later than the start in the state, in seconds, a run may have begun. The write
+/// of the state is between the two.
+const START_TAKES: i64 = 10;
+
+/// How much of a run's output is kept, in bytes.
+const MOST_OUTPUT: usize = 1 << 20;
+
+/// Waits for the word, then becomes the program, which has the same process id. If the waker
+/// is gone there is no word, and it ends. The program and its arguments are parameters, so
+/// the shell reads nothing in them. Until the word the lock is where errors go, as a program
+/// can be given no other open file.
+const WAIT_FOR_THE_WORD: &str = r#"read -r word && [ "$word" = go ] && exec "$@" <&2 2>&1"#;
+
+/// How a run went.
+#[derive(Debug)]
+pub(crate) enum How {
+    Well,
+    Failed(String),
+    /// The waker ended it because it ends itself.
+    CutOff,
+}
+
+/// Becomes true when all runs are to be ended.
+pub(crate) type Cut = watch::Receiver<bool>;
+
+/// The files of one session in the waker's folder.
+#[derive(Debug, Clone)]
+pub(crate) struct Files {
+    lock: PathBuf,
+    output: PathBuf,
+}
+
+impl Files {
+    /// A session's name can have `..`, `\` and the like in it, so the file has only its
+    /// letters and digits. The hash keeps two names apart, also where `A` and `a` are one.
+    pub(crate) fn new(folder: &Path, session: &str) -> Self {
+        let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+        let start: String = session.chars().take(40).map(plain).collect();
+        let name = format!("{start}-{}", fnv::hash(session.as_bytes()));
+        Self {
+            lock: folder.join(format!("run-{name}.lock")),
+            output: folder.join(format!("output-{name}.log")),
+        }
+    }
+
+    /// The locked file for the standard input of a run. An error if a run has it.
+    fn take(&self) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(true);
+        let file = private(&mut options).open(&self.lock)?;
+        file.try_lock()?;
+        Ok(file)
+    }
+
+    /// Whether no process of a run is left. If that is unknown, one may be.
+    pub(crate) fn is_free(&self) -> bool {
+        self.take().is_ok()
+    }
+
+    async fn free(&self) {
+        while !self.is_free() {
+            sleep(LOOK_AGAIN).await;
+        }
+    }
+}
+
+/// An agent that was started. Dropping it ends only the program itself.
+pub(crate) struct Run {
+    child: Child,
+    group: u32,
+    output: JoinHandle<()>,
+    files: Files,
+}
+
+/// A run whose program has not begun. Dropping it ends it.
+pub(crate) struct Waiting {
+    run: Run,
+    word: PipeWriter,
+}
+
+impl Waiting {
+    pub(crate) fn group(&self) -> u32 {
+        self.run.group
+    }
+
+    /// Lets the program begin. The state on disk must have the group by now.
+    pub(crate) fn go(mut self) -> Run {
+        // An error means that the shell has ended, which `finish` sees.
+        let _ = self.word.write_all(b"go\n");
+        self.run
+    }
+}
+
+impl Run {
+    /// Prepares the session's program. What woke it is only in its environment.
+    pub(crate) fn prepare(session: &Session, start: &Start, files: Files) -> io::Result<Waiting> {
+        can_be_started(&session.program)?;
+        let input = files.take()?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let log = private(&mut options).open(&files.output)?;
+        let (from, to) = io::pipe()?;
+        let from = Receiver::from_owned_fd(OwnedFd::from(from))?;
+
+        let (wait, word) = io::pipe()?;
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", WAIT_FOR_THE_WORD, "sh"])
+            .arg(&session.program)
+            .args(&session.args)
+            .stdin(wait)
+            .stdout(to)
+            .stderr(input)
+            .process_group(0)
+            .kill_on_drop(true);
+        if let Some(dir) = &session.dir {
+            command.current_dir(dir);
+        }
+        for (name, value) in [
+            ("SESSION", Some(start.session.clone())),
+            ("TASK", start.task.clone()),
+            ("TASKS", Some(start.tasks.to_string())),
+            ("NOTE", start.note.clone()),
+            ("NOTE_TASK", start.note_task.clone()),
+            ("PINGS", Some(start.pings.to_string())),
+        ] {
+            let name = format!("HARBORMASTER_WAKER_{name}");
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let child = command.spawn()?;
+        let group = child
+            .id()
+            .ok_or_else(|| io::Error::other("it has no process id"))?;
+        let run = Self {
+            child,
+            group,
+            output: tokio::spawn(keep(from, log)),
+            files,
+        };
+        Ok(Waiting { run, word })
+    }
+
+    /// Waits for the end of the run, or ends it after `limit` or on `cut`. When this
+    /// returns, nothing of the run has its input open any more.
+    pub(crate) async fn finish(mut self, limit: Duration, mut cut: Cut) -> How {
+        let how = tokio::select! {
+            status = self.child.wait() => match status {
+                Ok(status) if status.success() => How::Well,
+                // The shell gives these; its reason is in the output.
+                Ok(status) if matches!(status.code(), Some(126 | 127)) => {
+                    How::Failed(format!("could not start, or ended as if: {status}"))
+                }
+                Ok(status) => How::Failed(status.to_string()),
+                Err(e) => How::Failed(e.to_string()),
+            },
+            () = sleep(limit) => too_long(),
+            () = is_cut(&mut cut) => How::CutOff,
+        };
+        // Also after a good end: what is left in the group would run with no limit. As long
+        // as something is left, the system gives the number to no other group.
+        end_group(self.group).await;
+        let _ = self.child.wait().await;
+        // Something that left the group may still have the output open.
+        if timeout(Duration::from_secs(1), &mut self.output)
+            .await
+            .is_err()
+        {
+            self.output.abort();
+        }
+        self.files.free().await;
+        how
+    }
+}
+
+/// An error if there is no program here that may be started. The rest shows only when the
+/// shell tries.
+fn can_be_started(program: &Path) -> io::Result<()> {
+    let meta = program.metadata()?;
+    if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+        return Ok(());
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+/// A run that another waker started.
+pub(crate) struct OldRun {
+    files: Files,
+    /// As the state has it. If it has none, the program never began.
+    group: Option<u32>,
+    pub(crate) left: Left,
+}
+
+/// What there was of an old run when this waker began.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Left {
+    Nothing,
+    /// It goes on, and this is its group.
+    Group(u32),
+    /// Something has the lock, but no group is known. The shell that waits has it for a
+    /// moment after its waker died.
+    NoGroup,
+    /// The number of its group is in use, by the run or by something that got it later.
+    Unsure(u32),
+}
+
+impl OldRun {
+    /// `started` is when it was started, in Unix seconds.
+    pub(crate) async fn find(files: Files, group: Option<u32>, started: i64) -> Self {
+        let left = match (files.is_free(), group) {
+            (false, Some(group)) => Left::Group(group),
+            (false, None) => Left::NoGroup,
+            (true, Some(group)) if may_exist(group).await => {
+                if is_led_since(group, started).await {
+                    Left::Group(group)
+                } else {
+                    Left::Unsure(group)
+                }
+            }
+            (true, _) => Left::Nothing,
+        };
+        Self { files, group, left }
+    }
+
+    /// Waits until nothing is left of the run and its group.
+    async fn over(&self) {
+        loop {
+            self.files.free().await;
+            match self.group {
+                Some(group) if may_exist(group).await => sleep(LOOK_AGAIN).await,
+                _ => return,
+            }
+        }
+    }
+
+    /// Waits for the end of the run, or ends it after `limit` or on `cut`, if its group is
+    /// known for sure.
+    pub(crate) async fn finish(self, limit: Duration, mut cut: Cut) -> How {
+        let unseen = How::Failed("nobody saw how it ended".into());
+        if self.left == Left::Nothing {
+            return unseen;
+        }
+        let how = tokio::select! {
+            biased;
+            () = self.over() => return unseen,
+            () = sleep(limit) => too_long(),
+            () = is_cut(&mut cut) => How::CutOff,
+        };
+        if let Left::Group(group) = self.left {
+            end_group(group).await;
+        }
+        self.over().await;
+        how
+    }
+}
+
+fn too_long() -> How {
+    How::Failed("it took too long".into())
+}
+
+async fn is_cut(cut: &mut Cut) {
+    // An error means that the waker is gone, which is the same.
+    let _ = cut.wait_for(|cut| *cut).await;
+}
+
+/// Copies the output of a run up to the limit, and reads the rest so that the run can go on.
+async fn keep(mut from: Receiver, mut to: File) {
+    let mut left = Some(MOST_OUTPUT);
+    let mut buffer = [0; 8 * 1024];
+    while let Ok(read @ 1..) = from.read(&mut buffer).await {
+        let Some(room) = left else { continue };
+        let kept = &buffer[..read.min(room)];
+        let mut written = to.write_all(kept);
+        if read > room {
+            written = written.and_then(|()| to.write_all(b"\n[the rest is left out]\n"));
+        }
+        left = (written.is_ok() && read <= room).then(|| room - read);
+    }
+}
+
+/// Asks every process of the group to end, and ends what is left after a while.
+async fn end_group(group: u32) {
+    if send(group, "TERM").await {
+        sleep(GRACE).await;
+        send(group, "KILL").await;
+    }
+}
+
+/// Sends a signal to a whole group; false if there is none. While `kill` cannot be started,
+/// as on a machine with no room for more processes, it is tried again.
+async fn send(group: u32, name: &str) -> bool {
+    loop {
+        match signal(group, name).await {
+            Some(sent) => return sent,
+            None => sleep(LOOK_AGAIN).await,
+        }
+    }
+}
+
+/// Whether there is a group with this number. If that is unknown, there may be.
+async fn may_exist(group: u32) -> bool {
+    signal(group, "0").await != Some(false)
+}
+
+/// Sends a signal to a whole group, or none if the name is `0`: whether there is a group to
+/// send it to, if that can be told. The standard library cannot do this, so the system's
+/// `kill` program does.
+async fn signal(group: u32, name: &str) -> Option<bool> {
+    // To `kill`, 0 is the waker's own group and -1 is every process there is.
+    if group <= 1 {
+        return Some(false);
+    }
+    let status = system("kill")?
+        .args(["-s", name, "--", &format!("-{group}")])
+        .stdout(Stdio::null())
+        .status()
+        .await;
+    match status.ok()?.code()? {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the first process of the group is there and began when the run did. A number is
+/// given out again only after its group is gone, so a later group began later.
+async fn is_led_since(group: u32, started: i64) -> bool {
+    let Some(mut ps) = system("ps") else {
+        return false;
+    };
+    let output = ps.args(["-o", "etime=", "-p", &group.to_string()]);
+    let Ok(output) = output.output().await else {
+        return false;
+    };
+    let age = std::str::from_utf8(&output.stdout).ok().and_then(seconds);
+    age.is_some_and(|age| {
+        let began = now().saturating_sub(age);
+        // Both clocks are cut to whole seconds.
+        (started.saturating_sub(1)..=started.saturating_add(START_TAKES)).contains(&began)
+    })
+}
+
+/// The seconds in a time as `ps` writes it: `[[days-]hours:]minutes:seconds`.
+fn seconds(time: &str) -> Option<i64> {
+    let (days, time) = time.trim().split_once('-').unwrap_or(("0", time.trim()));
+    let mut seconds: i64 = days.parse().ok()?;
+    let parts: Vec<_> = time.split(':').collect();
+    let hours = match parts.len() {
+        2 => &["0"][..],
+        3 => &[],
+        _ => return None,
+    };
+    for (part, size) in hours.iter().chain(&parts).zip([24, 60, 60]) {
+        let part = part.parse().ok().filter(|part| (0..size).contains(part))?;
+        seconds = seconds.checked_mul(size)?.checked_add(part)?;
+    }
+    Some(seconds)
+}
+
+/// A program of the system, not one that the search path names.
+fn system(name: &str) -> Option<Command> {
+    let path = ["/bin", "/usr/bin"].map(|folder| Path::new(folder).join(name));
+    let mut command = Command::new(path.into_iter().find(|path| path.exists())?);
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    Some(command)
+}
+
+/// Tries it out: whether a process in a group of its own can be ended through its group, and
+/// whether it shows that the group is there and then gone.
+pub(crate) async fn can_end_groups() -> bool {
+    use std::os::unix::process::ExitStatusExt;
+
+    // It waits for input that never comes, and ends by itself when the waker does.
+    let child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn();
+    let Ok(mut child) = child else {
+        return false;
+    };
+    let input = child.stdin.take();
+    let Some(group) = child.id() else {
+        return false;
+    };
+    let sent = signal(group, "0").await == Some(true) && signal(group, "KILL").await == Some(true);
+    let ended = sent
+        && matches!(timeout(GRACE, child.wait()).await, Ok(Ok(status)) if status.signal() == Some(9))
+        && signal(group, "0").await == Some(false);
+    drop(input);
+    ended
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::{Files, Run, seconds};
+    use crate::config::Config;
+    use crate::rules::Start;
+
+    /// As when the waker is killed before it has written the group.
+    #[tokio::test]
+    async fn a_program_does_not_begin_if_its_waker_dies_first() {
+        let name = format!("harbormaster-waker-agent-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let dir = folder.display();
+        let text = format!("[pc/a]\nprogram = /bin/sh\narg = -c\narg = touch began\ndir = {dir}");
+        let session = &Config::parse(&text).unwrap().sessions[0];
+        let start = Start {
+            session: "pc/a".into(),
+            task: None,
+            tasks: 0,
+            note: None,
+            note_task: None,
+            pings: 0,
+        };
+        let files = Files::new(&folder, "pc/a");
+        let waiting = Run::prepare(session, &start, files.clone()).unwrap();
+        assert!(!files.is_free());
+        // Only the pipe is closed here, as nobody else would end the shell.
+        let mut run = waiting.run;
+        drop(waiting.word);
+        let ended = timeout(Duration::from_secs(60), run.child.wait()).await;
+        let began = folder.join("began").exists();
+        let is_free = files.is_free();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!ended.unwrap().unwrap().success());
+        assert!(!began && is_free);
+    }
+
+    #[test]
+    fn a_time_of_ps_is_read_in_all_its_forms() {
+        for (time, expected) in [
+            ("   00:00\n", Some(0)),
+            ("01:09", Some(69)),
+            ("59:59", Some(3599)),
+            ("01:00:00", Some(3600)),
+            ("23:59:59", Some(86_399)),
+            ("1-00:00:00", Some(86_400)),
+            ("123-04:05:06", Some(123 * 86_400 + 4 * 3600 + 5 * 60 + 6)),
+            ("", None),
+            ("7", None),
+            ("00:60", None),
+            ("24:00:00", None),
+            ("-1:00", None),
+            ("1:2:3:4", None),
+            ("9223372036854775807-00:00:00", None),
+        ] {
+            assert_eq!(seconds(time), expected, "{time:?}");
+        }
+    }
+}
