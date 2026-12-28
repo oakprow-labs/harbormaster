@@ -17,4 +17,4 @@ Revisit: if another harness wants the same text, the file is plain Markdown and 
 
 Edit (2026-12-24): the skill now gives the tools their plain names, such as `task_claim`, because other MCP clients show other prefixes ([ADR 0085](0085-plain-tool-names-in-the-skill.md)). It is no longer for Claude Code only.
 
-Edit (2026-12-28, PR #PRNUM): how well agents follow the skill has now had a first trial: eight real Claude Code sessions, one run per scenario, one model. The decisions entry of that PR says what held, what did not and what changed in the skill. One run each gives no rates, and no other program was tried.
+Edit (2026-12-28, PR #153): how well agents follow the skill has now had a first trial: eight real Claude Code sessions, one run per scenario, one model. The decisions entry of that PR says what held, what did not and what changed in the skill. One run each gives no rates, and no other program was tried.
