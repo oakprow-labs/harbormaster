@@ -31,6 +31,13 @@ fn load(path: &Path) -> Result<State, StateError> {
     StateFile::open(path)?.load()
 }
 
+/// A saved state file. The one in the repository spells out the character that turns text
+/// around, so that whoever reads it sees it.
+fn saved(text: &str) -> String {
+    assert_eq!(text.matches("<U+202E>").count(), 1);
+    text.replace("\r\n", "\n").replace("<U+202E>", "\u{202e}")
+}
+
 /// A state with something in every part of it.
 fn full() -> (Waker, Seen) {
     let mut waker = Waker::new(alice());
@@ -89,7 +96,7 @@ fn a_restart_after_the_write_starts_nothing_twice() {
 #[test]
 fn the_format_stays_the_same() {
     let folder = Folder::new("format");
-    let text = include_str!("state-1.txt").replace("\r\n", "\n");
+    let text = saved(include_str!("state-1.txt"));
     fs::write(folder.state(), &text).unwrap();
     let file = StateFile::open(&folder.state()).unwrap();
     let state = file.load().unwrap();
