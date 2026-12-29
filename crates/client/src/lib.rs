@@ -325,9 +325,15 @@ impl Client {
             .get(key)
             .and_then(Value::as_bool)
             .ok_or_else(|| Error::Protocol(format!("reply has no `{key}`")))?;
+        let lease_until = match reply.get("lease_until") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_i64().filter(|until| *until >= 0).ok_or_else(|| {
+                Error::Protocol("`lease_until` is not a non-negative Unix time".into())
+            })?),
+        };
         Ok(Lease {
             granted,
-            lease_until: reply.get("lease_until").and_then(Value::as_i64),
+            lease_until: if granted { lease_until } else { None },
         })
     }
 

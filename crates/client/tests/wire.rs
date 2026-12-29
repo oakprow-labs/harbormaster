@@ -578,6 +578,39 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
     finish(c, server);
 }
 
+#[tokio::test]
+async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
+    let leased =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
+    let (mut c, server) = scripted(vec![
+        (leased, r#"{"claimed":true,"lease_until":"1766275500"}"#),
+        (
+            leased,
+            r#"{"claimed":true,"lease_until":18446744073709551615}"#,
+        ),
+        (leased, r#"{"claimed":true,"lease_until":-1}"#),
+        (leased, r#"{"claimed":true,"lease_until":1766275500}"#),
+        (leased, r#"{"claimed":false,"lease_until":1766275500}"#),
+    ])
+    .await;
+    for case in 0..3 {
+        let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
+        assert!(
+            matches!(got, Err(Error::Protocol(_))),
+            "case {case}: {got:?}"
+        );
+        assert!(c.is_usable());
+    }
+    let granted = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
+    assert_eq!(
+        (granted.granted, granted.lease_until),
+        (true, Some(1_766_275_500))
+    );
+    let refused = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
+    assert_eq!((refused.granted, refused.lease_until), (false, None));
+    finish(c, server);
+}
+
 /// The test above is a program that does not call `show_briefs`: it sends no new field.
 #[tokio::test]
 async fn a_program_that_shows_briefs_says_so_when_it_asks_for_a_task_and_only_then() {
