@@ -159,11 +159,11 @@ mod contents {
 </section>
 <section id="stuck">
 <h2>Stuck <bdi>1</bdi></h2>
-<p>The claim has ended or has no end, or nobody holds the task and it was changed <bdi>10</bdi> times or more. Not found yet: a holder who has gone quiet, and a task that has been open for days. This page does not read yet when a task last changed.</p>
+<p>The claim has ended or has no end, or nobody holds the task and it was changed <bdi>10</bdi> times or more. Not found yet: a holder who has gone quiet, and a task that has been open for days. This page shows when a task last changed, but does not use that to find old tasks yet.</p>
 <table>
-<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th></tr></thead>
+<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th><th>Last changed</th></tr></thead>
 <tbody>
-<tr><td><strong><bdi>Fix the build</bdi></strong> <code><bdi>t1</bdi></code> <span class="badge">claim ended <bdi>5 minutes</bdi> ago</span></td><td data-label="State"><bdi>claimed</bdi></td><td data-label="Holder"><bdi>agent-1</bdi></td><td data-label="Claim ends"><bdi>13:56:10 UTC</bdi></td><td data-label="Times changed"><bdi>1</bdi></td></tr>
+<tr><td><strong><bdi>Fix the build</bdi></strong> <code><bdi>t1</bdi></code> <span class="badge">claim ended <bdi>5 minutes</bdi> ago</span></td><td data-label="State"><bdi>claimed</bdi></td><td data-label="Holder"><bdi>agent-1</bdi></td><td data-label="Claim ends"><bdi>13:56:10 UTC</bdi></td><td data-label="Times changed"><bdi>1</bdi></td><td data-label="Last changed"><bdi>not known</bdi></td></tr>
 </tbody>
 </table>
 </section>
@@ -176,9 +176,9 @@ mod contents {
 <h2>Open <bdi>1</bdi></h2>
 <p>Nobody holds these.</p>
 <table>
-<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th></tr></thead>
+<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th><th>Last changed</th></tr></thead>
 <tbody>
-<tr><td><strong><bdi>T</bdi></strong> <code><bdi>t2</bdi></code></td><td data-label="State"><bdi>open</bdi></td><td data-label="Holder"></td><td data-label="Claim ends"></td><td data-label="Times changed"><bdi>0</bdi></td></tr>
+<tr><td><strong><bdi>T</bdi></strong> <code><bdi>t2</bdi></code></td><td data-label="State"><bdi>open</bdi></td><td data-label="Holder"></td><td data-label="Claim ends"></td><td data-label="Times changed"><bdi>0</bdi></td><td data-label="Last changed"><bdi>not known</bdi></td></tr>
 </tbody>
 </table>
 </section>
@@ -346,6 +346,43 @@ mod contents {
     }
 
     #[tokio::test]
+    async fn the_last_change_is_shown_as_a_time_ago() {
+        for (updated_at, cell) in [
+            (Some(NOW), "<bdi>0 seconds ago</bdi>"),
+            (Some(NOW - 1), "<bdi>1 second ago</bdi>"),
+            (Some(NOW - 59), "<bdi>59 seconds ago</bdi>"),
+            (Some(NOW - 5 * MINUTE), "<bdi>5 minutes ago</bdi>"),
+            (Some(NOW - HOUR), "<bdi>1 hour ago</bdi>"),
+            (Some(NOW - 2 * DAY), "<bdi>2 days ago</bdi>"),
+            (Some(NOW + 1), "<bdi>0 seconds ago</bdi>"),
+            (Some(i64::MIN), "<bdi>106751991167300 days ago</bdi>"),
+            (None, "<bdi>not known</bdi>"),
+        ] {
+            let row = Row {
+                updated_at,
+                ..open("t")
+            };
+            let page = board(&[row]).await;
+            assert!(
+                page.contains("<th>Last changed</th>"),
+                "{updated_at:?}: {page}"
+            );
+            let cell = format!("<td data-label=\"Last changed\">{cell}</td>");
+            assert!(page.contains(&cell), "{updated_at:?}: {cell}: {page}");
+            let page = finished(&[Row {
+                state: "done",
+                ..row
+            }])
+            .await;
+            assert!(
+                page.contains("<th>Last changed</th>"),
+                "{updated_at:?}: {page}"
+            );
+            assert!(page.contains(&cell), "{updated_at:?}: {cell}: {page}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_end_of_a_claim_is_shown_with_the_time_left() {
         for (row, cell) in [
             (
@@ -440,9 +477,9 @@ mod ended {
             let shown = ids(part);
             assert_eq!(shown.len(), count.min(50));
             assert_eq!((shown[0], shown[shown.len() - 1]), (first, last));
-            let why = "this page does not read yet when a task ended.";
+            let why = "this page does not sort by when a task ended yet.";
             let not_counted = "\"Times changed\" leaves out the end.";
-            let text = format!("<p>{text}, sorted by id, last first, because {why} {not_counted}");
+            let text = format!("<p>{text}, sorted by id, last first; {why} {not_counted}");
             assert!(part.contains(&text), "{part}");
             let link = " <a href=\"/finished\">Show all</a></p>";
             assert_eq!(part.contains(link), count > 50);
@@ -485,7 +522,8 @@ mod ended {
         let rows = [in_state("done", "t")];
         for page in [board(&rows).await, finished(&rows).await] {
             let cells = "<td data-label=\"Finished by\"><bdi>agent-1</bdi></td>\
-                         <td data-label=\"Times changed\"><bdi>1</bdi></td></tr>";
+                         <td data-label=\"Times changed\"><bdi>1</bdi></td>\
+                         <td data-label=\"Last changed\"><bdi>not known</bdi></td></tr>";
             assert!(section(&page, "done").contains(cells), "{page}");
         }
     }
@@ -616,6 +654,7 @@ mod hostile {
                 owner: Some(text),
                 version: 10,
                 lease_until: Some(NOW),
+                updated_at: None,
             })
             .to_vec()
     }
