@@ -412,6 +412,7 @@ pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Err
     check_name("repo", repo)?;
     limit.map_or(Ok(()), check_limit)
 }
+
 /// The longest summary of a failure, in bytes.
 pub const MAX_FAILURE_SUMMARY_BYTES: usize = 1024;
 /// The most files a failure may name.
@@ -447,6 +448,7 @@ pub fn check_failure(failure: &Failure) -> Result<(), Error> {
     for file in &failure.files {
         check_text("file name", &file.name)?;
         check_text("file hash", &file.hash)?;
+        check_not_negative("size", file.size)?;
     }
     if let Some(parent) = &failure.parent {
         check_text("parent", parent)?;
@@ -471,8 +473,8 @@ pub fn check_failure_event(event: &FailureEvent) -> Result<(), Error> {
     Ok(())
 }
 
-/// Refuses a lesson whose text is over 1,000 bytes or over 5 lines, or whose text cannot be
-/// stored.
+/// Refuses a lesson whose text is over 1,000 bytes or over 5 lines or cannot be stored, or
+/// that has a count below 0.
 pub fn check_lesson(lesson: &Lesson) -> Result<(), Error> {
     check_id(&lesson.id)?;
     check_text("failure", &lesson.failure)?;
@@ -494,7 +496,8 @@ pub fn check_lesson(lesson: &Lesson) -> Result<(), Error> {
             "`text` must have at most {MAX_LESSON_LINES} lines, not {lines}"
         )));
     }
-    Ok(())
+    check_not_negative("times_shown", lesson.times_shown)?;
+    check_not_negative("times_failed_after", lesson.times_failed_after)
 }
 
 /// What a restore refuses in a board. Names are not checked: some may be from before
@@ -525,8 +528,12 @@ fn check_stored(task: &Task) -> Result<(), Error> {
 }
 
 fn check_limit(limit: i64) -> Result<(), Error> {
-    if limit < 0 {
-        return Err(invalid(format!("`limit` must be 0 or more, not {limit}")));
+    check_not_negative("limit", limit)
+}
+
+fn check_not_negative(field: &str, value: i64) -> Result<(), Error> {
+    if value < 0 {
+        return Err(invalid(format!("`{field}` must be 0 or more, not {value}")));
     }
     Ok(())
 }

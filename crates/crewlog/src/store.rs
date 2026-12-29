@@ -235,6 +235,7 @@ impl TaskEnd {
 /// A file touched by a failure: its name, content hash and size. The file itself stays
 /// outside the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FailureFile {
     pub name: String,
     pub hash: String,
@@ -253,6 +254,7 @@ impl FailureFile {
 
 /// One recorded failure. A failure is never changed or deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Failure {
     pub id: String,
     pub task: String,
@@ -296,6 +298,7 @@ impl Failure {
 
 /// Something that happened to a failure after it was recorded. Events are only added.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FailureEvent {
     pub failure: String,
     /// Unix seconds, by the writer's clock.
@@ -326,6 +329,7 @@ impl FailureEvent {
 
 /// A lesson learned from a failure, and how it has done since.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Lesson {
     pub id: String,
     pub failure: String,
@@ -710,7 +714,7 @@ pub trait Store {
     /// Records a failure. A repeated id changes nothing and keeps the first row.
     ///
     /// `Error::Refused` with the code `invalid`: a summary over 1,024 bytes, more than 32
-    /// files, or text containing U+0000.
+    /// files, a file size below 0, or text containing U+0000.
     fn insert_failure(&self, failure: &Failure) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_failure(&self, id: &str) -> impl Future<Output = Result<Option<Failure>, Error>> + Send;
     /// Every failure, in the order of their ids' bytes.
@@ -728,8 +732,8 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<FailureEvent>, Error>> + Send;
     /// Records a lesson. A repeated id changes nothing and keeps the first row.
     ///
-    /// `Error::Refused` with the code `invalid`: text over 1,000 bytes or over 5 lines, or
-    /// text containing U+0000.
+    /// `Error::Refused` with the code `invalid`: text over 1,000 bytes or over 5 lines, a
+    /// count below 0, or text containing U+0000.
     fn insert_lesson(&self, lesson: &Lesson) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_lesson(&self, id: &str) -> impl Future<Output = Result<Option<Lesson>, Error>> + Send;
     /// Every lesson, in the order of their ids' bytes.

@@ -292,6 +292,38 @@ async fn bad_failures_events_and_lessons_are_refused_and_write_nothing() {
     }
 }
 
+/// The insert and the restore refuse the same.
+#[tokio::test]
+async fn a_size_or_a_count_below_0_is_refused() {
+    let mut failure = Failure::new("f", "t", 1, "k", "ann", 1);
+    failure.files = vec![FailureFile::new("a", "h", -1)];
+    let mut shown = Lesson::new("l", "f", "web", vec![], "text");
+    shown.times_shown = -1;
+    let mut failed_after = Lesson::new("l", "f", "web", vec![], "text");
+    failed_after.times_failed_after = -1;
+    for place in Place::all("failure_below_0") {
+        let s = place.store().await;
+        let refused = |result: Result<(), Error>| {
+            assert!(
+                matches!(&result, Err(Error::Refused { code, .. }) if code == "invalid"),
+                "{}: {result:?}",
+                place.name()
+            );
+        };
+        refused(s.insert_failure(&failure).await);
+        let mut board = Snapshot::default();
+        board.failures = vec![failure.clone()];
+        refused(s.restore(&board, 10).await);
+        for lesson in [&shown, &failed_after] {
+            refused(s.insert_lesson(lesson).await);
+            let mut board = Snapshot::default();
+            board.lessons = vec![lesson.clone()];
+            refused(s.restore(&board, 10).await);
+        }
+        assert_eq!(s.snapshot().await.unwrap(), Snapshot::default());
+    }
+}
+
 #[tokio::test]
 async fn a_database_with_only_failure_memory_is_not_empty() {
     for place in Place::all("failure_not_empty") {

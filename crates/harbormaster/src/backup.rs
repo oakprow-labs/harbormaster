@@ -298,23 +298,24 @@ impl From<&Failure> for FailureRow {
 
 impl From<FailureRow> for Failure {
     fn from(row: FailureRow) -> Self {
-        Self {
-            id: row.id,
-            task: row.task,
-            claim_version: row.claim_version,
-            kind: row.kind,
-            who: row.who,
-            time: row.time,
-            start_commit: row.start_commit,
-            fingerprint: row.fingerprint,
-            summary: row.summary,
-            files: row
-                .files
-                .into_iter()
-                .map(|file| FailureFile::new(file.name, file.hash, file.size))
-                .collect(),
-            parent: row.parent,
-        }
+        let mut f = Failure::new(
+            row.id,
+            row.task,
+            row.claim_version,
+            row.kind,
+            row.who,
+            row.time,
+        );
+        f.start_commit = row.start_commit;
+        f.fingerprint = row.fingerprint;
+        f.summary = row.summary;
+        f.files = row
+            .files
+            .into_iter()
+            .map(|file| FailureFile::new(file.name, file.hash, file.size))
+            .collect();
+        f.parent = row.parent;
+        f
     }
 }
 

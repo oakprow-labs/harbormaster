@@ -13,7 +13,7 @@ after it is shown.
 
 - Schema number 7 adds three tables, in both Turso and Postgres. An older database
   upgrades with every row it has kept. An older server refuses a database at number 7
-  through the rule of [ADR 0059](0059-the-database-has-a-schema-number.md).
+  through the rule of [ADR 0059](0059-schema-number.md).
 - `failures(id, task, claim_version, kind, who, time, start_commit, fingerprint,
   summary, files, parent)` holds one row per failure. `id` is the key. `files` is a JSON
   array of `{name, hash, size}` objects; the file contents stay outside the database.
@@ -27,6 +27,7 @@ after it is shown.
   times_failed_after)` holds a lesson learned from a failure. `id` is the key. `paths` is
   a JSON array of path strings. `text` is at most 5 lines and 1,000 bytes. Inserting an
   id that is already there changes nothing.
+- A file size or a count of a lesson is 0 or more.
 - Text that contains U+0000 and records that break these limits are refused as
   `Error::Refused` with the code `invalid`, and nothing is written.
 - `Store` has `insert_failure`, `get_failure`, `list_failures`,

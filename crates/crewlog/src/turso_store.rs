@@ -1733,7 +1733,7 @@ impl Store for TursoStore {
     async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
         let sql = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
              fingerprint, summary, files, parent FROM failures WHERE id = ?1";
-        let rows = self.rows(sql, vec![s(id)], failure).await?;
+        let rows = self.look_up(sql, vec![s(id)], failure).await?;
         Ok(rows.into_iter().next())
     }
 
@@ -1785,7 +1785,7 @@ impl Store for TursoStore {
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
         let sql = "SELECT id, failure, repository, paths, text, state, times_shown,
              times_failed_after FROM lessons WHERE id = ?1";
-        let rows = self.rows(sql, vec![s(id)], lesson).await?;
+        let rows = self.look_up(sql, vec![s(id)], lesson).await?;
         Ok(rows.into_iter().next())
     }
 
