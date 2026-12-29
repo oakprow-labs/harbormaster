@@ -128,7 +128,11 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let queue = WriterQueue::new(Arc::clone(&db));
     let writer = queue.clone();
     let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
-    eprintln!("harbormaster listening on {}", server.local_addr());
+    let _ = writeln!(
+        std::io::stderr(),
+        "harbormaster listening on {}",
+        server.local_addr()
+    );
     let writer_stopped = {
         let mut serving = std::pin::pin!(server.serve());
         tokio::select! {

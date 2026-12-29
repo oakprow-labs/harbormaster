@@ -421,6 +421,76 @@ while True:
     }
 }
 
+/// A log collector that died before the server began to listen must not stop it.
+#[cfg(unix)]
+#[test]
+fn a_server_whose_log_pipe_is_closed_still_starts_and_stops_cleanly() {
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Command;
+    use std::time::Instant;
+
+    let path = std::env::temp_dir().join(format!("harbormaster-nolog-{}.db", std::process::id()));
+    let p = path.to_str().unwrap().to_owned();
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let addr = format!("127.0.0.1:{port}");
+    let (log, reader) = UnixStream::pair().unwrap();
+    drop(reader);
+    let child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args([&format!("turso://{p}"), &addr])
+        .env("HARBORMASTER_CHECKPOINT_SECS", "3600")
+        .stderr(Stdio::from(OwnedFd::from(log)))
+        .spawn()
+        .unwrap();
+    let mut server = Server(child);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        match TcpStream::connect(&addr) {
+            Ok(stream) => break stream,
+            Err(_) => {
+                if let Some(status) = server.0.try_wait().unwrap() {
+                    panic!("the server exited before it listened: {status}");
+                }
+                assert!(Instant::now() < deadline, "the server did not listen");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    let mut stream = stream;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(b"{\"op\":\"count_notes\"}\n").unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = String::new();
+    reader.read_line(&mut reply).unwrap();
+    assert_eq!(reply, "{\"count\":0}\n");
+    drop(reader);
+
+    let sent = Command::new("kill")
+        .args(["-TERM", &server.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let status = loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0), "{status}");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
+}
+
 #[test]
 fn a_second_server_on_one_turso_file_is_refused() {
     let path = std::env::temp_dir().join(format!("harbormaster-two-{}.db", std::process::id()));
