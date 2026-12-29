@@ -7,7 +7,7 @@ use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Repo, Snapshot, Store, T
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -271,23 +271,51 @@ fn repo_json(r: &Repo) -> Value {
 /// How much of a list is written, in bytes, before other tasks get a turn.
 const TURN: usize = 64 * 1024;
 
-/// `{"<name>":[<rows>]}` with its newline. A list can be as long as the board, and
-/// writing one in a single turn would hold up the other connections (ADR 0089).
-async fn list_line<T>(name: &str, rows: &[T], json: fn(&T) -> Value) -> String {
-    let mut line = format!("{{\"{name}\":[");
-    let mut turn_ends = TURN;
+/// Writes a piece and clears it, in turns of [`TURN`] bytes when one row is much
+/// larger than that.
+async fn write_piece<W: AsyncWrite + Unpin>(
+    write: &mut W,
+    piece: &mut String,
+) -> std::io::Result<()> {
+    if piece.len() <= 2 * TURN {
+        write.write_all(piece.as_bytes()).await?;
+    } else {
+        let mut chunks = piece.as_bytes().chunks(TURN);
+        if let Some(first) = chunks.next() {
+            write.write_all(first).await?;
+            for chunk in chunks {
+                tokio::task::yield_now().await;
+                write.write_all(chunk).await?;
+            }
+        }
+    }
+    piece.clear();
+    Ok(())
+}
+
+/// Writes `{"<name>":[<rows>]}` and its newline in pieces of about [`TURN`] bytes,
+/// giving other tasks a turn between pieces. A list can be as long as the board, and
+/// writing one in a single turn would hold up the other connections, while building
+/// the whole line first would hold the whole reply in memory (ADR 0089).
+async fn write_list<T, W: AsyncWrite + Unpin>(
+    write: &mut W,
+    name: &str,
+    rows: &[T],
+    json: fn(&T) -> Value,
+) -> std::io::Result<()> {
+    let mut piece = format!("{{\"{name}\":[");
     for (i, row) in rows.iter().enumerate() {
-        if line.len() > turn_ends {
+        if i > 0 && piece.len() >= TURN {
+            write_piece(write, &mut piece).await?;
             tokio::task::yield_now().await;
-            turn_ends = line.len() + TURN;
         }
         if i > 0 {
-            line.push(',');
+            piece.push(',');
         }
-        line += &json(row).to_string();
+        piece += &json(row).to_string();
     }
-    line += "]}\n";
-    line
+    piece += "]}\n";
+    write_piece(write, &mut piece).await
 }
 
 fn error_json(e: &Error) -> Value {
@@ -300,8 +328,10 @@ fn error_json(e: &Error) -> Value {
 
 enum Reply {
     Line(Value),
-    /// One line, with its newline.
-    List(String),
+    /// One line, with its newline, written in pieces as it is made.
+    ListNotes(Vec<Note>),
+    ListTasks(Vec<Task>),
+    ListRepos(Vec<Repo>),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
     Board(Snapshot, i64),
@@ -339,20 +369,19 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             json!({"ok": true})
         }
         Request::ListNotes(NotesOfTask { task }) => {
-            let notes = q.store().list_notes(&task).await?;
-            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
+            return Ok(Reply::ListNotes(q.store().list_notes(&task).await?));
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})
         }
         Request::CountNotes => json!({"count": q.store().count_notes().await?}),
         Request::SearchNotes { keyword } => {
-            let notes = q.store().search_notes(&keyword).await?;
-            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
+            return Ok(Reply::ListNotes(q.store().search_notes(&keyword).await?));
         }
         Request::SearchNotesPattern { pattern } => {
-            let notes = q.store().search_notes_pattern(&pattern).await?;
-            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
+            return Ok(Reply::ListNotes(
+                q.store().search_notes_pattern(&pattern).await?,
+            ));
         }
         Request::InsertTask { id, title } => {
             q.insert_task(&id, &title, now()).await?;
@@ -412,8 +441,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             lease_json("reclaimed", reclaimed, now, ttl)
         }
         Request::ListTasks { state } => {
-            let tasks = q.store().list_tasks(state.as_deref()).await?;
-            return Ok(Reply::List(list_line("tasks", &tasks, listed_json).await));
+            return Ok(Reply::ListTasks(
+                q.store().list_tasks(state.as_deref()).await?,
+            ));
         }
         Request::FinishTask {
             id,
@@ -444,8 +474,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             json!({"ok": true})
         }
         Request::ListRepos(ListRepos {}) => {
-            let repos = q.store().list_repos(now()).await?;
-            return Ok(Reply::List(list_line("repos", &repos, repo_json).await));
+            return Ok(Reply::ListRepos(q.store().list_repos(now()).await?));
         }
         Request::Backup => {
             let taken_at = now();
@@ -457,7 +486,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
 async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     match reply {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
-        Reply::List(line) => write.write_all(line.as_bytes()).await,
+        Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json).await,
+        Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
+        Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
         Reply::Board(board, taken_at) => {
             let mut write = BufWriter::new(write);
             for line in backup::lines(&board, taken_at) {
@@ -829,15 +860,71 @@ mod tests {
         assert_eq!(q.store().snapshot().await.unwrap(), before);
     }
 
-    /// `list_line` of `rows`, and how many turns it took.
+    /// A sink that keeps what is written, for checking the bytes of a list.
+    struct VecWriter {
+        bytes: Vec<u8>,
+        /// How many rows had been made at each write.
+        made: Vec<usize>,
+    }
+
+    impl VecWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                made: Vec::new(),
+            }
+        }
+    }
+
+    impl AsyncWrite for VecWriter {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.made
+                .push(MADE.load(std::sync::atomic::Ordering::SeqCst));
+            self.bytes.extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn counted_row(row: &usize) -> Value {
+        MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        json!({"n": row, "pad": "x".repeat(1000)})
+    }
+
+    /// `write_list` of `rows`, and how many turns it took.
     async fn turns(rows: &[Note]) -> (String, usize) {
-        let mut line = std::pin::pin!(list_line("notes", rows, note_json));
-        let mut turns = 0;
-        let line = std::future::poll_fn(|cx| {
-            turns += 1;
-            line.as_mut().poll(cx)
-        });
-        (line.await, turns)
+        let mut out = VecWriter::new();
+        let turns = {
+            let mut line = std::pin::pin!(write_list(&mut out, "notes", rows, note_json));
+            let mut turns = 0;
+            std::future::poll_fn(|cx| {
+                turns += 1;
+                line.as_mut().poll(cx)
+            })
+            .await
+            .unwrap();
+            turns
+        };
+        (String::from_utf8(out.bytes).unwrap(), turns)
     }
 
     #[tokio::test]
@@ -846,12 +933,36 @@ mod tests {
             let note = |i: usize| Note::new(format!("n{i}"), 0, "a", "k", "b".repeat(bytes));
             (0..8).map(note).collect()
         };
-        for (rows, expected) in [(vec![], 1), (notes(100), 1), (notes(TURN), 8)] {
+        for (rows, expected) in [
+            (vec![], 1),
+            (notes(100), 1),
+            (notes(TURN), 8),
+            (notes(3 * TURN), 32),
+        ] {
             let whole = json!({"notes": rows.iter().map(note_json).collect::<Vec<_>>()});
             let (line, turns) = turns(&rows).await;
             assert!(line == format!("{whole}\n"), "{} rows", rows.len());
             assert_eq!(turns, expected);
         }
+    }
+
+    /// A list is written as it is made, not only once every row is in memory.
+    #[tokio::test]
+    async fn a_list_is_written_before_all_its_rows_are_made() {
+        MADE.store(0, std::sync::atomic::Ordering::SeqCst);
+        let rows: Vec<usize> = (0..200).collect();
+        let mut out = VecWriter::new();
+        write_list(&mut out, "rows", &rows, counted_row)
+            .await
+            .unwrap();
+        let first = out.made.first().copied().unwrap();
+        assert!(
+            first < rows.len(),
+            "the first write came after all {first} rows were made"
+        );
+        assert!(out.made.len() > 1, "the list was written in one piece");
+        let whole = json!({"rows": rows.iter().map(counted_row).collect::<Vec<_>>()});
+        assert_eq!(String::from_utf8(out.bytes).unwrap(), format!("{whole}\n"));
     }
 
     /// The task is made by then, so the caller must not get an error.
