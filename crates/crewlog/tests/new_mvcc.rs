@@ -199,6 +199,40 @@ async fn a_database_completed_during_the_wait_opens_while_the_lock_stays_held() 
     assert!(store.get_note("n1").await.unwrap().is_some());
 }
 
+/// Another program that holds the lock may be filling the file, so it is not opened.
+#[tokio::test(start_paused = true)]
+async fn an_empty_file_is_not_opened_while_another_program_keeps_the_lock_file() {
+    let folder = Folder::new("empty-locked");
+    let path = folder.file("crew.db");
+    File::create(&path).unwrap();
+    let lock_file = folder.file("crew.db.unfinished.lock");
+    let lock = File::create(&lock_file).unwrap();
+    lock.lock().unwrap();
+    let opening = tokio::spawn(async move { refusal(&path).await });
+    tokio::task::yield_now().await;
+    assert!(!opening.is_finished(), "another program holds the lock");
+    fs::write(folder.file("crew.db"), "half made").unwrap();
+
+    let said = opening.await.unwrap();
+    assert!(said.contains(&lock_file), "{said:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_appears_empty_during_the_wait_is_not_opened_while_the_lock_stays_held() {
+    let folder = Folder::new("appears-empty");
+    let path = folder.file("crew.db");
+    let lock_file = folder.file("crew.db.unfinished.lock");
+    let lock = File::create(&lock_file).unwrap();
+    lock.lock().unwrap();
+    let opening = tokio::spawn(async move { refusal(&path).await });
+    tokio::task::yield_now().await;
+    assert!(!opening.is_finished(), "another program holds the lock");
+    File::create(folder.file("crew.db")).unwrap();
+
+    let said = opening.await.unwrap();
+    assert!(said.contains(&lock_file), "{said:?}");
+}
+
 /// Without the lock, two programs could make one database at the same time.
 #[tokio::test]
 async fn a_missing_database_is_not_made_beside_leftovers_that_cannot_be_cleared() {
