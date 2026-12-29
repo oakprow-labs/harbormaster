@@ -1294,4 +1294,36 @@ impl Store for PgStore {
         let query = sqlx::query(AssertSqlSafe(sql)).bind(task_id);
         read_all(query, &self.pool, note).await
     }
+
+    async fn list_recent_notes(
+        &self,
+        author: Option<&str>,
+        kind: Option<&str>,
+        limit: impl Into<Option<i64>> + Send,
+    ) -> Result<Vec<Note>, Error> {
+        let limit = crate::check_recent_limit(limit.into())?;
+        let mut sql = format!("SELECT {NOTE} FROM notes");
+        let mut conds = Vec::new();
+        if author.is_some() {
+            conds.push("author = ?");
+        }
+        if kind.is_some() {
+            conds.push("kind = ?");
+        }
+        if !conds.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conds.join(" AND "));
+        }
+        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
+        let sql = numbered_placeholders(&sql);
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        if let Some(author) = author {
+            query = query.bind(author);
+        }
+        if let Some(kind) = kind {
+            query = query.bind(kind);
+        }
+        query = query.bind(limit);
+        read_all(query, &self.pool, note).await
+    }
 }

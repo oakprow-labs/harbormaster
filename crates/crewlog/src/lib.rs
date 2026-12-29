@@ -64,6 +64,11 @@ pub const DEFAULT_LEASE_SECS: i64 = 900;
 /// The longest a claim, a renewal or a takeover may last, in seconds (8 hours).
 pub const MAX_LEASE_SECS: i64 = 28_800;
 
+/// How many notes `list_recent_notes` returns when no limit is given.
+pub const DEFAULT_RECENT_NOTES_LIMIT: i64 = 20;
+/// The most notes `list_recent_notes` returns at once.
+pub const MAX_RECENT_NOTES_LIMIT: i64 = 200;
+
 /// The second at which a lease of `ttl` seconds taken at `now` ends.
 pub(crate) fn lease_end(now: i64, ttl: i64) -> Result<i64, Error> {
     if ttl > MAX_LEASE_SECS {
@@ -198,6 +203,20 @@ fn check_limit(limit: i64) -> Result<(), Error> {
         return Err(invalid(format!("`limit` must be 0 or more, not {limit}")));
     }
     Ok(())
+}
+
+/// The limit for `list_recent_notes`: 20 when left out, from 0 to 200 when given.
+pub(crate) fn check_recent_limit(limit: Option<i64>) -> Result<i64, Error> {
+    let limit = limit.unwrap_or(DEFAULT_RECENT_NOTES_LIMIT);
+    if limit < 0 {
+        return Err(invalid(format!("`limit` must be 0 or more, not {limit}")));
+    }
+    if limit > MAX_RECENT_NOTES_LIMIT {
+        return Err(invalid(format!(
+            "`limit` must be at most {MAX_RECENT_NOTES_LIMIT}, not {limit}"
+        )));
+    }
+    Ok(limit)
 }
 
 /// The unfinished tasks by repo. What asks for them says `state NOT IN` in the same words,

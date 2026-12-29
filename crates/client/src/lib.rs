@@ -405,6 +405,30 @@ impl Client {
             .await
     }
 
+    /// The newest notes first, by their `ts`, then by id, with optional exact `author`
+    /// and `kind` filters. `limit` defaults to 20 when it is `None`; a value from 0 to
+    /// 200 is accepted, and anything else is [`Error::Refused`] with the code `invalid`.
+    /// Only the filters and limit that are set are sent. A server that is too old to
+    /// know this request gives [`Error::Server`].
+    pub async fn list_recent_notes(
+        &mut self,
+        author: Option<&str>,
+        kind: Option<&str>,
+        limit: impl Into<Option<i64>>,
+    ) -> Result<Vec<Note>, Error> {
+        let mut request = json!({"op": "list_recent_notes"});
+        if let Some(author) = author {
+            request["author"] = author.into();
+        }
+        if let Some(kind) = kind {
+            request["kind"] = kind.into();
+        }
+        if let Some(limit) = limit.into() {
+            request["limit"] = limit.into();
+        }
+        self.field(request, "notes").await
+    }
+
     pub async fn get_note(&mut self, id: &str) -> Result<Option<Note>, Error> {
         self.field(json!({"op": "get_note", "id": id}), "note")
             .await

@@ -58,6 +58,52 @@ async fn a_repeated_note_id_is_a_no_op_and_the_first_note_stays() {
 }
 
 #[tokio::test]
+async fn recent_notes_round_trip_newest_first_with_filters_and_a_limit() {
+    let mut c = start().await;
+    for (id, ts, author, kind) in [
+        ("a", 10, "ann", "decision"),
+        ("b", 20, "bob", "observation"),
+        ("c", 20, "ann", "decision"),
+        ("d", 5, "bob", "decision"),
+    ] {
+        c.insert_note(&Note::new(id, ts, author, kind, format!("body {id}")))
+            .await
+            .unwrap();
+    }
+    let ids = |v: Vec<Note>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(c.list_recent_notes(None, None, None).await.unwrap()),
+        ["c", "b", "a", "d"]
+    );
+    assert_eq!(
+        ids(c.list_recent_notes(Some("ann"), None, None).await.unwrap()),
+        ["c", "a"]
+    );
+    assert_eq!(
+        ids(c
+            .list_recent_notes(None, Some("decision"), None)
+            .await
+            .unwrap()),
+        ["c", "a", "d"]
+    );
+    assert_eq!(
+        ids(c
+            .list_recent_notes(Some("bob"), Some("decision"), 1)
+            .await
+            .unwrap()),
+        ["d"]
+    );
+    assert!(c.list_recent_notes(None, None, 0).await.unwrap().is_empty());
+    for limit in [-1, 201] {
+        let err = c.list_recent_notes(None, None, limit).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { code, .. } if code == "invalid"),
+            "{limit}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn tasks_are_claimed_with_a_version_check() {
     let mut c = start().await;
     c.insert_task("t1", "write the client").await.unwrap();

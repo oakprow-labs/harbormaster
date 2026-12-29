@@ -370,6 +370,92 @@ pub async fn list_tasks_orders_by_id_and_filters_by_state<S: Store>(s: &S) {
     assert!(s.list_tasks(Some("done")).await.unwrap().is_empty());
 }
 
+pub async fn recent_notes_are_newest_first_and_filter_by_author_and_kind<S: Store>(s: &S) {
+    assert!(
+        s.list_recent_notes(None, None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for (arrived, (id, ts, author, kind)) in (100..).zip([
+        ("a", 10, "ann", "decision"),
+        ("b", 20, "bob", "observation"),
+        ("c", 20, "ann", "decision"),
+        ("d", 5, "bob", "decision"),
+        ("e", -1, "cat", "handoff"),
+    ]) {
+        let n = Note::new(id, ts, author, kind, format!("body {id}"));
+        s.insert_note(&n, arrived).await.unwrap();
+    }
+    let ids = |v: Vec<Note>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(s.list_recent_notes(None, None, None).await.unwrap()),
+        ["c", "b", "a", "d", "e"]
+    );
+    assert_eq!(
+        ids(s.list_recent_notes(Some("ann"), None, None).await.unwrap()),
+        ["c", "a"]
+    );
+    assert_eq!(
+        ids(s
+            .list_recent_notes(None, Some("decision"), None)
+            .await
+            .unwrap()),
+        ["c", "a", "d"]
+    );
+    assert_eq!(
+        ids(s
+            .list_recent_notes(Some("ann"), Some("decision"), None)
+            .await
+            .unwrap()),
+        ["c", "a"]
+    );
+    assert_eq!(
+        ids(s
+            .list_recent_notes(Some("ann"), Some("decision"), 1)
+            .await
+            .unwrap()),
+        ["c"]
+    );
+    assert!(
+        s.list_recent_notes(Some("nobody"), None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        s.list_recent_notes(None, Some("other"), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+pub async fn recent_notes_limit_defaults_to_20_and_is_at_most_200<S: Store>(s: &S) {
+    for ts in 1..=201 {
+        let id = format!("n{ts:03}");
+        let n = Note::new(id, ts, "ann", "observation", "x");
+        s.insert_note(&n, ts).await.unwrap();
+    }
+    let ids = |v: Vec<Note>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    let default = ids(s.list_recent_notes(None, None, None).await.unwrap());
+    let wanted: Vec<_> = (182..=201).rev().map(|n| format!("n{n:03}")).collect();
+    assert_eq!(default, wanted);
+    assert_eq!(
+        ids(s.list_recent_notes(None, None, 3).await.unwrap()),
+        ["n201", "n200", "n199"]
+    );
+    assert_eq!(
+        s.list_recent_notes(None, None, 200).await.unwrap().len(),
+        200
+    );
+    assert!(s.list_recent_notes(None, None, 0).await.unwrap().is_empty());
+    for limit in [-1, 201, i64::MAX] {
+        let got = s.list_recent_notes(None, None, limit).await;
+        assert_refused(got, "invalid", "limit");
+    }
+}
+
 pub async fn finish_needs_the_live_claim_at_its_version<S: Store>(s: &S) {
     s.insert_task("t1", "x", 0).await.unwrap();
     assert!(!s.finish_task("t1", "ann", 0, 100, "done").await.unwrap());

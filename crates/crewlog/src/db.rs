@@ -314,6 +314,18 @@ impl Store for Db {
             Db::Postgres(s) => s.list_notes(task_id).await,
         }
     }
+    async fn list_recent_notes(
+        &self,
+        author: Option<&str>,
+        kind: Option<&str>,
+        limit: impl Into<Option<i64>> + Send,
+    ) -> Result<Vec<Note>, Error> {
+        let limit = limit.into();
+        match self {
+            Db::Turso(s) => s.list_recent_notes(author, kind, limit).await,
+            Db::Postgres(s) => s.list_recent_notes(author, kind, limit).await,
+        }
+    }
 }
 
 #[cfg(test)]

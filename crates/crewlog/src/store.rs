@@ -569,4 +569,13 @@ pub trait Store {
     /// The notes that belong to `task_id`, oldest first by their `ts`, then by id. A task
     /// without notes and one that does not exist give none.
     fn list_notes(&self, task_id: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
+    /// The newest notes first, by `ts`, then by id, with optional exact `author` and `kind`
+    /// filters. `limit` defaults to 20 when it is `None`; a value from 0 to 200 is accepted.
+    /// A negative limit or one over 200 is `Error::Refused` with the code `invalid`.
+    fn list_recent_notes(
+        &self,
+        author: Option<&str>,
+        kind: Option<&str>,
+        limit: impl Into<Option<i64>> + Send,
+    ) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
 }

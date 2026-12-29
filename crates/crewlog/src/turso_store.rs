@@ -1568,6 +1568,37 @@ impl Store for TursoStore {
         )
         .await
     }
+
+    async fn list_recent_notes(
+        &self,
+        author: Option<&str>,
+        kind: Option<&str>,
+        limit: impl Into<Option<i64>> + Send,
+    ) -> Result<Vec<Note>, Error> {
+        let limit = crate::check_recent_limit(limit.into())?;
+        let mut sql = format!("SELECT {NOTE} FROM notes");
+        let mut conds = Vec::new();
+        let mut params = Vec::new();
+        let mut n = 0;
+        if let Some(author) = author {
+            n += 1;
+            conds.push(format!("author = ?{n}"));
+            params.push(s(author));
+        }
+        if let Some(kind) = kind {
+            n += 1;
+            conds.push(format!("kind = ?{n}"));
+            params.push(s(kind));
+        }
+        if !conds.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conds.join(" AND "));
+        }
+        n += 1;
+        sql.push_str(&format!(" ORDER BY ts DESC, id DESC LIMIT ?{n}"));
+        params.push(Value::Integer(limit));
+        self.rows(&sql, params, note).await
+    }
 }
 
 #[cfg(test)]

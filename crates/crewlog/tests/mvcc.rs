@@ -66,6 +66,8 @@ contract!(
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
     list_tasks_orders_by_id_and_filters_by_state,
+    recent_notes_are_newest_first_and_filter_by_author_and_kind,
+    recent_notes_limit_defaults_to_20_and_is_at_most_200,
     finish_needs_the_live_claim_at_its_version,
     a_failed_task_stays_failed,
     finish_rejects_an_unknown_outcome,

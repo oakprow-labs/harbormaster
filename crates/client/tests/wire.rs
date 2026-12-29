@@ -176,6 +176,57 @@ async fn a_note_is_put_on_a_task_as_documented_and_a_tasks_notes_are_read() {
     finish(c, server);
 }
 
+#[tokio::test]
+async fn recent_notes_are_sent_and_read_as_documented() {
+    let all = r#"{"op":"list_recent_notes"}"#;
+    let by_author = r#"{"op":"list_recent_notes","author":"ann"}"#;
+    let by_kind = r#"{"op":"list_recent_notes","kind":"decision"}"#;
+    let filtered = r#"{"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}"#;
+    const REPLY: &str = r#"{"notes":[{"id":"n2","ts":20,"author":"ann","kind":"decision","body":"newer"},{"id":"n1","ts":10,"author":"ann","kind":"decision","body":"older"}]}"#;
+    let (mut c, server) = scripted(vec![
+        (all, REPLY),
+        (by_author, REPLY),
+        (by_kind, REPLY),
+        (filtered, REPLY),
+        (filtered, r#"{"note":null}"#),
+        (
+            filtered,
+            r#"{"error":"bad request: unknown variant `list_recent_notes`, expected one of `insert_note`, `insert_task` at line 1 column 30"}"#,
+        ),
+    ])
+    .await;
+    let wanted = [
+        Note::new("n2", 20, "ann", "decision", "newer"),
+        Note::new("n1", 10, "ann", "decision", "older"),
+    ];
+    assert_eq!(c.list_recent_notes(None, None, None).await.unwrap(), wanted);
+    assert_eq!(
+        c.list_recent_notes(Some("ann"), None, None).await.unwrap(),
+        wanted
+    );
+    assert_eq!(
+        c.list_recent_notes(None, Some("decision"), None)
+            .await
+            .unwrap(),
+        wanted
+    );
+    assert_eq!(
+        c.list_recent_notes(Some("ann"), Some("decision"), 5)
+            .await
+            .unwrap(),
+        wanted
+    );
+    let got = c.list_recent_notes(Some("ann"), Some("decision"), 5).await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    let old = c.list_recent_notes(Some("ann"), Some("decision"), 5).await;
+    assert!(
+        matches!(&old, Err(Error::Server(m)) if m.contains("unknown variant `list_recent_notes`")),
+        "{old:?}"
+    );
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 /// The client must not fall back to `insert_note`: the note would have no task.
 #[tokio::test]
 async fn a_server_without_the_requests_for_a_tasks_notes_is_an_error_and_nothing_else_is_sent() {

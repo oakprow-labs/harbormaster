@@ -36,6 +36,7 @@ enum Request {
     },
     InsertNoteOnTask(NoteOnTask),
     ListNotes(NotesOfTask),
+    ListRecentNotes(RecentNotes),
     GetNote {
         id: String,
     },
@@ -120,6 +121,19 @@ struct NoteOnTask {
 #[serde(deny_unknown_fields)]
 struct NotesOfTask {
     task: String,
+}
+
+/// The filters and limit of `list_recent_notes`. Refuses a field it does not know, as
+/// `CreateTask` does. A missing or null limit means the store's default.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecentNotes {
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
 }
 
 /// Refuses a field it does not know, unlike the older requests above: a caller must not
@@ -370,6 +384,17 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::ListNotes(NotesOfTask { task }) => {
             return Ok(Reply::ListNotes(q.store().list_notes(&task).await?));
+        }
+        Request::ListRecentNotes(RecentNotes {
+            author,
+            kind,
+            limit,
+        }) => {
+            return Ok(Reply::ListNotes(
+                q.store()
+                    .list_recent_notes(author.as_deref(), kind.as_deref(), limit)
+                    .await?,
+            ));
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})
