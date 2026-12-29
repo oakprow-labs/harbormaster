@@ -443,7 +443,8 @@ fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly
     assert_eq!(fresh.ask(&note("after", 3)).unwrap()["ok"], true);
 }
 
-/// Every kind of thing a board holds is the same after `kill -9` and a new start.
+/// Open, claimed, done and failed tasks with their leases and links, and the repo limits,
+/// are the same after `kill -9` and a new start.
 #[test]
 fn claims_leases_links_and_limits_are_the_same_after_kill_9() {
     let db = db_url("same-board");
