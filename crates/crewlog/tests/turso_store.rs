@@ -156,7 +156,8 @@ async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
     }
 }
 
-/// Old rows may hold U+0000, and a search still reads the whole body (ADR 0060).
+/// Old rows may hold U+0000, and a keyword is still looked for in the whole body
+/// (ADR 0060). A pattern sees such a body only up to that character.
 #[tokio::test]
 async fn search_finds_notes_whose_body_holds_a_zero_byte() {
     let s = store().await;
@@ -174,14 +175,11 @@ async fn search_finds_notes_whose_body_holds_a_zero_byte() {
         ids(s.search_notes("").await.unwrap()),
         ["nul", "plain", "cat"]
     );
-    assert_eq!(ids(s.search_notes_pattern("a_b").await.unwrap()), ["nul"]);
+    assert_eq!(ids(s.search_notes_pattern("a").await.unwrap()), ["nul"]);
+    assert_eq!(ids(s.search_notes_pattern("a%b").await.unwrap()), ["plain"]);
     assert_eq!(
-        ids(s.search_notes_pattern("a%b").await.unwrap()),
-        ["nul", "plain"]
-    );
-    assert_eq!(
-        ids(s.search_notes_pattern("___").await.unwrap()),
-        ["nul", "cat"]
+        ids(s.search_notes_pattern("%").await.unwrap()),
+        ["nul", "plain", "cat"]
     );
 }
 

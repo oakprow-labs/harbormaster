@@ -655,41 +655,15 @@ impl TursoStore {
     }
 
     async fn like(&self, pattern: &str) -> Result<Vec<Note>, Error> {
-        self.retrying(|| {
-            let pattern = pattern.to_owned();
-            // SQLite's LIKE stops at U+0000, which old Turso rows may still hold (ADR 0060).
-            // Such rows are checked in Rust; all others keep the database's LIKE.
-            let (sql, params): (String, Vec<Value>) = if pattern.contains('\0') {
-                (
-                    format!(
-                        "SELECT {NOTE} FROM notes
-                         WHERE instr(body, char(0)) > 0 ORDER BY ts, id"
-                    ),
-                    vec![],
-                )
-            } else {
-                (
-                    format!(
-                        "SELECT {NOTE} FROM notes
-                         WHERE instr(body, char(0)) > 0
-                            OR lower(body) LIKE lower(?1) ESCAPE '\\'
-                         ORDER BY ts, id"
-                    ),
-                    vec![s(&pattern)],
-                )
-            };
-            self.aside(&self.searches, async move |conn| {
-                let mut rows = conn.query(&sql, params).await?;
-                let mut out = Vec::new();
-                while let Some(row) = rows.next().await? {
-                    let found = note(&row)?;
-                    if !found.body.contains('\0') || like_matches(&found.body, &pattern) {
-                        out.push(found);
-                    }
-                }
-                Ok(out)
-            })
-        })
+        self.rows_on(
+            &self.searches,
+            &format!(
+                "SELECT {NOTE} FROM notes
+                 WHERE lower(body) LIKE lower(?1) ESCAPE '\\' ORDER BY ts, id"
+            ),
+            vec![s(pattern)],
+            note,
+        )
         .await
     }
 
@@ -917,73 +891,6 @@ impl TursoStore {
         self.writing(|| self.conn.execute(sql, params.clone()))
             .await
     }
-}
-
-/// Whether `body` matches the SQL `LIKE` `pattern` with `\` as the escape, as SQLite
-/// would if it did not stop at U+0000. ASCII letters fold; Turso folds no others (ADR 0050).
-fn like_matches(body: &str, pattern: &str) -> bool {
-    enum Part {
-        Many,
-        One,
-        Literal(char),
-    }
-
-    let body: Vec<char> = body.to_ascii_lowercase().chars().collect();
-    let pattern = pattern.to_ascii_lowercase();
-    let mut parts = Vec::new();
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some(c) => parts.push(Part::Literal(c)),
-                None => return false,
-            },
-            '%' => {
-                if !matches!(parts.last(), Some(Part::Many)) {
-                    parts.push(Part::Many);
-                }
-            }
-            '_' => parts.push(Part::One),
-            c => parts.push(Part::Literal(c)),
-        }
-    }
-
-    let (mut bi, mut pi) = (0, 0);
-    let mut star = None;
-    while bi < body.len() {
-        if pi < parts.len() {
-            match parts[pi] {
-                Part::Many => {
-                    star = Some((pi, bi));
-                    pi += 1;
-                    continue;
-                }
-                Part::One => {
-                    pi += 1;
-                    bi += 1;
-                    continue;
-                }
-                Part::Literal(c) if c == body[bi] => {
-                    pi += 1;
-                    bi += 1;
-                    continue;
-                }
-                Part::Literal(_) => {}
-            }
-        }
-        match star {
-            Some((s, b)) => {
-                pi = s + 1;
-                star = Some((s, b + 1));
-                bi = b + 1;
-            }
-            None => return false,
-        }
-    }
-    while pi < parts.len() && matches!(parts[pi], Part::Many) {
-        pi += 1;
-    }
-    pi == parts.len()
 }
 
 async fn fetch<T>(
