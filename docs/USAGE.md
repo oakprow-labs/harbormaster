@@ -266,7 +266,7 @@ In every tool, leave an optional argument out, or send null; an empty string is 
 
 - "cannot reach harbormaster at ...": nothing was sent. The next call tries again.
 - "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
-- "the server closed the connection", or an error that starts with "io:": the link broke during the call, so a write may have gone through here too.
-- A `task_claim` that timed out may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended.
+- "the server closed the connection", an error that starts with "io:", or a reply that could not be read ("protocol:" or "the reply is over the limit"): the call may have reached the server, so a write may have gone through here too. The error says when a tool only reads and is safe to repeat.
+- A `task_claim` that failed without an answer may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended.
 
 A skill that tells agents when to claim, renew and write notes is in `skills/harbormaster/SKILL.md` (ADR 0023). Copy it to `.claude/skills/harbormaster/` for Claude Code, or to `.agents/skills/harbormaster/` for the other programs in [CLIENTS.md](CLIENTS.md). That page also has a few lines for the project's `AGENTS.md` or `CLAUDE.md`.

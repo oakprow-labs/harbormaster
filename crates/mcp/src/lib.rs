@@ -364,6 +364,31 @@ fn check_modern(method: &str, params: &Value) -> Result<bool, RpcError> {
 /// What a tool says, and whether that is a failure the model should see.
 type ToolOutcome = Result<Value, String>;
 
+/// A failed tool call: a message that is the whole answer, or a client error whose
+/// effect depends on whether it happened before or after the request reached the server.
+enum ToolError {
+    Said(String),
+    Client(Error),
+}
+
+impl From<String> for ToolError {
+    fn from(said: String) -> Self {
+        Self::Said(said)
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(said: &str) -> Self {
+        Self::Said(said.to_owned())
+    }
+}
+
+impl From<Error> for ToolError {
+    fn from(e: Error) -> Self {
+        Self::Client(e)
+    }
+}
+
 fn fail(e: &Error) -> String {
     e.to_string()
 }
@@ -379,13 +404,46 @@ fn lacks_field(e: &Error, field: &str) -> bool {
     matches!(e, Error::Server(said) if said.starts_with(&format!("bad request: unknown field `{field}`")))
 }
 
-fn no_answer(tool: &str) -> String {
-    let advice = if READ_ONLY_TOOLS.contains(&tool) {
+/// What to do after a call that may have reached the server but got no usable answer.
+fn failure_advice(tool: &str) -> &'static str {
+    if READ_ONLY_TOOLS.contains(&tool) {
         "It only reads, so it is safe to repeat"
+    } else if tool == "task_claim" {
+        "The write may have gone through, so check the board before repeating it. If the task is now held under your name, do not work on it, even if task_get shows your name: nobody got its version, and another session may use the same name. Claim it again once its lease has ended (after `lease_until`)"
     } else {
         "The write may have gone through, so check the board before repeating it"
+    }
+}
+
+fn no_answer(tool: &str) -> String {
+    format!(
+        "harbormaster did not answer {tool} within {CALL_LIMIT:?}. {}",
+        failure_advice(tool)
+    )
+}
+
+/// Whether a client error happened after the request may have reached the server, so a
+/// write may have been applied even though no reply was read. A server error is a definite
+/// refusal, and an interrupted client sent nothing on this call. Any future error is
+/// treated as unsafe to repeat until it is shown otherwise.
+fn may_have_been_applied(e: &Error) -> bool {
+    !matches!(
+        e,
+        Error::Server(_) | Error::Refused { .. } | Error::Interrupted
+    )
+}
+
+/// Adds what a model should do after a call whose link failed or whose reply was not the
+/// expected one. Reads are safe to repeat; a write may have gone through.
+fn with_failure_advice(tool: &str, e: ToolError) -> String {
+    let (said, e) = match e {
+        ToolError::Said(said) => return said,
+        ToolError::Client(e) => (fail(&e), e),
     };
-    format!("harbormaster did not answer {tool} within {CALL_LIMIT:?}. {advice}")
+    if !may_have_been_applied(&e) {
+        return said;
+    }
+    format!("{said}. {}", failure_advice(tool))
 }
 
 async fn open(addr: SocketAddr) -> Result<Client, Error> {
@@ -453,9 +511,11 @@ impl McpServer {
     async fn run_limited(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
         let mut client = self.take_client().await?;
         let deadline = Instant::now() + CALL_LIMIT;
-        let mut outcome = timeout_at(deadline, Self::run_tool(&mut client, name, args))
-            .await
-            .map_err(|_| no_answer(name))?;
+        let mut outcome = match timeout_at(deadline, Self::run_tool(&mut client, name, args)).await
+        {
+            Ok(outcome) => outcome.map_err(|e| with_failure_advice(name, e)),
+            Err(_) => return Err(no_answer(name)),
+        };
         if name == "task_claim"
             && let Ok(claim) = &mut outcome
         {
@@ -555,7 +615,11 @@ impl McpServer {
         Ok(tool_result(self.run_limited(name, args).await))
     }
 
-    async fn run_tool(client: &mut Client, name: &str, args: &Map<String, Value>) -> ToolOutcome {
+    async fn run_tool(
+        client: &mut Client,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, ToolError> {
         match name {
             "note_add" => {
                 only_args(
@@ -578,7 +642,7 @@ impl McpServer {
                         Err(e) if is_too_old(&e, "insert_note_on_task") => {
                             Err("no note was written: the harbormaster server is too old for `about`; upgrade the server".into())
                         }
-                        Err(e) => Err(fail(&e)),
+                        Err(e) => Err(e.into()),
                     };
                 }
                 if given("task") {
@@ -589,22 +653,22 @@ impl McpServer {
                         .await
                     {
                         Ok(true) => Ok(json!({"id": note.id})),
-                        Ok(false) => Err(not_your_claim(&author, &task, version)),
-                        Err(e) => Err(fail(&e)),
+                        Ok(false) => Err(not_your_claim(&author, &task, version).into()),
+                        Err(e) => Err(e.into()),
                     };
                 }
                 client
                     .insert_note(&note)
                     .await
                     .map(|()| json!({"id": note.id}))
-                    .map_err(|e| fail(&e))
+                    .map_err(Into::into)
             }
             "note_get" => {
                 let id = str_arg(args, "id")?;
                 match client.get_note(&id).await {
                     Ok(Some(n)) => Ok(note_json(&n)),
-                    Ok(None) => Err(format!("no note {id}")),
-                    Err(e) => Err(fail(&e)),
+                    Ok(None) => Err(format!("no note {id}").into()),
+                    Err(e) => Err(e.into()),
                 }
             }
             "note_search" => {
@@ -613,7 +677,7 @@ impl McpServer {
                     .search_notes(&keyword)
                     .await
                     .map(|ns| Value::Array(ns.iter().map(note_json).collect()))
-                    .map_err(|e| fail(&e))
+                    .map_err(Into::into)
             }
             "task_create" => {
                 only_args(
@@ -650,7 +714,7 @@ impl McpServer {
                     Err(e) if lacks_field(&e, "blocked_by") => {
                         Err("no task was created: the harbormaster server is too old for `blocked_by`; upgrade the server".into())
                     }
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(e.into()),
                 }
             }
             "task_get" => {
@@ -670,10 +734,10 @@ impl McpServer {
                     Ok(l) if l.granted => {
                         Ok(json!({"renewed": true, "lease_until": l.lease_until}))
                     }
-                    Ok(_) => Err(format!(
-                        "{owner} has no live lease on {id} at version {version}"
-                    )),
-                    Err(e) => Err(fail(&e)),
+                    Ok(_) => Err(
+                        format!("{owner} has no live lease on {id} at version {version}").into(),
+                    ),
+                    Err(e) => Err(e.into()),
                 }
             }
             "task_list" => {
@@ -686,7 +750,7 @@ impl McpServer {
                 };
                 let repo = optional_arg(args, "repo")?;
                 let name = optional_arg(args, "for")?;
-                let mut tasks = client.list_tasks(state).await.map_err(|e| fail(&e))?;
+                let mut tasks = client.list_tasks(state).await?;
                 if repo.is_some() {
                     tasks.retain(|t| t.repo == repo);
                 }
@@ -712,7 +776,7 @@ impl McpServer {
                         "the harbormaster server is too old for task_notes; upgrade the server"
                             .into(),
                     ),
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(e.into()),
                 }
             }
             "task_done" | "task_fail" => {
@@ -725,8 +789,8 @@ impl McpServer {
                 };
                 match client.finish_task(&id, &owner, version, outcome).await {
                     Ok(true) => Ok(json!({"state": label})),
-                    Ok(false) => Err(not_your_claim(&owner, &id, version)),
-                    Err(e) => Err(fail(&e)),
+                    Ok(false) => Err(not_your_claim(&owner, &id, version).into()),
+                    Err(e) => Err(e.into()),
                 }
             }
             "task_release" => {
@@ -734,8 +798,8 @@ impl McpServer {
                 let version = version_arg(args)?;
                 match client.release_task(&id, &owner, version).await {
                     Ok(true) => Ok(json!({"state": "open"})),
-                    Ok(false) => Err(not_your_claim(&owner, &id, version)),
-                    Err(e) => Err(fail(&e)),
+                    Ok(false) => Err(not_your_claim(&owner, &id, version).into()),
+                    Err(e) => Err(e.into()),
                 }
             }
             "task_assign" => {
@@ -748,12 +812,12 @@ impl McpServer {
                     ),
                     Ok(false) => {
                         let task = Self::read_task(client, &id).await?;
-                        Err(why_unchanged(&task, version))
+                        Err(why_unchanged(&task, version).into())
                     }
                     Err(e) if is_too_old(&e, "assign_task") => {
                         Err("nothing was changed: the harbormaster server is too old for task_assign; upgrade the server".into())
                     }
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(e.into()),
                 }
             }
             "task_unblock" => {
@@ -764,7 +828,7 @@ impl McpServer {
                     Err(e) if is_too_old(&e, "remove_blocker") => {
                         Err("nothing was changed: the harbormaster server is too old for task_unblock; upgrade the server".into())
                     }
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(e.into()),
                 }
             }
             "task_cancel" | "task_reopen" => {
@@ -781,22 +845,25 @@ impl McpServer {
                 };
                 match reply {
                     Ok(true) => Ok(json!({key: true, "version": version + 1})),
-                    Ok(false) => Err(why(&Self::read_task(client, &id).await?, version)),
+                    Ok(false) => {
+                        Err(why(&Self::read_task(client, &id).await?, version).into())
+                    }
                     Err(e) if is_too_old(&e, op) => Err(format!(
                         "nothing was changed: the harbormaster server is too old for {name}; upgrade the server"
-                    )),
-                    Err(e) => Err(fail(&e)),
+                    )
+                    .into()),
+                    Err(e) => Err(e.into()),
                 }
             }
-            other => Err(format!("unknown tool: {other}")),
+            other => Err(format!("unknown tool: {other}").into()),
         }
     }
 
-    async fn read_task(client: &mut Client, id: &str) -> Result<Task, String> {
+    async fn read_task(client: &mut Client, id: &str) -> Result<Task, ToolError> {
         match client.get_task(id).await {
             Ok(Some(t)) => Ok(t),
-            Ok(None) => Err(format!("there is no task {}", shown_id(id))),
-            Err(e) => Err(fail(&e)),
+            Ok(None) => Err(format!("there is no task {}", shown_id(id)).into()),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -817,7 +884,12 @@ impl McpServer {
     ///
     /// The reply shows the brief, which is what `show_briefs` tells the server. It was
     /// read before the claim, and a brief never changes.
-    async fn claim(client: &mut Client, id: &str, owner: &str, ttl: i64) -> ToolOutcome {
+    async fn claim(
+        client: &mut Client,
+        id: &str,
+        owner: &str,
+        ttl: i64,
+    ) -> Result<Value, ToolError> {
         client.show_briefs();
         let task = Self::read_task(client, id).await?;
         let version = task.version;
@@ -830,9 +902,8 @@ impl McpServer {
                     .await
             }
             ("claimed", Some(_)) => client.reclaim_expired_until(id, owner, version, ttl).await,
-            _ => return Err(why_refused(&task)),
-        }
-        .map_err(|e| fail(&e))?;
+            _ => return Err(why_refused(&task).into()),
+        }?;
         if lease.granted {
             Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl,
                 "version": version + 1, "lease_until": lease.lease_until,
@@ -841,10 +912,11 @@ impl McpServer {
         } else if task.state != "claimed" {
             Err(format!(
                 "{id} was claimed by someone else first; list the open tasks again and pick another one at random"
-            ))
+            )
+            .into())
         } else {
             // The holder may have changed since the first read.
-            Err(why_refused(&Self::read_task(client, id).await?))
+            Err(why_refused(&Self::read_task(client, id).await?).into())
         }
     }
 }

@@ -342,6 +342,193 @@ async fn a_wrapped_connection_that_timed_out_is_not_used_again() {
     assert_eq!(ops(&seen), ["get_note"]);
 }
 
+/// Every tool with the arguments a call needs, and whether it writes.
+fn every_tool() -> Vec<(&'static str, Value, bool)> {
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    vec![
+        (
+            "note_add",
+            json!({"author": "a", "kind": "k", "body": "b"}),
+            true,
+        ),
+        (
+            "note_add",
+            json!({"author": "a", "kind": "k", "body": "b", "about": "t1"}),
+            true,
+        ),
+        (
+            "note_add",
+            json!({"author": "a", "kind": "k", "body": "b", "task": "t1", "version": 1}),
+            true,
+        ),
+        ("note_get", json!({"id": "n1"}), false),
+        ("note_search", json!({"keyword": "k"}), false),
+        (
+            "task_create",
+            json!({"title": "x", "created_by": "pc/a"}),
+            true,
+        ),
+        ("task_claim", json!({"id": "t1", "owner": "pc/a"}), true),
+        (
+            "task_renew",
+            json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60}),
+            true,
+        ),
+        ("task_get", json!({"id": "t1"}), false),
+        ("task_list", json!({}), false),
+        ("task_notes", json!({"id": "t1"}), false),
+        ("task_done", finish.clone(), true),
+        ("task_fail", finish.clone(), true),
+        ("task_release", finish, true),
+        (
+            "task_assign",
+            json!({"id": "t1", "assignee": "box", "expected_version": 1}),
+            true,
+        ),
+        ("task_unblock", json!({"id": "t1", "blocker": "t0"}), true),
+        (
+            "task_cancel",
+            json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
+        (
+            "task_reopen",
+            json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
+    ]
+}
+
+/// A cut or a malformed reply line is a failure, never a success or a claim that
+/// repeating a write is safe. The next call works.
+#[tokio::test]
+async fn every_tool_fails_and_gives_retry_advice_when_the_link_is_cut_or_mangled() {
+    for (name, args, writes) in every_tool() {
+        // Cut: the peer closes before sending any reply.
+        let (addr, seen) = scripted(vec![vec![HANGS_UP.into()], vec![line(NOTE)]]).await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let said = call(&mut m, name, args.clone())
+            .await
+            .expect_err("a cut fails the call");
+        assert_eq!(
+            said.contains("may have gone through"),
+            writes,
+            "{name}: {said}"
+        );
+        if writes {
+            assert!(said.contains("check the board"), "{name}: {said}");
+            assert!(!said.contains("safe to repeat"), "{name}: {said}");
+        } else {
+            assert!(said.contains("safe to repeat"), "{name}: {said}");
+        }
+        if name == "task_claim" {
+            assert!(said.contains("do not work on it"), "{name}: {said}");
+            assert!(said.contains("version"), "{name}: {said}");
+            assert!(said.contains("lease"), "{name}: {said}");
+        }
+        assert_eq!(ops(&seen).len(), 1, "{name}: the call is not retried");
+        assert!(read_note(&mut m).await.unwrap().contains("hello"));
+        assert_eq!(ops(&seen).len(), 2, "{name}: the next call reconnects");
+
+        // Half a reply line with its newline: a protocol error, after the server got
+        // the request. The complete line was read, so the connection stays usable.
+        let (addr, seen) = scripted(vec![vec![line(r#"{"ok":"#), line(NOTE)]]).await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let said = call(&mut m, name, args)
+            .await
+            .expect_err("a mangled reply fails the call");
+        assert!(said.starts_with("protocol: "), "{name}: {said}");
+        assert_eq!(
+            said.contains("may have gone through"),
+            writes,
+            "{name}: {said}"
+        );
+        if writes {
+            assert!(said.contains("check the board"), "{name}: {said}");
+        } else {
+            assert!(said.contains("safe to repeat"), "{name}: {said}");
+        }
+        assert_eq!(ops(&seen).len(), 1, "{name}: no retry");
+        assert!(read_note(&mut m).await.unwrap().contains("hello"));
+        assert_eq!(ops(&seen).len(), 2, "{name}: the connection is reused");
+    }
+}
+
+#[tokio::test]
+async fn an_over_limit_reply_gives_retry_advice_and_does_not_reuse_the_connection() {
+    let (addr, seen) = scripted(vec![vec![line(r#"{"ok":true}"#)]]).await;
+    let mut client = Client::connect(addr).await.unwrap();
+    client.set_reply_limit(Some(4));
+    let mut m = McpServer::new(client);
+    let add = json!({"author": "a", "kind": "k", "body": "hello"});
+    let said = call(&mut m, "note_add", add).await.unwrap_err();
+    assert!(said.contains("over the limit"), "{said}");
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("check the board"), "{said}");
+    assert_eq!(ops(&seen), ["insert_note"], "the write is not sent again");
+    let next = read_note(&mut m).await.unwrap_err();
+    assert!(next.contains("connect again"), "{next}");
+
+    let (addr, seen) = scripted(vec![vec![line(NOTE)]]).await;
+    let mut client = Client::connect(addr).await.unwrap();
+    client.set_reply_limit(Some(4));
+    let mut m = McpServer::new(client);
+    let said = read_note(&mut m).await.unwrap_err();
+    assert!(said.contains("over the limit"), "{said}");
+    assert!(said.contains("safe to repeat"), "{said}");
+    assert!(!said.contains("may have gone through"), "{said}");
+    assert_eq!(ops(&seen), ["get_note"]);
+}
+
+#[tokio::test]
+async fn a_write_that_stops_half_way_through_its_reply_says_it_may_have_gone_through() {
+    let (addr, seen) = scripted(vec![vec![r#"{"ok":true"#.into()], vec![line(NOTE)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let add = json!({"author": "a", "kind": "k", "body": "hello"});
+    let said = call_frozen(&mut m, "note_add", add, CALL_LIMIT).await;
+    assert!(said.contains("30s"), "{said}");
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("check the board"), "{said}");
+    assert_eq!(ops(&seen), ["insert_note"], "the write is not sent again");
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    assert_eq!(ops(&seen), ["insert_note", "get_note"]);
+}
+
+#[tokio::test]
+async fn a_claim_cut_after_it_was_sent_is_not_reported_as_a_claim() {
+    let (addr, seen) = scripted(vec![vec![line(OPEN), HANGS_UP.into()]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let claim = json!({"id": "t1", "owner": "pc/a"});
+    let said = call(&mut m, "task_claim", claim).await.unwrap_err();
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("do not work on it"), "{said}");
+    assert!(said.contains("nobody got its version"), "{said}");
+    assert!(said.contains("once its lease has ended"), "{said}");
+    assert_eq!(ops(&seen), ["get_task", "claim_task_leased"]);
+}
+
+#[tokio::test]
+async fn a_cut_on_the_read_after_a_false_reply_is_still_an_error() {
+    // task_notes reads the task again when the note list is empty.
+    let (addr, seen) = scripted(vec![vec![line(r#"{"notes":[]}"#), HANGS_UP.into()]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call(&mut m, "task_notes", json!({"id": "t1"}))
+        .await
+        .unwrap_err();
+    assert!(said.contains("closed the connection"), "{said}");
+    assert!(said.contains("safe to repeat"), "{said}");
+    assert_eq!(ops(&seen), ["list_notes", "get_task"]);
+
+    // task_assign reads the task again to say why nothing changed.
+    let (addr, seen) = scripted(vec![vec![line(r#"{"assigned":false}"#), HANGS_UP.into()]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let assign = json!({"id": "t1", "assignee": "box", "expected_version": 1});
+    let said = call(&mut m, "task_assign", assign).await.unwrap_err();
+    assert!(said.contains("closed the connection"), "{said}");
+    assert!(said.contains("may have gone through"), "{said}");
+    assert_eq!(ops(&seen), ["assign_task", "get_task"]);
+}
+
 #[tokio::test]
 async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
