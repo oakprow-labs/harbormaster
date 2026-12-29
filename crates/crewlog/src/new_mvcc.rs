@@ -98,9 +98,9 @@ pub(crate) async fn make_if_missing(path: &str) -> Result<(), Error> {
     }
     match make_under_lock(&files, &lock_file, folder, path).await {
         // The lock file guards only the making. Turso takes a lock of its own on every
-        // database it opens, and that one keeps a second server out. An empty file is
-        // never opened without the lock, since another program may be filling it.
-        Err(_) if nonempty && database.exists() && !is_empty(database) => Ok(()),
+        // database it opens, and that one keeps a second server out. A file that was empty
+        // at the start is never opened without the lock: another program may be filling it.
+        Err(_) if !empty && database.exists() && !is_empty(database) => Ok(()),
         made => made,
     }
 }

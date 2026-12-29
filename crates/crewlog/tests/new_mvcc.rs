@@ -169,6 +169,36 @@ async fn an_existing_database_opens_while_another_program_keeps_the_lock_file() 
     );
 }
 
+/// Only a file that was empty at the start can still be half filled.
+#[tokio::test(start_paused = true)]
+async fn a_database_completed_during_the_wait_opens_while_the_lock_stays_held() {
+    let made = Folder::new("completed-source");
+    write(
+        &TursoStore::open_mvcc(&made.file("crew.db")).await.unwrap(),
+        "n1",
+    )
+    .await;
+    let folder = Folder::new("completed");
+    let path = folder.file("crew.db");
+    let lock = File::create(folder.file("crew.db.unfinished.lock")).unwrap();
+    lock.lock().unwrap();
+    let opening = tokio::spawn({
+        let path = path.clone();
+        async move { TursoStore::open_mvcc(&path).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!opening.is_finished(), "another program holds the lock");
+    // The database gets its name last.
+    let mut names = made.names();
+    names.reverse();
+    for name in names {
+        fs::rename(made.file(&name), folder.file(&name)).unwrap();
+    }
+
+    let store = opening.await.unwrap().unwrap();
+    assert!(store.get_note("n1").await.unwrap().is_some());
+}
+
 /// Without the lock, two programs could make one database at the same time.
 #[tokio::test]
 async fn a_missing_database_is_not_made_beside_leftovers_that_cannot_be_cleared() {
