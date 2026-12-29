@@ -973,9 +973,9 @@ fn a_backup_says_when_it_was_taken() {
     assert!((before..=now()).contains(&taken_at), "{taken_at}");
 }
 
-/// A file name on Unix need not be UTF-8. Both commands take paths, so neither may
-/// panic while reading the arguments.
-#[cfg(unix)]
+/// A file name on Linux need not be UTF-8 (macOS refuses such a name). Both commands take
+/// paths, so neither may panic while reading the arguments.
+#[cfg(target_os = "linux")]
 #[test]
 fn backup_and_restore_take_a_path_that_is_not_utf8() {
     use std::ffi::OsString;
