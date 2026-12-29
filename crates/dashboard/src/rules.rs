@@ -103,9 +103,10 @@ pub struct Placement {
 }
 
 /// How often a task at this version was claimed, taken over, released, assigned,
-/// cancelled or reopened, if known. The page calls each of these a change.
+/// cancelled or reopened, if known. The page calls each of these a change. A version
+/// below zero cannot be a count either.
 pub fn known_count(version: i64) -> Option<i64> {
-    (version < NO_COUNT_VERSION).then_some(version)
+    (0..NO_COUNT_VERSION).contains(&version).then_some(version)
 }
 
 /// Places a task: it goes into the first section that fits, with every badge that

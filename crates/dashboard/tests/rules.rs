@@ -336,6 +336,23 @@ fn a_version_from_10_to_the_12_on_is_no_count() {
     }
 }
 
+/// A version below zero cannot be how often a task changed.
+#[test]
+fn a_negative_version_is_no_count() {
+    for version in [-1, -10, i64::MIN] {
+        assert_eq!(known_count(version), None);
+        check(Task { version, ..open() }, Section::Open, &[]);
+        check(
+            Task {
+                version,
+                ..claimed()
+            },
+            Section::Working,
+            &[],
+        );
+    }
+}
+
 #[test]
 fn an_ended_or_unknown_task_is_never_stuck() {
     for (state, section) in [
