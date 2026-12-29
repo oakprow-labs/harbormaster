@@ -164,3 +164,32 @@ fn a_list_is_one_line_whatever_its_length() {
         notes
     );
 }
+
+/// A client that asks for a long list and reads none of it does not hold up others.
+#[test]
+fn a_slow_reader_of_a_long_list_does_not_hold_up_others() {
+    let mut board = Snapshot::default();
+    board.tasks.push(Task::new("t", "work"));
+    for i in 0..32 {
+        let mut note = Note::new(format!("n{i}"), 0, "ann", "k", "a".repeat(256 << 10));
+        note.task = Some("t".into());
+        board.notes.push(note);
+    }
+    let (_folder, addr) = serve("slow-list", "", &board);
+    let mut slow = Client::new(addr);
+    slow.send(&json!({"op":"list_notes","task":"t"}));
+    // Give the server time to fill this reader's socket, if it can.
+    std::thread::sleep(Duration::from_millis(100));
+
+    let mut other = Client::new(addr);
+    for i in 0..20 {
+        let task = other.ask(&json!({"op":"get_task","id":"t"}));
+        assert_eq!(task["task"]["title"], "work", "{task}");
+        let note = json!({"op":"insert_note_on_task","id":format!("s{i}"),"ts":0,
+            "author":"bob","kind":"k","body":"b","task":"t"});
+        assert_eq!(other.ask(&note), json!({"ok":true}));
+        assert_eq!(other.ask(&json!({"op":"count_notes"}))["count"], i + 33);
+        let tasks = other.ask(&json!({"op":"list_tasks"}));
+        assert_eq!(tasks["tasks"][0]["id"], "t", "{tasks}");
+    }
+}
