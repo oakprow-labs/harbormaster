@@ -1171,6 +1171,10 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["set-repo-limit", "127.0.0.1:1", "web", "1", "more"],
         &["list-repos"],
         &["list-repos", "127.0.0.1:1", "more"],
+        &["import-plan"],
+        &["import-plan", "127.0.0.1:1", "more"],
+        &["import"],
+        &["import", "127.0.0.1:1", "more"],
         &["turso://:memory:"],
         &["turso://:memory:", "not-an-address", "more"],
     ] {
@@ -1181,6 +1185,8 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
             "harbormaster restore <",
             "harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>\n",
             "harbormaster list-repos <127.0.0.1:port>\n",
+            "harbormaster import-plan <127.0.0.1:port>\n",
+            "harbormaster import <127.0.0.1:port>\n",
         ] {
             assert!(said(&out).contains(line), "{}", said(&out));
         }
@@ -1815,4 +1821,122 @@ fn a_list_that_cannot_be_written_is_an_error() {
     drop(unread.stdout.take());
     let out = unread.wait_with_output().unwrap();
     assert!(out.status.success(), "as with `| head`: {}", said(&out));
+}
+
+fn import_plan(addr: &str, plan: &str) -> Output {
+    let mut child = Command::new(PROGRAM)
+        .args(["import-plan", addr])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(plan.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn imports_a_plan_twice_and_only_ready_tasks_can_be_claimed() {
+    let db = Database::new("turso").unwrap();
+    let server = Server::start(&db.url);
+    let plan = "\
+- [ ] **A-1. First.** Do A.
+- [ ] **B-1. Second.** Do B.
+  _Depends on: A-1._
+- [x] **C-1. Done.** Already done.
+- [ ] **D-1. Fourth.** Do D.
+  _Depends on: C-1._
+";
+    for _ in 0..2 {
+        let out = import_plan(&server.addr, plan);
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    let mut c = Conn::open(&server.addr);
+    let tasks = c.ask(&json!({"op": "list_tasks"}));
+    let tasks = tasks["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 3, "{tasks:?}");
+    let by_id = |id: &str| tasks.iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(by_id("A-1")["state"], "open");
+    assert_eq!(by_id("B-1")["state"], "waiting");
+    assert_eq!(by_id("D-1")["state"], "open");
+    assert_eq!(by_id("B-1")["blocked_by"][0]["id"], "A-1");
+
+    for ready in ["A-1", "D-1"] {
+        let reply = c.ask(&json!({"op":"claim_task","id":ready,"owner":"ann",
+            "expected_version":0,"shows_brief":true}));
+        assert_eq!(reply["claimed"], true, "{ready}: {reply}");
+    }
+    let blocked = c.ask(&json!({"op":"claim_task","id":"B-1","owner":"ann",
+        "expected_version":0,"shows_brief":true}));
+    assert_eq!(blocked["code"], "waiting", "{blocked}");
+
+    // Changed text is one note, even when the same changed plan is imported again.
+    let changed = plan.replace("Do B.", "Do B differently.");
+    for _ in 0..2 {
+        let out = import_plan(&server.addr, &changed);
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    let notes = c.ask(&json!({"op":"list_notes","task":"B-1"}));
+    let notes = notes["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Do B differently."),
+        "{notes:?}"
+    );
+
+    // A new dependency changes nothing and is reported, even beside other changes.
+    let new_dep = changed
+        .replace("Do B differently.", "Do B again.")
+        .replace("  _Depends on: A-1._", "  _Depends on: A-1, D-1._")
+        + "- [ ] **G-1. New.** Do G.\n";
+    let out = import_plan(&server.addr, &new_dep);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("B-1"), "{}", said(&out));
+    let task = c.ask(&json!({"op":"get_task","id":"B-1"}));
+    assert_eq!(task["task"]["blocked_by"].as_array().unwrap().len(), 1);
+    let notes = c.ask(&json!({"op":"list_notes","task":"B-1"}));
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes:?}");
+    assert!(c.ask(&json!({"op":"get_task","id":"G-1"}))["task"].is_null());
+
+    // Ticking an item whose task is open changes nothing and is reported.
+    let ticked = changed
+        .replace("- [ ] **A-1.", "- [x] **A-1.")
+        .replace("Do B differently.", "Do B once more.")
+        + "- [ ] **H-1. New.** Do H.\n";
+    let out = import_plan(&server.addr, &ticked);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("A-1"), "{}", said(&out));
+    let task = c.ask(&json!({"op":"get_task","id":"A-1"}));
+    assert_ne!(task["task"]["state"], "done");
+    let notes = c.ask(&json!({"op":"list_notes","task":"B-1"}));
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes:?}");
+    assert!(c.ask(&json!({"op":"get_task","id":"H-1"}))["task"].is_null());
+
+    // An item the reader marks not importable is not made.
+    let broken = "\
+- [ ] **E-1. Good.** Good.
+- [ ] **F-1. Bad.** Bad.
+  _Depends on: NOPE-1._
+";
+    let out = import_plan(&server.addr, broken);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(c.ask(&json!({"op":"get_task","id":"E-1"}))["task"]["id"] == "E-1");
+    assert!(c.ask(&json!({"op":"get_task","id":"F-1"}))["task"].is_null());
+
+    // A malformed ticked item whose task is open does not block an importable one.
+    let malformed_ticked = "\
+- [x] **A-1. Broken.**\n  _Depends on: NOPE-1._
+- [ ] **I-1. Fine.** Do I.
+";
+    let out = import_plan(&server.addr, malformed_ticked);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(c.ask(&json!({"op":"get_task","id":"I-1"}))["task"]["id"] == "I-1");
 }

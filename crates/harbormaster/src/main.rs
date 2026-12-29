@@ -1,5 +1,6 @@
 mod commands;
 mod hint;
+mod import;
 mod repos;
 #[cfg(unix)]
 mod signal_mask;
@@ -19,7 +20,9 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster backup <127.0.0.1:port> <new-file>
        harbormaster restore <file> <database-url>
        harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
-       harbormaster list-repos <127.0.0.1:port>";
+       harbormaster list-repos <127.0.0.1:port>
+       harbormaster import-plan <127.0.0.1:port>
+       harbormaster import <127.0.0.1:port>";
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -41,9 +44,14 @@ fn main() {
             }
         }
         ["list-repos", _] => block_on(repos::list(text(1))),
-        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] | [_, _, _, ..] => {
-            exit_with_usage()
-        }
+        ["import-plan" | "import", _] => block_on(import::run(text(1))),
+        [
+            "backup" | "restore" | "set-repo-limit" | "list-repos" | "import-plan" | "import",
+            ..,
+        ]
+        | []
+        | [_]
+        | [_, _, _, ..] => exit_with_usage(),
         [_, _] => {
             let (url, addr) = (text(0), text(1));
             // The runtime starts threads, and each of them must hold the signals back too.

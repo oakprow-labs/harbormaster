@@ -157,6 +157,25 @@ web limit 2 claimed 1
 
 Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is missing, or a request has a field that the server does not know, it is a bad request and nothing changes. `0.2.0-alpha.2` and older do not have the two requests: they answer `unknown variant`. In Rust, `crewlog` has both; the client library has neither.
 
+### Importing a plan
+```
+harbormaster import-plan 127.0.0.1:7878 < docs/plan.md
+```
+`import` is another name for the command. It reads a plan file from standard input with the
+reader of `docs/plan.md`, and makes an open task for each unticked item the reader marks
+importable. Its title is the item's title, its brief is the item's text, and `created_by` is
+`harbormaster`. Each unticked item it depends on that has a task becomes a `blocked_by` link.
+
+- Running it again leaves an existing task as it was, except that changed title or text adds
+  one note to the task, and a dependency the plan no longer lists is removed from the task. The
+  note has a fixed id, so importing the same changed plan again does not add it twice.
+- A new dependency on an existing task, and an item ticked in the plan while its task is not
+  `done` on the board, are reported and nothing is imported or changed.
+- Problems from the reader go to stderr. An item the reader marks not importable is skipped;
+  if no item is importable, nothing is imported and the command exits 1.
+- `0.2.0-alpha.2` and older servers do not know `create_task` or the note request, so they
+  refuse and nothing is made.
+
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
