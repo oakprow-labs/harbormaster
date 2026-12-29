@@ -1,7 +1,7 @@
 //! Cancelling a task (ADR 0068). Each test runs on every database in `place`, and on a
 //! Postgres store that holds its database, as a server's does.
 
-use crewlog::{Db, Error, NewTask, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task};
+use crewlog::{Db, Error, Link, NewTask, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task};
 
 mod place;
 
@@ -281,6 +281,9 @@ async fn an_upgrade_from_the_links_keeps_every_row_and_table() {
         place
             .sql(&[
                 "INSERT INTO tasks (id, title, state, version) VALUES ('t', 'x', 'open', 0)".into(),
+                "INSERT INTO tasks (id, title, state, owner, version)
+                 VALUES ('f', 'x', 'failed', 'ann', 4)"
+                    .into(),
                 "INSERT INTO task_blockers VALUES ('t', 'b')".into(),
                 "INSERT INTO repo_limits VALUES ('web', 2)".into(),
             ])
@@ -294,7 +297,10 @@ async fn an_upgrade_from_the_links_keeps_every_row_and_table() {
         assert_eq!(self::columns(&place).await, columns, "{name}");
         let board = s.snapshot().await.unwrap();
         assert_eq!(board.repo_limits, [RepoLimit::new("web", 2)], "{name}");
-        assert_eq!(board.links.len(), 1, "{name}");
+        assert_eq!(board.links, [Link::new("t", "b")], "{name}");
+        let mut failed = Task::new("f", "x");
+        (failed.state, failed.owner, failed.version) = ("failed".into(), Some("ann".into()), 4);
+        assert_eq!(get(&s, "f").await, failed, "{name}");
         assert!(s.cancel_task("t", 0, 500).await.unwrap(), "{name}");
     }
 }

@@ -32,3 +32,5 @@ Edit (2026-12-26): a correction to when `repo_full` passes. It passes when enoug
 Edit (2026-12-26): for a paused repo, `repo_full` passes when its limit is raised or taken away.
 
 Edit (2026-12-26): `waiting` ([ADR 0067](0067-a-task-can-wait-for-other-tasks.md)) can pass by itself too, once every blocker of the task is `done`; its text names at most five of those that are not. If one is `failed` or `missing`, its link has to be removed first.
+
+Edit (2026-12-29): how search treats a note stored before this rule whose `body` holds U+0000, which only Turso can have. `search_notes` finds a keyword anywhere in it, also after that character, since it uses `instr` ([ADR 0011](0011-note-search.md)). `search_notes_pattern` stays with the database's `LIKE`, which reads such a body only up to the first U+0000. Rejected: a second `LIKE` in Rust for these notes, which would have to agree with the database's for ever, for a rare kind of old row; and taking the character out with Turso's `replace()`, which returns the text unchanged if what it looks for starts with U+0000.
