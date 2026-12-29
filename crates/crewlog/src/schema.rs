@@ -363,6 +363,9 @@ mod tests {
     const LIMIT_ROWS: &str = "SELECT repo, max_claims FROM repo_limits";
     const LINK_ROWS: &str = "SELECT task, blocker FROM task_blockers";
     const END_ROWS: &str = "SELECT task FROM task_ends";
+    const FAILURE_ROWS: &str = "SELECT id FROM failures";
+    const FAILURE_EVENT_ROWS: &str = "SELECT failure FROM failure_events";
+    const LESSON_ROWS: &str = "SELECT id FROM lessons";
 
     /// Kills an upgrade from `from` to `to` after each of its `statements` and completes
     /// it. The rows that were there stay, and the new tables are empty.
@@ -433,6 +436,23 @@ mod tests {
             for (from, statements) in [(2, 6), (3, 5), (4, 4), (5, 4)] {
                 let new_tables = [LIMIT_ROWS, LINK_ROWS, END_ROWS];
                 killed_after_each_statement(mvcc, from, 6, statements, &new_tables).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turso_upgrade_to_failure_memory_survives_kill_9_after_each_statement() {
+        for mvcc in [false, true] {
+            for (from, statements) in [(2, 9), (3, 8), (4, 7), (5, 7), (6, 6)] {
+                let new_tables = [
+                    LIMIT_ROWS,
+                    LINK_ROWS,
+                    END_ROWS,
+                    FAILURE_ROWS,
+                    FAILURE_EVENT_ROWS,
+                    LESSON_ROWS,
+                ];
+                killed_after_each_statement(mvcc, from, 7, statements, &new_tables).await;
             }
         }
     }
