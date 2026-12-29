@@ -5,6 +5,7 @@ mod repos;
 mod signal_mask;
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,11 +22,12 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster list-repos <127.0.0.1:port>";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args[..] {
-        ["backup", addr, file] => block_on(commands::backup(addr, Path::new(file))),
-        ["restore", file, url] => block_on(commands::restore(Path::new(file), url)),
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    match words[..] {
+        ["backup", addr, _] => block_on(commands::backup(addr, Path::new(&args[2]))),
+        ["restore", _, url] => block_on(commands::restore(Path::new(&args[1]), url)),
         ["set-repo-limit", addr, repo, limit] => match repos::limit(limit) {
             Ok(limit) => block_on(repos::set_limit(addr, repo, limit)),
             Err(e) => {

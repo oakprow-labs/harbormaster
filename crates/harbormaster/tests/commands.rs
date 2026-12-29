@@ -973,6 +973,41 @@ fn a_backup_says_when_it_was_taken() {
     assert!((before..=now()).contains(&taken_at), "{taken_at}");
 }
 
+/// A file name on Unix need not be UTF-8. Both commands take paths, so neither may
+/// panic while reading the arguments.
+#[cfg(unix)]
+#[test]
+fn backup_and_restore_take_a_path_that_is_not_utf8() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let dir = Dir::new("not-utf8");
+    let file = dir.0.join(OsString::from_vec(b"board-\xff".to_vec()));
+    let server = Server::start("turso://:memory:");
+    let mut c = Conn::open(&server.addr);
+    c.ask(&json!({"op":"insert_task","id":"t","title":"work"}));
+
+    let out = Command::new(PROGRAM)
+        .arg("backup")
+        .arg(&server.addr)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "backup: {}", said(&out));
+    let backup = backup::read(BufReader::new(std::fs::File::open(&file).unwrap())).unwrap();
+    assert_eq!(backup.snapshot.tasks.len(), 1);
+
+    let db = Database::new("turso").unwrap();
+    let out = Command::new(PROGRAM)
+        .arg("restore")
+        .arg(&file)
+        .arg(&db.url)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "restore: {}", said(&out));
+    assert_eq!(db.board().tasks.len(), 1);
+}
+
 /// What a restore into a new Turso file leaves when it is killed. With `?mvcc` that can
 /// include the files in which the database is made (ADR 0084).
 fn leave_unfinished(dir: &Dir) {
