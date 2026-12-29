@@ -19,7 +19,7 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 pub const CALL_LIMIT: Duration = Duration::from_secs(30);
 /// How long a claim that was granted waits for its task's notes, within `CALL_LIMIT`.
 const NOTES_LIMIT: Duration = Duration::from_secs(5);
-/// The longest line read from the client, in bytes, without the newline.
+/// The longest line that [`serve`] reads from the client, in bytes, without the newline.
 pub const MAX_LINE_BYTES: usize = 1 << 20;
 
 const MODERN_VERSION: &str = "2026-07-28";
@@ -513,9 +513,6 @@ impl McpServer {
     /// Handles one line of JSON-RPC; `None` when nothing is owed a reply
     /// (a notification, or a batch of only notifications).
     pub async fn handle_line(&mut self, line: &str) -> Option<String> {
-        if line.len() > MAX_LINE_BYTES {
-            return Some(line_too_long());
-        }
         let Ok(msg) = serde_json::from_str::<Value>(line) else {
             return Some(error_reply(
                 &Value::Null,

@@ -719,3 +719,15 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
         "the call that failed was not repeated: {tasks}"
     );
 }
+
+/// `serve` limits what it reads; a line handed to `handle_line` is already in memory.
+#[tokio::test]
+async fn handle_line_answers_a_line_of_any_length() {
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping",
+        "params":{"x": "a".repeat(MAX_LINE_BYTES)}});
+    let mut m = McpServer::connect_lazy("127.0.0.1:1".parse().unwrap());
+    let reply = m.handle_line(&ping.to_string()).await.expect("a reply");
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["id"], 1, "{reply}");
+    assert_eq!(reply["result"], json!({}), "{reply}");
+}
