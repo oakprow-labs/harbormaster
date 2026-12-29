@@ -1561,6 +1561,14 @@ fn an_odd_name_is_one_word_on_one_line_of_the_list() {
         ("a\u{200b}", r#""a\u{200b}""#),
         ("e\u{301}", r#""e\u{301}""#),
         ("it's", "it's"),
+        ("web\u{2800}", r#""web\u{2800}""#),
+        ("web\u{303f}", r#""web\u{303f}""#),
+        ("web\u{3164}", r#""web\u{3164}""#),
+        ("web\u{13441}", r#""web\u{13441}""#),
+        ("web\u{13442}", r#""web\u{13442}""#),
+        ("web\u{1d159}", r#""web\u{1d159}""#),
+        ("web\u{1da7f}", r#""web\u{1da7f}""#),
+        ("web\u{1da80}", r#""web\u{1da80}""#),
         ("\u{e9}", "\u{e9}"),
     ];
     for (name, _) in names {
