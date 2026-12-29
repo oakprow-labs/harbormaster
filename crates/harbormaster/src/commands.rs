@@ -36,16 +36,20 @@ pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
         ),
         _ => cannot_write(&partial, &e),
     })?;
+    let mut publishing = false;
     let result: Result<_, Failure> = async {
         fetch(addr, &mut out, &partial).await?;
         out.sync_all().map_err(|e| cannot_write(&partial, &e))?;
         let board = check(&partial)?;
+        // From here on `publish` owns the partial, so its name may already belong to
+        // another backup when it returns an error.
+        publishing = true;
         publish(&partial, file)?;
         Ok(board)
     }
     .await;
     drop(out);
-    if result.is_err() {
+    if result.is_err() && !publishing {
         let _ = fs::remove_file(&partial);
     }
     let board = result?.snapshot;
@@ -421,8 +425,16 @@ fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
         Ok(()) => {
             let _ = fs::remove_file(partial);
         }
-        Err(_) if file.symlink_metadata().is_ok() => return Err(exists(file)),
-        Err(_) => fs::rename(partial, file).map_err(|e| cannot_write(file, &e))?,
+        Err(_) if file.symlink_metadata().is_ok() => {
+            let _ = fs::remove_file(partial);
+            return Err(exists(file));
+        }
+        Err(_) => {
+            if let Err(e) = fs::rename(partial, file) {
+                let _ = fs::remove_file(partial);
+                return Err(cannot_write(file, &e).into());
+            }
+        }
     }
     #[cfg(unix)]
     {
@@ -507,6 +519,99 @@ mod tests {
             }
             assert_eq!(ahead(5, "done", version), None, "{after}");
         }
+    }
+
+    /// A backup that published its file but failed to sync the directory must not remove a
+    /// `.partial` that another backup has made since.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_backup_does_not_remove_another_backups_partial() {
+        use std::io::{BufRead, BufReader as StdBufReader};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+
+        let base = std::env::temp_dir().join(format!("hm_backup_cleanup_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        // A long chain of symlinks makes the failed sync take longer than the other backup
+        // needs to make a new partial.
+        let mut via = real.clone();
+        for i in 0..38 {
+            let link = base.join(format!("link{i}"));
+            std::os::unix::fs::symlink(&via, &link).unwrap();
+            via = link;
+        }
+        let file = via.join("board");
+        let partial = real.join("board.partial");
+        let canonical_partial = partial.clone();
+
+        let whole: Vec<u8> = backup::lines(&Snapshot::default(), 5)
+            .map(Result::unwrap)
+            .collect::<String>()
+            .into_bytes();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (requested, got_request) = mpsc::channel();
+        let (spinning, is_spinning) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            StdBufReader::new(socket.try_clone().unwrap())
+                .read_line(&mut request)
+                .unwrap();
+            assert_eq!(request, "{\"op\":\"backup\"}\n");
+            requested.send(()).unwrap();
+            is_spinning.recv().unwrap();
+            socket.write_all(&whole).unwrap();
+        });
+
+        let poller = std::thread::spawn(move || {
+            got_request.recv().unwrap();
+            let create = || {
+                let mut options = OpenOptions::new();
+                options.write(true).create_new(true);
+                options.open(&canonical_partial)
+            };
+            match create() {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    spinning.send(()).unwrap();
+                }
+                Err(e) => panic!("{e}"),
+                Ok(_) => panic!("the first backup had not made its partial yet"),
+            }
+            loop {
+                match create() {
+                    Ok(mut f) => {
+                        f.write_all(b"another backup").unwrap();
+                        return;
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        });
+
+        // The directory can be written in, but not read, so syncing it fails.
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o300)).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(backup(&addr, &file));
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        server.join().unwrap();
+        poller.join().unwrap();
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("is whole"), "{error}");
+        assert_eq!(
+            fs::read(&partial).unwrap(),
+            b"another backup",
+            "a failed backup removed another backup's partial"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// A restore can open the lock file just before the one that has it ends and removes it.
