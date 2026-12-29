@@ -55,7 +55,7 @@ fn main() {
 }
 
 fn exit_with_usage() -> ! {
-    eprintln!("{USAGE}");
+    let _ = writeln!(std::io::stderr(), "{USAGE}");
     std::process::exit(2);
 }
 

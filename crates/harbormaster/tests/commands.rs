@@ -1190,6 +1190,21 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
 
 #[cfg(unix)]
 #[test]
+fn a_wrong_command_line_exits_2_when_nobody_reads_the_error() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let (log, reader) = UnixStream::pair().unwrap();
+    drop(reader);
+    let status = Command::new(PROGRAM)
+        .stderr(Stdio::from(OwnedFd::from(log)))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2), "{status}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_non_utf8_command_line_is_refused_with_usage() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
