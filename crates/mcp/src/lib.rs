@@ -955,6 +955,9 @@ enum Line {
 
 /// Reads one line, keeping at most `MAX_LINE_BYTES` of it; a longer line is
 /// skipped to its newline and reported as `TooLong`.
+///
+/// This and `finish` are copies of those in `harbormaster`'s `server.rs`, which this crate
+/// does not depend on. A change to how a line is read belongs in both.
 async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Line> {
     let mut line = Vec::new();
     let mut too_long = false;
