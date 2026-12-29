@@ -879,6 +879,36 @@ fn a_new_turso_file_beside_an_old_log_is_refused() {
     }
 }
 
+/// A link to a database that is not there yet is a normal way to set one up (ADR 0084).
+#[cfg(unix)]
+#[test]
+fn a_new_database_behind_a_link_is_restored_where_the_link_leads() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    let board = large_board(3);
+    write(&file, &board);
+    for (kind, option) in [("turso", ""), ("mvcc", "?mvcc")] {
+        let dir = Dir::new(&format!("link-{kind}"));
+        let link = dir.file("link.db");
+        std::os::unix::fs::symlink("crew.db", &link).unwrap();
+        let url = format!("turso://{link}{option}");
+        succeeds(&["restore", &file, &url]);
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let restored = run(async {
+            let db = connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            db.snapshot().await.unwrap()
+        });
+        assert_eq!(without_versions(restored), board, "{kind}");
+        let left = dir.names();
+        assert!(left.contains(&"crew.db".to_owned()), "{kind}: {left:?}");
+        assert!(
+            !left.iter().any(|name| name.ends_with(".restoring")),
+            "{kind}: {left:?}"
+        );
+    }
+}
+
 /// The server that made the file may have given out numbers by a clock that is ahead.
 #[test]
 fn a_restore_counts_from_the_later_of_two_clocks() {

@@ -100,9 +100,10 @@ async fn restore_to_turso_file(
     url: &str,
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
-    let path = Path::new(target.path);
+    let named = Path::new(target.path);
+    let path = &behind_links(named);
     let Ok(there) = fs::metadata(path) else {
-        check_no_old_log(path)?;
+        check_no_old_log(named, path)?;
         let building = Building::start(path)?;
         let built = building.file();
         let db = fill(backup, &target.url_of(&built)).await?;
@@ -117,7 +118,7 @@ async fn restore_to_turso_file(
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",
-            path.display()
+            named.display()
         )
         .into());
     }
@@ -132,6 +133,19 @@ async fn restore_to_turso_file(
         ));
     }
     Ok(())
+}
+
+/// Where the database at `path` lies, or will lie: `path`, or what it leads to as a link.
+fn behind_links(path: &Path) -> PathBuf {
+    let mut path = path.to_owned();
+    // Linux follows no more than 40 links either.
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(next);
+    }
+    path
 }
 
 /// Makes sure that the database at `built`, which nobody has open, is whole without its
@@ -428,9 +442,11 @@ fn logs(path: &Path) -> [PathBuf; 2] {
 }
 
 /// A new Turso file must not lie beside the log of an old one: Turso could take in the
-/// old one's changes.
-fn check_no_old_log(path: &Path) -> Result<(), Failure> {
-    for old in logs(path) {
+/// old one's changes. A link to a missing database puts its log beside the database it
+/// leads to, but its WAL beside the link (ADR 0084).
+fn check_no_old_log(path: &Path, database: &Path) -> Result<(), Failure> {
+    let beside_link = with_ending(path, "-wal");
+    for old in logs(database).into_iter().chain([beside_link]) {
         if old.exists() {
             return Err(format!(
                 "{} is left from another database; move it away first",
