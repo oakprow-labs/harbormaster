@@ -184,6 +184,7 @@ fn a_carriage_return_without_a_line_feed_is_refused_at_once() {
         read("GET / HTTP/1.1\r\r\nHost: localhost\r\n\r\n"),
         Err(Status::BadRequest)
     );
+    assert_eq!(read("GET / HTTP/1.1\r\r\n\r\n"), Err(Status::BadRequest));
     let long = "a".repeat(MAX_HEAD);
     assert_eq!(
         read(&format!("GET / HTTP/1.1\rX: {long}")),
