@@ -286,7 +286,7 @@ fn summary(row: &Row) -> Result<NoteSummary, turso::Error> {
     let note = note(row)?;
     let start = note.body.chars().take(NOTE_START_CHARS).collect();
     Ok(NoteSummary {
-        body_bytes: i64::try_from(note.body.len()).unwrap_or(i64::MAX),
+        body_bytes: u64::try_from(note.body.len()).unwrap_or(u64::MAX),
         body_start: start,
         id: note.id,
         ts: note.ts,
@@ -1599,6 +1599,9 @@ impl Store for TursoStore {
         Ok(notes)
     }
 }
+
+#[cfg(test)]
+mod turns_tests;
 
 #[cfg(test)]
 mod tests {
