@@ -235,6 +235,7 @@ async fn opening_a_damaged_file_is_an_error_not_a_panic() {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
+    let _ = std::fs::remove_file(path.with_extension("db-log"));
     let said = match opened {
         Ok(_) => panic!("the damaged file was opened"),
         Err(crewlog::Error::Backend(said)) => said,
