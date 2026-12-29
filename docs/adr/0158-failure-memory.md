@@ -12,7 +12,7 @@ after it is shown.
 ## Decision
 
 - Schema number 7 adds three tables, in both Turso and Postgres. An older database
-  upgrades with every row it has kept. An older server refuses a database at number 7
+  upgrades with every row it has kept. A server that reads the schema number refuses a database at 7
   through the rule of [ADR 0059](0059-schema-number.md).
 - `failures(id, task, claim_version, kind, author, ts, start_commit, fingerprint,
   summary, files, parent)` holds one row per failure. `files` is a JSON array of
@@ -74,8 +74,10 @@ after it is shown.
 
 ## Consequences
 
-- Programs built before this change refuse a database after it upgrades, with the
-  message of ADR 0059.
+- `0.2.0-alpha.2` and every build that knows schema 6 refuse an upgraded database, with
+  the message of ADR 0059, and a backup file with schema 7. `0.1.0-alpha.1`,
+  `0.1.0-rc.1` and `0.2.0-alpha.1` do not read the schema number: they still serve an
+  upgraded database, and must not be started on it.
 - Until later parts follow, only a program that uses `crewlog`, a backup file or a
   restore can add or read failures, events and lessons; the server and MCP tools have no
   request for them yet.
