@@ -161,20 +161,23 @@ Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is
 ```
 harbormaster import-plan 127.0.0.1:7878 < docs/plan.md
 ```
-`import` is another name for the command. It reads a plan file from standard input with the
-reader of `docs/plan.md`, and makes an open task for each unticked item the reader marks
-importable. Its title is the item's title, its brief is the item's text, and `created_by` is
-`harbormaster`. Each unticked item it depends on that has a task becomes a `blocked_by` link.
+The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 0162](adr/0162-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
+```
+tasks made: 3, notes written: 0, items left unchanged: 12
+```
 
-- Running it again leaves an existing task as it was, except that changed title or text adds
-  one note to the task, and a dependency the plan no longer lists is removed from the task. The
-  note has a fixed id, so importing the same changed plan again does not add it twice.
-- A new dependency on an existing task, and an item ticked in the plan while its task is not
-  `done` on the board, are reported and nothing is imported or changed.
-- Problems from the reader go to stderr. An item the reader marks not importable is skipped;
-  if no item is importable, nothing is imported and the command exits 1.
-- `0.2.0-alpha.2` and older servers do not know `create_task` or the note request, so they
-  refuse and nothing is made.
+- Running it again leaves a task as it was, except that a changed title or text becomes one note on it. The newest such note has what the plan says now, also when a text goes back to an earlier one. A task that is `done` gets none.
+- No link is ever removed.
+- These are reported, and the item's task is left as it was, or not made. The other items are imported, and the command exits 1:
+  - an item that depends on something its task does not wait for, or whose task still waits for something the item no longer names;
+  - a ticked item whose task is `open`, `waiting`, `claimed` or `failed`. A `cancelled` one is no problem;
+  - a task with the item's ID that somebody else made;
+  - an item that depends on one that has no task to link to, and so everything behind it;
+  - an item that the server refuses, for example for more than 100 dependencies.
+- To settle a link that differs, send [`remove_blocker`](#a-task-that-waits-for-others) or change the plan. No request adds a link to a task that exists.
+- Problems from the reader go to stderr. An item the reader does not accept is skipped; if it accepts none, nothing is imported and the command exits 1.
+- An import that was cut off is completed by running it again.
+- A server of `0.2.0-alpha.2` or older cannot link tasks. The command notices this first, says that the server is too old and makes nothing.
 
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
