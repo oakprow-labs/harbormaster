@@ -2,15 +2,15 @@
 //! It checks every request line and answers with fixed lines. Exchanges given to
 //! `documented` must appear in docs/USAGE.md. The rest are written by hand and
 //! not compared with that file, among them every `get_note`, `list_notes`,
-//! `search_notes`, `search_notes_pattern`, `get_task` and `list_tasks`, whose
-//! replies USAGE.md abbreviates with `...`.
+//! `search_notes`, `search_notes_pattern`, `list_recent_notes`, `get_task` and
+//! `list_tasks`, whose replies USAGE.md abbreviates with `...`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use harbormaster_client::{Client, Error, NewTask, Note, Task};
+use harbormaster_client::{Client, Error, NewTask, Note, NoteFilter, Task};
 use serde_json::Value;
 
 const USAGE: &str = include_str!("../../../docs/USAGE.md");
@@ -176,13 +176,21 @@ async fn a_note_is_put_on_a_task_as_documented_and_a_tasks_notes_are_read() {
     finish(c, server);
 }
 
+fn filter(author: Option<&str>, kind: Option<&str>, limit: Option<i64>) -> NoteFilter {
+    let mut filter = NoteFilter::default();
+    filter.author = author.map(Into::into);
+    filter.kind = kind.map(Into::into);
+    filter.limit = limit;
+    filter
+}
+
 #[tokio::test]
 async fn recent_notes_are_sent_and_read_as_documented() {
     let all = r#"{"op":"list_recent_notes"}"#;
     let by_author = r#"{"op":"list_recent_notes","author":"ann"}"#;
     let by_kind = r#"{"op":"list_recent_notes","kind":"decision"}"#;
     let filtered = r#"{"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}"#;
-    const REPLY: &str = r#"{"notes":[{"id":"n2","ts":20,"author":"ann","kind":"decision","body":"newer"},{"id":"n1","ts":10,"author":"ann","kind":"decision","body":"older"}]}"#;
+    const REPLY: &str = r#"{"notes":[{"id":"n2","ts":20,"author":"ann","kind":"decision","task":"t1","received_at":21,"body_start":"newer","body_bytes":5},{"id":"n1","ts":10,"author":"ann","kind":"decision","task":null,"received_at":null,"body_start":"old","body_bytes":900}]}"#;
     let (mut c, server) = scripted(vec![
         (all, REPLY),
         (by_author, REPLY),
@@ -195,30 +203,59 @@ async fn recent_notes_are_sent_and_read_as_documented() {
         ),
     ])
     .await;
-    let wanted = [
-        Note::new("n2", 20, "ann", "decision", "newer"),
-        Note::new("n1", 10, "ann", "decision", "older"),
-    ];
-    assert_eq!(c.list_recent_notes(None, None, None).await.unwrap(), wanted);
+    let got = c
+        .list_recent_notes(&filter(None, None, None))
+        .await
+        .unwrap();
+    let read: Vec<_> = got
+        .iter()
+        .map(|n| (n.id.as_str(), n.ts, n.author.as_str(), n.kind.as_str()))
+        .collect();
     assert_eq!(
-        c.list_recent_notes(Some("ann"), None, None).await.unwrap(),
-        wanted
+        read,
+        [("n2", 20, "ann", "decision"), ("n1", 10, "ann", "decision")]
     );
+    let rest: Vec<_> = got
+        .iter()
+        .map(|n| {
+            (
+                n.task.as_deref(),
+                n.received_at,
+                n.body_start.as_str(),
+                n.body_bytes,
+            )
+        })
+        .collect();
     assert_eq!(
-        c.list_recent_notes(None, Some("decision"), None)
+        rest,
+        [(Some("t1"), Some(21), "newer", 5), (None, None, "old", 900)]
+    );
+    let wanted = got;
+    assert_eq!(
+        c.list_recent_notes(&filter(Some("ann"), None, None))
             .await
             .unwrap(),
         wanted
     );
     assert_eq!(
-        c.list_recent_notes(Some("ann"), Some("decision"), 5)
+        c.list_recent_notes(&filter(None, Some("decision"), None))
             .await
             .unwrap(),
         wanted
     );
-    let got = c.list_recent_notes(Some("ann"), Some("decision"), 5).await;
+    assert_eq!(
+        c.list_recent_notes(&filter(Some("ann"), Some("decision"), Some(5)))
+            .await
+            .unwrap(),
+        wanted
+    );
+    let got = c
+        .list_recent_notes(&filter(Some("ann"), Some("decision"), Some(5)))
+        .await;
     assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
-    let old = c.list_recent_notes(Some("ann"), Some("decision"), 5).await;
+    let old = c
+        .list_recent_notes(&filter(Some("ann"), Some("decision"), Some(5)))
+        .await;
     assert!(
         matches!(&old, Err(Error::Server(m)) if m.contains("unknown variant `list_recent_notes`")),
         "{old:?}"

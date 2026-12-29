@@ -354,3 +354,39 @@ async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_in
         s.migrate().await.unwrap();
     }
 }
+
+/// Finding the newest notes must not mean sorting every body. A search that matches
+/// nothing reads every note once, so it is the measure.
+#[tokio::test]
+async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
+    let mut slow = Vec::new();
+    for place in timed_places("newest") {
+        let Place::Turso { .. } = place else { continue };
+        let s = place.store().await;
+        place
+            .sql(&["WITH RECURSIVE n (i) AS
+                 (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+                 INSERT INTO notes (id, ts, author, kind, body)
+                 SELECT 'n' || i, i, 'ann', 'k', hex(zeroblob(2048)) FROM n"
+                .into()])
+            .await;
+        let mut least = [Duration::MAX; 2];
+        for _ in 0..SAMPLES {
+            let search = timed(async {
+                assert!(s.search_notes("zzz").await.unwrap().is_empty());
+            });
+            least[0] = least[0].min(search.await);
+            let newest = timed(async {
+                let got = s.list_recent_notes(&Default::default()).await.unwrap();
+                assert_eq!(got.len(), 20);
+            });
+            least[1] = least[1].min(newest.await);
+        }
+        let [search, newest] = least;
+        println!("{}: search {search:?}, newest {newest:?}", place.name());
+        if newest > search * 2 + Duration::from_millis(ALLOWED_MS) {
+            slow.push(format!("{}: {search:?}, then {newest:?}", place.name()));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:#?}");
+}

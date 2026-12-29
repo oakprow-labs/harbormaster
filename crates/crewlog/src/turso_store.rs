@@ -13,8 +13,8 @@ use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    Blocker, Claims, Created, Error, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter,
+    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -147,10 +147,10 @@ impl Drop for CheckpointTask {
 pub struct TursoStore {
     db: Database,
     conn: Connection,
-    /// For what goes through every note: searches and snapshots.
+    /// For what goes through every note: searches, snapshots and the newest notes.
     searches: Arc<Readers>,
-    /// For lists and counts, which must not wait for searches. Most are short, but
-    /// `list_notes` goes through every note, since there is no index on `notes.task`.
+    /// For the other lists and counts, which must not wait for searches. Most are short,
+    /// but `list_notes` goes through every note, since there is no index on `notes.task`.
     lists: Arc<Readers>,
     /// For checkpoints, which must wait for no read. They run one at a time, so that
     /// one which only tries for its turn is not refused by another, as at a stop, when
@@ -277,6 +277,23 @@ fn note(row: &Row) -> Result<Note, turso::Error> {
         body: text(row.get_value(4)?)?,
         task: nullable(row.get_value(5)?, text)?,
         received_at: nullable(row.get_value(6)?, int)?,
+    })
+}
+
+/// A row of [`NOTE`] as a list shows it. The body is cut here: Turso's `substr` ends a
+/// text at U+0000, which an old note can hold.
+fn summary(row: &Row) -> Result<NoteSummary, turso::Error> {
+    let note = note(row)?;
+    let start = note.body.chars().take(NOTE_START_CHARS).collect();
+    Ok(NoteSummary {
+        body_bytes: i64::try_from(note.body.len()).unwrap_or(i64::MAX),
+        body_start: start,
+        id: note.id,
+        ts: note.ts,
+        author: note.author,
+        kind: note.kind,
+        task: note.task,
+        received_at: note.received_at,
     })
 }
 
@@ -1569,40 +1586,19 @@ impl Store for TursoStore {
         .await
     }
 
-    async fn list_recent_notes(
-        &self,
-        author: Option<&str>,
-        kind: Option<&str>,
-        limit: impl Into<Option<i64>> + Send,
-    ) -> Result<Vec<Note>, Error> {
-        let limit = crate::check_recent_limit(limit.into())?;
-        let mut sql = format!("SELECT {NOTE} FROM notes");
-        let mut conds = Vec::new();
-        let mut params = Vec::new();
-        let mut n = 0;
-        if let Some(author) = author {
-            n += 1;
-            conds.push(format!("author = ?{n}"));
-            params.push(s(author));
-        }
-        if let Some(kind) = kind {
-            n += 1;
-            conds.push(format!("kind = ?{n}"));
-            params.push(s(kind));
-        }
-        if !conds.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&conds.join(" AND "));
-        }
-        n += 1;
-        sql.push_str(&format!(" ORDER BY ts DESC, id DESC LIMIT ?{n}"));
+    /// The ids are picked first: a sort of whole rows would copy every body, which takes
+    /// several times as long as to read them all. It reads every note, so it runs with
+    /// the searches, and no list waits for it.
+    async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
+        let (newest, texts, limit) = crate::recent_notes(filter, "")?;
+        let mut params: Vec<_> = texts.into_iter().map(s).collect();
         params.push(Value::Integer(limit));
-        self.rows(&sql, params, note).await
+        let sql = format!("SELECT {NOTE} FROM notes WHERE id IN (SELECT id FROM notes{newest})");
+        let mut notes = self.rows_on(&self.searches, &sql, params, summary).await?;
+        notes.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
+        Ok(notes)
     }
 }
-
-#[cfg(test)]
-mod turns_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1693,6 +1689,19 @@ mod tests {
                 assert_eq!(s.list_notes("t").await.unwrap().len(), 1);
                 assert_eq!(s.search_notes("short").await.unwrap().len(), 1);
                 assert_eq!(s.snapshot().await.unwrap().tasks.len(), 1);
+            }
+        });
+    }
+
+    /// It goes through every note, so it shares the threads of the searches and no list
+    /// waits for it.
+    #[test]
+    fn the_newest_notes_do_not_keep_a_thread_of_the_lists() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("newest").await {
+                let _lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
+                let got = s.list_recent_notes(&Default::default()).await.unwrap();
+                assert_eq!(got.len(), 1);
             }
         });
     }

@@ -10,8 +10,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, UNFINISHED_INDEX, links, numbered_placeholders,
+    Blocker, Claims, Created, Error, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter,
+    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -148,6 +149,19 @@ fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
         body: row.try_get(4)?,
         task: row.try_get(5)?,
         received_at: row.try_get(6)?,
+    })
+}
+
+fn summary(row: &PgRow) -> Result<NoteSummary, sqlx::Error> {
+    Ok(NoteSummary {
+        id: row.try_get(0)?,
+        ts: row.try_get(1)?,
+        author: row.try_get(2)?,
+        kind: row.try_get(3)?,
+        task: row.try_get(4)?,
+        received_at: row.try_get(5)?,
+        body_start: row.try_get(6)?,
+        body_bytes: row.try_get(7)?,
     })
 }
 
@@ -1295,35 +1309,16 @@ impl Store for PgStore {
         read_all(query, &self.pool, note).await
     }
 
-    async fn list_recent_notes(
-        &self,
-        author: Option<&str>,
-        kind: Option<&str>,
-        limit: impl Into<Option<i64>> + Send,
-    ) -> Result<Vec<Note>, Error> {
-        let limit = crate::check_recent_limit(limit.into())?;
-        let mut sql = format!("SELECT {NOTE} FROM notes");
-        let mut conds = Vec::new();
-        if author.is_some() {
-            conds.push("author = ?");
-        }
-        if kind.is_some() {
-            conds.push("kind = ?");
-        }
-        if !conds.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&conds.join(" AND "));
-        }
-        sql.push_str(" ORDER BY ts DESC, id COLLATE \"C\" DESC LIMIT ?");
-        let sql = numbered_placeholders(&sql);
+    async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
+        let (newest, texts, limit) = crate::recent_notes(filter, " COLLATE \"C\"")?;
+        let sql = numbered_placeholders(&format!(
+            "SELECT id, ts, author, kind, task, received_at,
+             left(body, {NOTE_START_CHARS}), octet_length(body)::bigint FROM notes{newest}"
+        ));
         let mut query = sqlx::query(AssertSqlSafe(sql));
-        if let Some(author) = author {
-            query = query.bind(author);
+        for text in texts {
+            query = query.bind(text);
         }
-        if let Some(kind) = kind {
-            query = query.bind(kind);
-        }
-        query = query.bind(limit);
-        read_all(query, &self.pool, note).await
+        read_all(query.bind(limit), &self.pool, summary).await
     }
 }

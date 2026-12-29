@@ -1,4 +1,7 @@
-use crewlog::{DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, NewTask, Note, Snapshot, Store, Task};
+use crewlog::{
+    DEFAULT_LEASE_SECS, Error, MAX_LEASE_SECS, NewTask, Note, NoteFilter, NoteSummary, Snapshot,
+    Store, Task,
+};
 
 pub fn note(id: &str, ts: i64, body: &str) -> Note {
     Note::new(id, ts, "tester", "observation", body)
@@ -370,9 +373,17 @@ pub async fn list_tasks_orders_by_id_and_filters_by_state<S: Store>(s: &S) {
     assert!(s.list_tasks(Some("done")).await.unwrap().is_empty());
 }
 
+fn filter(author: Option<&str>, kind: Option<&str>, limit: Option<i64>) -> NoteFilter {
+    let mut filter = NoteFilter::default();
+    filter.author = author.map(Into::into);
+    filter.kind = kind.map(Into::into);
+    filter.limit = limit;
+    filter
+}
+
 pub async fn recent_notes_are_newest_first_and_filter_by_author_and_kind<S: Store>(s: &S) {
     assert!(
-        s.list_recent_notes(None, None, None)
+        s.list_recent_notes(&filter(None, None, None))
             .await
             .unwrap()
             .is_empty()
@@ -387,44 +398,50 @@ pub async fn recent_notes_are_newest_first_and_filter_by_author_and_kind<S: Stor
         let n = Note::new(id, ts, author, kind, format!("body {id}"));
         s.insert_note(&n, arrived).await.unwrap();
     }
-    let ids = |v: Vec<Note>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    let ids = |v: Vec<NoteSummary>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
     assert_eq!(
-        ids(s.list_recent_notes(None, None, None).await.unwrap()),
+        ids(s
+            .list_recent_notes(&filter(None, None, None))
+            .await
+            .unwrap()),
         ["c", "b", "a", "d", "e"]
     );
     assert_eq!(
-        ids(s.list_recent_notes(Some("ann"), None, None).await.unwrap()),
+        ids(s
+            .list_recent_notes(&filter(Some("ann"), None, None))
+            .await
+            .unwrap()),
         ["c", "a"]
     );
     assert_eq!(
         ids(s
-            .list_recent_notes(None, Some("decision"), None)
+            .list_recent_notes(&filter(None, Some("decision"), None))
             .await
             .unwrap()),
         ["c", "a", "d"]
     );
     assert_eq!(
         ids(s
-            .list_recent_notes(Some("ann"), Some("decision"), None)
+            .list_recent_notes(&filter(Some("ann"), Some("decision"), None))
             .await
             .unwrap()),
         ["c", "a"]
     );
     assert_eq!(
         ids(s
-            .list_recent_notes(Some("ann"), Some("decision"), 1)
+            .list_recent_notes(&filter(Some("ann"), Some("decision"), Some(1)))
             .await
             .unwrap()),
         ["c"]
     );
     assert!(
-        s.list_recent_notes(Some("nobody"), None, None)
+        s.list_recent_notes(&filter(Some("nobody"), None, None))
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
-        s.list_recent_notes(None, Some("other"), None)
+        s.list_recent_notes(&filter(None, Some("other"), None))
             .await
             .unwrap()
             .is_empty()
@@ -437,10 +454,16 @@ pub async fn recent_notes_of_one_second_are_in_the_byte_order_of_their_ids<S: St
         let n = Note::new(id, 5, "ann", "k", "x");
         s.insert_note(&n, 0).await.unwrap();
     }
-    let got = s.list_recent_notes(None, None, None).await.unwrap();
+    let got = s
+        .list_recent_notes(&filter(None, None, None))
+        .await
+        .unwrap();
     let got: Vec<_> = got.into_iter().map(|n| n.id).collect();
     assert_eq!(got, ["\u{e9}", "b", "a", "_x", "B"]);
-    let got = s.list_recent_notes(None, None, 2).await.unwrap();
+    let got = s
+        .list_recent_notes(&filter(None, None, Some(2)))
+        .await
+        .unwrap();
     let got: Vec<_> = got.into_iter().map(|n| n.id).collect();
     assert_eq!(got, ["\u{e9}", "b"]);
 }
@@ -451,22 +474,78 @@ pub async fn recent_notes_limit_defaults_to_20_and_is_at_most_200<S: Store>(s: &
         let n = Note::new(id, ts, "ann", "observation", "x");
         s.insert_note(&n, ts).await.unwrap();
     }
-    let ids = |v: Vec<Note>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
-    let default = ids(s.list_recent_notes(None, None, None).await.unwrap());
+    let ids = |v: Vec<NoteSummary>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    let default = ids(s
+        .list_recent_notes(&filter(None, None, None))
+        .await
+        .unwrap());
     let wanted: Vec<_> = (182..=201).rev().map(|n| format!("n{n:03}")).collect();
     assert_eq!(default, wanted);
     assert_eq!(
-        ids(s.list_recent_notes(None, None, 3).await.unwrap()),
+        ids(s
+            .list_recent_notes(&filter(None, None, Some(3)))
+            .await
+            .unwrap()),
         ["n201", "n200", "n199"]
     );
     assert_eq!(
-        s.list_recent_notes(None, None, 200).await.unwrap().len(),
+        s.list_recent_notes(&filter(None, None, Some(200)))
+            .await
+            .unwrap()
+            .len(),
         200
     );
-    assert!(s.list_recent_notes(None, None, 0).await.unwrap().is_empty());
+    assert!(
+        s.list_recent_notes(&filter(None, None, Some(0)))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     for limit in [-1, 201, i64::MAX] {
-        let got = s.list_recent_notes(None, None, limit).await;
+        let got = s.list_recent_notes(&filter(None, None, Some(limit))).await;
         assert_refused(got, "invalid", "limit");
+    }
+}
+
+/// The start is counted in characters, not in bytes, and the length in bytes.
+pub async fn a_listed_note_has_the_start_of_its_body_and_its_length<S: Store>(s: &S) {
+    let e = "\u{e9}";
+    let bodies = [
+        String::new(),
+        e.repeat(199),
+        e.repeat(200),
+        format!("{}x", e.repeat(200)),
+        "y".repeat(100_000),
+    ];
+    for (ts, body) in (0..).zip(&bodies) {
+        let n = Note::new(format!("n{ts}"), ts, "ann", "k", body.clone());
+        s.insert_note(&n, 50 + ts).await.unwrap();
+    }
+    let mut got = s.list_recent_notes(&NoteFilter::default()).await.unwrap();
+    got.reverse();
+    let starts: Vec<_> = got.iter().map(|n| n.body_start.clone()).collect();
+    let wanted = [
+        String::new(),
+        e.repeat(199),
+        e.repeat(200),
+        e.repeat(200),
+        "y".repeat(200),
+    ];
+    assert_eq!(starts, wanted);
+    let lengths: Vec<_> = got.iter().map(|n| n.body_bytes).collect();
+    assert_eq!(lengths, [0, 398, 400, 401, 100_000]);
+    let n = &got[1];
+    assert_eq!(
+        (n.id.as_str(), n.ts, n.author.as_str(), n.kind.as_str()),
+        ("n1", 1, "ann", "k")
+    );
+    assert_eq!((n.task.as_deref(), n.received_at), (None, Some(51)));
+}
+
+pub async fn a_filter_with_u0000_is_refused<S: Store>(s: &S) {
+    for (author, kind, field) in [(Some("a\0b"), None, "author"), (None, Some("\0"), "kind")] {
+        let got = s.list_recent_notes(&filter(author, kind, None)).await;
+        assert_refused(got, "invalid", field);
     }
 }
 

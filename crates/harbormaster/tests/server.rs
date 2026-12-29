@@ -174,6 +174,22 @@ async fn recent_notes_are_newest_first_with_filters_and_a_limit() {
     assert_eq!(c.ask(json!({"op":"count_notes"})).await, before);
 }
 
+/// A note can be almost 1 MiB, so the list has only the start of each body.
+#[tokio::test]
+async fn recent_notes_have_the_start_of_each_body_and_its_length() {
+    let mut c = start().await;
+    let body = "z".repeat(900_000);
+    let insert =
+        json!({"op":"insert_note","id":"big","ts":7,"author":"ann","kind":"k","body":body});
+    assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    let mut r = c.ask(json!({"op":"list_recent_notes"})).await;
+    let arrived = r["notes"][0]["received_at"].take();
+    assert!(arrived.is_i64(), "{arrived}");
+    let wanted = json!({"notes":[{"id":"big","ts":7,"author":"ann","kind":"k","task":null,
+        "received_at":null,"body_start":"z".repeat(200),"body_bytes":900_000}]});
+    assert_eq!(r, wanted);
+}
+
 #[tokio::test]
 async fn recent_notes_break_ties_by_id_and_keep_negative_times() {
     let mut c = start().await;

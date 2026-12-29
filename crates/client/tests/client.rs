@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
-use harbormaster_client::{Client, Created, Error, NewTask, Note};
+use harbormaster_client::{Client, Created, Error, NewTask, Note, NoteFilter, NoteSummary};
 
 async fn start() -> Client {
     let db = connect("turso://:memory:").await.unwrap();
@@ -57,6 +57,14 @@ async fn a_repeated_note_id_is_a_no_op_and_the_first_note_stays() {
     assert_eq!(c.get_note("n1").await.unwrap().unwrap().body, "first");
 }
 
+fn filter(author: Option<&str>, kind: Option<&str>, limit: Option<i64>) -> NoteFilter {
+    let mut filter = NoteFilter::default();
+    filter.author = author.map(Into::into);
+    filter.kind = kind.map(Into::into);
+    filter.limit = limit;
+    filter
+}
+
 #[tokio::test]
 async fn recent_notes_round_trip_newest_first_with_filters_and_a_limit() {
     let mut c = start().await;
@@ -70,32 +78,53 @@ async fn recent_notes_round_trip_newest_first_with_filters_and_a_limit() {
             .await
             .unwrap();
     }
-    let ids = |v: Vec<Note>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    let listed = c.list_recent_notes(&NoteFilter::default()).await.unwrap();
+    let c_note = &listed[0];
     assert_eq!(
-        ids(c.list_recent_notes(None, None, None).await.unwrap()),
+        (c_note.body_start.as_str(), c_note.body_bytes),
+        ("body c", 6)
+    );
+    assert!(c_note.received_at.is_some() && c_note.task.is_none());
+    let ids = |v: Vec<NoteSummary>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(c
+            .list_recent_notes(&filter(None, None, None))
+            .await
+            .unwrap()),
         ["c", "b", "a", "d"]
     );
     assert_eq!(
-        ids(c.list_recent_notes(Some("ann"), None, None).await.unwrap()),
+        ids(c
+            .list_recent_notes(&filter(Some("ann"), None, None))
+            .await
+            .unwrap()),
         ["c", "a"]
     );
     assert_eq!(
         ids(c
-            .list_recent_notes(None, Some("decision"), None)
+            .list_recent_notes(&filter(None, Some("decision"), None))
             .await
             .unwrap()),
         ["c", "a", "d"]
     );
     assert_eq!(
         ids(c
-            .list_recent_notes(Some("bob"), Some("decision"), 1)
+            .list_recent_notes(&filter(Some("bob"), Some("decision"), Some(1)))
             .await
             .unwrap()),
         ["d"]
     );
-    assert!(c.list_recent_notes(None, None, 0).await.unwrap().is_empty());
+    assert!(
+        c.list_recent_notes(&filter(None, None, Some(0)))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     for limit in [-1, 201] {
-        let err = c.list_recent_notes(None, None, limit).await.unwrap_err();
+        let err = c
+            .list_recent_notes(&filter(None, None, Some(limit)))
+            .await
+            .unwrap_err();
         assert!(
             matches!(&err, Error::Refused { code, .. } if code == "invalid"),
             "{limit}: {err:?}"
