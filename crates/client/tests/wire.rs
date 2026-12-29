@@ -782,6 +782,18 @@ async fn a_limit_that_cuts_a_character_in_two_still_says_too_large() {
 }
 
 #[tokio::test]
+async fn a_reply_cut_off_in_the_middle_of_a_character_is_closed() {
+    // The reply is cut off after the first byte of "é" (0xC3 0xA9), before its newline.
+    for limit in [None, Some(100)] {
+        let mut c = raw(b"{\"error\":\"\xC3").await;
+        c.set_reply_limit(limit);
+        let got = c.count_notes().await;
+        assert!(matches!(got, Err(Error::Closed)), "{limit:?}: {got:?}");
+        assert!(!c.is_usable());
+    }
+}
+
+#[tokio::test]
 async fn a_reply_cut_off_within_the_limit_is_closed() {
     let mut c = raw(b"{\"count\":1}").await;
     c.set_reply_limit(Some(11));

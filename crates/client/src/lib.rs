@@ -298,11 +298,11 @@ impl Client {
         {
             return Err(Error::ReplyTooLarge { limit });
         }
-        let reply = String::from_utf8(reply)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error()))?;
         if !whole {
             return Err(Error::Closed);
         }
+        let reply = String::from_utf8(reply)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error()))?;
         Ok(reply)
     }
 
