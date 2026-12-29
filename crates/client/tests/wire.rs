@@ -578,6 +578,39 @@ async fn claims_and_leases_are_sent_and_read_as_documented() {
     finish(c, server);
 }
 
+#[tokio::test]
+async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
+    let leased =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
+    let (mut c, server) = scripted(vec![
+        (leased, r#"{"claimed":true,"lease_until":"1766275500"}"#),
+        (
+            leased,
+            r#"{"claimed":true,"lease_until":18446744073709551615}"#,
+        ),
+        (leased, r#"{"claimed":true,"lease_until":-1}"#),
+        (leased, r#"{"claimed":true,"lease_until":1766275500}"#),
+        (leased, r#"{"claimed":false,"lease_until":1766275500}"#),
+    ])
+    .await;
+    for case in 0..3 {
+        let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
+        assert!(
+            matches!(&got, Err(Error::Protocol(said)) if said.starts_with("`lease_until`: ")),
+            "case {case}: {got:?}"
+        );
+        assert!(c.is_usable());
+    }
+    let granted = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
+    assert_eq!(
+        (granted.granted, granted.lease_until),
+        (true, Some(1_766_275_500))
+    );
+    let refused = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
+    assert_eq!((refused.granted, refused.lease_until), (false, None));
+    finish(c, server);
+}
+
 /// The test above is a program that does not call `show_briefs`: it sends no new field.
 #[tokio::test]
 async fn a_program_that_shows_briefs_says_so_when_it_asks_for_a_task_and_only_then() {
@@ -779,6 +812,18 @@ async fn a_limit_that_cuts_a_character_in_two_still_says_too_large() {
         matches!(got, Err(Error::ReplyTooLarge { limit: 10 })),
         "{got:?}"
     );
+}
+
+#[tokio::test]
+async fn a_reply_cut_off_in_the_middle_of_a_character_is_closed() {
+    // The reply is cut off after the first byte of "é" (0xC3 0xA9), before its newline.
+    for limit in [None, Some(100)] {
+        let mut c = raw(b"{\"error\":\"\xC3").await;
+        c.set_reply_limit(limit);
+        let got = c.count_notes().await;
+        assert!(matches!(got, Err(Error::Closed)), "{limit:?}: {got:?}");
+        assert!(!c.is_usable());
+    }
 }
 
 #[tokio::test]

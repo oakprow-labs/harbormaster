@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harbormaster_client::{Client, Error, NewTask, Note, Task};
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
 /// How long a tool call waits for a connection to the harbormaster server.
@@ -19,6 +19,8 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 pub const CALL_LIMIT: Duration = Duration::from_secs(30);
 /// How long a claim that was granted waits for its task's notes, within `CALL_LIMIT`.
 const NOTES_LIMIT: Duration = Duration::from_secs(5);
+/// The longest line that [`serve`] reads from the client, in bytes, without the newline.
+pub const MAX_LINE_BYTES: usize = 1 << 20;
 
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -199,11 +201,20 @@ fn is_for(assignee: &str, name: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// A JSON number with no fractional part: 1.0 counts, as for a request id. A float is
+/// taken only up to `u32::MAX`: far larger ones are not always read exactly.
+fn integer_arg(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|n| n.fract() == 0.0 && n.abs() <= f64::from(u32::MAX))
+            .map(|n| n as i64)
+    })
+}
+
 fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, String> {
     match args.get("ttl_seconds") {
         None | Some(Value::Null) => default.ok_or_else(|| "`ttl_seconds` is required".to_owned()),
-        Some(v) => v
-            .as_i64()
+        Some(v) => integer_arg(v)
             .filter(|t| *t >= 0)
             .ok_or_else(|| "`ttl_seconds` must be an integer >= 0".to_owned()),
     }
@@ -237,13 +248,13 @@ fn blocked_by_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
 
 fn expected_version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("expected_version")
-        .and_then(Value::as_i64)
+        .and_then(integer_arg)
         .ok_or_else(|| "`expected_version` must be the integer task_get shows as `version`".into())
 }
 
 fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("version")
-        .and_then(Value::as_i64)
+        .and_then(integer_arg)
         .ok_or_else(|| "`version` must be the integer task_claim returned".to_owned())
 }
 
@@ -364,10 +375,6 @@ fn check_modern(method: &str, params: &Value) -> Result<bool, RpcError> {
 /// What a tool says, and whether that is a failure the model should see.
 type ToolOutcome = Result<Value, String>;
 
-fn fail(e: &Error) -> String {
-    e.to_string()
-}
-
 /// Whether this is the answer of a server from before the request `op`. It did nothing.
 fn is_too_old(e: &Error, op: &str) -> bool {
     matches!(e, Error::Server(said) if said.starts_with(&format!("bad request: unknown variant `{op}`")))
@@ -379,13 +386,50 @@ fn lacks_field(e: &Error, field: &str) -> bool {
     matches!(e, Error::Server(said) if said.starts_with(&format!("bad request: unknown field `{field}`")))
 }
 
-fn no_answer(tool: &str) -> String {
-    let advice = if READ_ONLY_TOOLS.contains(&tool) {
+/// What to do after a call that may have reached the server but got no usable answer.
+fn failure_advice(tool: &str) -> &'static str {
+    if READ_ONLY_TOOLS.contains(&tool) {
         "It only reads, so it is safe to repeat"
+    } else if tool == "task_claim" {
+        "The write may have gone through, so check the board before repeating it. If the task is now held under your name, do not work on it, even if task_get shows your name: nobody got its version, and another session may use the same name. Claim it again once its lease has ended (after `lease_until`)"
     } else {
         "The write may have gone through, so check the board before repeating it"
-    };
-    format!("harbormaster did not answer {tool} within {CALL_LIMIT:?}. {advice}")
+    }
+}
+
+/// What to do after a read failed in a call that had written nothing.
+const NOTHING_CHANGED: &str = "Nothing was changed, so it is safe to repeat";
+
+fn no_answer(tool: &str) -> String {
+    format!(
+        "harbormaster did not answer {tool} within {CALL_LIMIT:?}. {}",
+        failure_advice(tool)
+    )
+}
+
+/// Whether a client error happened after the request may have reached the server, so a
+/// write may have been applied even though no reply was read. A server error is a definite
+/// refusal, and an interrupted client sent nothing on this call. Any future error is
+/// treated as unsafe to repeat until it is shown otherwise.
+fn may_have_been_applied(e: &Error) -> bool {
+    !matches!(
+        e,
+        Error::Server(_) | Error::Refused { .. } | Error::Interrupted
+    )
+}
+
+/// The text of a failed call to `tool`, with what a model should do if the link failed or
+/// the reply was not the expected one.
+fn fail(tool: &str, e: &Error) -> String {
+    advised(e, failure_advice(tool))
+}
+
+fn advised(e: &Error, advice: &str) -> String {
+    if may_have_been_applied(e) {
+        format!("{e}. {advice}")
+    } else {
+        e.to_string()
+    }
 }
 
 async fn open(addr: SocketAddr) -> Result<Client, Error> {
@@ -444,7 +488,7 @@ impl McpServer {
             (None, Some(addr)) => open(addr)
                 .await
                 .map_err(|e| format!("cannot reach harbormaster at {addr}: {e}")),
-            (None, None) => Err(fail(&Error::Interrupted)),
+            (None, None) => Err(Error::Interrupted.to_string()),
         }
     }
 
@@ -578,7 +622,7 @@ impl McpServer {
                         Err(e) if is_too_old(&e, "insert_note_on_task") => {
                             Err("no note was written: the harbormaster server is too old for `about`; upgrade the server".into())
                         }
-                        Err(e) => Err(fail(&e)),
+                        Err(e) => Err(fail(name, &e)),
                     };
                 }
                 if given("task") {
@@ -590,21 +634,21 @@ impl McpServer {
                     {
                         Ok(true) => Ok(json!({"id": note.id})),
                         Ok(false) => Err(not_your_claim(&author, &task, version)),
-                        Err(e) => Err(fail(&e)),
+                        Err(e) => Err(fail(name, &e)),
                     };
                 }
                 client
                     .insert_note(&note)
                     .await
                     .map(|()| json!({"id": note.id}))
-                    .map_err(|e| fail(&e))
+                    .map_err(|e| fail(name, &e))
             }
             "note_get" => {
                 let id = str_arg(args, "id")?;
                 match client.get_note(&id).await {
                     Ok(Some(n)) => Ok(note_json(&n)),
                     Ok(None) => Err(format!("no note {id}")),
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "note_search" => {
@@ -613,7 +657,7 @@ impl McpServer {
                     .search_notes(&keyword)
                     .await
                     .map(|ns| Value::Array(ns.iter().map(note_json).collect()))
-                    .map_err(|e| fail(&e))
+                    .map_err(|e| fail(name, &e))
             }
             "task_create" => {
                 only_args(
@@ -650,7 +694,7 @@ impl McpServer {
                     Err(e) if lacks_field(&e, "blocked_by") => {
                         Err("no task was created: the harbormaster server is too old for `blocked_by`; upgrade the server".into())
                     }
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_get" => {
@@ -673,7 +717,7 @@ impl McpServer {
                     Ok(_) => Err(format!(
                         "{owner} has no live lease on {id} at version {version}"
                     )),
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_list" => {
@@ -686,7 +730,10 @@ impl McpServer {
                 };
                 let repo = optional_arg(args, "repo")?;
                 let name = optional_arg(args, "for")?;
-                let mut tasks = client.list_tasks(state).await.map_err(|e| fail(&e))?;
+                let mut tasks = client
+                    .list_tasks(state)
+                    .await
+                    .map_err(|e| fail("task_list", &e))?;
                 if repo.is_some() {
                     tasks.retain(|t| t.repo == repo);
                 }
@@ -712,7 +759,7 @@ impl McpServer {
                         "the harbormaster server is too old for task_notes; upgrade the server"
                             .into(),
                     ),
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_done" | "task_fail" => {
@@ -726,7 +773,7 @@ impl McpServer {
                 match client.finish_task(&id, &owner, version, outcome).await {
                     Ok(true) => Ok(json!({"state": label})),
                     Ok(false) => Err(not_your_claim(&owner, &id, version)),
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_release" => {
@@ -735,7 +782,7 @@ impl McpServer {
                 match client.release_task(&id, &owner, version).await {
                     Ok(true) => Ok(json!({"state": "open"})),
                     Ok(false) => Err(not_your_claim(&owner, &id, version)),
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_assign" => {
@@ -753,7 +800,7 @@ impl McpServer {
                     Err(e) if is_too_old(&e, "assign_task") => {
                         Err("nothing was changed: the harbormaster server is too old for task_assign; upgrade the server".into())
                     }
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_unblock" => {
@@ -764,7 +811,7 @@ impl McpServer {
                     Err(e) if is_too_old(&e, "remove_blocker") => {
                         Err("nothing was changed: the harbormaster server is too old for task_unblock; upgrade the server".into())
                     }
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_cancel" | "task_reopen" => {
@@ -785,7 +832,7 @@ impl McpServer {
                     Err(e) if is_too_old(&e, op) => Err(format!(
                         "nothing was changed: the harbormaster server is too old for {name}; upgrade the server"
                     )),
-                    Err(e) => Err(fail(&e)),
+                    Err(e) => Err(fail(name, &e)),
                 }
             }
             other => Err(format!("unknown tool: {other}")),
@@ -796,7 +843,7 @@ impl McpServer {
         match client.get_task(id).await {
             Ok(Some(t)) => Ok(t),
             Ok(None) => Err(format!("there is no task {}", shown_id(id))),
-            Err(e) => Err(fail(&e)),
+            Err(e) => Err(advised(&e, NOTHING_CHANGED)),
         }
     }
 
@@ -832,7 +879,7 @@ impl McpServer {
             ("claimed", Some(_)) => client.reclaim_expired_until(id, owner, version, ttl).await,
             _ => return Err(why_refused(&task)),
         }
-        .map_err(|e| fail(&e))?;
+        .map_err(|e| fail("task_claim", &e))?;
         if lease.granted {
             Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl,
                 "version": version + 1, "lease_until": lease.lease_until,
@@ -889,18 +936,94 @@ fn invalid_request(id: &Value) -> Value {
     error_value(id, &RpcError::new(-32600, "invalid request"))
 }
 
+fn line_too_long() -> String {
+    error_reply(
+        &Value::Null,
+        &RpcError::new(
+            -32700,
+            format!("line too long (limit {MAX_LINE_BYTES} bytes)"),
+        ),
+    )
+}
+
+enum Line {
+    Text(String),
+    NotUtf8,
+    TooLong,
+    Closed,
+}
+
+/// Reads one line, keeping at most `MAX_LINE_BYTES` of it; a longer line is
+/// skipped to its newline and reported as `TooLong`.
+///
+/// This and `finish` are copies of those in `harbormaster`'s `server.rs`, which this crate
+/// does not depend on. A change to how a line is read belongs in both.
+async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Line> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if line.is_empty() && !too_long {
+                Line::Closed
+            } else {
+                finish(line, too_long)
+            });
+        }
+        let (take, found) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if line.len() + take > MAX_LINE_BYTES + 1 {
+                too_long = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take + usize::from(found));
+        if found {
+            return Ok(finish(line, too_long));
+        }
+    }
+}
+
+fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    if too_long || line.len() > MAX_LINE_BYTES {
+        return Line::TooLong;
+    }
+    match String::from_utf8(line) {
+        Ok(text) => Line::Text(text),
+        Err(_) => Line::NotUtf8,
+    }
+}
+
 /// Reads JSON-RPC lines from `input` until it closes, writing each reply to `output`.
 pub async fn serve(
     mut server: McpServer,
-    input: impl tokio::io::AsyncBufRead + Unpin,
+    mut input: impl AsyncBufRead + Unpin,
     mut output: impl AsyncWrite + Unpin,
 ) -> std::io::Result<()> {
-    let mut lines = input.lines();
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(mut reply) = server.handle_line(&line).await {
+    loop {
+        let reply = match read_line(&mut input).await? {
+            Line::Closed => break,
+            Line::NotUtf8 => Some(error_reply(
+                &Value::Null,
+                &RpcError::new(-32700, "parse error: line is not UTF-8"),
+            )),
+            Line::TooLong => Some(line_too_long()),
+            Line::Text(line) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                server.handle_line(&line).await
+            }
+        };
+        if let Some(mut reply) = reply {
             reply.push('\n');
             output.write_all(reply.as_bytes()).await?;
             output.flush().await?;

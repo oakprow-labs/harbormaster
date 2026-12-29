@@ -224,7 +224,7 @@ To see the board in a browser as well, the PC's key needs a second `permitopen`:
 ### A call failed
 A tunnel that drops fails the call at once; one that hangs fails it after 30 seconds. The next call connects again by itself. The first call after a dropped link can fail even when the tunnel is back.
 
-**A write that got no answer may have gone through. Look before repeating it:**
+**A write that got no usable answer (cut, silent, or a reply that could not be read) may have gone through. Look before repeating it:**
 
 | Call | Look with | If it is there |
 |---|---|---|
@@ -246,7 +246,7 @@ A claim lasts 900 seconds unless you ask for more, and the time runs while the P
 | Message | Likely cause | Do |
 |---|---|---|
 | "cannot reach harbormaster" | the tunnel is not running | look at the tunnel's window, or start it |
-| "closed the connection", or "io:" | the link broke, or the tunnel is up and the server is down | look at the board as above; on the server, `systemctl status harbormaster`, and `journalctl -u harbormaster` for why it stopped (another server holds the database, or a newer schema: [RUNBOOK.md](RUNBOOK.md)) |
+| "closed the connection", "io:", "protocol:", or "the reply is over the limit" | the link broke, the tunnel is up and the server is down, or the reply was cut or not what was expected | look at the board as above; on the server, `systemctl status harbormaster`, and `journalctl -u harbormaster` for why it stopped (another server holds the database, or a newer schema: [RUNBOOK.md](RUNBOOK.md)) |
 | "did not answer ... within 30s" | the link is hanging | wait: `ssh` gives up after about 45 s and restarts |
 | "must not contain U+0000", or "must be at most 1024 bytes" | the server refused the text ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)) and wrote nothing | change the text; sending it again will not help |
 | `Permission denied (publickey)` | wrong key or line, wrong owner or mode on the server, `AllowUsers` | `sudo journalctl -u ssh` on the server names the reason |

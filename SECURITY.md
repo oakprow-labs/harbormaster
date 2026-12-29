@@ -69,8 +69,8 @@ These are how harbormaster works today. They are not vulnerabilities to report:
   reads a reply of any length unless the caller sets `set_reply_limit`, and
   waits for it unless the caller puts a timeout around the call. The `harbormaster` commands
   that ask a server, and `harbormaster-mcp`, put no size limit on a reply;
-  `harbormaster-mcp` puts none on a line from its standard input, and
-  `harbormaster restore` none on a backup file, which it reads into memory.
+  `harbormaster-mcp` reads lines from its standard input of at most 1 MiB, and
+  `harbormaster restore` puts none on a backup file, which it reads into memory.
   Running out of memory only because one of these is very large is not a report.
 - Board text is not filtered. Whoever can write to the board can put text in
   front of the agents that read it, including text that tries to instruct them.

@@ -541,6 +541,7 @@ pub const MAX_LINE_BYTES: usize = 1 << 20;
 enum Line {
     Text(String),
     TooLong,
+    NotUtf8(std::str::Utf8Error),
     Closed,
 }
 
@@ -584,7 +585,10 @@ fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
     if too_long || line.len() > MAX_LINE_BYTES {
         return Line::TooLong;
     }
-    Line::Text(String::from_utf8_lossy(&line).into_owned())
+    match String::from_utf8(line) {
+        Ok(text) => Line::Text(text),
+        Err(e) => Line::NotUtf8(e.utf8_error()),
+    }
 }
 
 async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver<()>) {
@@ -602,6 +606,10 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
             Line::TooLong => {
                 let error = format!("line too long (limit {MAX_LINE_BYTES} bytes)");
                 (Reply::Line(json!({"error": error})), false)
+            }
+            Line::NotUtf8(e) => {
+                let error = format!("bad request: request line is not UTF-8: {e}");
+                (Reply::Line(json!({"error": error})), true)
             }
             Line::Text(text) => answer(&q, &text).await,
         };

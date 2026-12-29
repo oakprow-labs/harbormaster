@@ -3,7 +3,7 @@
 use std::task::Poll;
 use std::time::Duration;
 
-use crewlog::{Db, Error, Link, NewTask, Note, Store, Task};
+use crewlog::{Db, Error, Link, NewTask, Note, Snapshot, Store, Task};
 use tokio::time::timeout;
 
 mod place;
@@ -273,6 +273,32 @@ async fn the_refusal_names_what_the_task_waits_for() {
                 let says = format!("{id} is waiting for {named}");
                 assert_refused(take(&s, &id, ended, "bob").await, "waiting", &says);
             }
+        }
+    }
+}
+
+/// A blocker's state can come from a restore or a hand-written backup, so the refusal shows
+/// it as it shows an id or a name: on one line and cut after 100 characters.
+#[tokio::test]
+async fn a_waiting_refusal_shows_an_odd_or_long_blocker_state_in_quotes_or_cut() {
+    let long = "x".repeat(5_000);
+    let cut = format!("{}... (5000 bytes)", &long[..100]);
+    for (state, shown) in [("op\nen", r#""op\nen""#.to_owned()), (long.as_str(), cut)] {
+        let mut board = Snapshot::default();
+        let mut blocker = Task::new("b", "x");
+        blocker.state = state.into();
+        board.tasks.extend([blocker, Task::new("t", "x")]);
+        board.links.push(Link::new("t", "b"));
+        for place in Place::all("odd_state") {
+            let s = place.store().await;
+            s.restore(&board, 1_767_000_000).await.unwrap();
+            let t = s.get_task("t").await.unwrap().unwrap();
+            let says = format!("t is waiting for b ({shown})");
+            assert_refused(
+                s.claim_task_leased("t", "bob", t.version, 100, 30).await,
+                "waiting",
+                &says,
+            );
         }
     }
 }

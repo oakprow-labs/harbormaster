@@ -1565,6 +1565,66 @@ fn a_null_ttl_is_the_default_for_a_claim_and_missing_for_a_renewal() {
     );
 }
 
+#[test]
+fn a_whole_float_is_an_integer_up_to_the_largest_u32() {
+    let (_, _, claim_replies) = CALLS[4];
+    for (ttl, asked) in [
+        ("1.0", 1),
+        ("1e3", 1000),
+        ("4294967295.0", i64::from(u32::MAX)),
+    ] {
+        let arguments: Value = serde_json::from_str(&format!(
+            r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            sent("task_claim", &arguments, claim_replies)[1]["ttl"],
+            asked,
+            "ttl_seconds {ttl}"
+        );
+    }
+    for ttl in ["1.5", "-1.0", "4294967296.0", "9007199254740993.0", "1e300"] {
+        check_call(
+            "task_claim",
+            &format!(r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#),
+            &[],
+            &Says::Error("`ttl_seconds` must be an integer >= 0"),
+        );
+    }
+    // Every tool that takes an integer sends the same request for the float.
+    for (tool, needed, replies) in CALLS {
+        let whole: Value = serde_json::from_str(needed).unwrap();
+        let mut float = whole.clone();
+        for value in float.as_object_mut().unwrap().values_mut() {
+            if let Some(n) = value.as_i64() {
+                *value = json!(n as f64);
+            }
+        }
+        if float != whole {
+            assert_eq!(
+                sent(tool, &float, replies),
+                sent(tool, &whole, replies),
+                "{tool} {float}"
+            );
+        }
+    }
+    check_call(
+        "note_add",
+        r#"{"author":"pc/a","kind":"k","body":"b","task":"t1","version":1.0}"#,
+        &[(
+            r#"{"op":"insert_note_fenced","id":"<id>","ts":"<now>","author":"pc/a","kind":"k","body":"b","task":"t1","owner":"pc/a","version":1}"#,
+            r#"{"written":true}"#,
+        )],
+        &Says::Json(r#"{"id":"<id>"}"#),
+    );
+    check_call(
+        "task_cancel",
+        r#"{"id":"t1","expected_version":1.5}"#,
+        &[],
+        &Says::Error("`expected_version` must be the integer task_get shows as `version`"),
+    );
+}
+
 /// Gemini CLI adds `wait_for_previous`, true or false, to every tool (ADR 0086).
 #[test]
 fn the_argument_that_one_client_adds_to_every_tool_changes_nothing() {

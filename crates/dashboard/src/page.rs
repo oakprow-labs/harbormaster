@@ -1,9 +1,9 @@
 //! The two pages, written from what the last read of the board gave.
 //!
-//! The pages do not show yet when a task last changed, what was last noted on it or
-//! whether it waits for a person. The list from the server has the first of these, but it
-//! is not read yet. That holds for every task, so the page says it once in the sections it
-//! matters to, and not again on each task.
+//! The pages show when a task last changed, but do not show yet what was last noted on it
+//! or whether it waits for a person. The last note and questions are missing for every
+//! task, so the page says that once in the sections it matters to, and not again on each
+//! task.
 
 use std::borrow::Cow;
 
@@ -52,13 +52,15 @@ type Column = (&'static str, fn(&Task, i64) -> Cow<'_, str>);
 const TIMES: Column = ("Times changed", |task, _| {
     rules::known_count(task.version).map_or("not known".into(), |times| times.to_string().into())
 });
+const LAST_CHANGED: Column = ("Last changed", last_changed);
 const COLUMNS: &[Column] = &[
     ("State", |task, _| task.state.as_str().into()),
     ("Holder", owner),
     ("Claim ends", claim_end),
     TIMES,
+    LAST_CHANGED,
 ];
-const ENDED_COLUMNS: &[Column] = &[("Finished by", owner), TIMES];
+const ENDED_COLUMNS: &[Column] = &[("Finished by", owner), TIMES, LAST_CHANGED];
 
 /// A section with its tasks.
 struct Part {
@@ -200,8 +202,8 @@ fn about_stuck() -> Html {
         .fixed("changed ")
         .text(&PASSED_AROUND_VERSION.to_string(), SHORT)
         .fixed(" times or more. Not found yet: a holder who has gone quiet, and a task that ")
-        .fixed("has been open for days. This page does not read yet when a task last ")
-        .fixed("changed.</p>\n");
+        .fixed("has been open for days. This page shows when a task last changed, but does ")
+        .fixed("not use that to find old tasks yet.</p>\n");
     html
 }
 
@@ -215,8 +217,8 @@ fn ended_part(id: &'static str, name: &'static str, ended: Ended) -> Part {
             .text(&shown.len().to_string(), SHORT)
             .fixed(" of ")
             .text(&ended.total.to_string(), SHORT)
-            .fixed(", sorted by id, last first, because this page does not read yet ")
-            .fixed("when a task ended. \"Times changed\" leaves out the end.");
+            .fixed(", sorted by id, last first; this page does not sort by when a task ")
+            .fixed("ended yet. \"Times changed\" leaves out the end.");
         if shown.len() < ended.total {
             about.fixed(" <a href=\"/finished\">Show all</a>");
         }
@@ -325,6 +327,13 @@ fn reason(badge: &Badge) -> Option<Html> {
 
 fn owner(task: &Task, _now: i64) -> Cow<'_, str> {
     task.owner.as_deref().unwrap_or_default().into()
+}
+
+fn last_changed(task: &Task, now: i64) -> Cow<'_, str> {
+    match task.updated_at {
+        Some(at) => format!("{} ago", span(now.saturating_sub(at).max(0))).into(),
+        None => "not known".into(),
+    }
 }
 
 fn claim_end(task: &Task, now: i64) -> Cow<'_, str> {
