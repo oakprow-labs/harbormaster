@@ -22,8 +22,7 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster restore <file> <database-url>
        harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
        harbormaster list-repos <127.0.0.1:port>
-       harbormaster import-plan <127.0.0.1:port>
-       harbormaster import <127.0.0.1:port>";
+       harbormaster import-plan <127.0.0.1:port>";
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -45,9 +44,9 @@ fn main() {
             }
         }
         ["list-repos", _] => block_on(repos::list(text(1))),
-        ["import-plan" | "import", _] => block_on(import::run(text(1))),
+        ["import-plan", _] => block_on(import::run(text(1))),
         [
-            "backup" | "restore" | "set-repo-limit" | "list-repos" | "import-plan" | "import",
+            "backup" | "restore" | "set-repo-limit" | "list-repos" | "import-plan",
             ..,
         ]
         | []
