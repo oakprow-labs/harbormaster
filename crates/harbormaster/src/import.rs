@@ -2,17 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 
 use harbormaster::plan;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::commands::{Failure, SILENCE, broke, reach, silent, warn};
+use crate::client::{Server, accepted};
+use crate::commands::{Failure, now, warn};
 
 const AUTHOR: &str = "harbormaster";
 
@@ -233,23 +229,7 @@ fn note_id(task: &str, title: &str, text: &str) -> String {
     format!("plan-{hash:016x}")
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-struct Server<'a> {
-    addr: &'a str,
-    socket: BufReader<TcpStream>,
-}
-
-impl<'a> Server<'a> {
-    async fn reach(addr: &'a str) -> Result<Self, Failure> {
-        let socket = BufReader::new(reach(addr).await?);
-        Ok(Self { addr, socket })
-    }
-
+impl Server<'_> {
     async fn list_tasks(&mut self) -> Result<Vec<Listed>, Failure> {
         let reply = self.call(&json!({"op": "list_tasks"})).await?;
         let tasks = reply
@@ -309,36 +289,5 @@ impl<'a> Server<'a> {
     async fn call(&mut self, request: &Value) -> Result<Value, Failure> {
         let reply = self.ask(request).await?;
         accepted(reply)
-    }
-
-    async fn ask(&mut self, request: &Value) -> Result<Value, Failure> {
-        let request = format!("{request}\n");
-        self.socket
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|e| broke(&e))?;
-        let mut reply = Vec::new();
-        timeout(SILENCE, self.socket.read_until(b'\n', &mut reply))
-            .await
-            .map_err(|_| silent())?
-            .map_err(|e| broke(&e))?;
-        if !reply.ends_with(b"\n") {
-            return Err("the server closed the connection without an answer".into());
-        }
-        serde_json::from_slice(&reply).map_err(|_| self.is_another())
-    }
-
-    fn is_another(&self) -> Failure {
-        format!("{} is not a harbormaster server", self.addr).into()
-    }
-}
-
-fn accepted(reply: Value) -> Result<Value, Failure> {
-    match reply.get("error").and_then(Value::as_str) {
-        Some(e) if e.starts_with("bad request: unknown variant") => {
-            Err("the server is too old for this; upgrade it".into())
-        }
-        Some(e) => Err(format!("the server refused: {e}").into()),
-        None => Ok(reply),
     }
 }
