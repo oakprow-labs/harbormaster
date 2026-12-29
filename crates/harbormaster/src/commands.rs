@@ -136,6 +136,8 @@ async fn restore_to_turso_file(
 }
 
 /// Where the database at `path` lies, or will lie: `path`, or what it leads to as a link.
+/// A copy of the function in crewlog's `new_mvcc.rs`, which does not export it: the two
+/// must match.
 fn behind_links(path: &Path) -> PathBuf {
     let mut path = path.to_owned();
     // Linux follows no more than 40 links either.
