@@ -69,7 +69,7 @@ pub struct NoteSummary {
     /// The first 200 characters of the body, or all of a shorter one.
     pub body_start: String,
     /// The length of the whole body in bytes.
-    pub body_bytes: i64,
+    pub body_bytes: u64,
 }
 
 /// A task that one owner can claim.

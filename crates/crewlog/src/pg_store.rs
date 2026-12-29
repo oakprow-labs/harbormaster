@@ -161,7 +161,7 @@ fn summary(row: &PgRow) -> Result<NoteSummary, sqlx::Error> {
         task: row.try_get(4)?,
         received_at: row.try_get(5)?,
         body_start: row.try_get(6)?,
-        body_bytes: row.try_get(7)?,
+        body_bytes: row.try_get::<i64, _>(7)?.unsigned_abs(),
     })
 }
 
