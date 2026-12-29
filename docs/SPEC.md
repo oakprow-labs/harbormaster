@@ -77,7 +77,7 @@ Schema number 5 changes no table: from it on a task can be `cancelled` (ADR 0068
 | `owner` | TEXT | who failed it; NULL for a cancelled one |
 | `ended_at` | integer | its `updated_at` before the reopen; NULL if it ended before schema number 2 |
 
-Beside the primary keys there is one index, `tasks_unfinished`: `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)). `migrate` makes it if it is missing, also in a database that has the schema number already. Note search scans `body` with `LIKE` (see ADR 0011).
+Beside the primary keys there is one index, `tasks_unfinished`: `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)). `migrate` makes it if it is missing, also in a database that has the schema number already. Note search scans `body`, with `LIKE`, or with `instr` for a keyword on Turso (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.

@@ -185,6 +185,21 @@ async fn search_finds_notes_whose_body_holds_a_zero_byte() {
     );
 }
 
+/// Turso's LIKE refuses a pattern over 50,000 bytes, but a search takes any keyword.
+#[tokio::test]
+async fn a_keyword_longer_than_tursos_like_limit_is_still_found() {
+    let s = store().await;
+    for (id, body) in [
+        ("long", "A".repeat(50_001)),
+        ("slashes", "\\".repeat(25_001)),
+    ] {
+        s.insert_note(&common::note(id, 1, &body), 0).await.unwrap();
+        let found = s.search_notes(&body.to_lowercase()).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, id);
+    }
+}
+
 /// Turso folds ASCII letters only (ADR 0050).
 #[tokio::test]
 async fn search_folds_ascii_case_only() {

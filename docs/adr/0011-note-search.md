@@ -13,3 +13,5 @@ The spike used `LIKE '%word%'`, so `%` and `_` in a keyword acted as wildcards. 
 
 ## Consequences
 The same contract tests pass on Turso and Postgres. `lower()` folds ASCII on Turso and Unicode on Postgres, so non-ASCII case folding can differ; revisit if that matters. Regular-expression or full-text search would be further explicit methods, each with its own ADR.
+
+Edit (2026-12-29): on Turso `search_notes` now looks for the keyword with `instr(lower(body), lower(keyword)) > 0`, which replaces the rejection of `instr` above for that backend. Turso refuses a `LIKE` pattern over 50,000 bytes, so a longer keyword gave an error, and a long keyword that nearly matches a long note took seconds. `instr` has no such limit, takes time in proportion to the note, and folds ASCII case as before. Rejected: our own `LIKE` in Rust for long patterns, which is slower still. `search_notes_pattern` stays with `LIKE`, so a pattern over 50,000 bytes is still refused on Turso. Postgres stays with `LIKE` for both: it has no such limit, but the same slow case. Revisit: if that matters, `strpos` in the Postgres store's `search_notes`.

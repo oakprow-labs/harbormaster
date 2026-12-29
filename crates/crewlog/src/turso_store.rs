@@ -1253,7 +1253,17 @@ impl Store for TursoStore {
     }
 
     async fn search_notes(&self, keyword: &str) -> Result<Vec<Note>, Error> {
-        self.like(&crate::contains_pattern(keyword)).await
+        // `instr` has no limit on the keyword's length and reads past U+0000, unlike LIKE.
+        self.rows_on(
+            &self.searches,
+            &format!(
+                "SELECT {NOTE} FROM notes
+                 WHERE instr(lower(body), lower(?1)) > 0 ORDER BY ts, id"
+            ),
+            vec![s(keyword)],
+            note,
+        )
+        .await
     }
 
     async fn search_notes_pattern(&self, pattern: &str) -> Result<Vec<Note>, Error> {
