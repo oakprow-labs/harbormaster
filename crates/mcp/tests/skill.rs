@@ -7,7 +7,7 @@ use harbormaster_mcp::McpServer;
 use serde_json::{Value, json};
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
-const TOOLS: [&str; 12] = [
+const TOOLS: [&str; 16] = [
     "note_add",
     "note_get",
     "note_search",
@@ -20,6 +20,10 @@ const TOOLS: [&str; 12] = [
     "task_done",
     "task_fail",
     "task_release",
+    "task_assign",
+    "task_unblock",
+    "task_cancel",
+    "task_reopen",
 ];
 
 fn frontmatter(text: &str) -> &str {
@@ -50,14 +54,16 @@ fn the_frontmatter_names_the_skill_and_says_when_to_use_it() {
 }
 
 /// Words that may stand in backticks although they are no tool, argument or argument's value:
-/// the server's name, the kinds of note, and what the reply to `task_claim` calls its fields.
-const OTHER_WORDS: [&str; 6] = [
+/// the server's name, the kinds of note, and what the replies to `task_claim` and `task_create`
+/// call their fields.
+const OTHER_WORDS: [&str; 7] = [
     "harbormaster",
     "decision",
     "handoff",
     "observation",
     "notes",
     "taken_over",
+    "hint",
 ];
 
 /// The server's own names for its tools, their arguments and the values it lists for those,
@@ -213,6 +219,21 @@ fn a_session_gets_the_same_name_with_and_without_the_skill() {
     }
 }
 
+/// Two agents that thank each other by pings would start each other again and again.
+#[test]
+fn a_ping_is_only_for_a_session_that_has_something_to_do() {
+    let page = clients_page();
+    for text in [SKILL, blocks(&page, "md")[0]] {
+        for part in [
+            "Start a note with `@machine/session` only if that session has something to do, \
+             never to say thanks or that you are done",
+            "only a session that has a waker",
+        ] {
+            assert!(text.contains(part), "missing {part:?} in {text}");
+        }
+    }
+}
+
 #[test]
 fn it_says_where_a_tasks_notes_are_and_how_to_leave_one() {
     let s = SKILL.to_lowercase();
@@ -220,6 +241,53 @@ fn it_says_where_a_tasks_notes_are_and_how_to_leave_one() {
     assert!(s.contains("with `about`: the task's id"));
     assert!(s.contains("before a long step"));
     assert!(s.contains("only a note put on the task is found that way"));
+}
+
+#[test]
+fn it_says_how_to_assign_a_task_and_not_to_get_someone_elses_that_way() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("null for anyone"));
+    assert!(s.contains("as `expected_version` the `version` that `task_get`"));
+    assert!(s.contains("the reply's `assignee` is whom it is for now"));
+    assert!(s.contains("never assign a task to yourself to get round a refusal"));
+}
+
+#[test]
+fn it_says_what_to_do_when_a_repo_is_full_and_not_to_change_its_limit() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("full or paused"));
+    assert!(s.contains("never change the limit of a repo yourself"));
+}
+
+#[test]
+fn it_says_what_to_do_about_a_task_in_a_misspelled_repo() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("if the reply has a `hint`"));
+    assert!(s.contains("create it again with the right `repo` and another `id`"));
+    assert!(s.contains(
+        "end the wrong one with `task_cancel`, with its `id` and `expected_version` as above"
+    ));
+}
+
+#[test]
+fn it_tells_a_lead_and_a_worker_what_a_waiting_task_and_a_failed_blocker_mean() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("`blocked_by`"));
+    assert!(s.contains("a link cannot be added later"));
+    assert!(s.contains("refused as `waiting`"));
+    assert!(s.contains("a failed blocker holds up everything behind it until its link is removed"));
+    assert!(s.contains("`task_fail` holds up every task that waits for it"));
+    assert!(s.contains("never remove a link to get round a refusal"));
+}
+
+#[test]
+fn it_tells_a_lead_what_to_do_when_a_task_in_a_chain_fails() {
+    let s = SKILL.to_lowercase();
+    assert!(s.contains("call `task_reopen`"));
+    assert!(s.contains("the links stay"));
+    assert!(s.contains("a `done` task cannot be reopened"));
+    assert!(s.contains("`task_cancel`"));
+    assert!(s.contains("tasks that wait for it go on waiting"));
 }
 
 fn clients_page() -> String {

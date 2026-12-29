@@ -767,7 +767,7 @@ async fn page_about(db: Db) -> String {
     page::board(&view).into_string()
 }
 
-/// A restore gives each unfinished task a version that is a time (ADR 0063).
+/// A restore gives each task that is not `done` a version that is a time (ADR 0063).
 #[tokio::test]
 async fn a_restored_board_calls_no_task_passed_around() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();

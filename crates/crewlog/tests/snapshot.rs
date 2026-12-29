@@ -118,6 +118,8 @@ async fn a_snapshot_leaves_out_no_column_of_any_table() {
             "DELETE FROM tasks",
             "DELETE FROM notes",
             "DELETE FROM repo_limits",
+            "DELETE FROM task_blockers",
+            "DELETE FROM task_ends",
             "ALTER TABLE tasks ADD COLUMN forgotten TEXT",
             "ALTER TABLE notes ADD COLUMN lost BIGINT",
             "CREATE TABLE extra (id TEXT PRIMARY KEY)",

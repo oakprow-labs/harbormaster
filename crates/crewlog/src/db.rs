@@ -194,6 +194,13 @@ impl Store for Db {
         }
     }
 
+    async fn remove_blocker(&self, id: &str, blocker: &str) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.remove_blocker(id, blocker).await,
+            Db::Postgres(s) => s.remove_blocker(id, blocker).await,
+        }
+    }
+
     async fn list_tasks(&self, state: Option<&str>) -> Result<Vec<Task>, Error> {
         match self {
             Db::Turso(s) => s.list_tasks(state).await,
@@ -247,6 +254,20 @@ impl Store for Db {
         match self {
             Db::Turso(s) => s.assign_task(id, assignee, expected_version, now).await,
             Db::Postgres(s) => s.assign_task(id, assignee, expected_version, now).await,
+        }
+    }
+
+    async fn cancel_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.cancel_task(id, expected_version, now).await,
+            Db::Postgres(s) => s.cancel_task(id, expected_version, now).await,
+        }
+    }
+
+    async fn reopen_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.reopen_task(id, expected_version, now).await,
+            Db::Postgres(s) => s.reopen_task(id, expected_version, now).await,
         }
     }
 

@@ -163,3 +163,53 @@ async fn a_limit_applies_to_the_next_claim_in_the_queue() {
     let claim = q.claim_task_leased("t2", "bob", 0, 6, 30).await;
     assert!(claim.unwrap());
 }
+
+#[tokio::test]
+async fn a_link_that_is_taken_away_does_not_hold_up_the_next_claim_in_the_queue() {
+    let q = queue().await;
+    q.insert_task("a", "x", 0).await.unwrap();
+    let mut new = NewTask::new("t", "x", "lead");
+    new.blocked_by = vec!["gone".into()];
+    let err = q.create_task(&new, 1).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "no_such_task"),
+        "{err:?}"
+    );
+    new.blocked_by = vec!["a".into()];
+    let (made, early, removed, claimed) = tokio::join!(
+        q.create_task(&new, 1),
+        q.claim_task_leased("t", "ann", 0, 5, 30),
+        q.remove_blocker("t", "a"),
+        q.claim_task_leased("t", "ann", 0, 5, 30),
+    );
+    assert!(made.unwrap().created);
+    let err = early.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "waiting"),
+        "{err:?}"
+    );
+    assert!(removed.unwrap() && claimed.unwrap());
+}
+
+#[tokio::test]
+async fn a_cancellation_is_a_write_of_the_queue() {
+    let q = queue().await;
+    q.insert_task("t1", "x", 0).await.unwrap();
+    assert!(q.cancel_task("t1", 0, 7).await.unwrap());
+    assert!(!q.cancel_task("t1", 1, 8).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.state.as_str(), t.version), ("cancelled", 1));
+    assert_eq!(t.updated_at, Some(7));
+}
+
+#[tokio::test]
+async fn a_reopen_is_a_write_of_the_queue() {
+    let q = queue().await;
+    q.insert_task("t1", "x", 0).await.unwrap();
+    assert!(q.cancel_task("t1", 0, 7).await.unwrap());
+    assert!(q.reopen_task("t1", 1, 8).await.unwrap());
+    assert!(!q.reopen_task("t1", 2, 9).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.state.as_str(), t.version), ("open", 2));
+    assert_eq!(t.updated_at, Some(8));
+}

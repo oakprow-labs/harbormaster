@@ -297,6 +297,10 @@ async fn a_task_is_created_as_documented_and_sends_only_the_fields_that_are_set(
             bare,
             r#"{"error":"a different `brief`","code":"already_exists"}"#,
         ),
+        documented(
+            r#"{"op":"create_task","id":"t3","title":"release it","created_by":"server/lead","blocked_by":["t1","t2"]}"#,
+            r#"{"created":true}"#,
+        ),
     ])
     .await;
     let mut full = NewTask::new("t2", "fix the login test", "server/lead");
@@ -318,6 +322,42 @@ async fn a_task_is_created_as_documented_and_sends_only_the_fields_that_are_set(
         matches!(&err, Error::Refused { code, .. } if code == "already_exists"),
         "{err:?}"
     );
+
+    let mut waits = NewTask::new("t3", "release it", "server/lead");
+    waits.blocked_by = vec!["t1".into(), "t2".into()];
+    assert!(c.create_task(&waits).await.unwrap().created);
+    finish(c, server);
+}
+
+/// The task is made by then, so nothing in the place of the hint is an error. A server up to
+/// `0.2.0-alpha.2` sends none.
+#[tokio::test]
+async fn a_created_task_brings_the_hint_that_the_server_sends_with_it() {
+    let request = r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead","repo":"Web"}"#;
+    let hint = "is Web spelled right? The repos that have either: web";
+    let (mut c, server) = scripted(vec![
+        (
+            request,
+            r#"{"created":true,"hint":"is Web spelled right? The repos that have either: web"}"#,
+        ),
+        (request, r#"{"created":true}"#),
+        (request, r#"{"created":false}"#),
+        (request, r#"{"created":true,"hint":null}"#),
+        (request, r#"{"created":true,"hint":["web"]}"#),
+    ])
+    .await;
+    let mut task = NewTask::new("t1", "x", "lead");
+    task.repo = Some("Web".into());
+    for want in [
+        (true, Some(hint)),
+        (true, None),
+        (false, None),
+        (true, None),
+        (true, None),
+    ] {
+        let made = c.create_task(&task).await.unwrap();
+        assert_eq!((made.created, made.hint.as_deref()), want);
+    }
     finish(c, server);
 }
 
@@ -337,6 +377,54 @@ async fn a_server_without_create_task_is_an_error_and_nothing_else_is_sent() {
         "{err:?}"
     );
     assert!(c.is_usable());
+    finish(c, server);
+}
+
+/// The replies are those of `0.2.0-alpha.2`. The client must not send the task again without
+/// its blockers: it would look ready.
+#[tokio::test]
+async fn a_server_that_knows_no_blockers_is_an_error_and_nothing_else_is_sent() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"create_task","id":"t3","title":"x","created_by":"lead","blocked_by":["t1"]}"#,
+            r#"{"error":"bad request: unknown field `blocked_by`, expected one of `id`, `title`, `created_by`, `brief`, `repo`, `assignee`"}"#,
+        ),
+        (
+            r#"{"op":"remove_blocker","id":"t3","blocker":"t1"}"#,
+            r#"{"error":"bad request: unknown variant `remove_blocker`, expected one of `insert_note`, `insert_task` at line 1 column 22"}"#,
+        ),
+    ])
+    .await;
+    let mut task = NewTask::new("t3", "x", "lead");
+    task.blocked_by = vec!["t1".into()];
+    let create = c.create_task(&task).await.unwrap_err();
+    let remove = c.remove_blocker("t3", "t1").await.unwrap_err();
+    for (err, says) in [
+        (create, "unknown field `blocked_by`"),
+        (remove, "unknown variant `remove_blocker`"),
+    ] {
+        assert!(
+            matches!(&err, Error::Server(m) if m.contains(says)),
+            "{err:?}"
+        );
+    }
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_link_is_taken_away_as_documented() {
+    let remove = r#"{"op":"remove_blocker","id":"t3","blocker":"t2"}"#;
+    let (mut c, server) = scripted(vec![
+        documented(remove, r#"{"removed":true}"#),
+        (remove, r#"{"removed":false}"#),
+        (remove, r#"{"ok":true}"#),
+    ])
+    .await;
+    assert!(c.remove_blocker("t3", "t2").await.unwrap());
+    assert!(!c.remove_blocker("t3", "t2").await.unwrap());
+    let got = c.remove_blocker("t3", "t2").await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
     finish(c, server);
 }
 
@@ -368,6 +456,37 @@ async fn a_task_is_assigned_as_documented_and_no_name_is_sent_as_null() {
     finish(c, server);
 }
 
+#[tokio::test]
+async fn a_task_is_cancelled_and_reopened_as_documented() {
+    let cancel = r#"{"op":"cancel_task","id":"t1","expected_version":0}"#;
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":1}"#;
+    let (mut c, server) = scripted(vec![
+        documented(cancel, r#"{"cancelled":true}"#),
+        documented(reopen, r#"{"reopened":true}"#),
+        (cancel, r#"{"cancelled":false}"#),
+        (reopen, r#"{"reopened":false}"#),
+        (cancel, r#"{"ok":true}"#),
+        (
+            cancel,
+            r#"{"error":"bad request: unknown variant `cancel_task`, expected one of `insert_note`, `insert_task` at line 1 column 19"}"#,
+        ),
+    ])
+    .await;
+    assert!(c.cancel_task("t1", 0).await.unwrap());
+    assert!(c.reopen_task("t1", 1).await.unwrap());
+    assert!(!c.cancel_task("t1", 0).await.unwrap());
+    assert!(!c.reopen_task("t1", 1).await.unwrap());
+    let got = c.cancel_task("t1", 0).await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    let too_old = c.cancel_task("t1", 0).await;
+    assert!(
+        matches!(&too_old, Err(Error::Server(m)) if m.contains("unknown variant `cancel_task`")),
+        "{too_old:?}"
+    );
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 /// The other tests here answer as a server from before these fields.
 #[tokio::test]
 async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() {
@@ -384,11 +503,15 @@ async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() 
         ),
         (
             get_task,
-            r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"do this"}}"#,
+            r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"blocked_by":[{"id":"t0","state":"failed","a_field_from_later":1},{"id":"t2","state":"missing"}],"brief":"do this"}}"#,
         ),
         (
             get_task,
             r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#,
+        ),
+        (
+            get_task,
+            r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null,"repo":"org/app","assignee":"pc","created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"do this"}}"#,
         ),
     ])
     .await;
@@ -406,9 +529,21 @@ async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() 
     assert_eq!(t.created_at, Some(1_766_275_200));
     assert_eq!(t.updated_at, Some(1_766_275_300));
     assert_eq!(t.brief.as_deref(), Some("do this"));
+    let blockers = t.blocked_by.iter();
+    let blockers: Vec<_> = blockers.map(|b| (&*b.id, &*b.state)).collect();
+    assert_eq!(blockers, [("t0", "failed"), ("t2", "missing")]);
     let t = c.get_task("t1").await.unwrap().unwrap();
     assert_eq!((t.repo, t.assignee, t.created_by), (None, None, None));
     assert_eq!((t.created_at, t.updated_at, t.brief), (None, None, None));
+    assert_eq!(t.blocked_by, []);
+    let t = c.get_task("t1").await.unwrap().unwrap();
+    assert_eq!(t.repo.as_deref(), Some("org/app"));
+    assert_eq!(t.assignee.as_deref(), Some("pc"));
+    assert_eq!(t.created_by.as_deref(), Some("lead"));
+    assert_eq!(t.created_at, Some(1_766_275_200));
+    assert_eq!(t.updated_at, Some(1_766_275_300));
+    assert_eq!(t.brief.as_deref(), Some("do this"));
+    assert_eq!(t.blocked_by, []);
     finish(c, server);
 }
 

@@ -42,3 +42,7 @@ Tests: the contract in `crewlog/tests/common/mod.rs` on Turso, MVCC and Postgres
 Revisit: raise a limit if real briefs or names reach it. That breaks nobody; lowering one would.
 
 Edit (2026-12-24): the assignee is no longer only a label. Since [ADR 0065](0065-a-task-for-someone-is-kept-for-them.md) only whom a task is for can claim it, and `assign_task` changes that.
+
+Edit (2026-12-24): `Created` has a second field, `new_repo`: whether the name of the repo may be misspelled ([ADR 0066](0066-a-repo-can-limit-its-claims.md)).
+
+Edit (2026-12-24): `NewTask` has a new field, `blocked_by`: the tasks that must be `done` before this one goes on ([ADR 0067](0067-a-task-can-wait-for-other-tasks.md)). Like the assignee it is not compared when a request is repeated. Two more refusals are possible: `no_such_task` for a blocker that does not exist, and `has_links` for an id that a deleted task left in a link. A task with blockers is written in a transaction, all of it or nothing.

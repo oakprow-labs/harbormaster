@@ -424,6 +424,54 @@ async fn a_claim_or_takeover_that_fails_keeps_the_lock() {
     );
 }
 
+/// As for a claim: refused halfway, with a statement that fails, and while another program
+/// keeps the table of links to itself.
+#[tokio::test]
+async fn a_creation_with_links_that_fails_keeps_the_lock() {
+    let Some(schema) = Schema::new().await else {
+        return;
+    };
+    let s = schema.held_store().await;
+    s.insert_task("a", "x", 0).await.unwrap();
+    let idle = schema.holder().await.map(|pid| (pid, "idle".to_owned()));
+    let mut new = NewTask::new("t", "x", "lead");
+    new.blocked_by = vec!["a".into(), "gone".into()];
+    let refused = s.create_task(&new, 0).await;
+    assert!(
+        matches!(&refused, Err(Error::Refused { code, .. }) if code == "no_such_task"),
+        "{refused:?}"
+    );
+    assert_eq!(schema.holder_state().await, idle);
+
+    new.blocked_by.pop();
+    let mut raw = PgConnection::connect(&schema.url).await.unwrap();
+    let mut hung = raw.begin().await.unwrap();
+    let lock = format!("LOCK TABLE {}.task_blockers IN SHARE MODE", schema.name);
+    let lock = sqlx::query(AssertSqlSafe(lock));
+    lock.execute(&mut *hung).await.unwrap();
+    let busy = tokio::time::timeout(Duration::from_secs(60), s.create_task(&new, 0)).await;
+    let busy = busy.expect("a creation waits without end");
+    assert!(matches!(busy, Err(Error::Busy { attempts: 1 })), "{busy:?}");
+    assert_eq!(schema.holder_state().await, idle);
+    assert!(s.get_task("t").await.unwrap().is_none());
+    hung.rollback().await.unwrap();
+
+    let mut run = async |sql: &str| {
+        let sql = sql.replace("task_blockers", &format!("{}.task_blockers", schema.name));
+        let sql = sqlx::query(AssertSqlSafe(sql));
+        sql.execute(&mut raw).await.unwrap();
+    };
+    run("ALTER TABLE task_blockers ADD CONSTRAINT none CHECK (blocker = '')").await;
+    let failed = s.create_task(&new, 0).await;
+    assert!(matches!(failed, Err(Error::Backend(_))), "{failed:?}");
+    assert_eq!(schema.holder_state().await, idle);
+    assert!(s.get_task("t").await.unwrap().is_none());
+
+    run("ALTER TABLE task_blockers DROP CONSTRAINT none").await;
+    assert!(s.create_task(&new, 0).await.unwrap().created);
+    assert_eq!(schema.holder_state().await, idle);
+}
+
 #[tokio::test]
 async fn an_upgrade_or_a_restore_that_fails_keeps_the_lock() {
     let Some(schema) = Schema::new().await else {

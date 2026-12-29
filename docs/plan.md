@@ -24,13 +24,13 @@ No date. The rest of the one-machine features, then the runs and the release.
   Done in #130 ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)).
   _Depends on: LIMIT-1._
 
-- [ ] **LIMIT-3. Set and list the limits.**
+- [x] **LIMIT-3. Set and list the limits.**
   The server gets requests to set a limit and to list repositories, and the program gets the commands
   `set-repo-limit` and `list-repos`. The skill says not to change a limit.
   Done when tests run both commands against a real server on Turso, MVCC and Postgres.
   _Depends on: LIMIT-2._
 
-- [ ] **LIMIT-4. Hint at a repository name that may be a mistake.**
+- [x] **LIMIT-4. Hint at a repository name that may be a mistake.**
   Proposed. When a new task names a repository that is new beside others, the reply says so, in the
   client library and the MCP tool too. The task is still made.
   Done when tests show the hint for a new name and none for a known one.
@@ -43,12 +43,12 @@ No date. The rest of the one-machine features, then the runs and the release.
   Done in #120 ([ADR 0065](adr/0065-a-task-for-someone-is-kept-for-them.md)).
   _Depends on: nothing._
 
-- [ ] **ASSIGN-2. Assign a task over the wire.**
+- [x] **ASSIGN-2. Assign a task over the wire.**
   The request `assign_task` in the server and the client library.
   Done when tests show that it works on an open task and on an ended claim, and changes nothing otherwise.
   _Depends on: ASSIGN-1._
 
-- [ ] **ASSIGN-3. Assign a task from an agent.**
+- [x] **ASSIGN-3. Assign a task from an agent.**
   An MCP tool that assigns a task, and the skill says when to use it.
   Done when tests run the tool against a server and the skill names it.
   _Depends on: ASSIGN-2._
@@ -57,28 +57,28 @@ No date. The rest of the one-machine features, then the runs and the release.
 
 A task can wait for other tasks. The design is proposed and not yet accepted.
 
-- [ ] **LINK-1. Keep which tasks a task waits for.**
+- [x] **LINK-1. Keep which tasks a task waits for.**
   A new table in both databases. An open task that waits is reported as `waiting`, and snapshots and
   backup files carry the links.
   Done when an older database upgrades with every row kept and links survive a backup and restore.
   _Depends on: LIMIT-1._
 
-- [ ] **LINK-2. Make and remove links in the store.**
+- [x] **LINK-2. Make and remove links in the store.**
   A new task can name its blockers, which must exist, so no circle can form. A link can be removed.
   Done when tests cover each refusal, and a task and its links are written together or not at all.
   _Depends on: LINK-1._
 
-- [ ] **LINK-3. Refuse to claim a task that waits.**
+- [x] **LINK-3. Refuse to claim a task that waits.**
   A claim or takeover is refused as `waiting` until every blocker is `done`.
   Done when tests cover each state of a blocker, and claims that race with a blocker that ends.
   _Depends on: LINK-2._
 
-- [ ] **LINK-4. Links over the wire.**
+- [x] **LINK-4. Links over the wire.**
   The server and the client library make a task with blockers, remove a link and show the blockers.
   Done when tests show both, and what an older server or client does.
   _Depends on: LINK-3._
 
-- [ ] **LINK-5. Links for agents.**
+- [x] **LINK-5. Links for agents.**
   The MCP tools make, show and remove links, and the skill says how to order tasks.
   Done when a test runs a task with two blockers through the tools against a real server.
   _Depends on: LINK-4._
@@ -87,18 +87,18 @@ A task can wait for other tasks. The design is proposed and not yet accepted.
 
 The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds up everything that waits for it.
 
-- [ ] **CANCEL-1. Cancel a task in the store.**
+- [x] **CANCEL-1. Cancel a task in the store.**
   A new final state `cancelled`, for a task that nobody holds. Tasks that wait for it go on waiting.
   Done when tests cover open, waiting, addressed and expired tasks, and a live claim is refused.
   _Depends on: LINK-3._
 
-- [ ] **CANCEL-2. Reopen a failed or cancelled task in the store.**
+- [x] **CANCEL-2. Reopen a failed or cancelled task in the store.**
   The task is open again with its links, brief and notes, and how it ended is kept, also in backup files.
   A task that is `done` stays done.
   Done when the old holder cannot finish a reopened task, and the record survives a backup and restore.
   _Depends on: CANCEL-1._
 
-- [ ] **CANCEL-3. Cancel and reopen over the wire and for agents.**
+- [x] **CANCEL-3. Cancel and reopen over the wire and for agents.**
   The server, the client library, the MCP tools and the skill.
   Done when a test reopens the failed first task of a chain and the rest follows, its links unchanged.
   _Depends on: CANCEL-2, LINK-5._

@@ -4,6 +4,7 @@
 
 A local coordination board for agent swarms: agents on one machine share notes and claim tasks through one small binary and one file, so they don't step on each other or redo work. It is a developer tool, not long-term agent memory or recall.
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18860/badge)](https://www.bestpractices.dev/projects/18860)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
@@ -18,7 +19,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 
 Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept current whenever the pin moves; harbormaster and crewlog keep their own version numbers, not turso's ([ADR 0017](docs/adr/0017-turso-0-9-policy.md)).
 
-- **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Two tables hold the board: append-only `notes`, and `tasks` that one owner claims by version. A third, `schema_version`, holds one number. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
+- **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Three tables hold the board: append-only `notes`, `tasks` that one owner claims by version, and `repo_limits`, how many tasks of a repo may be claimed at once. A fourth, `schema_version`, holds one number. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
 - **`harbormaster`** (binary): the ready-to-run daemon; any agent, in any language, can talk to it. A minimal server that sends every write through one writer queue and answers newline-delimited JSON on a loopback TCP port.
 
 ## Install
@@ -52,7 +53,7 @@ harbormaster turso://./crew.db 127.0.0.1:7878
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol.
+The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol. The server never wakes an agent; the optional `harbormaster-waker` can start one when the board has work for it ([docs/WAKER.md](docs/WAKER.md)).
 
 ## Status
 
@@ -117,6 +118,8 @@ What each alpha adds is in its release notes: [`0.2.0-alpha.2`](docs/release-0.2
 
 Decisions are numbered files in [docs/adr/](docs/adr/). The spec is [docs/SPEC.md](docs/SPEC.md); the rules for the data model, the Store contract and the backends are there. Tests are written first, and every PR passes `cargo fmt`, `cargo clippy -- -D warnings` and the tests, with the Postgres tests run against a real server in CI. Once a week the OpenSSF Scorecard checks how the repository is set up ([ADR 0074](docs/adr/0074-openssf-scorecard.md)); no merge waits for it.
 
+Report a security problem privately, as [SECURITY.md](SECURITY.md) says; bugs and feature requests go to [GitHub issues](https://github.com/oakprow-labs/harbormaster/issues).
+
 ## Licence
 
 harbormaster is open source, under two licences:
@@ -124,17 +127,17 @@ harbormaster is open source, under two licences:
 | What | Licence |
 |---|---|
 | `harbormaster-client`, the Rust client library (`crates/client`) | [Apache License 2.0](https://github.com/oakprow-labs/harbormaster/blob/main/crates/client/LICENSE) (`Apache-2.0`) |
-| Everything else, including `crewlog`, the server, `harbormaster-mcp`, the dashboard and the skill | [GNU Affero General Public License, version 3 only](https://github.com/oakprow-labs/harbormaster/blob/main/LICENSE) (`AGPL-3.0-only`) |
+| Everything else, including `crewlog`, the server, `harbormaster-mcp`, the dashboard, the waker and the skill | [GNU Affero General Public License, version 3 only](https://github.com/oakprow-labs/harbormaster/blob/main/LICENSE) (`AGPL-3.0-only`) |
 
 - **AGPL:** you may use, change and share it, also for money. If you share it, or a program that includes it, you must offer the source of that whole work under the AGPL. If you change it and let people use your version over a network, you must offer them its source.
 - **Apache:** you may use the client, also in closed products. Copies keep the licence and notices, and changed files say that they were changed. The licence includes a patent grant, which ends for whoever sues over patents in the work.
 
 The client's own tests use the server and `crewlog` as development dependencies. A program that depends on the client does not get them.
 
-The licence texts decide; this summary does not change them. [NOTICE](https://github.com/oakprow-labs/harbormaster/blob/main/NOTICE) has the copyright notice. For other terms, companies can write to team@oakprow.com.
+The licence texts decide; this summary does not change them. [NOTICE](https://github.com/oakprow-labs/harbormaster/blob/main/NOTICE) has the copyright notice. For other terms, companies can write to helm@tiphyslabs.com.
 
 Versions released before this licence change, and every commit before it, stay under the licences they carried: `0.1.0-alpha.1` under the [Apache License 2.0 with Anti-Hypocrite Exclusion](https://github.com/oakprow-labs/harbormaster/blob/v0.1.0-alpha.1/LICENSE), and `0.2.0-alpha.1` under [PolyForm Small Business or PolyForm Noncommercial](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.1/NOTICE).
 
 ---
 
-Oakprow™ is the software arm of [Tiphys Labs™](https://github.com/tiphyslabs).
+Oakprow™ is the software arm of [Tiphys Labs™](https://github.com/tiphyslabs). See [TRADEMARKS.md](https://github.com/oakprow-labs/harbormaster/blob/main/TRADEMARKS.md).

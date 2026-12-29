@@ -28,6 +28,7 @@ pub fn numbered_placeholders(sql: &str) -> String {
 }
 
 mod db;
+mod links;
 mod new_mvcc;
 mod pg_store;
 mod readers;
@@ -38,7 +39,9 @@ mod turso_store;
 pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
-pub use store::{Created, Error, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task};
+pub use store::{
+    Blocker, Created, Error, Link, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd,
+};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
@@ -157,7 +160,7 @@ pub(crate) fn check_new_task(new: &NewTask) -> Result<(), Error> {
             check_name(field, name)?;
         }
     }
-    Ok(())
+    links::check(new)
 }
 
 pub(crate) fn check_assignee(assignee: Option<&str>) -> Result<(), Error> {
@@ -173,7 +176,21 @@ pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Err
 /// ADR 0060, and Turso must take them back.
 pub(crate) fn check_board(board: &Snapshot) -> Result<(), Error> {
     let mut limits = board.repo_limits.iter();
-    limits.try_for_each(|l| check_limit(l.max_claims))
+    limits.try_for_each(|l| check_limit(l.max_claims))?;
+    board.tasks.iter().try_for_each(check_stored)
+}
+
+/// Refuses a task as a reader sees it: what only a reader sees would be lost, or stored as
+/// if it were a state.
+fn check_stored(task: &Task) -> Result<(), Error> {
+    let message = if task.state == "waiting" {
+        "the state `waiting` is not stored; it follows from `links`"
+    } else if !task.blocked_by.is_empty() {
+        "the blockers of a task go in `links`, not in `blocked_by`"
+    } else {
+        return Ok(());
+    };
+    Err(invalid(message.into()))
 }
 
 fn check_limit(limit: i64) -> Result<(), Error> {
@@ -183,11 +200,31 @@ fn check_limit(limit: i64) -> Result<(), Error> {
     Ok(())
 }
 
+/// The unfinished tasks by repo. What asks for them says `state NOT IN` in the same words,
+/// or Turso does not use the index, and reads every task that has ever ended.
+pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfinished
+     ON tasks (repo) WHERE state NOT IN ('done', 'failed', 'cancelled')";
+
+/// Whether the task that a statement inserts is in a repo that is new beside others: one
+/// that [`Store::list_repos`] did not give, while it gave another. For a `RETURNING`, where a
+/// subquery may or may not see the new row, so that row is left out. "Another repo" is two
+/// ranges: with `<>`, Turso reads every unfinished task, the repo's own too. It also reads
+/// every match of a subquery in a `RETURNING`, so each one has `LIMIT 1`.
+pub(crate) const NEW_REPO: &str = "tasks.repo IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.repo = tasks.repo AND t.id <> tasks.id
+       AND t.state NOT IN ('done', 'failed', 'cancelled') LIMIT 1)
+     AND NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = tasks.repo LIMIT 1)
+     AND (EXISTS (SELECT 1 FROM tasks t WHERE t.repo < tasks.repo
+         AND t.state NOT IN ('done', 'failed', 'cancelled') LIMIT 1)
+       OR EXISTS (SELECT 1 FROM tasks t WHERE t.repo > tasks.repo
+         AND t.state NOT IN ('done', 'failed', 'cancelled') LIMIT 1)
+       OR EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo <> tasks.repo LIMIT 1))";
+
 /// The answer to a create that wrote nothing because `stored` has the id. The fields
 /// compared never change, so it does not matter when `stored` was read.
 pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Created, Error> {
     let Some(stored) = stored else {
-        return Err(Error::Backend("the task was deleted meanwhile".into()));
+        return Err(deleted_meanwhile());
     };
     let fields = [
         ("title", new.title == stored.title),
@@ -199,7 +236,10 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
         ),
     ];
     match fields.iter().find(|(_, same)| !same) {
-        None => Ok(Created { created: false }),
+        None => Ok(Created {
+            created: false,
+            new_repo: false,
+        }),
         Some((field, _)) => Err(Error::Refused {
             code: "already_exists".into(),
             message: format!("a task with this `id` exists and has a different `{field}`"),
@@ -207,15 +247,32 @@ pub(crate) fn already_there(new: &NewTask, stored: Option<Task>) -> Result<Creat
     }
 }
 
+/// The answer to a new task that was not written, although nothing is in its way any more.
+pub(crate) fn deleted_meanwhile() -> Error {
+    Error::Backend("the task or its links were deleted meanwhile".into())
+}
+
 /// Refuses to restore into a database that has rows.
-pub(crate) fn check_empty(tasks: i64, notes: i64, limits: i64) -> Result<(), Error> {
-    if (tasks, notes, limits) == (0, 0, 0) {
+pub(crate) fn check_empty(
+    tasks: i64,
+    notes: i64,
+    limits: i64,
+    links: i64,
+    ends: i64,
+) -> Result<(), Error> {
+    if [tasks, notes, limits, links, ends] == [0; 5] {
         return Ok(());
     }
     let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let mut has = format!("{} and {}", count(tasks, "task"), count(notes, "note"));
-    if limits > 0 {
-        has += &format!(", and {}", count(limits, "repo limit"));
+    for (n, what) in [
+        (limits, "repo limit"),
+        (links, "task link"),
+        (ends, "task end"),
+    ] {
+        if n > 0 {
+            has += &format!(", and {}", count(n, what));
+        }
     }
     Err(Error::Refused {
         code: "not_empty".into(),
@@ -266,7 +323,7 @@ fn is_for(assignee: &str, owner: &str) -> bool {
 
 /// `stored` if it is a task that a claim at `expected_version` could have had.
 pub(crate) fn claimable(stored: Option<Task>, expected_version: i64) -> Option<Task> {
-    stored.filter(|t| t.state == "open" && t.version == expected_version)
+    stored.filter(|t| matches!(&*t.state, "open" | "waiting") && t.version == expected_version)
 }
 
 /// `stored` if it is a task that a takeover at `version` could have had.

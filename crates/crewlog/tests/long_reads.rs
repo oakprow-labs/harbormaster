@@ -1,5 +1,5 @@
 //! A read that takes long holds up nothing else, whatever runs the futures (ADR 0089).
-//! The databases are Turso's: Postgres reads in processes of its own.
+//! The databases are Turso's: Postgres is in `long_reads_pg.rs`.
 
 use std::future::Future;
 use std::path::PathBuf;

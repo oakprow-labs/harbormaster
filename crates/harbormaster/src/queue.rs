@@ -16,6 +16,9 @@ enum Job {
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
     Assign(String, Option<String>, i64, i64, Reply<bool>),
+    Cancel(String, i64, i64, Reply<bool>),
+    Reopen(String, i64, i64, Reply<bool>),
+    RemoveBlocker(String, String, Reply<bool>),
     RepoLimit(String, Option<i64>, Reply<()>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
@@ -82,6 +85,11 @@ impl WriterQueue {
                     Job::Assign(id, to, v, now, r) => {
                         answer(r, worker.assign_task(&id, to.as_deref(), v, now).await)
                     }
+                    Job::Cancel(id, v, now, r) => answer(r, worker.cancel_task(&id, v, now).await),
+                    Job::Reopen(id, v, now, r) => answer(r, worker.reopen_task(&id, v, now).await),
+                    Job::RemoveBlocker(id, blocker, r) => {
+                        answer(r, worker.remove_blocker(&id, &blocker).await)
+                    }
                     Job::RepoLimit(repo, limit, r) => {
                         answer(r, worker.set_repo_limit(&repo, limit).await)
                     }
@@ -126,6 +134,13 @@ impl WriterQueue {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.tx.max_capacity() - self.tx.capacity()
+    }
+
+    /// Writes go where they went before, and reads go to `store`.
+    #[cfg(test)]
+    pub(crate) fn reading(self, store: Db) -> Self {
+        let store = Arc::new(store);
+        Self { store, ..self }
     }
 
     pub fn store(&self) -> &Db {
@@ -245,6 +260,31 @@ impl WriterQueue {
             )
         })
         .await
+    }
+
+    pub async fn cancel_task(
+        &self,
+        id: &str,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| Job::Cancel(id.to_owned(), expected_version, now, r))
+            .await
+    }
+
+    pub async fn reopen_task(
+        &self,
+        id: &str,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| Job::Reopen(id.to_owned(), expected_version, now, r))
+            .await
+    }
+
+    pub async fn remove_blocker(&self, id: &str, blocker: &str) -> Result<bool, Error> {
+        self.submit(|r| Job::RemoveBlocker(id.to_owned(), blocker.to_owned(), r))
+            .await
     }
 
     pub async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {

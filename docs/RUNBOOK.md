@@ -145,7 +145,7 @@ sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
 sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
 ```
 
-It says how many tasks and notes it wrote, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
 
 The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
 
@@ -196,7 +196,7 @@ What it refuses, and what to do:
 
 A restore that failed or was killed leaves the database empty or, if it was at its very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. For a new Turso file, a restore that was killed also leaves a directory `crew.db.restoring`. It may hold a copy of the board; the next restore into `crew.db` clears it.
 
-**Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. When its lease has ended, a name that the task is for can take it over, and `assign_task` opens it for another name. It can also be freed at once, as "Free a stuck claim" (section 4) says.
+**Claims after a restore.** A task that is not `done` has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. When its lease has ended, a name that the task is for can take it over, and `assign_task` opens it for another name. It can also be freed at once, as "Free a stuck claim" (section 4) says.
 
 ### Move a board to another machine
 The same steps move a board from Turso to Postgres or back.
@@ -302,3 +302,4 @@ For each task with `"lease_until":null` (or one years away), check with its owne
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
 - `harbormaster-mcp` gives up after 5 seconds connecting and 30 seconds on a call (ADR 0055); the client library has no time limit of its own.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.
+- On a Postgres database whose default isolation level is `REPEATABLE READ` or `SERIALIZABLE`, a write that is one statement, such as a renewal, finish, release, assignment or cancellation, can fail with "could not serialize access" where it should answer `false`, if another connection changes the same task at that moment. Claims, takeovers and reopens set their own level. The failed call writes nothing, and asking again is safe. To avoid it, run `sudo -u postgres psql -c "ALTER DATABASE harbormaster SET default_transaction_isolation = 'read committed'"` and restart every program that uses the database. A level set on the role or in the URL's options overrides the database's, so change it there too.

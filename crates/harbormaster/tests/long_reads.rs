@@ -134,7 +134,7 @@ fn a_list_is_one_line_whatever_its_length() {
 
     let task = |id: &str| {
         format!(
-            "{{\"assignee\":null,\"created_at\":null,\"created_by\":null,\"id\":\"{id}\",\
+            "{{\"assignee\":null,\"blocked_by\":[],\"created_at\":null,\"created_by\":null,\"id\":\"{id}\",\
              \"lease_until\":null,\"owner\":null,\"repo\":null,\"state\":\"open\",\
              \"title\":\"work \\\"now\\\"\",\"updated_at\":null,\"version\":1}}"
         )
