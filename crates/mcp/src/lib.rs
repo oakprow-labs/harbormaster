@@ -201,11 +201,20 @@ fn is_for(assignee: &str, name: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// A JSON number with no fractional part: 1.0 counts, as for a request id. A float is
+/// taken only up to `u32::MAX`: far larger ones are not always read exactly.
+fn integer_arg(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|n| n.fract() == 0.0 && n.abs() <= f64::from(u32::MAX))
+            .map(|n| n as i64)
+    })
+}
+
 fn ttl_arg(args: &Map<String, Value>, default: Option<i64>) -> Result<i64, String> {
     match args.get("ttl_seconds") {
         None | Some(Value::Null) => default.ok_or_else(|| "`ttl_seconds` is required".to_owned()),
-        Some(v) => v
-            .as_i64()
+        Some(v) => integer_arg(v)
             .filter(|t| *t >= 0)
             .ok_or_else(|| "`ttl_seconds` must be an integer >= 0".to_owned()),
     }
@@ -239,13 +248,13 @@ fn blocked_by_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
 
 fn expected_version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("expected_version")
-        .and_then(Value::as_i64)
+        .and_then(integer_arg)
         .ok_or_else(|| "`expected_version` must be the integer task_get shows as `version`".into())
 }
 
 fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("version")
-        .and_then(Value::as_i64)
+        .and_then(integer_arg)
         .ok_or_else(|| "`version` must be the integer task_claim returned".to_owned())
 }
 

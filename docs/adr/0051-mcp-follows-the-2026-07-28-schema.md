@@ -34,3 +34,5 @@ Revisit: if a client turns out to need the legacy versions in that list to know 
 - `serverInfo` is only in the `_meta` of `server/discover`. Servers SHOULD send it in every result; the tests fix its absence from `tools/call`.
 - A request without `"jsonrpc":"2.0"` is served, though every message MUST follow JSON-RPC 2.0. No test covers it.
 - `task_list` without a state sends `"state":null` as of this change, where USAGE.md says to leave it out. The server takes both; the line comes from the client library, and correcting it there needs no change here.
+
+Edit (2026-12-29): the integer arguments of the tools are read the same way, so `1.0` is taken for `1`. A number written as a float is taken only up to 4294967295, because larger ones are not always read exactly.
