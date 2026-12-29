@@ -13,7 +13,7 @@ use std::time::Duration;
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
 use harbormaster_client::Client;
-use harbormaster_mcp::{CALL_LIMIT, CONNECT_LIMIT, McpServer};
+use harbormaster_mcp::{CALL_LIMIT, CONNECT_LIMIT, MAX_LINE_BYTES, McpServer, serve};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -128,6 +128,76 @@ async fn read_note(m: &mut McpServer) -> Result<String, String> {
 fn the_limits_are_5_seconds_to_connect_and_30_per_call() {
     assert_eq!(CONNECT_LIMIT, Duration::from_secs(5));
     assert_eq!(CALL_LIMIT, Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn a_line_over_the_limit_gets_an_error_and_the_next_line_is_served() {
+    let prefix = r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":""#;
+    let suffix = r#""}}"#;
+    let at_limit = format!(
+        "{prefix}{}{suffix}",
+        "a".repeat(MAX_LINE_BYTES - prefix.len() - suffix.len())
+    );
+    assert_eq!(at_limit.len(), MAX_LINE_BYTES);
+    let over = format!("{at_limit} ");
+    assert_eq!(over.len(), MAX_LINE_BYTES + 1);
+    let input =
+        format!("{at_limit}\n{over}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}}\n");
+
+    let mut out = Vec::new();
+    serve(
+        McpServer::connect_lazy("127.0.0.1:1".parse().unwrap()),
+        BufReader::new(input.as_bytes()),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let replies: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{text}");
+    assert_eq!(replies[0]["id"], 1, "{text}");
+    assert_eq!(replies[0]["result"], json!({}), "{text}");
+    assert_eq!(replies[1]["id"], Value::Null, "{text}");
+    assert_eq!(replies[1]["error"]["code"], -32700, "{text}");
+    assert!(
+        replies[1]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&MAX_LINE_BYTES.to_string()),
+        "{text}"
+    );
+    assert_eq!(replies[2]["id"], 2, "{text}");
+    assert_eq!(replies[2]["result"], json!({}), "{text}");
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_utf8_gets_a_parse_error_and_the_next_line_is_served() {
+    let mut input = br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":""#.to_vec();
+    input.push(0xff);
+    input.extend_from_slice(b"\"}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+
+    let mut out = Vec::new();
+    serve(
+        McpServer::connect_lazy("127.0.0.1:1".parse().unwrap()),
+        BufReader::new(&input[..]),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let replies: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2, "{text}");
+    assert_eq!(replies[0]["id"], Value::Null, "{text}");
+    assert_eq!(replies[0]["error"]["code"], -32700, "{text}");
+    assert!(replies[0].get("result").is_none(), "{text}");
+    assert_eq!(replies[1]["id"], 2, "{text}");
+    assert_eq!(replies[1]["result"], json!({}), "{text}");
 }
 
 #[tokio::test]

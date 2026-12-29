@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harbormaster_client::{Client, Error, NewTask, Note, Task};
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
 /// How long a tool call waits for a connection to the harbormaster server.
@@ -19,6 +19,8 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 pub const CALL_LIMIT: Duration = Duration::from_secs(30);
 /// How long a claim that was granted waits for its task's notes, within `CALL_LIMIT`.
 const NOTES_LIMIT: Duration = Duration::from_secs(5);
+/// The longest line read from the client, in bytes, without the newline.
+pub const MAX_LINE_BYTES: usize = 1 << 20;
 
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -529,6 +531,9 @@ impl McpServer {
     /// Handles one line of JSON-RPC; `None` when nothing is owed a reply
     /// (a notification, or a batch of only notifications).
     pub async fn handle_line(&mut self, line: &str) -> Option<String> {
+        if line.len() > MAX_LINE_BYTES {
+            return Some(line_too_long());
+        }
         let Ok(msg) = serde_json::from_str::<Value>(line) else {
             return Some(error_reply(
                 &Value::Null,
@@ -961,18 +966,91 @@ fn invalid_request(id: &Value) -> Value {
     error_value(id, &RpcError::new(-32600, "invalid request"))
 }
 
+fn line_too_long() -> String {
+    error_reply(
+        &Value::Null,
+        &RpcError::new(
+            -32700,
+            format!("line too long (limit {MAX_LINE_BYTES} bytes)"),
+        ),
+    )
+}
+
+enum Line {
+    Text(String),
+    NotUtf8,
+    TooLong,
+    Closed,
+}
+
+/// Reads one line, keeping at most `MAX_LINE_BYTES` of it; a longer line is
+/// skipped to its newline and reported as `TooLong`.
+async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Line> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if line.is_empty() && !too_long {
+                Line::Closed
+            } else {
+                finish(line, too_long)
+            });
+        }
+        let (take, found) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if line.len() + take > MAX_LINE_BYTES + 1 {
+                too_long = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take + usize::from(found));
+        if found {
+            return Ok(finish(line, too_long));
+        }
+    }
+}
+
+fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    if too_long || line.len() > MAX_LINE_BYTES {
+        return Line::TooLong;
+    }
+    match String::from_utf8(line) {
+        Ok(text) => Line::Text(text),
+        Err(_) => Line::NotUtf8,
+    }
+}
+
 /// Reads JSON-RPC lines from `input` until it closes, writing each reply to `output`.
 pub async fn serve(
     mut server: McpServer,
-    input: impl tokio::io::AsyncBufRead + Unpin,
+    mut input: impl AsyncBufRead + Unpin,
     mut output: impl AsyncWrite + Unpin,
 ) -> std::io::Result<()> {
-    let mut lines = input.lines();
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(mut reply) = server.handle_line(&line).await {
+    loop {
+        let reply = match read_line(&mut input).await? {
+            Line::Closed => break,
+            Line::NotUtf8 => Some(error_reply(
+                &Value::Null,
+                &RpcError::new(-32700, "parse error: line is not UTF-8"),
+            )),
+            Line::TooLong => Some(line_too_long()),
+            Line::Text(line) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                server.handle_line(&line).await
+            }
+        };
+        if let Some(mut reply) = reply {
             reply.push('\n');
             output.write_all(reply.as_bytes()).await?;
             output.flush().await?;
