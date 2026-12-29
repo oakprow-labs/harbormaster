@@ -5,6 +5,7 @@
 //! paused clock, which jumps to the limit once nothing else can happen, so the
 //! real limits are measured without waiting for them.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -469,6 +470,17 @@ fn every_tool() -> Vec<(&'static str, Value, bool)> {
     ]
 }
 
+#[tokio::test]
+async fn the_table_of_every_tool_has_every_tool() {
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
+    let mut m = McpServer::connect_lazy("127.0.0.1:1".parse().unwrap());
+    let reply: Value = serde_json::from_str(&m.handle_line(&list).await.unwrap()).unwrap();
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let listed: BTreeSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let tried: BTreeSet<&str> = every_tool().iter().map(|(name, ..)| *name).collect();
+    assert_eq!(tried, listed);
+}
+
 /// A cut or a malformed reply line is a failure, never a success or a claim that
 /// repeating a write is safe. The next call works.
 #[tokio::test]
@@ -718,6 +730,51 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
         1,
         "the call that failed was not repeated: {tasks}"
     );
+}
+
+/// The replies of `serve` to `input`, which no backend is needed for.
+async fn served(input: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    serve(
+        McpServer::connect_lazy("127.0.0.1:1".parse().unwrap()),
+        BufReader::new(input.as_bytes()),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_last_line_without_a_newline_is_served() {
+    let replies = served(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0]["id"], 1, "{replies:?}");
+    assert_eq!(replies[0]["result"], json!({}), "{replies:?}");
+}
+
+#[tokio::test]
+async fn a_last_line_over_the_limit_without_a_newline_gets_an_error() {
+    let replies = served(&"a".repeat(MAX_LINE_BYTES + 1)).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], Value::Null, "{replies:?}");
+    assert_eq!(replies[0]["error"]["code"], -32700, "{replies:?}");
+    let said = replies[0]["error"]["message"].as_str().unwrap();
+    assert!(said.contains("line too long"), "{said}");
+}
+
+#[tokio::test]
+async fn a_line_of_the_limit_that_ends_in_crlf_is_served() {
+    let prefix = r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":""#;
+    let suffix = r#""}}"#;
+    let fill = "a".repeat(MAX_LINE_BYTES - prefix.len() - suffix.len());
+    let replies = served(&format!("{prefix}{fill}{suffix}\r\n")).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], 1, "{replies:?}");
+    assert_eq!(replies[0]["result"], json!({}), "{replies:?}");
 }
 
 /// `serve` limits what it reads; a line handed to `handle_line` is already in memory.
