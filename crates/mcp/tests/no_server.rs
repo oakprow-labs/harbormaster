@@ -474,8 +474,17 @@ fn every_tool() -> Vec<(&'static str, Value, bool)> {
 #[tokio::test]
 async fn every_tool_fails_and_gives_retry_advice_when_the_link_is_cut_or_mangled() {
     for (name, args, writes) in every_tool() {
+        // A claim reads the task first. That read is answered, so the claim itself fails.
+        let first: Vec<String> = if name == "task_claim" {
+            vec![line(OPEN)]
+        } else {
+            Vec::new()
+        };
+        let sent = first.len() + 1;
+        let script = |replies: Vec<String>| [first.clone(), replies].concat();
+
         // Cut: the peer closes before sending any reply.
-        let (addr, seen) = scripted(vec![vec![HANGS_UP.into()], vec![line(NOTE)]]).await;
+        let (addr, seen) = scripted(vec![script(vec![HANGS_UP.into()]), vec![line(NOTE)]]).await;
         let mut m = McpServer::connect(addr).await.unwrap();
         let said = call(&mut m, name, args.clone())
             .await
@@ -496,13 +505,18 @@ async fn every_tool_fails_and_gives_retry_advice_when_the_link_is_cut_or_mangled
             assert!(said.contains("version"), "{name}: {said}");
             assert!(said.contains("lease"), "{name}: {said}");
         }
-        assert_eq!(ops(&seen).len(), 1, "{name}: the call is not retried");
+        assert_eq!(ops(&seen).len(), sent, "{name}: the call is not retried");
         assert!(read_note(&mut m).await.unwrap().contains("hello"));
-        assert_eq!(ops(&seen).len(), 2, "{name}: the next call reconnects");
+        assert_eq!(
+            ops(&seen).len(),
+            sent + 1,
+            "{name}: the next call reconnects"
+        );
 
         // Half a reply line with its newline: a protocol error, after the server got
         // the request. The complete line was read, so the connection stays usable.
-        let (addr, seen) = scripted(vec![vec![line(r#"{"ok":"#), line(NOTE)]]).await;
+        let mangled = script(vec![line(r#"{"ok":"#), line(NOTE)]);
+        let (addr, seen) = scripted(vec![mangled]).await;
         let mut m = McpServer::connect(addr).await.unwrap();
         let said = call(&mut m, name, args)
             .await
@@ -518,9 +532,13 @@ async fn every_tool_fails_and_gives_retry_advice_when_the_link_is_cut_or_mangled
         } else {
             assert!(said.contains("safe to repeat"), "{name}: {said}");
         }
-        assert_eq!(ops(&seen).len(), 1, "{name}: no retry");
+        assert_eq!(ops(&seen).len(), sent, "{name}: no retry");
         assert!(read_note(&mut m).await.unwrap().contains("hello"));
-        assert_eq!(ops(&seen).len(), 2, "{name}: the connection is reused");
+        assert_eq!(
+            ops(&seen).len(),
+            sent + 1,
+            "{name}: the connection is reused"
+        );
     }
 }
 
@@ -595,8 +613,60 @@ async fn a_cut_on_the_read_after_a_false_reply_is_still_an_error() {
     let assign = json!({"id": "t1", "assignee": "box", "expected_version": 1});
     let said = call(&mut m, "task_assign", assign).await.unwrap_err();
     assert!(said.contains("closed the connection"), "{said}");
-    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("safe to repeat"), "{said}");
+    assert!(!said.contains("may have gone through"), "{said}");
     assert_eq!(ops(&seen), ["assign_task", "get_task"]);
+}
+
+/// A call that fails on a read before any write, or after the server said it wrote
+/// nothing, has changed nothing.
+#[tokio::test]
+async fn a_failed_read_in_a_write_tool_says_that_nothing_was_changed() {
+    let claim = json!({"id": "t1", "owner": "pc/a"});
+    let at = json!({"id": "t1", "expected_version": 1});
+    let assign = json!({"id": "t1", "assignee": "box", "expected_version": 1});
+    let cases = [
+        ("task_claim", claim.clone(), vec![], vec!["get_task"]),
+        (
+            "task_claim",
+            claim,
+            vec![line(HELD), line(r#"{"reclaimed":false}"#)],
+            vec!["get_task", "reclaim_expired", "get_task"],
+        ),
+        (
+            "task_assign",
+            assign,
+            vec![line(r#"{"assigned":false}"#)],
+            vec!["assign_task", "get_task"],
+        ),
+        (
+            "task_cancel",
+            at.clone(),
+            vec![line(r#"{"cancelled":false}"#)],
+            vec!["cancel_task", "get_task"],
+        ),
+        (
+            "task_reopen",
+            at,
+            vec![line(r#"{"reopened":false}"#)],
+            vec!["reopen_task", "get_task"],
+        ),
+    ];
+    for (name, args, before, sent) in cases {
+        for failure in [HANGS_UP.to_owned(), line(r#"{"task":"#)] {
+            let mut replies = before.clone();
+            replies.push(failure);
+            let (addr, seen) = scripted(vec![replies]).await;
+            let mut m = McpServer::connect(addr).await.unwrap();
+            let said = call(&mut m, name, args.clone()).await.unwrap_err();
+            assert!(
+                said.ends_with(". Nothing was changed, so it is safe to repeat"),
+                "{name}: {said}"
+            );
+            assert!(!said.contains("may have gone through"), "{name}: {said}");
+            assert_eq!(ops(&seen), sent, "{name}");
+        }
+    }
 }
 
 #[tokio::test]

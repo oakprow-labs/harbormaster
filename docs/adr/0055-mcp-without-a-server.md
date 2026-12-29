@@ -24,4 +24,4 @@ Status: proposed, 2026-12-22. Updates ADR 0022 and 0038.
 - Requests are answered one at a time, so a `ping` sent during a frozen call waits up to 35 seconds.
 - Revisit: if real calls take longer than 30 seconds, raise the constant or make it a setting.
 
-Edit (2026-12-29): a cut connection, an I/O error, a malformed reply and an over-limit reply get the same advice as a timeout. Read-only tools say they are safe to repeat; writes say the write may have gone through and to check the board first; a failed `task_claim` also warns not to work on a claim whose `version` was never received.
+Edit (2026-12-29): a cut connection, an I/O error, a malformed reply and an over-limit reply get the same advice as a timeout. Read-only tools say they are safe to repeat; writes say the write may have gone through and to check the board first; a failed `task_claim` also warns not to work on a claim whose `version` was never received. When a tool that writes fails on a read, before its write or after the server said it wrote nothing, the error says that nothing was changed; a timeout there still gives the advice for a write.

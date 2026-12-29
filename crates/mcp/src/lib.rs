@@ -426,6 +426,9 @@ fn failure_advice(tool: &str) -> &'static str {
     }
 }
 
+/// What to do after a read failed in a call that had written nothing.
+const NOTHING_CHANGED: &str = "Nothing was changed, so it is safe to repeat";
+
 fn no_answer(tool: &str) -> String {
     format!(
         "harbormaster did not answer {tool} within {CALL_LIMIT:?}. {}",
@@ -447,14 +450,18 @@ fn may_have_been_applied(e: &Error) -> bool {
 /// Adds what a model should do after a call whose link failed or whose reply was not the
 /// expected one. Reads are safe to repeat; a write may have gone through.
 fn with_failure_advice(tool: &str, e: ToolError) -> String {
-    let (said, e) = match e {
-        ToolError::Said(said) => return said,
-        ToolError::Client(e) => (fail(&e), e),
-    };
-    if !may_have_been_applied(&e) {
-        return said;
+    match e {
+        ToolError::Said(said) => said,
+        ToolError::Client(e) => advised(&e, failure_advice(tool)),
     }
-    format!("{said}. {}", failure_advice(tool))
+}
+
+fn advised(e: &Error, advice: &str) -> String {
+    if may_have_been_applied(e) {
+        format!("{}. {advice}", fail(e))
+    } else {
+        fail(e)
+    }
 }
 
 async fn open(addr: SocketAddr) -> Result<Client, Error> {
@@ -877,7 +884,7 @@ impl McpServer {
         match client.get_task(id).await {
             Ok(Some(t)) => Ok(t),
             Ok(None) => Err(format!("there is no task {}", shown_id(id)).into()),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(advised(&e, NOTHING_CHANGED).into()),
         }
     }
 
