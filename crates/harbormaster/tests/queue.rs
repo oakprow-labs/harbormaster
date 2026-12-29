@@ -213,3 +213,23 @@ async fn a_reopen_is_a_write_of_the_queue() {
     assert_eq!((t.state.as_str(), t.version), ("open", 2));
     assert_eq!(t.updated_at, Some(8));
 }
+
+#[tokio::test]
+async fn a_claim_whose_caller_stops_waiting_in_the_queue_is_not_made() {
+    let mut urls = vec!["turso://:memory:".to_owned()];
+    urls.extend(std::env::var("HARBORMASTER_TEST_PG_URL").ok());
+    for url in urls {
+        let db = connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let q = WriterQueue::new(Arc::new(db));
+        let id = format!("dropped-claim-{}", std::process::id());
+        q.insert_task(&id, "x", 0).await.unwrap();
+        // The first poll sends the claim, and the writer has not run when it is dropped.
+        tokio::select! {
+            biased;
+            _ = q.claim_task_leased(&id, "ann", 0, 5, 30) => panic!("answered at once"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(q.claim_task_leased(&id, "bob", 0, 5, 30).await.unwrap());
+    }
+}
