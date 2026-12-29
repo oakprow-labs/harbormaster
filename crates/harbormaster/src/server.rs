@@ -614,6 +614,17 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
     }
 }
 
+/// The next connection, with Nagle's algorithm off: it would hold back the small end
+/// of a reply that goes out in several writes (ADR 0089). A failure to turn it off
+/// only makes that connection slower, so it is served all the same.
+async fn accept(listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+    let (stream, peer) = listener.accept().await?;
+    if let Err(e) = stream.set_nodelay(true) {
+        log(format_args!("set_nodelay failed: {e}"));
+    }
+    Ok((stream, peer))
+}
+
 /// Prints to stderr. A failed write must not end the server (ADR 0032).
 fn log(message: impl Display) {
     let _ = writeln!(std::io::stderr(), "harbormaster: {message}");
@@ -703,7 +714,7 @@ impl Server {
         loop {
             tokio::select! {
                 () = queue.stopped() => break,
-                accepted = listener.accept() => match accepted {
+                accepted = accept(&listener) => match accepted {
                     Ok((stream, peer)) => {
                         if access.permits(peer.ip()) {
                             tokio::spawn(connection(queue.clone(), stream, stopping.clone()));
@@ -743,6 +754,17 @@ mod tests {
         let db = connect("turso://:memory:").await.unwrap();
         db.migrate().await.unwrap();
         WriterQueue::new(Arc::new(db))
+    }
+
+    /// A reply goes out in several writes, and Nagle's algorithm would hold a small one
+    /// back until the client has acknowledged the one before.
+    #[tokio::test]
+    async fn an_accepted_stream_does_not_delay_small_writes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted, client) = tokio::join!(accept(&listener), TcpStream::connect(addr));
+        let _client = client.unwrap();
+        assert!(accepted.unwrap().0.nodelay().unwrap());
     }
 
     #[tokio::test]
