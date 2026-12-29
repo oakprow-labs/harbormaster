@@ -26,10 +26,34 @@ pub fn about(repo: &str, lacks: &str, there: &[&str]) -> Option<String> {
 /// a backslash, a combining accent or a character that nobody would see. A backup that was
 /// changed by hand can bring any name.
 pub fn word(name: &str) -> String {
-    let quoted = format!("{name:?}").replace(' ', "\\u{20}");
+    let mut quoted = String::new();
+    for c in format!("{name:?}").chars() {
+        if c == ' ' {
+            quoted.push_str("\\u{20}");
+        } else if blank(c) {
+            quoted.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            quoted.push(c);
+        }
+    }
     if name.is_empty() || quoted.len() != name.len() + 2 {
         quoted
     } else {
         name.to_owned()
     }
+}
+
+/// Characters that take space but show nothing. Rust's `Debug` leaves these literal, unlike
+/// the zero-width and combining characters it already escapes.
+fn blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2800}'
+            | '\u{303f}'
+            | '\u{13441}'
+            | '\u{13442}'
+            | '\u{1d159}'
+            | '\u{1da7f}'
+            | '\u{1da80}'
+    )
 }

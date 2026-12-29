@@ -1575,6 +1575,39 @@ fn an_odd_name_is_one_word_on_one_line_of_the_list() {
     assert_eq!(told.lines().collect::<Vec<_>>(), lines);
 }
 
+/// A blank glyph looks like no character at all, so a name with one must show the escape.
+#[test]
+fn a_blank_name_shows_the_escape_in_the_list_and_the_hint() {
+    let dir = Dir::new("blank");
+    let mut board = Snapshot::default();
+    for name in ["web", "web\u{2800}", "web\u{303f}", "web\u{1d159}"] {
+        board.repo_limits.push(RepoLimit::new(name, 1));
+    }
+    write(&dir.file("board"), &board);
+    let url = format!("turso://{}", dir.file("crew.db"));
+    succeeds(&["restore", &dir.file("board"), &url]);
+    let server = Server::start(&url);
+    let (told, _) = tells(&["list-repos", &server.addr]);
+    assert_eq!(
+        told.lines().collect::<Vec<_>>(),
+        [
+            "web limit 1 claimed 0",
+            r#""web\u{2800}" limit 1 claimed 0"#,
+            r#""web\u{303f}" limit 1 claimed 0"#,
+            r#""web\u{1d159}" limit 1 claimed 0"#,
+        ]
+    );
+    let (_, warned) = tells(&["set-repo-limit", &server.addr, "wbe", "none"]);
+    assert_eq!(
+        warned,
+        concat!(
+            "harbormaster: is wbe spelled right? It had no limit and has no unfinished task. ",
+            "The repos that have either: web, \"web\\u{2800}\", \"web\\u{303f}\", ",
+            "\"web\\u{1d159}\"\n"
+        )
+    );
+}
+
 /// Answers each line of one connection with the next of `replies`, then closes it.
 fn scripted_server<R: AsRef<[u8]> + Sync>(replies: &'static [R]) -> String {
     server_that_ends_with(replies, |_| ())
