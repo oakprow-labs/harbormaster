@@ -36,7 +36,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}  -> {"written":true}   (false and nothing stored once the claim expired, was taken over or released)
 {"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}  -> {"ok":true}   (needs no claim; an error if there is no such task)
 {"op":"list_notes","task":"t1"}  -> {"notes":[...]}   (the notes on this task, by `ts`)
-{"op":"list_recent_notes"}  -> {"notes":[...]}   (newest notes first; optional `author`, `kind` and `limit`, default 20 and at most 200)
+{"op":"list_recent_notes"}  -> {"notes":[...]}   (the newest 20 notes, each with the start of its body)
+{"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}  -> {"notes":[...]}
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
@@ -178,6 +179,17 @@ A note belongs to a task if it was written under a claim with `insert_note_fence
 - Both requests refuse a field they do not know. `0.2.0-alpha.1` and older do not have them: they answer `unknown variant` and write nothing.
 
 In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. For an MCP session they are `note_add` with `about`, and `task_notes`.
+
+### The newest notes
+`list_recent_notes` shows which notes there are, on a task or not ([ADR 0158](adr/0158-list-the-newest-notes-without-their-bodies.md)).
+
+- Each has `id`, `ts`, `author`, `kind`, `task`, `received_at`, `body_start` and `body_bytes`: `{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","task":"t1","received_at":1766275201,"body_start":"Leave the old table alone.","body_bytes":26}`. `body_start` is the first 200 characters and `body_bytes` the length of the whole body. `get_note` gives all of it.
+- The newest is first, by `ts`, the writers' clocks. Notes of one second go by the bytes of their ids, the highest first.
+- A `ts` far ahead, such as one in milliseconds, keeps its note in front for good. A note from a machine whose clock is behind can miss the list.
+- `author` and `kind` are optional, must match exactly, and case counts.
+- `limit` is 20 when left out and at most 200. Another number is refused as `invalid`, as is U+0000 in a filter. There is no way to get further back.
+- It refuses a field it does not know. A server without it answers `unknown variant`.
+- In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. There is no MCP tool for it yet.
 
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
