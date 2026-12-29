@@ -10,8 +10,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, UNFINISHED_INDEX, links, numbered_placeholders,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, Lesson, Link, NEW_REPO, NewTask, Note,
+    Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -73,6 +74,38 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         ended_at BIGINT,
         PRIMARY KEY (task, version)
     )"],
+    &[
+        "CREATE TABLE IF NOT EXISTS failures (
+            id TEXT PRIMARY KEY,
+            task TEXT NOT NULL,
+            claim_version BIGINT NOT NULL,
+            kind TEXT NOT NULL,
+            who TEXT NOT NULL,
+            \"time\" BIGINT NOT NULL,
+            start_commit TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            files TEXT NOT NULL,
+            parent TEXT
+        )",
+        "CREATE TABLE IF NOT EXISTS failure_events (
+            failure TEXT NOT NULL,
+            \"time\" BIGINT NOT NULL,
+            what TEXT NOT NULL,
+            \"by\" TEXT NOT NULL,
+            result TEXT NOT NULL
+        )",
+        "CREATE TABLE IF NOT EXISTS lessons (
+            id TEXT PRIMARY KEY,
+            failure TEXT NOT NULL,
+            repository TEXT NOT NULL,
+            paths TEXT NOT NULL,
+            text TEXT NOT NULL,
+            state TEXT NOT NULL,
+            times_shown BIGINT NOT NULL,
+            times_failed_after BIGINT NOT NULL
+        )",
+    ],
 ];
 
 /// The columns `note` reads.
@@ -231,6 +264,56 @@ fn task_end(row: &PgRow) -> Result<TaskEnd, sqlx::Error> {
         state: row.try_get(2)?,
         owner: row.try_get(3)?,
         ended_at: row.try_get(4)?,
+    })
+}
+
+fn decode_error(message: String) -> sqlx::Error {
+    sqlx::Error::Decode(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    )))
+}
+
+fn failure(row: &PgRow) -> Result<Failure, sqlx::Error> {
+    let files: String = row.try_get(9)?;
+    let files = crate::decode_failure_files(&files).map_err(decode_error)?;
+    Ok(Failure {
+        id: row.try_get(0)?,
+        task: row.try_get(1)?,
+        claim_version: row.try_get(2)?,
+        kind: row.try_get(3)?,
+        who: row.try_get(4)?,
+        time: row.try_get(5)?,
+        start_commit: row.try_get(6)?,
+        fingerprint: row.try_get(7)?,
+        summary: row.try_get(8)?,
+        files,
+        parent: row.try_get(10)?,
+    })
+}
+
+fn failure_event(row: &PgRow) -> Result<FailureEvent, sqlx::Error> {
+    Ok(FailureEvent {
+        failure: row.try_get(0)?,
+        time: row.try_get(1)?,
+        what: row.try_get(2)?,
+        by: row.try_get(3)?,
+        result: row.try_get(4)?,
+    })
+}
+
+fn lesson(row: &PgRow) -> Result<Lesson, sqlx::Error> {
+    let paths: String = row.try_get(3)?;
+    let paths = crate::decode_paths(&paths).map_err(decode_error)?;
+    Ok(Lesson {
+        id: row.try_get(0)?,
+        failure: row.try_get(1)?,
+        repository: row.try_get(2)?,
+        paths,
+        text: row.try_get(4)?,
+        state: row.try_get(5)?,
+        times_shown: row.try_get(6)?,
+        times_failed_after: row.try_get(7)?,
     })
 }
 
@@ -719,7 +802,10 @@ async fn check_empty(conn: &mut PgConnection) -> Result<(), Error> {
     let limits = count(conn, "repo_limits").await?;
     let links = count(conn, "task_blockers").await?;
     let ends = count(conn, "task_ends").await?;
-    crate::check_empty(tasks, notes, limits, links, ends)
+    let failures = count(conn, "failures").await?;
+    let events = count(conn, "failure_events").await?;
+    let lessons = count(conn, "lessons").await?;
+    crate::check_empty([tasks, notes, limits, links, ends, failures, events, lessons])
 }
 
 async fn restore(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
@@ -753,13 +839,26 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
     let links = read_all(sqlx::query(links), &mut *conn, link).await?;
     let ends = "SELECT task, version, state, owner, ended_at FROM task_ends
          ORDER BY task COLLATE \"C\", version";
-    let ends = read_all(sqlx::query(ends), conn, task_end).await?;
+    let ends = read_all(sqlx::query(ends), &mut *conn, task_end).await?;
+    let failures = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
+         fingerprint, summary, files, parent FROM failures ORDER BY id COLLATE \"C\"";
+    let failures = read_all(sqlx::query(failures), &mut *conn, failure).await?;
+    let events = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
+         ORDER BY failure COLLATE \"C\", \"time\", what COLLATE \"C\",
+         \"by\" COLLATE \"C\", result COLLATE \"C\"";
+    let events = read_all(sqlx::query(events), &mut *conn, failure_event).await?;
+    let lessons = "SELECT id, failure, repository, paths, text, state, times_shown,
+         times_failed_after FROM lessons ORDER BY id COLLATE \"C\"";
+    let lessons = read_all(sqlx::query(lessons), &mut *conn, lesson).await?;
     Ok(Snapshot {
         tasks,
         notes,
         repo_limits: limits,
         links,
         task_ends: ends,
+        failures,
+        failure_events: events,
+        lessons,
     })
 }
 
@@ -829,6 +928,59 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
         .execute(&mut *conn)
         .await
         .map_err(|cause| refused_row("task end", &e.task, &cause))?;
+    }
+    for f in &board.failures {
+        sqlx::query(
+            "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
+             start_commit, fingerprint, summary, files, parent)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(&f.id)
+        .bind(&f.task)
+        .bind(f.claim_version)
+        .bind(&f.kind)
+        .bind(&f.who)
+        .bind(f.time)
+        .bind(&f.start_commit)
+        .bind(&f.fingerprint)
+        .bind(&f.summary)
+        .bind(crate::encode_failure_files(&f.files))
+        .bind(&f.parent)
+        .execute(&mut *conn)
+        .await
+        .map_err(|cause| refused_row("failure", &f.id, &cause))?;
+    }
+    for e in &board.failure_events {
+        sqlx::query(
+            "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(&e.failure)
+        .bind(e.time)
+        .bind(&e.what)
+        .bind(&e.by)
+        .bind(&e.result)
+        .execute(&mut *conn)
+        .await
+        .map_err(|cause| refused_row("failure event", &e.failure, &cause))?;
+    }
+    for l in &board.lessons {
+        sqlx::query(
+            "INSERT INTO lessons (id, failure, repository, paths, text, state,
+             times_shown, times_failed_after)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(&l.id)
+        .bind(&l.failure)
+        .bind(&l.repository)
+        .bind(crate::encode_paths(&l.paths))
+        .bind(&l.text)
+        .bind(&l.state)
+        .bind(l.times_shown)
+        .bind(l.times_failed_after)
+        .execute(&mut *conn)
+        .await
+        .map_err(|cause| refused_row("lesson", &l.id, &cause))?;
     }
     Ok(())
 }
@@ -1293,5 +1445,112 @@ impl Store for PgStore {
         let sql = format!("SELECT {NOTE} FROM notes WHERE task = $1 ORDER BY ts, id");
         let query = sqlx::query(AssertSqlSafe(sql)).bind(task_id);
         read_all(query, &self.pool, note).await
+    }
+
+    async fn insert_failure(&self, f: &Failure) -> Result<(), Error> {
+        crate::check_failure(f)?;
+        let files = crate::encode_failure_files(&f.files);
+        self.run(
+            "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
+             start_commit, fingerprint, summary, files, parent)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+            |q| {
+                q.bind(&f.id)
+                    .bind(&f.task)
+                    .bind(f.claim_version)
+                    .bind(&f.kind)
+                    .bind(&f.who)
+                    .bind(f.time)
+                    .bind(&f.start_commit)
+                    .bind(&f.fingerprint)
+                    .bind(&f.summary)
+                    .bind(&files)
+                    .bind(&f.parent)
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
+        let row = sqlx::query(
+            "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
+             fingerprint, summary, files, parent FROM failures WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(backend)?;
+        row.as_ref().map(failure).transpose().map_err(backend)
+    }
+
+    async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
+        let sql = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
+             fingerprint, summary, files, parent FROM failures ORDER BY id COLLATE \"C\"";
+        read_all(sqlx::query(sql), &self.pool, failure).await
+    }
+
+    async fn insert_failure_event(&self, e: &FailureEvent) -> Result<(), Error> {
+        crate::check_failure_event(e)?;
+        self.run(
+            "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
+             VALUES (?, ?, ?, ?, ?)",
+            |q| {
+                q.bind(&e.failure)
+                    .bind(e.time)
+                    .bind(&e.what)
+                    .bind(&e.by)
+                    .bind(&e.result)
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
+        let sql = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
+             WHERE failure = $1 ORDER BY \"time\", what COLLATE \"C\",
+             \"by\" COLLATE \"C\", result COLLATE \"C\"";
+        read_all(sqlx::query(sql).bind(failure), &self.pool, failure_event).await
+    }
+
+    async fn insert_lesson(&self, l: &Lesson) -> Result<(), Error> {
+        crate::check_lesson(l)?;
+        let paths = crate::encode_paths(&l.paths);
+        self.run(
+            "INSERT INTO lessons (id, failure, repository, paths, text, state,
+             times_shown, times_failed_after)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+            |q| {
+                q.bind(&l.id)
+                    .bind(&l.failure)
+                    .bind(&l.repository)
+                    .bind(&paths)
+                    .bind(&l.text)
+                    .bind(&l.state)
+                    .bind(l.times_shown)
+                    .bind(l.times_failed_after)
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
+        let row = sqlx::query(
+            "SELECT id, failure, repository, paths, text, state, times_shown,
+             times_failed_after FROM lessons WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(backend)?;
+        row.as_ref().map(lesson).transpose().map_err(backend)
+    }
+
+    async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {
+        let sql = "SELECT id, failure, repository, paths, text, state, times_shown,
+             times_failed_after FROM lessons ORDER BY id COLLATE \"C\"";
+        read_all(sqlx::query(sql), &self.pool, lesson).await
     }
 }

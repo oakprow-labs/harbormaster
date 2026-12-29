@@ -68,8 +68,22 @@ async fn left_out(place: &Place) -> Vec<String> {
         .into_iter()
         .filter(|c| c.table != "schema_version")
         .collect();
+    let is_json = |c: &Column| {
+        matches!(
+            (c.table.as_str(), c.name.as_str()),
+            ("failures", "files") | ("lessons", "paths")
+        )
+    };
     let value = |i: usize, c: &Column, quote: char| {
-        if c.is_text {
+        if is_json(c) {
+            let inner = format!("{}.{}", c.table, c.name);
+            match (c.table.as_str(), c.name.as_str()) {
+                ("failures", "files") => {
+                    format!("[{{\"name\":\"{inner}\",\"hash\":\"h\",\"size\":1}}]")
+                }
+                _ => format!("[\"{inner}\"]"),
+            }
+        } else if c.is_text {
             format!("{quote}{}.{}{quote}", c.table, c.name)
         } else {
             (1000 + i).to_string()
@@ -83,7 +97,15 @@ async fn left_out(place: &Place) -> Vec<String> {
             all.filter(move |(_, c)| c.table == table)
         };
         let names: Vec<_> = own().map(|(_, c)| c.name.as_str()).collect();
-        let values: Vec<_> = own().map(|(i, c)| value(i, c, '\'')).collect();
+        let values: Vec<_> = own()
+            .map(|(i, c)| {
+                if is_json(c) {
+                    format!("'{}'", value(i, c, '\''))
+                } else {
+                    value(i, c, '\'')
+                }
+            })
+            .collect();
         inserts.push(format!(
             "INSERT INTO {table} ({}) VALUES ({})",
             names.join(", "),
@@ -94,9 +116,14 @@ async fn left_out(place: &Place) -> Vec<String> {
 
     let shown = format!("{:?}", place.store().await.snapshot().await.unwrap());
     let is_shown = |i: usize, c: &Column| {
-        let value = value(i, c, '"');
-        shown.contains(&format!("{}: {value}", c.name))
-            || shown.contains(&format!("{}: Some({value})", c.name))
+        if is_json(c) {
+            let inner = format!("{}.{}", c.table, c.name);
+            shown.contains(&format!("{}: ", c.name)) && shown.contains(&format!("\"{inner}\""))
+        } else {
+            let value = value(i, c, '"');
+            shown.contains(&format!("{}: {value}", c.name))
+                || shown.contains(&format!("{}: Some({value})", c.name))
+        }
     };
     columns
         .iter()
@@ -120,6 +147,9 @@ async fn a_snapshot_leaves_out_no_column_of_any_table() {
             "DELETE FROM repo_limits",
             "DELETE FROM task_blockers",
             "DELETE FROM task_ends",
+            "DELETE FROM failures",
+            "DELETE FROM failure_events",
+            "DELETE FROM lessons",
             "ALTER TABLE tasks ADD COLUMN forgotten TEXT",
             "ALTER TABLE notes ADD COLUMN lost BIGINT",
             "CREATE TABLE extra (id TEXT PRIMARY KEY)",

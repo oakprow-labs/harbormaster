@@ -266,7 +266,9 @@ async fn a_cancelled_task_is_listed_as_cancelled_and_its_repo_has_no_work_from_i
 async fn columns(place: &Place) -> Vec<(String, String, bool)> {
     let all = place.columns().await;
     all.into_iter()
-        .filter(|c| c.table != "task_ends")
+        .filter(|c| {
+            !["task_ends", "failures", "failure_events", "lessons"].contains(&c.table.as_str())
+        })
         .map(|c| (c.table, c.name, c.is_text))
         .collect()
 }
@@ -293,7 +295,7 @@ async fn an_upgrade_from_the_links_keeps_every_row_and_table() {
             s.migrate().await.unwrap();
         }
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 6);
+        assert_eq!(SCHEMA_NUMBER, 7);
         assert_eq!(self::columns(&place).await, columns, "{name}");
         let board = s.snapshot().await.unwrap();
         assert_eq!(board.repo_limits, [RepoLimit::new("web", 2)], "{name}");

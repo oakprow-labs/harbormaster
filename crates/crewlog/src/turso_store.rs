@@ -13,8 +13,8 @@ use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, Lesson, Link, NEW_REPO, NewTask, Note,
+    Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -78,6 +78,38 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         ended_at INTEGER,
         PRIMARY KEY (task, version)
     )"],
+    &[
+        "CREATE TABLE IF NOT EXISTS failures (
+            id TEXT PRIMARY KEY,
+            task TEXT NOT NULL,
+            claim_version INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            who TEXT NOT NULL,
+            \"time\" INTEGER NOT NULL,
+            start_commit TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            files TEXT NOT NULL,
+            parent TEXT
+        )",
+        "CREATE TABLE IF NOT EXISTS failure_events (
+            failure TEXT NOT NULL,
+            \"time\" INTEGER NOT NULL,
+            what TEXT NOT NULL,
+            \"by\" TEXT NOT NULL,
+            result TEXT NOT NULL
+        )",
+        "CREATE TABLE IF NOT EXISTS lessons (
+            id TEXT PRIMARY KEY,
+            failure TEXT NOT NULL,
+            repository TEXT NOT NULL,
+            paths TEXT NOT NULL,
+            text TEXT NOT NULL,
+            state TEXT NOT NULL,
+            times_shown INTEGER NOT NULL,
+            times_failed_after INTEGER NOT NULL
+        )",
+    ],
 ];
 
 /// The columns `note` reads.
@@ -378,6 +410,49 @@ fn task_end(row: &Row) -> Result<TaskEnd, turso::Error> {
         state: text(row.get_value(2)?)?,
         owner: nullable(row.get_value(3)?, text)?,
         ended_at: nullable(row.get_value(4)?, int)?,
+    })
+}
+
+fn failure(row: &Row) -> Result<Failure, turso::Error> {
+    let files = text(row.get_value(9)?)?;
+    let files = crate::decode_failure_files(&files).map_err(turso::Error::ConversionFailure)?;
+    Ok(Failure {
+        id: text(row.get_value(0)?)?,
+        task: text(row.get_value(1)?)?,
+        claim_version: int(row.get_value(2)?)?,
+        kind: text(row.get_value(3)?)?,
+        who: text(row.get_value(4)?)?,
+        time: int(row.get_value(5)?)?,
+        start_commit: text(row.get_value(6)?)?,
+        fingerprint: text(row.get_value(7)?)?,
+        summary: text(row.get_value(8)?)?,
+        files,
+        parent: nullable(row.get_value(10)?, text)?,
+    })
+}
+
+fn failure_event(row: &Row) -> Result<FailureEvent, turso::Error> {
+    Ok(FailureEvent {
+        failure: text(row.get_value(0)?)?,
+        time: int(row.get_value(1)?)?,
+        what: text(row.get_value(2)?)?,
+        by: text(row.get_value(3)?)?,
+        result: text(row.get_value(4)?)?,
+    })
+}
+
+fn lesson(row: &Row) -> Result<Lesson, turso::Error> {
+    let paths = text(row.get_value(3)?)?;
+    let paths = crate::decode_paths(&paths).map_err(turso::Error::ConversionFailure)?;
+    Ok(Lesson {
+        id: text(row.get_value(0)?)?,
+        failure: text(row.get_value(1)?)?,
+        repository: text(row.get_value(2)?)?,
+        paths,
+        text: text(row.get_value(4)?)?,
+        state: text(row.get_value(5)?)?,
+        times_shown: int(row.get_value(6)?)?,
+        times_failed_after: int(row.get_value(7)?)?,
     })
 }
 
@@ -1014,7 +1089,12 @@ async fn check_empty(conn: &Connection) -> Result<Result<(), Error>, turso::Erro
     let limits = count(conn, "repo_limits").await?;
     let links = count(conn, "task_blockers").await?;
     let ends = count(conn, "task_ends").await?;
-    Ok(crate::check_empty(tasks, notes, limits, links, ends))
+    let failures = count(conn, "failures").await?;
+    let events = count(conn, "failure_events").await?;
+    let lessons = count(conn, "lessons").await?;
+    Ok(crate::check_empty([
+        tasks, notes, limits, links, ends, failures, events, lessons,
+    ]))
 }
 
 async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
@@ -1024,12 +1104,21 @@ async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
     let links = "SELECT task, blocker FROM task_blockers ORDER BY task, blocker";
     let ends = "SELECT task, version, state, owner, ended_at FROM task_ends
          ORDER BY task, version";
+    let failures = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
+         fingerprint, summary, files, parent FROM failures ORDER BY id";
+    let events = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
+         ORDER BY failure, \"time\", what, \"by\", result";
+    let lessons = "SELECT id, failure, repository, paths, text, state, times_shown,
+         times_failed_after FROM lessons ORDER BY id";
     Ok(Snapshot {
         tasks: fetch(conn, &tasks, vec![], stored_task).await?,
         notes: fetch(conn, &notes, vec![], note).await?,
         repo_limits: fetch(conn, limits, vec![], repo_limit).await?,
         links: fetch(conn, links, vec![], link).await?,
         task_ends: fetch(conn, ends, vec![], task_end).await?,
+        failures: fetch(conn, failures, vec![], failure).await?,
+        failure_events: fetch(conn, events, vec![], failure_event).await?,
+        lessons: fetch(conn, lessons, vec![], lesson).await?,
     })
 }
 
@@ -1091,6 +1180,56 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
             s(&e.state),
             text_or_null(&e.owner),
             int_or_null(e.ended_at),
+        ];
+        insert.execute(row).await?;
+    }
+    let sql = "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
+         start_commit, fingerprint, summary, files, parent)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+    let mut insert = conn.prepare(sql).await?;
+    for f in &board.failures {
+        let row = vec![
+            s(&f.id),
+            s(&f.task),
+            Value::Integer(f.claim_version),
+            s(&f.kind),
+            s(&f.who),
+            Value::Integer(f.time),
+            s(&f.start_commit),
+            s(&f.fingerprint),
+            s(&f.summary),
+            s(&crate::encode_failure_files(&f.files)),
+            text_or_null(&f.parent),
+        ];
+        insert.execute(row).await?;
+    }
+    let sql = "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
+         VALUES (?1, ?2, ?3, ?4, ?5)";
+    let mut insert = conn.prepare(sql).await?;
+    for e in &board.failure_events {
+        let row = vec![
+            s(&e.failure),
+            Value::Integer(e.time),
+            s(&e.what),
+            s(&e.by),
+            s(&e.result),
+        ];
+        insert.execute(row).await?;
+    }
+    let sql = "INSERT INTO lessons (id, failure, repository, paths, text, state,
+         times_shown, times_failed_after)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+    let mut insert = conn.prepare(sql).await?;
+    for l in &board.lessons {
+        let row = vec![
+            s(&l.id),
+            s(&l.failure),
+            s(&l.repository),
+            s(&crate::encode_paths(&l.paths)),
+            s(&l.text),
+            s(&l.state),
+            Value::Integer(l.times_shown),
+            Value::Integer(l.times_failed_after),
         ];
         insert.execute(row).await?;
     }
@@ -1567,6 +1706,93 @@ impl Store for TursoStore {
             note,
         )
         .await
+    }
+
+    async fn insert_failure(&self, f: &Failure) -> Result<(), Error> {
+        crate::check_failure(f)?;
+        let sql = "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
+             start_commit, fingerprint, summary, files, parent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT (id) DO NOTHING";
+        let row = vec![
+            s(&f.id),
+            s(&f.task),
+            Value::Integer(f.claim_version),
+            s(&f.kind),
+            s(&f.who),
+            Value::Integer(f.time),
+            s(&f.start_commit),
+            s(&f.fingerprint),
+            s(&f.summary),
+            s(&crate::encode_failure_files(&f.files)),
+            text_or_null(&f.parent),
+        ];
+        self.run(sql, row).await.map(drop)
+    }
+
+    async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
+        let sql = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
+             fingerprint, summary, files, parent FROM failures WHERE id = ?1";
+        let rows = self.rows(sql, vec![s(id)], failure).await?;
+        Ok(rows.into_iter().next())
+    }
+
+    async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
+        let sql = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
+             fingerprint, summary, files, parent FROM failures ORDER BY id";
+        self.rows(sql, vec![], failure).await
+    }
+
+    async fn insert_failure_event(&self, e: &FailureEvent) -> Result<(), Error> {
+        crate::check_failure_event(e)?;
+        let sql = "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
+             VALUES (?1, ?2, ?3, ?4, ?5)";
+        let row = vec![
+            s(&e.failure),
+            Value::Integer(e.time),
+            s(&e.what),
+            s(&e.by),
+            s(&e.result),
+        ];
+        self.run(sql, row).await.map(drop)
+    }
+
+    async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
+        let sql = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
+             WHERE failure = ?1 ORDER BY \"time\", what, \"by\", result";
+        self.rows(sql, vec![s(failure)], failure_event).await
+    }
+
+    async fn insert_lesson(&self, l: &Lesson) -> Result<(), Error> {
+        crate::check_lesson(l)?;
+        let sql = "INSERT INTO lessons (id, failure, repository, paths, text, state,
+             times_shown, times_failed_after)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (id) DO NOTHING";
+        let row = vec![
+            s(&l.id),
+            s(&l.failure),
+            s(&l.repository),
+            s(&crate::encode_paths(&l.paths)),
+            s(&l.text),
+            s(&l.state),
+            Value::Integer(l.times_shown),
+            Value::Integer(l.times_failed_after),
+        ];
+        self.run(sql, row).await.map(drop)
+    }
+
+    async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
+        let sql = "SELECT id, failure, repository, paths, text, state, times_shown,
+             times_failed_after FROM lessons WHERE id = ?1";
+        let rows = self.rows(sql, vec![s(id)], lesson).await?;
+        Ok(rows.into_iter().next())
+    }
+
+    async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {
+        let sql = "SELECT id, failure, repository, paths, text, state, times_shown,
+             times_failed_after FROM lessons ORDER BY id";
+        self.rows(sql, vec![], lesson).await
     }
 }
 
