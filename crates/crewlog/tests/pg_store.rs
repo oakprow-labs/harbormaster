@@ -94,6 +94,7 @@ contract!(
     list_tasks_orders_by_id_and_filters_by_state,
     recent_notes_are_newest_first_and_filter_by_author_and_kind,
     recent_notes_limit_defaults_to_20_and_is_at_most_200,
+    recent_notes_of_one_second_are_in_the_byte_order_of_their_ids,
     finish_needs_the_live_claim_at_its_version,
     a_failed_task_stays_failed,
     finish_rejects_an_unknown_outcome,

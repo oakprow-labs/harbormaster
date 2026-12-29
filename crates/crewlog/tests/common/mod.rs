@@ -431,6 +431,20 @@ pub async fn recent_notes_are_newest_first_and_filter_by_author_and_kind<S: Stor
     );
 }
 
+/// The order of the bytes on every database, whatever its locale sorts first.
+pub async fn recent_notes_of_one_second_are_in_the_byte_order_of_their_ids<S: Store>(s: &S) {
+    for id in ["b", "_x", "\u{e9}", "B", "a"] {
+        let n = Note::new(id, 5, "ann", "k", "x");
+        s.insert_note(&n, 0).await.unwrap();
+    }
+    let got = s.list_recent_notes(None, None, None).await.unwrap();
+    let got: Vec<_> = got.into_iter().map(|n| n.id).collect();
+    assert_eq!(got, ["\u{e9}", "b", "a", "_x", "B"]);
+    let got = s.list_recent_notes(None, None, 2).await.unwrap();
+    let got: Vec<_> = got.into_iter().map(|n| n.id).collect();
+    assert_eq!(got, ["\u{e9}", "b"]);
+}
+
 pub async fn recent_notes_limit_defaults_to_20_and_is_at_most_200<S: Store>(s: &S) {
     for ts in 1..=201 {
         let id = format!("n{ts:03}");

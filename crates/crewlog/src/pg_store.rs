@@ -1314,7 +1314,7 @@ impl Store for PgStore {
             sql.push_str(" WHERE ");
             sql.push_str(&conds.join(" AND "));
         }
-        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
+        sql.push_str(" ORDER BY ts DESC, id COLLATE \"C\" DESC LIMIT ?");
         let sql = numbered_placeholders(&sql);
         let mut query = sqlx::query(AssertSqlSafe(sql));
         if let Some(author) = author {
