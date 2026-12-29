@@ -292,10 +292,18 @@ const SHOWN_CHARS: usize = 100;
 
 /// An id or a name that a caller sent, so it can be anything and as long as a request. It
 /// is cut if it is long, and written as a Rust string if a reader could mistake it: if it
-/// is empty or has a space or a character to escape. `harbormaster-mcp` has the same rule.
+/// is empty or has a space, a blank character or one to escape. `harbormaster-mcp` has the
+/// same rule, but for the blank characters.
 fn shown(text: &str) -> String {
     let start: String = text.chars().take(SHOWN_CHARS).collect();
-    let quoted = format!("{start:?}");
+    let mut quoted = String::new();
+    for c in format!("{start:?}").chars() {
+        if blank(c) {
+            quoted.extend(c.escape_unicode());
+        } else {
+            quoted.push(c);
+        }
+    }
     let plain = !start.is_empty() && !start.contains(' ') && quoted.len() == start.len() + 2;
     let cut = start.len() < text.len();
     let mut shown = if plain { start } else { quoted };
@@ -303,6 +311,20 @@ fn shown(text: &str) -> String {
         shown.push_str(&format!("... ({} bytes)", text.len()));
     }
     shown
+}
+
+/// Characters that take space but show nothing, and that `Debug` leaves as they are.
+fn blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2800}'
+            | '\u{303f}'
+            | '\u{13441}'
+            | '\u{13442}'
+            | '\u{1d159}'
+            | '\u{1da7f}'
+            | '\u{1da80}'
+    )
 }
 
 /// The answer to a note for a task that does not exist.
