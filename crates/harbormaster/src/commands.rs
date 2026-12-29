@@ -370,8 +370,11 @@ pub fn broke(e: &io::Error) -> Failure {
 /// does because nothing more is asked.
 async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
     let mut socket = reach(addr).await?;
-    socket.write_all(b"{\"op\":\"backup\"}\n").await?;
-    socket.shutdown().await?;
+    socket
+        .write_all(b"{\"op\":\"backup\"}\n")
+        .await
+        .map_err(|e| broke(&e))?;
+    socket.shutdown().await.map_err(|e| broke(&e))?;
     let mut reply = tokio::io::BufReader::with_capacity(1 << 16, socket);
     let mut any = false;
     loop {

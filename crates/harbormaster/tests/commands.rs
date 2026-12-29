@@ -1713,6 +1713,52 @@ fn a_connection_that_is_reset_and_a_reply_that_is_no_text_are_said_as_such() {
     assert!(error.contains("; the limit may be set"), "{error}");
 }
 
+/// A reset can also meet `backup` before its request has left, not only while it reads.
+#[cfg(unix)]
+#[test]
+fn a_connection_that_is_reset_before_the_backup_request_leaves_is_said_as_such() {
+    #[allow(unsafe_code)]
+    fn reset_on_accept(socket: &TcpStream) {
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        let made = unsafe {
+            libc::setsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(socket),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&linger as *const libc::linger).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(made, 0);
+    }
+
+    let dir = Dir::new("reset-before");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let attempts = 60;
+    let server = std::thread::spawn(move || {
+        for _ in 0..attempts {
+            let (socket, _) = listener.accept().unwrap();
+            reset_on_accept(&socket);
+            drop(socket);
+        }
+    });
+    let reset = "harbormaster: the connection to the server broke: ";
+    for i in 0..attempts {
+        let file = dir.file(&format!("board{i}"));
+        let error = fails(&["backup", &addr, &file]);
+        assert!(
+            error.starts_with(reset) || error.contains(&format!("cannot reach {addr}")),
+            "{error}"
+        );
+    }
+    server.join().unwrap();
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
+}
+
 /// Whatever else comes back, the command does not say that the limit is set.
 #[test]
 fn a_limit_is_set_only_if_the_server_says_ok() {
