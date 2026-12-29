@@ -10,7 +10,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crewlog::{NewTask, Note, RepoLimit, Snapshot, Store, Task, connect};
+use crewlog::{
+    Failure, FailureEvent, Lesson, NewTask, Note, RepoLimit, Snapshot, Store, Task, connect,
+};
 use harbormaster::backup::{self, Backup};
 use serde_json::{Value, json};
 
@@ -1150,6 +1152,40 @@ fn backup_and_restore_say_how_many_repo_limits_they_wrote() {
 
         let server = Server::start(&db.url);
         let file = dir.file(&format!("board{limits}"));
+        let (told, _) = tells(&["backup", &server.addr, &file]);
+        assert_eq!(told, format!("backed up {says} to {file}\n"));
+    }
+}
+
+#[test]
+fn backup_and_restore_say_how_many_failures_events_and_lessons_they_wrote() {
+    let dir = Dir::new("counted_failures");
+    for (count, says) in [
+        (1, "1 failure, and 1 failure event, and 1 lesson"),
+        (2, "2 failures, and 2 failure events, and 2 lessons"),
+    ] {
+        let mut board = large_board(3);
+        for i in 0..count {
+            let id = format!("f{i}");
+            board
+                .failures
+                .push(Failure::new(&id, "t", 1, "test", "ann", 1, "broke"));
+            board
+                .failure_events
+                .push(FailureEvent::new(&id, &id, 2, "rerun", "ann", "ok"));
+            board
+                .lessons
+                .push(Lesson::new(&id, &id, "web", vec![], "run it twice"));
+        }
+        let says = format!("3 tasks and 3 notes, and {says}");
+        let start = dir.file(&format!("start{count}"));
+        write(&start, &board);
+        let db = Database::new("turso").unwrap();
+        let (told, _) = tells(&["restore", &start, &db.url]);
+        assert_eq!(told, format!("restored {says}\n"));
+
+        let server = Server::start(&db.url);
+        let file = dir.file(&format!("board{count}"));
         let (told, _) = tells(&["backup", &server.addr, &file]);
         assert_eq!(told, format!("backed up {says} to {file}\n"));
     }
