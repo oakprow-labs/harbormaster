@@ -325,15 +325,17 @@ impl Client {
             .get(key)
             .and_then(Value::as_bool)
             .ok_or_else(|| Error::Protocol(format!("reply has no `{key}`")))?;
-        let lease_until = match reply.get("lease_until") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(v.as_i64().filter(|until| *until >= 0).ok_or_else(|| {
-                Error::Protocol("`lease_until` is not a non-negative Unix time".into())
-            })?),
-        };
+        let sent = reply.get("lease_until").unwrap_or(&Value::Null);
+        let lease_until = Option::<i64>::deserialize(sent)
+            .map_err(|e| Error::Protocol(format!("`lease_until`: {e}")))?;
+        // No server ends a claim before 1970, so such a time is a broken reply.
+        if lease_until.is_some_and(|until| until < 0) {
+            return Err(Error::Protocol("`lease_until`: negative".into()));
+        }
         Ok(Lease {
             granted,
-            lease_until: if granted { lease_until } else { None },
+            // `Lease` promises no time for a refused request.
+            lease_until: lease_until.filter(|_| granted),
         })
     }
 

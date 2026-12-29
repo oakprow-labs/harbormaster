@@ -596,7 +596,7 @@ async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
     for case in 0..3 {
         let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
         assert!(
-            matches!(got, Err(Error::Protocol(_))),
+            matches!(&got, Err(Error::Protocol(said)) if said.starts_with("`lease_until`: ")),
             "case {case}: {got:?}"
         );
         assert!(c.is_usable());
