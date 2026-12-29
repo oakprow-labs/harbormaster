@@ -13,7 +13,7 @@ Status: proposed, 2026-12-29. Adds to ADR 0081 and 0089.
 - **Order:** by `ts`, then by id in the order of its bytes, both newest or highest first, on every database.
 - **Limits:** 20 when left out, from 0 to 200. Anything else is `invalid`, and so is U+0000 in a filter. The filters are exact and case counts. There is no paging.
 - **Unknown fields are refused**, as in ADR 0076.
-- **Turso picks the ids first** and then reads those rows, and cuts each body as it reads it, since its `substr` ends at U+0000, which an old note can hold. Postgres cuts in the statement. The read goes through every note, so on Turso it runs on the threads of the searches (ADR 0089).
+- **Turso picks the ids first** and then reads those rows, and cuts each body as it reads it, since its `substr` ends at U+0000, which an old note can hold. Postgres picks the rows in an inner query and cuts only those, since `left` beside the `ORDER BY` runs on every note before the sort. The read goes through every note, so on Turso it runs on the threads of the searches (ADR 0089).
 
 ## Breaks
 Whoever has their own `Store` in Rust must add the method. No existing request, reply or table changes. The changelog of the next release has to say so.
