@@ -1172,6 +1172,7 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["list-repos"],
         &["list-repos", "127.0.0.1:1", "more"],
         &["turso://:memory:"],
+        &["turso://:memory:", "not-an-address", "more"],
     ] {
         let out = harbormaster(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
@@ -1185,6 +1186,39 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         }
     }
     assert!(dir.names().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_command_line_is_refused_with_usage() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    for args in [
+        vec![OsStr::from_bytes(b"\xff")],
+        vec![
+            OsStr::from_bytes(b"turso://:memory:"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+        ],
+        vec![OsStr::from_bytes(b"\xff"), OsStr::new("127.0.0.1:0")],
+        vec![
+            OsStr::new("set-repo-limit"),
+            OsStr::new("127.0.0.1:1"),
+            OsStr::new("web"),
+            OsStr::from_bytes(b"\xff"),
+        ],
+    ] {
+        let out = Command::new(PROGRAM)
+            .args(args.iter().copied())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
+        assert!(
+            said(&out).contains("usage: harbormaster "),
+            "{args:?}: {}",
+            said(&out)
+        );
+    }
 }
 
 /// Wherever the kill comes, the database is empty or has the whole board, and an empty

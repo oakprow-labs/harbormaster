@@ -25,21 +25,27 @@ fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
     let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    // File arguments may be any bytes the OS accepts; everything else must be UTF-8.
+    let text = |at: usize| args[at].to_str().unwrap_or_else(|| exit_with_usage());
     match words[..] {
-        ["backup", addr, _] => block_on(commands::backup(addr, Path::new(&args[2]))),
-        ["restore", _, url] => block_on(commands::restore(Path::new(&args[1]), url)),
-        ["set-repo-limit", addr, repo, limit] => match repos::limit(limit) {
-            Ok(limit) => block_on(repos::set_limit(addr, repo, limit)),
-            Err(e) => {
-                commands::warn(&e);
-                exit_with_usage()
+        ["backup", _, _] => block_on(commands::backup(text(1), Path::new(&args[2]))),
+        ["restore", _, _] => block_on(commands::restore(Path::new(&args[1]), text(2))),
+        ["set-repo-limit", _, _, _] => {
+            let (addr, repo, limit) = (text(1), text(2), text(3));
+            match repos::limit(limit) {
+                Ok(limit) => block_on(repos::set_limit(addr, repo, limit)),
+                Err(e) => {
+                    commands::warn(&e);
+                    exit_with_usage()
+                }
             }
-        },
-        ["list-repos", addr] => block_on(repos::list(addr)),
-        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] => {
+        }
+        ["list-repos", _] => block_on(repos::list(text(1))),
+        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] | [_, _, _, ..] => {
             exit_with_usage()
         }
-        [url, addr, ..] => {
+        [_, _] => {
+            let (url, addr) = (text(0), text(1));
             // The runtime starts threads, and each of them must hold the signals back too.
             #[cfg(unix)]
             signal_mask::block().unwrap_or_else(|e| fail(&e));
