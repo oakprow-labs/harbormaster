@@ -14,31 +14,43 @@ after it is shown.
 - Schema number 7 adds three tables, in both Turso and Postgres. An older database
   upgrades with every row it has kept. An older server refuses a database at number 7
   through the rule of [ADR 0059](0059-schema-number.md).
-- `failures(id, task, claim_version, kind, who, time, start_commit, fingerprint,
-  summary, files, parent)` holds one row per failure. `id` is the key. `files` is a JSON
-  array of `{name, hash, size}` objects; the file contents stay outside the database.
-  `summary` is at most 1,024 bytes and a failure names at most 32 files. A failure is
-  never changed or deleted; inserting an id that is already there changes nothing.
-- `failure_events(failure, time, what, by, result)` holds what happened later to a
+- `failures(id, task, claim_version, kind, author, ts, start_commit, fingerprint,
+  summary, files, parent)` holds one row per failure. `files` is a JSON array of
+  `{name, hash, size}` objects; the file contents stay outside the database. A failure is
+  never changed or deleted.
+- `failure_events(id, failure, ts, what, author, result)` holds what happened later to a
   failure. `what` is one of `replayed`, `rerun`, `solved`, `proof` or `parked`. Events
-  are only added. The table has no key of its own: two identical events at one moment
-  are kept as two rows.
-- `lessons(id, failure, repository, paths, text, state, times_shown,
-  times_failed_after)` holds a lesson learned from a failure. `id` is the key. `paths` is
-  a JSON array of path strings. `text` is at most 5 lines and 1,000 bytes. Inserting an
-  id that is already there changes nothing.
-- A file size or a count of a lesson is 0 or more.
-- Text that contains U+0000 and records that break these limits are refused as
-  `Error::Refused` with the code `invalid`, and nothing is written.
-- `Store` has `insert_failure`, `get_failure`, `list_failures`,
-  `insert_failure_event`, `list_failure_events`, `insert_lesson`, `get_lesson` and
-  `list_lessons`, in both backends and through `Db`. `Failure`, `FailureFile`,
-  `FailureEvent` and `Lesson` are the public types.
+  are only added.
+- `lessons(id, failure, repo, paths, text, state, times_shown, times_failed_after)` holds
+  a lesson learned from a failure. `paths` is a JSON array of path strings. `state` is
+  `new`, `active` or `parked`, and `new` for a new lesson.
+- The writer chooses each `id`, the key of its table, so that a record sent again after a
+  lost reply is stored once. Another record with the id is refused as `already_exists`.
+  For a lesson the state and the counts are not compared, since they may have moved.
+- An insert refuses an event or a lesson of a failure that is not there, and a failure
+  whose `parent` is not there, as `no_such_failure`, in the statement that writes. A
+  failure cannot be its own parent. A restore takes such records, so that a board with a
+  row removed by hand can still be restored.
+- Every field has a limit, in bytes: ids, `task`, file names and paths 1,024; `summary`
+  and `result` 1,024; `kind`, `author`, `repo`, `start_commit`, `fingerprint` and file
+  hashes 200; a lesson's `text` 1,000 and 5 lines. A failure names at most 32 files and a
+  lesson at most 32 paths. `kind`, `author`, `repo`, `start_commit` and `fingerprint` are
+  names as in [ADR 0060](0060-refusal-codes-and-portable-text.md). Other text has no
+  control character or line end but line feed and tab. `start_commit`, `fingerprint` and
+  `result` may be empty; nothing else may. A size, a count and `claim_version` are 0 or
+  more. A restore and a backup file are checked in the same way.
+- `count_lesson_shown` and `count_lesson_failed_after` add one in the database and stop
+  at the largest integer, so two callers at once both count.
+- Records of a removed task stay: nothing removes a failure, event or lesson with its
+  task.
+- `failure_events` has an index on `failure`, made as in
+  [ADR 0151](0151-index-the-unfinished-tasks-by-repo.md) and no schema step.
 - A `Snapshot` carries `failures`, `failure_events` and `lessons` in a fixed order.
-  `restore` keeps them and refuses a board that has them in a database that is not
-  empty. A backup file writes one line type for each table: `failure`,
-  `failure_event` and `lesson`. Its last line counts all three. Files with a schema
-  below 7 may not have those lines and are still read without them.
+  `restore` keeps them and refuses a database that has any. A backup file writes one line
+  type for each table: `failure`, `failure_event` and `lesson`. Its last line counts all
+  three. Files with a schema below 7 may not have those lines and are still read.
+- The types, their checks and limits are in `failures.rs`, and the JSON of the two array
+  columns in `json.rs`.
 
 ## Rejected
 
@@ -52,6 +64,13 @@ after it is shown.
   short enough to show beside work.
 - A separate schema number for each table: they are one feature, and a database at 7
   must be refused whole by an older server.
+- Events without a key: a writer that repeats a call would store the event twice.
+- `serde_json` in `crewlog` for the two array columns: a new direct dependency, which
+  needs the owner's yes, although `turso` already brings it into the build.
+- A call that overwrites a lesson's state and counts: two callers at once would lose a
+  count.
+- The server's arrival time, as `received_at` of notes: nothing sends these records over
+  the wire yet. Adding it after a release takes another schema number.
 
 ## Consequences
 
@@ -61,10 +80,15 @@ after it is shown.
   restore can add or read failures, events and lessons; the server and MCP tools have no
   request for them yet.
 - The names of the three tables and their columns, the three backup line types, the
-  five event words and schema number 7 cannot change after a release without breaking
-  databases or backup files.
-- A lesson's `state`, `times_shown` and `times_failed_after` are stored and carried by
-  backup and restore, but no store call changes them yet.
+  five event words, the three lesson states and schema number 7 cannot change after a
+  release without breaking databases or backup files.
+- A limit can be raised later, but a lowered one would make existing backups unreadable.
+  A new state or event word needs no new table, but a build without it refuses a backup
+  that has it.
+- A count that is sent again after a lost reply is counted twice. No call changes a
+  lesson's state yet.
+- Reading the lessons of one repo reads them all.
 
-Revisit: when a server request records failures, or when lessons are shown and tracked,
-add the store calls for those transitions without changing these tables.
+Revisit: when a server request records failures, decide on the arrival time before
+schema 7 is released, and add a list of lessons by repo; when lessons are shown and
+tracked, add a call for the state. Only the arrival time would add a stored column.

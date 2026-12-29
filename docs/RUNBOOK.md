@@ -145,7 +145,7 @@ sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
 sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
 ```
 
-It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+It says how many tasks and notes it wrote, and how many repo limits, failures, failure events and lessons if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
 
 The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
 
