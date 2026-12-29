@@ -457,6 +457,38 @@ async fn send_until_closed(addr: std::net::SocketAddr, parts: &[&str]) -> String
     replies
 }
 
+/// Invalid UTF-8 is not JSON, so it gets one error and the connection closes, like any
+/// other non-JSON line (ADR 0053). It must not be turned into replacement characters and
+/// stored as if it were a valid request.
+#[tokio::test]
+async fn a_request_line_that_is_not_utf8_is_refused_and_closes_the_connection() {
+    let db = database().await;
+    let addr = serve(Arc::clone(&db)).await;
+    let mut c = Client::connect(addr).await;
+    let bad = b"{\"op\":\"insert_note\",\"id\":\"n1\",\"ts\":1,\"author\":\"a\",\"kind\":\"k\",\"body\":\"\xff\"}\n";
+    c.writer.write_all(bad).await.unwrap();
+    let mut reply = String::new();
+    let read = timeout(Duration::from_secs(5), c.reader.read_line(&mut reply))
+        .await
+        .expect("the server must answer an invalid UTF-8 line")
+        .expect("the reply must be readable");
+    assert!(read > 0, "the server closed without an error reply");
+    let value: Value = serde_json::from_str(&reply).unwrap();
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("bad request: ") && e.contains("UTF-8")),
+        "{value}"
+    );
+    let mut rest = String::new();
+    let closed = timeout(Duration::from_secs(5), c.reader.read_line(&mut rest))
+        .await
+        .expect("the server must close after a line that is not JSON")
+        .expect("the close must be clean");
+    assert_eq!(closed, 0, "the connection stayed open: {rest:?}");
+    assert!(db.get_note("n1").await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn an_http_request_gets_one_error_and_nothing_in_its_body_is_run() {
     let mut c = start().await;
