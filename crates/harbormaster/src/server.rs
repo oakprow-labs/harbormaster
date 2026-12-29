@@ -277,17 +277,16 @@ async fn write_piece<W: AsyncWrite + Unpin>(
     write: &mut W,
     piece: &mut String,
 ) -> std::io::Result<()> {
-    if piece.len() <= 2 * TURN {
-        write.write_all(piece.as_bytes()).await?;
+    let size = if piece.len() <= 2 * TURN {
+        2 * TURN
     } else {
-        let mut chunks = piece.as_bytes().chunks(TURN);
-        if let Some(first) = chunks.next() {
-            write.write_all(first).await?;
-            for chunk in chunks {
-                tokio::task::yield_now().await;
-                write.write_all(chunk).await?;
-            }
+        TURN
+    };
+    for (i, chunk) in piece.as_bytes().chunks(size).enumerate() {
+        if i > 0 {
+            tokio::task::yield_now().await;
         }
+        write.write_all(chunk).await?;
     }
     piece.clear();
     Ok(())
@@ -328,7 +327,7 @@ fn error_json(e: &Error) -> Value {
 
 enum Reply {
     Line(Value),
-    /// One line, with its newline, written in pieces as it is made.
+    // Each list is one line, with its newline, written in pieces as it is made.
     ListNotes(Vec<Note>),
     ListTasks(Vec<Task>),
     ListRepos(Vec<Repo>),
@@ -749,6 +748,9 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
 
     async fn queue() -> WriterQueue {
         let db = connect("turso://:memory:").await.unwrap();
@@ -883,69 +885,53 @@ mod tests {
     }
 
     /// A sink that keeps what is written, for checking the bytes of a list.
+    #[derive(Default)]
     struct VecWriter {
         bytes: Vec<u8>,
         /// How many rows had been made at each write.
         made: Vec<usize>,
     }
 
-    impl VecWriter {
-        fn new() -> Self {
-            Self {
-                bytes: Vec::new(),
-                made: Vec::new(),
-            }
-        }
-    }
-
     impl AsyncWrite for VecWriter {
         fn poll_write(
-            mut self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
             buf: &[u8],
-        ) -> std::task::Poll<std::io::Result<usize>> {
-            self.made
-                .push(MADE.load(std::sync::atomic::Ordering::SeqCst));
+        ) -> Poll<std::io::Result<usize>> {
+            self.made.push(MADE.load(Ordering::SeqCst));
             self.bytes.extend_from_slice(buf);
-            std::task::Poll::Ready(Ok(buf.len()))
+            Poll::Ready(Ok(buf.len()))
         }
 
-        fn poll_flush(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
         }
 
-        fn poll_shutdown(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
         }
     }
 
-    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static MADE: AtomicUsize = AtomicUsize::new(0);
 
     fn counted_row(row: &usize) -> Value {
-        MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        MADE.fetch_add(1, Ordering::SeqCst);
         json!({"n": row, "pad": "x".repeat(1000)})
     }
 
     /// `write_list` of `rows`, and how many turns it took.
     async fn turns(rows: &[Note]) -> (String, usize) {
-        let mut out = VecWriter::new();
-        let turns = {
-            let mut line = std::pin::pin!(write_list(&mut out, "notes", rows, note_json));
-            let mut turns = 0;
+        let mut out = VecWriter::default();
+        let mut turns = 0;
+        {
+            let mut writing = std::pin::pin!(write_list(&mut out, "notes", rows, note_json));
             std::future::poll_fn(|cx| {
                 turns += 1;
-                line.as_mut().poll(cx)
+                writing.as_mut().poll(cx)
             })
             .await
             .unwrap();
-            turns
-        };
+        }
         (String::from_utf8(out.bytes).unwrap(), turns)
     }
 
@@ -971,9 +957,9 @@ mod tests {
     /// A list is written as it is made, not only once every row is in memory.
     #[tokio::test]
     async fn a_list_is_written_before_all_its_rows_are_made() {
-        MADE.store(0, std::sync::atomic::Ordering::SeqCst);
+        MADE.store(0, Ordering::SeqCst);
         let rows: Vec<usize> = (0..200).collect();
-        let mut out = VecWriter::new();
+        let mut out = VecWriter::default();
         write_list(&mut out, "rows", &rows, counted_row)
             .await
             .unwrap();
