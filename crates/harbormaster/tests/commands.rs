@@ -1728,37 +1728,26 @@ fn a_connection_that_is_reset_and_a_reply_that_is_no_text_are_said_as_such() {
     assert!(error.contains("; the limit may be set"), "{error}");
 }
 
-/// A reset can also meet `backup` before its request has left, not only while it reads.
+/// A reset can also meet `backup` before its request has left, not only while it reads. The
+/// server cannot choose which, so this is a best effort and the command runs many times.
 #[cfg(unix)]
 #[test]
 fn a_connection_that_is_reset_before_the_backup_request_leaves_is_said_as_such() {
-    #[allow(unsafe_code)]
-    fn reset_on_accept(socket: &TcpStream) {
-        let linger = libc::linger {
-            l_onoff: 1,
-            l_linger: 0,
-        };
-        let made = unsafe {
-            libc::setsockopt(
-                std::os::fd::AsRawFd::as_raw_fd(socket),
-                libc::SOL_SOCKET,
-                libc::SO_LINGER,
-                (&linger as *const libc::linger).cast(),
-                std::mem::size_of::<libc::linger>() as libc::socklen_t,
-            )
-        };
-        assert_eq!(made, 0);
-    }
-
     let dir = Dir::new("reset-before");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let attempts = 60;
     let server = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
         for _ in 0..attempts {
             let (socket, _) = listener.accept().unwrap();
-            reset_on_accept(&socket);
-            drop(socket);
+            socket.set_nonblocking(true).unwrap();
+            let socket = tokio::net::TcpStream::from_std(socket).unwrap();
+            socket.set_zero_linger().unwrap();
         }
     });
     let reset = "harbormaster: the connection to the server broke: ";
