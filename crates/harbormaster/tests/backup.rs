@@ -753,7 +753,7 @@ fn a_cancelled_task_goes_through_a_backup() {
 /// A board with failure memory, as this version writes it.
 fn board_with_failures() -> Snapshot {
     let mut board = board_with_ends();
-    let mut failure = Failure::new("f1", "t1", 2, "test", "ann", 1_766_966_500);
+    let mut failure = Failure::new("f1", "t1", 2, "test", "ann", 1_766_966_500, "x");
     failure.start_commit = "abc".into();
     failure.fingerprint = "deadbeef".into();
     failure.summary = "a \"quoted\"\nsummary".into();
@@ -762,13 +762,12 @@ fn board_with_failures() -> Snapshot {
         FailureFile::new("é", "h2", 0),
     ];
     failure.parent = Some("gone".into());
-    let mut root = Failure::new("gone", "t1", 1, "build", "bob", 1);
-    root.summary = String::new();
+    let root = Failure::new("gone", "t1", 1, "build", "bob", 1, "broke");
     board.failures.extend([root, failure]);
     board.failure_events.extend([
-        FailureEvent::new("f1", 10, "rerun", "bob", "ok"),
-        FailureEvent::new("f1", 20, "replayed", "ann", "same"),
-        FailureEvent::new("gone", 5, "parked", "ann", "later"),
+        FailureEvent::new("e1", "f1", 10, "rerun", "bob", "ok"),
+        FailureEvent::new("e2", "f1", 20, "replayed", "ann", "same"),
+        FailureEvent::new("e3", "gone", 5, "parked", "ann", ""),
     ]);
     let mut lesson = Lesson::new(
         "l1",
@@ -790,7 +789,7 @@ fn failure_memory_is_written_and_read_back() {
     let text = written(&board);
     assert!(text.contains(r#""failure":{"id":"f1""#), "{text}");
     assert!(
-        text.contains(r#""failure_event":{"failure":"f1""#),
+        text.contains(r#""failure_event":{"id":"e1","failure":"f1""#),
         "{text}"
     );
     assert!(text.contains(r#""lesson":{"id":"l1""#), "{text}");
@@ -806,10 +805,9 @@ fn failure_memory_is_written_and_read_back() {
 
 #[test]
 fn failure_memory_in_a_file_with_an_older_schema_is_refused() {
-    let failure = r#"{"failure":{"id":"f","task":"t","claim_version":1,"kind":"k","who":"ann","time":1,"start_commit":"","fingerprint":"","summary":"","files":[],"parent":null}}"#;
-    let event =
-        r#"{"failure_event":{"failure":"f","time":1,"what":"replayed","by":"ann","result":""}}"#;
-    let lesson = r#"{"lesson":{"id":"l","failure":"f","repository":"r","paths":[],"text":"x","state":"s","times_shown":0,"times_failed_after":0}}"#;
+    let failure = r#"{"failure":{"id":"f","task":"t","claim_version":1,"kind":"k","author":"ann","ts":1,"start_commit":"","fingerprint":"","summary":"s","files":[],"parent":null}}"#;
+    let event = r#"{"failure_event":{"id":"e","failure":"f","ts":1,"what":"replayed","author":"ann","result":""}}"#;
+    let lesson = r#"{"lesson":{"id":"l","failure":"f","repo":"r","paths":[],"text":"x","state":"new","times_shown":0,"times_failed_after":0}}"#;
     let cases = [
         (failure, "failure"),
         (event, "failure_event"),
@@ -833,7 +831,7 @@ fn failure_memory_in_a_file_with_an_older_schema_is_refused() {
 fn bad_failure_memory_rows_are_refused() {
     let header = r#"{"backup":{"format":1,"schema":7,"made_by":"9","taken_at":0}}"#;
     let long_summary = format!(
-        r#"{{"failure":{{"id":"f","task":"t","claim_version":1,"kind":"k","who":"ann","time":1,"start_commit":"","fingerprint":"","summary":"{}","files":[],"parent":null}}}}"#,
+        r#"{{"failure":{{"id":"f","task":"t","claim_version":1,"kind":"k","author":"ann","ts":1,"start_commit":"","fingerprint":"","summary":"{}","files":[],"parent":null}}}}"#,
         "x".repeat(1025)
     );
     let counts = r#""tasks":0,"notes":0,"failures":1"#;
@@ -844,15 +842,14 @@ fn bad_failure_memory_rows_are_refused() {
         "{reason}"
     );
 
-    let bad_event =
-        r#"{"failure_event":{"failure":"f","time":1,"what":"done","by":"ann","result":""}}"#;
+    let bad_event = r#"{"failure_event":{"id":"e","failure":"f","ts":1,"what":"done","author":"ann","result":""}}"#;
     let counts = r#""tasks":0,"notes":0,"failure_events":1"#;
     let (number, reason) = bad_line(&sealed_with(&[header, bad_event], counts));
     assert_eq!(number, 2);
     assert!(reason.contains("`what` must be one of"), "{reason}");
 
     let long_lesson = format!(
-        r#"{{"lesson":{{"id":"l","failure":"f","repository":"r","paths":[],"text":"{}","state":"s","times_shown":0,"times_failed_after":0}}}}"#,
+        r#"{{"lesson":{{"id":"l","failure":"f","repo":"r","paths":[],"text":"{}","state":"new","times_shown":0,"times_failed_after":0}}}}"#,
         "a\\nb\\nc\\nd\\ne\\nf"
     );
     let counts = r#""tasks":0,"notes":0,"lessons":1"#;
@@ -862,4 +859,17 @@ fn bad_failure_memory_rows_are_refused() {
         reason.contains("`text` must have at most 5 lines"),
         "{reason}"
     );
+}
+
+/// An event, like a note, is stored by its id, so a file cannot have one twice.
+#[test]
+fn a_repeated_event_id_is_refused() {
+    let header = r#"{"backup":{"format":1,"schema":7,"made_by":"9","taken_at":0}}"#;
+    let event = r#"{"failure_event":{"id":"e","failure":"f","ts":1,"what":"rerun","author":"ann","result":""}}"#;
+    let counts = r#""tasks":0,"notes":0,"failure_events":2"#;
+    let file = sealed_with(&[header, event, event], counts);
+    match read(&file) {
+        Err(Error::RepeatedId { line: 3, id }) => assert_eq!(id, "e"),
+        other => panic!("{other:?}"),
+    }
 }

@@ -10,8 +10,8 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, Lesson, Link, NEW_REPO, NewTask, Note,
-    Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
+    NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, failures, json, links,
     numbered_placeholders,
 };
 
@@ -80,8 +80,8 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
             task TEXT NOT NULL,
             claim_version BIGINT NOT NULL,
             kind TEXT NOT NULL,
-            who TEXT NOT NULL,
-            \"time\" BIGINT NOT NULL,
+            author TEXT NOT NULL,
+            ts BIGINT NOT NULL,
             start_commit TEXT NOT NULL,
             fingerprint TEXT NOT NULL,
             summary TEXT NOT NULL,
@@ -89,16 +89,17 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
             parent TEXT
         )",
         "CREATE TABLE IF NOT EXISTS failure_events (
+            id TEXT PRIMARY KEY,
             failure TEXT NOT NULL,
-            \"time\" BIGINT NOT NULL,
+            ts BIGINT NOT NULL,
             what TEXT NOT NULL,
-            \"by\" TEXT NOT NULL,
+            author TEXT NOT NULL,
             result TEXT NOT NULL
         )",
         "CREATE TABLE IF NOT EXISTS lessons (
             id TEXT PRIMARY KEY,
             failure TEXT NOT NULL,
-            repository TEXT NOT NULL,
+            repo TEXT NOT NULL,
             paths TEXT NOT NULL,
             text TEXT NOT NULL,
             state TEXT NOT NULL,
@@ -107,6 +108,25 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         )",
     ],
 ];
+
+/// The columns `failure` reads.
+const FAILURE: &str = "id, task, claim_version, kind, author, ts, start_commit, fingerprint,
+     summary, files, parent";
+
+/// The columns `failure_event` reads.
+const FAILURE_EVENT: &str = "id, failure, ts, what, author, result";
+
+/// The columns `lesson` reads.
+const LESSON: &str = "id, failure, repo, paths, text, state, times_shown, times_failed_after";
+
+/// One more of a count of a lesson, which stops at the largest number.
+fn count_one(column: &str, marker: &str) -> String {
+    format!(
+        "UPDATE lessons SET {column} =
+         CASE WHEN {column} < 9223372036854775807 THEN {column} + 1 ELSE {column} END
+         WHERE id = {marker}"
+    )
+}
 
 /// The columns `note` reads.
 const NOTE: &str = "id, ts, author, kind, body, task, received_at";
@@ -276,14 +296,14 @@ fn decode_error(message: String) -> sqlx::Error {
 
 fn failure(row: &PgRow) -> Result<Failure, sqlx::Error> {
     let files: String = row.try_get(9)?;
-    let files = crate::decode_failure_files(&files).map_err(decode_error)?;
+    let files = json::decode_files(&files).map_err(decode_error)?;
     Ok(Failure {
         id: row.try_get(0)?,
         task: row.try_get(1)?,
         claim_version: row.try_get(2)?,
         kind: row.try_get(3)?,
-        who: row.try_get(4)?,
-        time: row.try_get(5)?,
+        author: row.try_get(4)?,
+        ts: row.try_get(5)?,
         start_commit: row.try_get(6)?,
         fingerprint: row.try_get(7)?,
         summary: row.try_get(8)?,
@@ -294,21 +314,22 @@ fn failure(row: &PgRow) -> Result<Failure, sqlx::Error> {
 
 fn failure_event(row: &PgRow) -> Result<FailureEvent, sqlx::Error> {
     Ok(FailureEvent {
-        failure: row.try_get(0)?,
-        time: row.try_get(1)?,
-        what: row.try_get(2)?,
-        by: row.try_get(3)?,
-        result: row.try_get(4)?,
+        id: row.try_get(0)?,
+        failure: row.try_get(1)?,
+        ts: row.try_get(2)?,
+        what: row.try_get(3)?,
+        author: row.try_get(4)?,
+        result: row.try_get(5)?,
     })
 }
 
 fn lesson(row: &PgRow) -> Result<Lesson, sqlx::Error> {
     let paths: String = row.try_get(3)?;
-    let paths = crate::decode_paths(&paths).map_err(decode_error)?;
+    let paths = json::decode_paths(&paths).map_err(decode_error)?;
     Ok(Lesson {
         id: row.try_get(0)?,
         failure: row.try_get(1)?,
-        repository: row.try_get(2)?,
+        repo: row.try_get(2)?,
         paths,
         text: row.try_get(4)?,
         state: row.try_get(5)?,
@@ -450,14 +471,14 @@ impl PgStore {
         }
     }
 
-    /// Also for a database that has the number already: the index is no step (ADR 0151).
-    async fn add_index(&self) -> Result<(), Error> {
+    /// Also for a database that has the number already: an index is no step (ADR 0151).
+    async fn add_indexes(&self) -> Result<(), Error> {
         if self.holding.load(Ordering::SeqCst) {
             let mut holder = self.holder.lock().await;
-            add_index(self.locked(&mut holder).await?).await
+            add_indexes(self.locked(&mut holder).await?).await
         } else {
             let mut conn = self.pool.acquire().await.map_err(backend)?;
-            add_index(&mut conn).await
+            add_indexes(&mut conn).await
         }
     }
 
@@ -725,20 +746,24 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
     end(tx, done).await
 }
 
-async fn add_index(conn: &mut PgConnection) -> Result<(), Error> {
-    let there: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM pg_indexes
-         WHERE schemaname = current_schema() AND indexname = 'tasks_unfinished'",
-    )
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(backend)?;
-    if there.is_some() {
-        return Ok(());
+async fn add_indexes(conn: &mut PgConnection) -> Result<(), Error> {
+    for (name, sql) in INDEXES {
+        let there: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM pg_indexes
+             WHERE schemaname = current_schema() AND indexname = $1",
+        )
+        .bind(name)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(backend)?;
+        if there.is_some() {
+            continue;
+        }
+        let mut tx = begin_locked(conn).await?;
+        let done = execute(&mut tx, sql.into()).await;
+        end(tx, done).await?;
     }
-    let mut tx = begin_locked(conn).await?;
-    let done = execute(&mut tx, UNFINISHED_INDEX.into()).await;
-    end(tx, done).await
+    Ok(())
 }
 
 async fn upgrade_in(tx: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
@@ -840,16 +865,21 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
     let ends = "SELECT task, version, state, owner, ended_at FROM task_ends
          ORDER BY task COLLATE \"C\", version";
     let ends = read_all(sqlx::query(ends), &mut *conn, task_end).await?;
-    let failures = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
-         fingerprint, summary, files, parent FROM failures ORDER BY id COLLATE \"C\"";
-    let failures = read_all(sqlx::query(failures), &mut *conn, failure).await?;
-    let events = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
-         ORDER BY failure COLLATE \"C\", \"time\", what COLLATE \"C\",
-         \"by\" COLLATE \"C\", result COLLATE \"C\"";
-    let events = read_all(sqlx::query(events), &mut *conn, failure_event).await?;
-    let lessons = "SELECT id, failure, repository, paths, text, state, times_shown,
-         times_failed_after FROM lessons ORDER BY id COLLATE \"C\"";
-    let lessons = read_all(sqlx::query(lessons), &mut *conn, lesson).await?;
+    let failures = format!("SELECT {FAILURE} FROM failures ORDER BY id COLLATE \"C\"");
+    let failures = read_all(sqlx::query(AssertSqlSafe(failures)), &mut *conn, failure).await?;
+    let events = format!(
+        "SELECT {FAILURE_EVENT} FROM failure_events
+         ORDER BY failure COLLATE \"C\", ts, what COLLATE \"C\", author COLLATE \"C\",
+         result COLLATE \"C\", id COLLATE \"C\""
+    );
+    let events = read_all(
+        sqlx::query(AssertSqlSafe(events)),
+        &mut *conn,
+        failure_event,
+    )
+    .await?;
+    let lessons = format!("SELECT {LESSON} FROM lessons ORDER BY id COLLATE \"C\"");
+    let lessons = read_all(sqlx::query(AssertSqlSafe(lessons)), &mut *conn, lesson).await?;
     Ok(Snapshot {
         tasks,
         notes,
@@ -929,58 +959,55 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
         .await
         .map_err(|cause| refused_row("task end", &e.task, &cause))?;
     }
+    let insert = format!(
+        "INSERT INTO failures ({FAILURE})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+    );
     for f in &board.failures {
-        sqlx::query(
-            "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
-             start_commit, fingerprint, summary, files, parent)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-        )
-        .bind(&f.id)
-        .bind(&f.task)
-        .bind(f.claim_version)
-        .bind(&f.kind)
-        .bind(&f.who)
-        .bind(f.time)
-        .bind(&f.start_commit)
-        .bind(&f.fingerprint)
-        .bind(&f.summary)
-        .bind(crate::encode_failure_files(&f.files))
-        .bind(&f.parent)
-        .execute(&mut *conn)
-        .await
-        .map_err(|cause| refused_row("failure", &f.id, &cause))?;
+        sqlx::query(AssertSqlSafe(insert.as_str()))
+            .bind(&f.id)
+            .bind(&f.task)
+            .bind(f.claim_version)
+            .bind(&f.kind)
+            .bind(&f.author)
+            .bind(f.ts)
+            .bind(&f.start_commit)
+            .bind(&f.fingerprint)
+            .bind(&f.summary)
+            .bind(json::encode_files(&f.files))
+            .bind(&f.parent)
+            .execute(&mut *conn)
+            .await
+            .map_err(|cause| refused_row("failure", &f.id, &cause))?;
     }
+    let insert =
+        format!("INSERT INTO failure_events ({FAILURE_EVENT}) VALUES ($1, $2, $3, $4, $5, $6)");
     for e in &board.failure_events {
-        sqlx::query(
-            "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(&e.failure)
-        .bind(e.time)
-        .bind(&e.what)
-        .bind(&e.by)
-        .bind(&e.result)
-        .execute(&mut *conn)
-        .await
-        .map_err(|cause| refused_row("failure event", &e.failure, &cause))?;
+        sqlx::query(AssertSqlSafe(insert.as_str()))
+            .bind(&e.id)
+            .bind(&e.failure)
+            .bind(e.ts)
+            .bind(&e.what)
+            .bind(&e.author)
+            .bind(&e.result)
+            .execute(&mut *conn)
+            .await
+            .map_err(|cause| refused_row("failure event", &e.id, &cause))?;
     }
+    let insert = format!("INSERT INTO lessons ({LESSON}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)");
     for l in &board.lessons {
-        sqlx::query(
-            "INSERT INTO lessons (id, failure, repository, paths, text, state,
-             times_shown, times_failed_after)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(&l.id)
-        .bind(&l.failure)
-        .bind(&l.repository)
-        .bind(crate::encode_paths(&l.paths))
-        .bind(&l.text)
-        .bind(&l.state)
-        .bind(l.times_shown)
-        .bind(l.times_failed_after)
-        .execute(&mut *conn)
-        .await
-        .map_err(|cause| refused_row("lesson", &l.id, &cause))?;
+        sqlx::query(AssertSqlSafe(insert.as_str()))
+            .bind(&l.id)
+            .bind(&l.failure)
+            .bind(&l.repo)
+            .bind(json::encode_paths(&l.paths))
+            .bind(&l.text)
+            .bind(&l.state)
+            .bind(l.times_shown)
+            .bind(l.times_failed_after)
+            .execute(&mut *conn)
+            .await
+            .map_err(|cause| refused_row("lesson", &l.id, &cause))?;
     }
     Ok(())
 }
@@ -1010,7 +1037,7 @@ type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArgume
 impl Store for PgStore {
     async fn migrate(&self) -> Result<(), Error> {
         self.upgrade(&STEPS).await?;
-        self.add_index().await
+        self.add_indexes().await
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
@@ -1448,109 +1475,143 @@ impl Store for PgStore {
     }
 
     async fn insert_failure(&self, f: &Failure) -> Result<(), Error> {
-        crate::check_failure(f)?;
-        let files = crate::encode_failure_files(&f.files);
-        self.run(
-            "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
-             start_commit, fingerprint, summary, files, parent)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
-            |q| {
+        failures::check_new_failure(f)?;
+        let files = json::encode_files(&f.files);
+        let sql = format!(
+            "INSERT INTO failures ({FAILURE})
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE CAST(? AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM failures WHERE id = ?)
+             ON CONFLICT (id) DO NOTHING"
+        );
+        let changed = self
+            .run(&sql, |q| {
                 q.bind(&f.id)
                     .bind(&f.task)
                     .bind(f.claim_version)
                     .bind(&f.kind)
-                    .bind(&f.who)
-                    .bind(f.time)
+                    .bind(&f.author)
+                    .bind(f.ts)
                     .bind(&f.start_commit)
                     .bind(&f.fingerprint)
                     .bind(&f.summary)
                     .bind(&files)
                     .bind(&f.parent)
-            },
-        )
-        .await
-        .map(drop)
+                    .bind(&f.parent)
+                    .bind(&f.parent)
+            })
+            .await?;
+        if changed == 1 {
+            return Ok(());
+        }
+        let stored = self.get_failure(&f.id).await?;
+        let parent = f.parent.as_deref().unwrap_or_default();
+        failures::not_written("failure", stored, |s| s == f, parent)
     }
 
     async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
-        let row = sqlx::query(
-            "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
-             fingerprint, summary, files, parent FROM failures WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(backend)?;
+        let sql = format!("SELECT {FAILURE} FROM failures WHERE id = $1");
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?;
         row.as_ref().map(failure).transpose().map_err(backend)
     }
 
     async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
-        let sql = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
-             fingerprint, summary, files, parent FROM failures ORDER BY id COLLATE \"C\"";
-        read_all(sqlx::query(sql), &self.pool, failure).await
+        let sql = format!("SELECT {FAILURE} FROM failures ORDER BY id COLLATE \"C\"");
+        read_all(sqlx::query(AssertSqlSafe(sql)), &self.pool, failure).await
     }
 
     async fn insert_failure_event(&self, e: &FailureEvent) -> Result<(), Error> {
         crate::check_failure_event(e)?;
-        self.run(
-            "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
-             VALUES (?, ?, ?, ?, ?)",
-            |q| {
-                q.bind(&e.failure)
-                    .bind(e.time)
+        let sql = format!(
+            "INSERT INTO failure_events ({FAILURE_EVENT})
+             SELECT ?, ?, ?, ?, ?, ?
+             WHERE EXISTS (SELECT 1 FROM failures WHERE id = ?)
+             ON CONFLICT (id) DO NOTHING"
+        );
+        let changed = self
+            .run(&sql, |q| {
+                q.bind(&e.id)
+                    .bind(&e.failure)
+                    .bind(e.ts)
                     .bind(&e.what)
-                    .bind(&e.by)
+                    .bind(&e.author)
                     .bind(&e.result)
-            },
-        )
-        .await
-        .map(drop)
+                    .bind(&e.failure)
+            })
+            .await?;
+        if changed == 1 {
+            return Ok(());
+        }
+        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = $1");
+        let query = sqlx::query(AssertSqlSafe(sql)).bind(&e.id);
+        let stored = read_all(query, &self.pool, failure_event).await?.pop();
+        failures::not_written("event", stored, |s| s == e, &e.failure)
     }
 
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
-        let sql = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
-             WHERE failure = $1 ORDER BY \"time\", what COLLATE \"C\",
-             \"by\" COLLATE \"C\", result COLLATE \"C\"";
-        read_all(sqlx::query(sql).bind(failure), &self.pool, failure_event).await
+        let sql = format!(
+            "SELECT {FAILURE_EVENT} FROM failure_events WHERE failure = $1
+             ORDER BY ts, what COLLATE \"C\", author COLLATE \"C\", result COLLATE \"C\",
+             id COLLATE \"C\""
+        );
+        let query = sqlx::query(AssertSqlSafe(sql)).bind(failure);
+        read_all(query, &self.pool, failure_event).await
     }
 
     async fn insert_lesson(&self, l: &Lesson) -> Result<(), Error> {
         crate::check_lesson(l)?;
-        let paths = crate::encode_paths(&l.paths);
-        self.run(
-            "INSERT INTO lessons (id, failure, repository, paths, text, state,
-             times_shown, times_failed_after)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
-            |q| {
+        let paths = json::encode_paths(&l.paths);
+        let sql = format!(
+            "INSERT INTO lessons ({LESSON})
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE EXISTS (SELECT 1 FROM failures WHERE id = ?)
+             ON CONFLICT (id) DO NOTHING"
+        );
+        let changed = self
+            .run(&sql, |q| {
                 q.bind(&l.id)
                     .bind(&l.failure)
-                    .bind(&l.repository)
+                    .bind(&l.repo)
                     .bind(&paths)
                     .bind(&l.text)
                     .bind(&l.state)
                     .bind(l.times_shown)
                     .bind(l.times_failed_after)
-            },
-        )
-        .await
-        .map(drop)
+                    .bind(&l.failure)
+            })
+            .await?;
+        if changed == 1 {
+            return Ok(());
+        }
+        let stored = self.get_lesson(&l.id).await?;
+        failures::not_written("lesson", stored, |s| s.same_record(l), &l.failure)
     }
 
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
-        let row = sqlx::query(
-            "SELECT id, failure, repository, paths, text, state, times_shown,
-             times_failed_after FROM lessons WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(backend)?;
+        let sql = format!("SELECT {LESSON} FROM lessons WHERE id = $1");
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?;
         row.as_ref().map(lesson).transpose().map_err(backend)
     }
 
     async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {
-        let sql = "SELECT id, failure, repository, paths, text, state, times_shown,
-             times_failed_after FROM lessons ORDER BY id COLLATE \"C\"";
-        read_all(sqlx::query(sql), &self.pool, lesson).await
+        let sql = format!("SELECT {LESSON} FROM lessons ORDER BY id COLLATE \"C\"");
+        read_all(sqlx::query(AssertSqlSafe(sql)), &self.pool, lesson).await
+    }
+
+    async fn count_lesson_shown(&self, id: &str) -> Result<bool, Error> {
+        let sql = count_one("times_shown", "?");
+        Ok(self.run(&sql, |q| q.bind(id)).await? == 1)
+    }
+
+    async fn count_lesson_failed_after(&self, id: &str) -> Result<bool, Error> {
+        let sql = count_one("times_failed_after", "?");
+        Ok(self.run(&sql, |q| q.bind(id)).await? == 1)
     }
 }

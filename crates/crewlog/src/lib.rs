@@ -28,6 +28,8 @@ pub fn numbered_placeholders(sql: &str) -> String {
 }
 
 mod db;
+mod failures;
+mod json;
 mod links;
 mod new_mvcc;
 mod pg_store;
@@ -37,253 +39,17 @@ mod store;
 mod turso_store;
 
 pub use db::{Db, connect};
+pub use failures::{
+    FAILURE_EVENTS, Failure, FailureEvent, FailureFile, LESSON_STATES, Lesson,
+    MAX_EVENT_RESULT_BYTES, MAX_FAILURE_FILES, MAX_FAILURE_SUMMARY_BYTES, MAX_LESSON_LINES,
+    MAX_LESSON_PATHS, MAX_LESSON_TEXT_BYTES, check_failure, check_failure_event, check_lesson,
+};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
 pub use store::{
-    Blocker, Created, Error, Failure, FailureEvent, FailureFile, Lesson, Link, NewTask, Note, Repo,
-    RepoLimit, Snapshot, Store, Task, TaskEnd,
+    Blocker, Created, Error, Link, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd,
 };
 pub use turso_store::{CheckpointTask, TursoStore};
-
-/// Encodes the files of a failure as a JSON array of objects. The database stores this
-/// text; the files themselves stay outside.
-pub(crate) fn encode_failure_files(files: &[FailureFile]) -> String {
-    let mut out = String::from("[");
-    for (i, file) in files.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"name\":");
-        push_json_string(&mut out, &file.name);
-        out.push_str(",\"hash\":");
-        push_json_string(&mut out, &file.hash);
-        out.push_str(",\"size\":");
-        out.push_str(&file.size.to_string());
-        out.push('}');
-    }
-    out.push(']');
-    out
-}
-
-pub(crate) fn decode_failure_files(text: &str) -> Result<Vec<FailureFile>, String> {
-    let mut p = JsonParser::new(text);
-    p.ws();
-    p.expect('[')?;
-    p.ws();
-    let mut files = Vec::new();
-    if p.peek() == Some(']') {
-        p.bump();
-    } else {
-        loop {
-            p.ws();
-            p.expect('{')?;
-            p.ws();
-            let (mut name, mut hash, mut size) = (None, None, None);
-            if p.peek() != Some('}') {
-                loop {
-                    p.ws();
-                    let key = p.string()?;
-                    p.ws();
-                    p.expect(':')?;
-                    p.ws();
-                    match key.as_str() {
-                        "name" => name = Some(p.string()?),
-                        "hash" => hash = Some(p.string()?),
-                        "size" => size = Some(p.integer()?),
-                        other => return Err(format!("unknown file field {other:?}")),
-                    }
-                    p.ws();
-                    match p.bump() {
-                        Some(',') => continue,
-                        Some('}') => break,
-                        _ => return Err("expected `,` or `}` in a file".into()),
-                    }
-                }
-            } else {
-                p.bump();
-            }
-            let name = name.ok_or_else(|| "a file has no name".to_owned())?;
-            let hash = hash.ok_or_else(|| "a file has no hash".to_owned())?;
-            let size = size.ok_or_else(|| "a file has no size".to_owned())?;
-            files.push(FailureFile { name, hash, size });
-            p.ws();
-            match p.bump() {
-                Some(',') => continue,
-                Some(']') => break,
-                _ => return Err("expected `,` or `]` in files".into()),
-            }
-        }
-    }
-    p.ws();
-    if p.peek().is_some() {
-        return Err("text after the files array".into());
-    }
-    Ok(files)
-}
-
-pub(crate) fn encode_paths(paths: &[String]) -> String {
-    let mut out = String::from("[");
-    for (i, path) in paths.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        push_json_string(&mut out, path);
-    }
-    out.push(']');
-    out
-}
-
-pub(crate) fn decode_paths(text: &str) -> Result<Vec<String>, String> {
-    let mut p = JsonParser::new(text);
-    p.ws();
-    p.expect('[')?;
-    p.ws();
-    let mut paths = Vec::new();
-    if p.peek() == Some(']') {
-        p.bump();
-    } else {
-        loop {
-            p.ws();
-            paths.push(p.string()?);
-            p.ws();
-            match p.bump() {
-                Some(',') => continue,
-                Some(']') => break,
-                _ => return Err("expected `,` or `]` in paths".into()),
-            }
-        }
-    }
-    p.ws();
-    if p.peek().is_some() {
-        return Err("text after the paths array".into());
-    }
-    Ok(paths)
-}
-
-fn push_json_string(out: &mut String, value: &str) {
-    out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-struct JsonParser<'a> {
-    text: &'a str,
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn new(text: &'a str) -> Self {
-        Self { text, pos: 0 }
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.text[self.pos..].chars().next()
-    }
-
-    fn bump(&mut self) -> Option<char> {
-        let c = self.peek()?;
-        self.pos += c.len_utf8();
-        Some(c)
-    }
-
-    fn ws(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
-            self.bump();
-        }
-    }
-
-    fn expect(&mut self, wanted: char) -> Result<(), String> {
-        match self.bump() {
-            Some(c) if c == wanted => Ok(()),
-            other => Err(format!("expected {wanted:?}, got {other:?}")),
-        }
-    }
-
-    fn string(&mut self) -> Result<String, String> {
-        self.expect('"')?;
-        let mut out = String::new();
-        loop {
-            match self.bump() {
-                Some('"') => return Ok(out),
-                Some('\\') => match self.bump() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('/') => out.push('/'),
-                    Some('b') => out.push('\u{08}'),
-                    Some('f') => out.push('\u{0c}'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some('u') => {
-                        let mut code = self.hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            self.expect('\\')?;
-                            self.expect('u')?;
-                            let low = self.hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return Err("bad surrogate pair".into());
-                            }
-                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                        }
-                        let c = char::from_u32(code)
-                            .ok_or_else(|| format!("bad character code {code:#x}"))?;
-                        out.push(c);
-                    }
-                    other => return Err(format!("bad escape {other:?}")),
-                },
-                Some(c) if (c as u32) < 0x20 => {
-                    return Err("control character in a JSON string".into());
-                }
-                Some(c) => out.push(c),
-                None => return Err("a JSON string is not closed".into()),
-            }
-        }
-    }
-
-    fn hex4(&mut self) -> Result<u32, String> {
-        let mut n = 0;
-        for _ in 0..4 {
-            let c = self.bump().ok_or_else(|| "short \\u escape".to_owned())?;
-            let d = c.to_digit(16).ok_or_else(|| "bad \\u escape".to_owned())?;
-            n = (n << 4) | d;
-        }
-        Ok(n)
-    }
-
-    fn integer(&mut self) -> Result<i64, String> {
-        let start = self.pos;
-        if self.peek() == Some('-') {
-            self.bump();
-        }
-        let digits = self.pos;
-        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-            self.bump();
-        }
-        if self.pos == digits {
-            return Err("expected an integer".into());
-        }
-        if matches!(self.peek(), Some('.' | 'e' | 'E')) {
-            return Err("expected an integer".into());
-        }
-        self.text[start..self.pos]
-            .parse()
-            .map_err(|_| "integer out of range".into())
-    }
-}
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
 pub(crate) fn contains_pattern(keyword: &str) -> String {
@@ -413,93 +179,6 @@ pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Err
     limit.map_or(Ok(()), check_limit)
 }
 
-/// The longest summary of a failure, in bytes.
-pub const MAX_FAILURE_SUMMARY_BYTES: usize = 1024;
-/// The most files a failure may name.
-pub const MAX_FAILURE_FILES: usize = 32;
-/// The longest text of a lesson, in bytes.
-pub const MAX_LESSON_TEXT_BYTES: usize = 1000;
-/// The most lines a lesson's text may have.
-pub const MAX_LESSON_LINES: usize = 5;
-/// What can happen to a failure after it is recorded.
-pub const FAILURE_EVENTS: [&str; 5] = ["replayed", "rerun", "solved", "proof", "parked"];
-
-/// Refuses a failure that the databases must not hold.
-pub fn check_failure(failure: &Failure) -> Result<(), Error> {
-    check_id(&failure.id)?;
-    check_text("task", &failure.task)?;
-    check_text("kind", &failure.kind)?;
-    check_text("who", &failure.who)?;
-    check_text("start_commit", &failure.start_commit)?;
-    check_text("fingerprint", &failure.fingerprint)?;
-    check_text("summary", &failure.summary)?;
-    if failure.summary.len() > MAX_FAILURE_SUMMARY_BYTES {
-        return Err(invalid(format!(
-            "`summary` must be at most {MAX_FAILURE_SUMMARY_BYTES} bytes, not {}",
-            failure.summary.len()
-        )));
-    }
-    if failure.files.len() > MAX_FAILURE_FILES {
-        return Err(invalid(format!(
-            "a failure may have at most {MAX_FAILURE_FILES} files, not {}",
-            failure.files.len()
-        )));
-    }
-    for file in &failure.files {
-        check_text("file name", &file.name)?;
-        check_text("file hash", &file.hash)?;
-        check_not_negative("size", file.size)?;
-    }
-    if let Some(parent) = &failure.parent {
-        check_text("parent", parent)?;
-    }
-    Ok(())
-}
-
-/// Refuses an event whose `what` is not one of the five words, or whose text cannot be
-/// stored.
-pub fn check_failure_event(event: &FailureEvent) -> Result<(), Error> {
-    check_text("failure", &event.failure)?;
-    check_text("what", &event.what)?;
-    check_text("by", &event.by)?;
-    check_text("result", &event.result)?;
-    if !FAILURE_EVENTS.contains(&event.what.as_str()) {
-        return Err(invalid(format!(
-            "`what` must be one of {}, not {:?}",
-            FAILURE_EVENTS.join(", "),
-            event.what
-        )));
-    }
-    Ok(())
-}
-
-/// Refuses a lesson whose text is over 1,000 bytes or over 5 lines or cannot be stored, or
-/// that has a count below 0.
-pub fn check_lesson(lesson: &Lesson) -> Result<(), Error> {
-    check_id(&lesson.id)?;
-    check_text("failure", &lesson.failure)?;
-    check_text("repository", &lesson.repository)?;
-    for path in &lesson.paths {
-        check_text("path", path)?;
-    }
-    check_text("text", &lesson.text)?;
-    check_text("state", &lesson.state)?;
-    if lesson.text.len() > MAX_LESSON_TEXT_BYTES {
-        return Err(invalid(format!(
-            "`text` must be at most {MAX_LESSON_TEXT_BYTES} bytes, not {}",
-            lesson.text.len()
-        )));
-    }
-    let lines = lesson.text.lines().count();
-    if lines > MAX_LESSON_LINES {
-        return Err(invalid(format!(
-            "`text` must have at most {MAX_LESSON_LINES} lines, not {lines}"
-        )));
-    }
-    check_not_negative("times_shown", lesson.times_shown)?;
-    check_not_negative("times_failed_after", lesson.times_failed_after)
-}
-
 /// What a restore refuses in a board. Names are not checked: some may be from before
 /// ADR 0060, and Turso must take them back.
 pub(crate) fn check_board(board: &Snapshot) -> Result<(), Error> {
@@ -542,6 +221,16 @@ fn check_not_negative(field: &str, value: i64) -> Result<(), Error> {
 /// or Turso does not use the index, and reads every task that has ever ended.
 pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfinished
      ON tasks (repo) WHERE state NOT IN ('done', 'failed', 'cancelled')";
+
+/// The indexes `migrate` makes where they are missing. None is a schema step (ADR 0151).
+pub(crate) const INDEXES: [(&str, &str); 2] = [
+    ("tasks_unfinished", UNFINISHED_INDEX),
+    // Without it, the events of one failure are found by reading those of all.
+    (
+        "failure_events_failure",
+        "CREATE INDEX IF NOT EXISTS failure_events_failure ON failure_events (failure)",
+    ),
+];
 
 /// Whether the task that a statement inserts is in a repo that is new beside others: one
 /// that [`Store::list_repos`] did not give, while it gave another. For a `RETURNING`, where a

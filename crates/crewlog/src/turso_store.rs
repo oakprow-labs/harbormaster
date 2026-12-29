@@ -13,8 +13,8 @@ use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, Lesson, Link, NEW_REPO, NewTask, Note,
-    Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
+    NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, failures, json, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -84,8 +84,8 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
             task TEXT NOT NULL,
             claim_version INTEGER NOT NULL,
             kind TEXT NOT NULL,
-            who TEXT NOT NULL,
-            \"time\" INTEGER NOT NULL,
+            author TEXT NOT NULL,
+            ts INTEGER NOT NULL,
             start_commit TEXT NOT NULL,
             fingerprint TEXT NOT NULL,
             summary TEXT NOT NULL,
@@ -93,16 +93,17 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
             parent TEXT
         )",
         "CREATE TABLE IF NOT EXISTS failure_events (
+            id TEXT PRIMARY KEY,
             failure TEXT NOT NULL,
-            \"time\" INTEGER NOT NULL,
+            ts INTEGER NOT NULL,
             what TEXT NOT NULL,
-            \"by\" TEXT NOT NULL,
+            author TEXT NOT NULL,
             result TEXT NOT NULL
         )",
         "CREATE TABLE IF NOT EXISTS lessons (
             id TEXT PRIMARY KEY,
             failure TEXT NOT NULL,
-            repository TEXT NOT NULL,
+            repo TEXT NOT NULL,
             paths TEXT NOT NULL,
             text TEXT NOT NULL,
             state TEXT NOT NULL,
@@ -111,6 +112,25 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
         )",
     ],
 ];
+
+/// The columns `failure` reads.
+const FAILURE: &str = "id, task, claim_version, kind, author, ts, start_commit, fingerprint,
+     summary, files, parent";
+
+/// The columns `failure_event` reads.
+const FAILURE_EVENT: &str = "id, failure, ts, what, author, result";
+
+/// The columns `lesson` reads.
+const LESSON: &str = "id, failure, repo, paths, text, state, times_shown, times_failed_after";
+
+/// One more of a count of a lesson, which stops at the largest number.
+fn count_one(column: &str, marker: &str) -> String {
+    format!(
+        "UPDATE lessons SET {column} =
+         CASE WHEN {column} < 9223372036854775807 THEN {column} + 1 ELSE {column} END
+         WHERE id = {marker}"
+    )
+}
 
 /// The columns `note` reads.
 const NOTE: &str = "id, ts, author, kind, body, task, received_at";
@@ -415,14 +435,14 @@ fn task_end(row: &Row) -> Result<TaskEnd, turso::Error> {
 
 fn failure(row: &Row) -> Result<Failure, turso::Error> {
     let files = text(row.get_value(9)?)?;
-    let files = crate::decode_failure_files(&files).map_err(turso::Error::ConversionFailure)?;
+    let files = json::decode_files(&files).map_err(turso::Error::ConversionFailure)?;
     Ok(Failure {
         id: text(row.get_value(0)?)?,
         task: text(row.get_value(1)?)?,
         claim_version: int(row.get_value(2)?)?,
         kind: text(row.get_value(3)?)?,
-        who: text(row.get_value(4)?)?,
-        time: int(row.get_value(5)?)?,
+        author: text(row.get_value(4)?)?,
+        ts: int(row.get_value(5)?)?,
         start_commit: text(row.get_value(6)?)?,
         fingerprint: text(row.get_value(7)?)?,
         summary: text(row.get_value(8)?)?,
@@ -433,27 +453,71 @@ fn failure(row: &Row) -> Result<Failure, turso::Error> {
 
 fn failure_event(row: &Row) -> Result<FailureEvent, turso::Error> {
     Ok(FailureEvent {
-        failure: text(row.get_value(0)?)?,
-        time: int(row.get_value(1)?)?,
-        what: text(row.get_value(2)?)?,
-        by: text(row.get_value(3)?)?,
-        result: text(row.get_value(4)?)?,
+        id: text(row.get_value(0)?)?,
+        failure: text(row.get_value(1)?)?,
+        ts: int(row.get_value(2)?)?,
+        what: text(row.get_value(3)?)?,
+        author: text(row.get_value(4)?)?,
+        result: text(row.get_value(5)?)?,
     })
 }
 
 fn lesson(row: &Row) -> Result<Lesson, turso::Error> {
     let paths = text(row.get_value(3)?)?;
-    let paths = crate::decode_paths(&paths).map_err(turso::Error::ConversionFailure)?;
+    let paths = json::decode_paths(&paths).map_err(turso::Error::ConversionFailure)?;
     Ok(Lesson {
         id: text(row.get_value(0)?)?,
         failure: text(row.get_value(1)?)?,
-        repository: text(row.get_value(2)?)?,
+        repo: text(row.get_value(2)?)?,
         paths,
         text: text(row.get_value(4)?)?,
         state: text(row.get_value(5)?)?,
         times_shown: int(row.get_value(6)?)?,
         times_failed_after: int(row.get_value(7)?)?,
     })
+}
+
+/// The values of [`FAILURE`].
+fn failure_row(f: &Failure) -> Vec<Value> {
+    vec![
+        s(&f.id),
+        s(&f.task),
+        Value::Integer(f.claim_version),
+        s(&f.kind),
+        s(&f.author),
+        Value::Integer(f.ts),
+        s(&f.start_commit),
+        s(&f.fingerprint),
+        s(&f.summary),
+        s(&json::encode_files(&f.files)),
+        text_or_null(&f.parent),
+    ]
+}
+
+/// The values of [`FAILURE_EVENT`].
+fn failure_event_row(e: &FailureEvent) -> Vec<Value> {
+    vec![
+        s(&e.id),
+        s(&e.failure),
+        Value::Integer(e.ts),
+        s(&e.what),
+        s(&e.author),
+        s(&e.result),
+    ]
+}
+
+/// The values of [`LESSON`].
+fn lesson_row(l: &Lesson) -> Vec<Value> {
+    vec![
+        s(&l.id),
+        s(&l.failure),
+        s(&l.repo),
+        s(&json::encode_paths(&l.paths)),
+        s(&l.text),
+        s(&l.state),
+        Value::Integer(l.times_shown),
+        Value::Integer(l.times_failed_after),
+    ]
 }
 
 fn repo(row: &Row) -> Result<Repo, turso::Error> {
@@ -917,21 +981,26 @@ impl TursoStore {
         schema::missing(steps, self.schema_number().await?).map(drop)
     }
 
-    /// Also for a database that has the number already: the index is no step (ADR 0151).
-    async fn add_index(&self) -> Result<(), Error> {
-        if self.has_index().await? {
-            return Ok(());
+    /// Also for a database that has the number already: an index is no step (ADR 0151).
+    async fn add_indexes(&self) -> Result<(), Error> {
+        for (name, sql) in INDEXES {
+            if self.has_index(name).await? {
+                continue;
+            }
+            if let Err(failed) = self.run(sql, vec![]).await
+                // Another store may have made it in the meantime.
+                && !self.has_index(name).await?
+            {
+                return Err(failed);
+            }
         }
-        match self.run(UNFINISHED_INDEX, vec![]).await {
-            // Another store may have made it in the meantime.
-            Err(failed) if !self.has_index().await? => Err(failed),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
-    async fn has_index(&self) -> Result<bool, Error> {
-        let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'tasks_unfinished'";
-        Ok(!self.look_up(sql, vec![], |_| Ok(())).await?.is_empty())
+    async fn has_index(&self, name: &str) -> Result<bool, Error> {
+        let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?1";
+        let rows = self.look_up(sql, vec![s(name)], |_| Ok(())).await?;
+        Ok(!rows.is_empty())
     }
 
     async fn columns(&self, table: &str) -> Result<Vec<String>, Error> {
@@ -1104,21 +1173,21 @@ async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
     let links = "SELECT task, blocker FROM task_blockers ORDER BY task, blocker";
     let ends = "SELECT task, version, state, owner, ended_at FROM task_ends
          ORDER BY task, version";
-    let failures = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
-         fingerprint, summary, files, parent FROM failures ORDER BY id";
-    let events = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
-         ORDER BY failure, \"time\", what, \"by\", result";
-    let lessons = "SELECT id, failure, repository, paths, text, state, times_shown,
-         times_failed_after FROM lessons ORDER BY id";
+    let failures = format!("SELECT {FAILURE} FROM failures ORDER BY id");
+    let events = format!(
+        "SELECT {FAILURE_EVENT} FROM failure_events
+         ORDER BY failure, ts, what, author, result, id"
+    );
+    let lessons = format!("SELECT {LESSON} FROM lessons ORDER BY id");
     Ok(Snapshot {
         tasks: fetch(conn, &tasks, vec![], stored_task).await?,
         notes: fetch(conn, &notes, vec![], note).await?,
         repo_limits: fetch(conn, limits, vec![], repo_limit).await?,
         links: fetch(conn, links, vec![], link).await?,
         task_ends: fetch(conn, ends, vec![], task_end).await?,
-        failures: fetch(conn, failures, vec![], failure).await?,
-        failure_events: fetch(conn, events, vec![], failure_event).await?,
-        lessons: fetch(conn, lessons, vec![], lesson).await?,
+        failures: fetch(conn, &failures, vec![], failure).await?,
+        failure_events: fetch(conn, &events, vec![], failure_event).await?,
+        lessons: fetch(conn, &lessons, vec![], lesson).await?,
     })
 }
 
@@ -1183,55 +1252,24 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
         ];
         insert.execute(row).await?;
     }
-    let sql = "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
-         start_commit, fingerprint, summary, files, parent)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
-    let mut insert = conn.prepare(sql).await?;
+    let sql = format!(
+        "INSERT INTO failures ({FAILURE})
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+    );
+    let mut insert = conn.prepare(&sql).await?;
     for f in &board.failures {
-        let row = vec![
-            s(&f.id),
-            s(&f.task),
-            Value::Integer(f.claim_version),
-            s(&f.kind),
-            s(&f.who),
-            Value::Integer(f.time),
-            s(&f.start_commit),
-            s(&f.fingerprint),
-            s(&f.summary),
-            s(&crate::encode_failure_files(&f.files)),
-            text_or_null(&f.parent),
-        ];
-        insert.execute(row).await?;
+        insert.execute(failure_row(f)).await?;
     }
-    let sql = "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
-         VALUES (?1, ?2, ?3, ?4, ?5)";
-    let mut insert = conn.prepare(sql).await?;
+    let sql =
+        format!("INSERT INTO failure_events ({FAILURE_EVENT}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
+    let mut insert = conn.prepare(&sql).await?;
     for e in &board.failure_events {
-        let row = vec![
-            s(&e.failure),
-            Value::Integer(e.time),
-            s(&e.what),
-            s(&e.by),
-            s(&e.result),
-        ];
-        insert.execute(row).await?;
+        insert.execute(failure_event_row(e)).await?;
     }
-    let sql = "INSERT INTO lessons (id, failure, repository, paths, text, state,
-         times_shown, times_failed_after)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
-    let mut insert = conn.prepare(sql).await?;
+    let sql = format!("INSERT INTO lessons ({LESSON}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+    let mut insert = conn.prepare(&sql).await?;
     for l in &board.lessons {
-        let row = vec![
-            s(&l.id),
-            s(&l.failure),
-            s(&l.repository),
-            s(&crate::encode_paths(&l.paths)),
-            s(&l.text),
-            s(&l.state),
-            Value::Integer(l.times_shown),
-            Value::Integer(l.times_failed_after),
-        ];
-        insert.execute(row).await?;
+        insert.execute(lesson_row(l)).await?;
     }
     Ok(())
 }
@@ -1263,7 +1301,7 @@ fn s(v: &str) -> Value {
 impl Store for TursoStore {
     async fn migrate(&self) -> Result<(), Error> {
         self.upgrade(&STEPS).await?;
-        self.add_index().await
+        self.add_indexes().await
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
@@ -1709,90 +1747,90 @@ impl Store for TursoStore {
     }
 
     async fn insert_failure(&self, f: &Failure) -> Result<(), Error> {
-        crate::check_failure(f)?;
-        let sql = "INSERT INTO failures (id, task, claim_version, kind, who, \"time\",
-             start_commit, fingerprint, summary, files, parent)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT (id) DO NOTHING";
-        let row = vec![
-            s(&f.id),
-            s(&f.task),
-            Value::Integer(f.claim_version),
-            s(&f.kind),
-            s(&f.who),
-            Value::Integer(f.time),
-            s(&f.start_commit),
-            s(&f.fingerprint),
-            s(&f.summary),
-            s(&crate::encode_failure_files(&f.files)),
-            text_or_null(&f.parent),
-        ];
-        self.run(sql, row).await.map(drop)
+        failures::check_new_failure(f)?;
+        let sql = format!(
+            "INSERT INTO failures ({FAILURE})
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+             WHERE ?11 IS NULL OR EXISTS (SELECT 1 FROM failures WHERE id = ?11)
+             ON CONFLICT (id) DO NOTHING"
+        );
+        if self.run(&sql, failure_row(f)).await? == 1 {
+            return Ok(());
+        }
+        let stored = self.get_failure(&f.id).await?;
+        let parent = f.parent.as_deref().unwrap_or_default();
+        failures::not_written("failure", stored, |s| s == f, parent)
     }
 
     async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
-        let sql = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
-             fingerprint, summary, files, parent FROM failures WHERE id = ?1";
-        let rows = self.look_up(sql, vec![s(id)], failure).await?;
+        let sql = format!("SELECT {FAILURE} FROM failures WHERE id = ?1");
+        let rows = self.look_up(&sql, vec![s(id)], failure).await?;
         Ok(rows.into_iter().next())
     }
 
     async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
-        let sql = "SELECT id, task, claim_version, kind, who, \"time\", start_commit,
-             fingerprint, summary, files, parent FROM failures ORDER BY id";
-        self.rows(sql, vec![], failure).await
+        let sql = format!("SELECT {FAILURE} FROM failures ORDER BY id");
+        self.rows(&sql, vec![], failure).await
     }
 
     async fn insert_failure_event(&self, e: &FailureEvent) -> Result<(), Error> {
         crate::check_failure_event(e)?;
-        let sql = "INSERT INTO failure_events (failure, \"time\", what, \"by\", result)
-             VALUES (?1, ?2, ?3, ?4, ?5)";
-        let row = vec![
-            s(&e.failure),
-            Value::Integer(e.time),
-            s(&e.what),
-            s(&e.by),
-            s(&e.result),
-        ];
-        self.run(sql, row).await.map(drop)
+        let sql = format!(
+            "INSERT INTO failure_events ({FAILURE_EVENT})
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE EXISTS (SELECT 1 FROM failures WHERE id = ?2)
+             ON CONFLICT (id) DO NOTHING"
+        );
+        if self.run(&sql, failure_event_row(e)).await? == 1 {
+            return Ok(());
+        }
+        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = ?1");
+        let stored = self.look_up(&sql, vec![s(&e.id)], failure_event).await?;
+        failures::not_written("event", stored.into_iter().next(), |s| s == e, &e.failure)
     }
 
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
-        let sql = "SELECT failure, \"time\", what, \"by\", result FROM failure_events
-             WHERE failure = ?1 ORDER BY \"time\", what, \"by\", result";
-        self.rows(sql, vec![s(failure)], failure_event).await
+        let sql = format!(
+            "SELECT {FAILURE_EVENT} FROM failure_events WHERE failure = ?1
+             ORDER BY ts, what, author, result, id"
+        );
+        self.rows(&sql, vec![s(failure)], failure_event).await
     }
 
     async fn insert_lesson(&self, l: &Lesson) -> Result<(), Error> {
         crate::check_lesson(l)?;
-        let sql = "INSERT INTO lessons (id, failure, repository, paths, text, state,
-             times_shown, times_failed_after)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (id) DO NOTHING";
-        let row = vec![
-            s(&l.id),
-            s(&l.failure),
-            s(&l.repository),
-            s(&crate::encode_paths(&l.paths)),
-            s(&l.text),
-            s(&l.state),
-            Value::Integer(l.times_shown),
-            Value::Integer(l.times_failed_after),
-        ];
-        self.run(sql, row).await.map(drop)
+        let sql = format!(
+            "INSERT INTO lessons ({LESSON})
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+             WHERE EXISTS (SELECT 1 FROM failures WHERE id = ?2)
+             ON CONFLICT (id) DO NOTHING"
+        );
+        if self.run(&sql, lesson_row(l)).await? == 1 {
+            return Ok(());
+        }
+        let stored = self.get_lesson(&l.id).await?;
+        failures::not_written("lesson", stored, |s| s.same_record(l), &l.failure)
     }
 
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
-        let sql = "SELECT id, failure, repository, paths, text, state, times_shown,
-             times_failed_after FROM lessons WHERE id = ?1";
-        let rows = self.look_up(sql, vec![s(id)], lesson).await?;
+        let sql = format!("SELECT {LESSON} FROM lessons WHERE id = ?1");
+        let rows = self.look_up(&sql, vec![s(id)], lesson).await?;
         Ok(rows.into_iter().next())
     }
 
     async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {
-        let sql = "SELECT id, failure, repository, paths, text, state, times_shown,
-             times_failed_after FROM lessons ORDER BY id";
-        self.rows(sql, vec![], lesson).await
+        let sql = format!("SELECT {LESSON} FROM lessons ORDER BY id");
+        self.rows(&sql, vec![], lesson).await
+    }
+
+    async fn count_lesson_shown(&self, id: &str) -> Result<bool, Error> {
+        let sql = count_one("times_shown", "?1");
+        Ok(self.run(&sql, vec![s(id)]).await? == 1)
+    }
+
+    async fn count_lesson_failed_after(&self, id: &str) -> Result<bool, Error> {
+        let sql = count_one("times_failed_after", "?1");
+        Ok(self.run(&sql, vec![s(id)]).await? == 1)
     }
 }
 

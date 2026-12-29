@@ -371,6 +371,20 @@ impl Store for Db {
             Db::Postgres(s) => s.list_lessons().await,
         }
     }
+
+    async fn count_lesson_shown(&self, id: &str) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.count_lesson_shown(id).await,
+            Db::Postgres(s) => s.count_lesson_shown(id).await,
+        }
+    }
+
+    async fn count_lesson_failed_after(&self, id: &str) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.count_lesson_failed_after(id).await,
+            Db::Postgres(s) => s.count_lesson_failed_after(id).await,
+        }
+    }
 }
 
 #[cfg(test)]

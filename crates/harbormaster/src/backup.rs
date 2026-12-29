@@ -121,8 +121,8 @@ struct FailureRow {
     task: String,
     claim_version: i64,
     kind: String,
-    who: String,
-    time: i64,
+    author: String,
+    ts: i64,
     start_commit: String,
     fingerprint: String,
     summary: String,
@@ -133,10 +133,11 @@ struct FailureRow {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FailureEventRow {
+    id: String,
     failure: String,
-    time: i64,
+    ts: i64,
     what: String,
-    by: String,
+    author: String,
     result: String,
 }
 
@@ -145,7 +146,7 @@ struct FailureEventRow {
 struct LessonRow {
     id: String,
     failure: String,
-    repository: String,
+    repo: String,
     paths: Vec<String>,
     text: String,
     state: String,
@@ -277,8 +278,8 @@ impl From<&Failure> for FailureRow {
             task: f.task.clone(),
             claim_version: f.claim_version,
             kind: f.kind.clone(),
-            who: f.who.clone(),
-            time: f.time,
+            author: f.author.clone(),
+            ts: f.ts,
             start_commit: f.start_commit.clone(),
             fingerprint: f.fingerprint.clone(),
             summary: f.summary.clone(),
@@ -303,12 +304,12 @@ impl From<FailureRow> for Failure {
             row.task,
             row.claim_version,
             row.kind,
-            row.who,
-            row.time,
+            row.author,
+            row.ts,
+            row.summary,
         );
         f.start_commit = row.start_commit;
         f.fingerprint = row.fingerprint;
-        f.summary = row.summary;
         f.files = row
             .files
             .into_iter()
@@ -322,10 +323,11 @@ impl From<FailureRow> for Failure {
 impl From<&FailureEvent> for FailureEventRow {
     fn from(e: &FailureEvent) -> Self {
         Self {
+            id: e.id.clone(),
             failure: e.failure.clone(),
-            time: e.time,
+            ts: e.ts,
             what: e.what.clone(),
-            by: e.by.clone(),
+            author: e.author.clone(),
             result: e.result.clone(),
         }
     }
@@ -333,7 +335,14 @@ impl From<&FailureEvent> for FailureEventRow {
 
 impl From<FailureEventRow> for FailureEvent {
     fn from(row: FailureEventRow) -> Self {
-        Self::new(row.failure, row.time, row.what, row.by, row.result)
+        Self::new(
+            row.id,
+            row.failure,
+            row.ts,
+            row.what,
+            row.author,
+            row.result,
+        )
     }
 }
 
@@ -342,7 +351,7 @@ impl From<&Lesson> for LessonRow {
         Self {
             id: l.id.clone(),
             failure: l.failure.clone(),
-            repository: l.repository.clone(),
+            repo: l.repo.clone(),
             paths: l.paths.clone(),
             text: l.text.clone(),
             state: l.state.clone(),
@@ -354,7 +363,7 @@ impl From<&Lesson> for LessonRow {
 
 impl From<LessonRow> for Lesson {
     fn from(row: LessonRow) -> Self {
-        let mut l = Lesson::new(row.id, row.failure, row.repository, row.paths, row.text);
+        let mut l = Lesson::new(row.id, row.failure, row.repo, row.paths, row.text);
         l.state = row.state;
         l.times_shown = row.times_shown;
         l.times_failed_after = row.times_failed_after;
@@ -476,7 +485,7 @@ pub enum Error {
     LineEndings,
     /// A line is not one that this version writes. The first line is number 1.
     BadLine { line: usize, reason: String },
-    /// Two tasks, or two notes, have the same id.
+    /// Two tasks, notes, failures, events or lessons have the same id.
     RepeatedId { line: usize, id: String },
     /// The last line gives other numbers of tasks and notes than the file has.
     Count {
@@ -677,6 +686,7 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let mut limited = HashSet::new();
     let mut ended = HashSet::new();
     let mut failure_ids = HashSet::new();
+    let mut event_ids = HashSet::new();
     let mut lesson_ids = HashSet::new();
     let mut sum = Checksum::new();
     let mut number = 1;
@@ -794,6 +804,12 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     line: number,
                     reason: e.to_string(),
                 })?;
+                if !event_ids.insert(event.id.clone()) {
+                    return Err(Error::RepeatedId {
+                        line: number,
+                        id: event.id,
+                    });
+                }
                 snapshot.failure_events.push(event);
             }
             Line::Lesson(_) if header.schema < FAILURES_SCHEMA => {

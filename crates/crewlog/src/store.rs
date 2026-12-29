@@ -1,5 +1,7 @@
 use std::future::Future;
 
+use crate::{Failure, FailureEvent, Lesson};
+
 /// An append-only note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -232,136 +234,6 @@ impl TaskEnd {
     }
 }
 
-/// A file touched by a failure: its name, content hash and size. The file itself stays
-/// outside the database.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct FailureFile {
-    pub name: String,
-    pub hash: String,
-    pub size: i64,
-}
-
-impl FailureFile {
-    pub fn new(name: impl Into<String>, hash: impl Into<String>, size: i64) -> Self {
-        Self {
-            name: name.into(),
-            hash: hash.into(),
-            size,
-        }
-    }
-}
-
-/// One recorded failure. A failure is never changed or deleted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Failure {
-    pub id: String,
-    pub task: String,
-    pub claim_version: i64,
-    pub kind: String,
-    pub who: String,
-    /// Unix seconds, by the writer's clock.
-    pub time: i64,
-    pub start_commit: String,
-    pub fingerprint: String,
-    pub summary: String,
-    pub files: Vec<FailureFile>,
-    /// The failure this one follows from, if any.
-    pub parent: Option<String>,
-}
-
-impl Failure {
-    pub fn new(
-        id: impl Into<String>,
-        task: impl Into<String>,
-        claim_version: i64,
-        kind: impl Into<String>,
-        who: impl Into<String>,
-        time: i64,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            task: task.into(),
-            claim_version,
-            kind: kind.into(),
-            who: who.into(),
-            time,
-            start_commit: String::new(),
-            fingerprint: String::new(),
-            summary: String::new(),
-            files: Vec::new(),
-            parent: None,
-        }
-    }
-}
-
-/// Something that happened to a failure after it was recorded. Events are only added.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct FailureEvent {
-    pub failure: String,
-    /// Unix seconds, by the writer's clock.
-    pub time: i64,
-    /// `replayed`, `rerun`, `solved`, `proof` or `parked`.
-    pub what: String,
-    pub by: String,
-    pub result: String,
-}
-
-impl FailureEvent {
-    pub fn new(
-        failure: impl Into<String>,
-        time: i64,
-        what: impl Into<String>,
-        by: impl Into<String>,
-        result: impl Into<String>,
-    ) -> Self {
-        Self {
-            failure: failure.into(),
-            time,
-            what: what.into(),
-            by: by.into(),
-            result: result.into(),
-        }
-    }
-}
-
-/// A lesson learned from a failure, and how it has done since.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Lesson {
-    pub id: String,
-    pub failure: String,
-    pub repository: String,
-    pub paths: Vec<String>,
-    pub text: String,
-    pub state: String,
-    pub times_shown: i64,
-    pub times_failed_after: i64,
-}
-
-impl Lesson {
-    pub fn new(
-        id: impl Into<String>,
-        failure: impl Into<String>,
-        repository: impl Into<String>,
-        paths: Vec<String>,
-        text: impl Into<String>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            failure: failure.into(),
-            repository: repository.into(),
-            paths,
-            text: text.into(),
-            state: String::new(),
-            times_shown: 0,
-            times_failed_after: 0,
-        }
-    }
-}
-
 /// Every task, note, limit, link and record of an ended task of a board, all as they were at
 /// one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -380,7 +252,7 @@ pub struct Snapshot {
     pub task_ends: Vec<TaskEnd>,
     /// In the order of their ids' bytes.
     pub failures: Vec<Failure>,
-    /// In the order of the bytes of `failure`, then time, what, by and result.
+    /// In the order of the bytes of `failure`, then ts, what, author, result and id.
     pub failure_events: Vec<FailureEvent>,
     /// In the order of their ids' bytes.
     pub lessons: Vec<Lesson>,
@@ -410,8 +282,8 @@ impl Snapshot {
             .sort_by(|a, b| (&a.task, a.version).cmp(&(&b.task, b.version)));
         board.failures.sort_by(|a, b| a.id.cmp(&b.id));
         board.failure_events.sort_by(|a, b| {
-            (&a.failure, a.time, &a.what, &a.by, &a.result)
-                .cmp(&(&b.failure, b.time, &b.what, &b.by, &b.result))
+            (&a.failure, a.ts, &a.what, &a.author, &a.result, &a.id)
+                .cmp(&(&b.failure, b.ts, &b.what, &b.author, &b.result, &b.id))
         });
         board.lessons.sort_by(|a, b| a.id.cmp(&b.id));
         board
@@ -711,31 +583,44 @@ pub trait Store {
     /// The notes that belong to `task_id`, oldest first by their `ts`, then by id. A task
     /// without notes and one that does not exist give none.
     fn list_notes(&self, task_id: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
-    /// Records a failure. A repeated id changes nothing and keeps the first row.
+    /// Records a failure. Sending the same one again changes nothing.
     ///
-    /// `Error::Refused` with the code `invalid`: a summary over 1,024 bytes, more than 32
-    /// files, a file size below 0, or text containing U+0000.
+    /// `Error::Refused` with the code `already_exists`: another failure has the id.
+    /// `no_such_failure`: the `parent` is not there. `invalid`: see [`crate::check_failure`],
+    /// or the failure is its own `parent`.
     fn insert_failure(&self, failure: &Failure) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_failure(&self, id: &str) -> impl Future<Output = Result<Option<Failure>, Error>> + Send;
     /// Every failure, in the order of their ids' bytes.
     fn list_failures(&self) -> impl Future<Output = Result<Vec<Failure>, Error>> + Send;
-    /// Appends an event to a failure. `what` is one of `replayed`, `rerun`, `solved`,
-    /// `proof` or `parked`; anything else is `Error::Refused` with the code `invalid`.
+    /// Appends an event to a failure. Sending the same one again changes nothing.
+    ///
+    /// `Error::Refused` with the code `already_exists`, `no_such_failure` or `invalid` (see
+    /// [`crate::check_failure_event`]).
     fn insert_failure_event(
         &self,
         event: &FailureEvent,
     ) -> impl Future<Output = Result<(), Error>> + Send;
-    /// The events of `failure`, oldest first by time, then what, by and result.
+    /// The events of `failure`, oldest first by `ts`, then what, author,
+    /// result and id.
     fn list_failure_events(
         &self,
         failure: &str,
     ) -> impl Future<Output = Result<Vec<FailureEvent>, Error>> + Send;
-    /// Records a lesson. A repeated id changes nothing and keeps the first row.
+    /// Records a lesson. Sending the same one again changes nothing, also after its state
+    /// or counts have moved.
     ///
-    /// `Error::Refused` with the code `invalid`: text over 1,000 bytes or over 5 lines, a
-    /// count below 0, or text containing U+0000.
+    /// `Error::Refused` with the code `already_exists`, `no_such_failure` or `invalid` (see
+    /// [`crate::check_lesson`]).
     fn insert_lesson(&self, lesson: &Lesson) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_lesson(&self, id: &str) -> impl Future<Output = Result<Option<Lesson>, Error>> + Send;
     /// Every lesson, in the order of their ids' bytes.
     fn list_lessons(&self) -> impl Future<Output = Result<Vec<Lesson>, Error>> + Send;
+    /// Adds one to `times_shown`, up to `i64::MAX`. False if there is no such lesson.
+    /// Sending it again counts again.
+    fn count_lesson_shown(&self, id: &str) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Adds one to `times_failed_after`, in the same way.
+    fn count_lesson_failed_after(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
 }
