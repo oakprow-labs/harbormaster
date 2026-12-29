@@ -161,6 +161,17 @@ async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
     }
 }
 
+/// Turso's `substr` ends a text at U+0000, so the start of a listed note is not cut in SQL.
+#[tokio::test]
+async fn a_listed_note_keeps_what_follows_a_zero_byte() {
+    let s = store().await;
+    let mut board = Snapshot::default();
+    board.notes.push(Note::new("nul", 1, "ann", "k", "a\0b"));
+    s.restore(&board, 10).await.unwrap();
+    let got = s.list_recent_notes(&Default::default()).await.unwrap();
+    assert_eq!((got[0].body_start.as_str(), got[0].body_bytes), ("a\0b", 3));
+}
+
 /// Old rows may hold U+0000, and a keyword is still looked for in the whole body
 /// (ADR 0060). A pattern sees such a body only up to that character.
 #[tokio::test]

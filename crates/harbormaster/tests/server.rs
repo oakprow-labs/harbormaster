@@ -188,6 +188,14 @@ async fn recent_notes_have_the_start_of_each_body_and_its_length() {
     let wanted = json!({"notes":[{"id":"big","ts":7,"author":"ann","kind":"k","task":null,
         "received_at":null,"body_start":"z".repeat(200),"body_bytes":900_000}]});
     assert_eq!(r, wanted);
+
+    let task = json!({"op":"insert_task","id":"t1","title":"x"});
+    assert_eq!(c.ask(task).await, json!({"ok": true}));
+    let insert = json!({"op":"insert_note_on_task","id":"on-task","ts":8,"author":"ann",
+        "kind":"k","body":"x","task":"t1"});
+    assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    let r = c.ask(json!({"op":"list_recent_notes","limit":1})).await;
+    assert_eq!(r["notes"][0]["task"], "t1", "{r}");
 }
 
 #[tokio::test]

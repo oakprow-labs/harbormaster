@@ -540,6 +540,12 @@ pub async fn a_listed_note_has_the_start_of_its_body_and_its_length<S: Store>(s:
         ("n1", 1, "ann", "k")
     );
     assert_eq!((n.task.as_deref(), n.received_at), (None, Some(51)));
+
+    s.insert_task("t1", "x", 0).await.unwrap();
+    let on_task = Note::new("on-task", 100, "ann", "k", "x");
+    s.insert_note_on_task(&on_task, "t1", 60).await.unwrap();
+    let got = s.list_recent_notes(&filter(None, None, Some(1))).await;
+    assert_eq!(got.unwrap()[0].task.as_deref(), Some("t1"));
 }
 
 pub async fn a_filter_with_u0000_is_refused<S: Store>(s: &S) {
