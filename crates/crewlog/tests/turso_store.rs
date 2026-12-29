@@ -177,3 +177,27 @@ async fn search_folds_ascii_case_only() {
         assert_eq!(ids, [id]);
     }
 }
+
+/// Turso panics on some damaged files; opening one must be an error, not a crash.
+#[tokio::test]
+async fn opening_a_damaged_file_is_an_error_not_a_panic() {
+    let path = std::env::temp_dir().join(format!("crewlog-damaged-{}", std::process::id()));
+    let p = path.to_str().unwrap();
+    // What a start cut off before Turso counted the first page left behind.
+    let mut page = vec![0; 4096];
+    page[..16].copy_from_slice(b"SQLite format 3\0");
+    page[16..24].copy_from_slice(&[16, 0, 255, 255, 0, 64, 32, 32]);
+    page[27] = 1;
+    page[100] = 13;
+    page[105] = 16;
+    std::fs::write(p, page).unwrap();
+    let said = match TursoStore::open(p).await {
+        Ok(_) => panic!("the damaged file was opened"),
+        Err(crewlog::Error::Backend(said)) => said,
+        Err(other) => panic!("expected a backend error, got {other}"),
+    };
+    assert!(said.contains(&format!("cannot open {p}: ")), "{said}");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
+}

@@ -400,7 +400,9 @@ fn claims(row: &Row) -> Result<Claims, turso::Error> {
 impl TursoStore {
     /// Opens (creating if needed) the database at `path`; `:memory:` works too.
     pub async fn open(path: &str) -> Result<Self, Error> {
-        Self::build(path).await.map_err(|e| cannot_open(path, &e))
+        panic_as_corrupt(Self::build(path))
+            .await
+            .map_err(|e| cannot_open(path, &e))
     }
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
