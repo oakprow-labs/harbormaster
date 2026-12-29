@@ -47,7 +47,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 ```
 One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
-A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open`, `expected_version` is its current version and the task is [for the `owner`](#a-task-for-someone); read the task first, then claim with its version.
+A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON, or not UTF-8, gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open`, `expected_version` is its current version and the task is [for the `owner`](#a-task-for-someone); read the task first, then claim with its version.
 
 ### Refusals
 Some errors also have a `code`, a word for programs. For those, asking again at once will not help; the text says what has to change. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. In Rust it is `Error::Refused`; an MCP session gets only the text. Nothing was stored or changed, and the connection stays open. These are all the codes; treat one you do not know as a plain error.
@@ -261,6 +261,8 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 `task_create`, `task_list`, `task_notes`, `note_add`, `task_assign`, `task_unblock`, `task_cancel` and `task_reopen` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. They ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
 
 In every tool, leave an optional argument out, or send null; an empty string is an error, except for `version` in a `note_add` with neither `task` nor `about`, which is not looked at. `task_claim` with `"ttl_seconds":null` takes the default of 900 seconds.
+
+A line sent to `harbormaster-mcp` may be at most 1 MiB, not counting its newline. A longer one, or one that is not UTF-8, gets a parse error with id null, and the next line is served (ADR 0035).
 
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 
