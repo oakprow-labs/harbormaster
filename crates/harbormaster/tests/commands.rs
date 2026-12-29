@@ -909,6 +909,34 @@ fn a_new_database_behind_a_link_is_restored_where_the_link_leads() {
     }
 }
 
+/// Through a link to a missing database, the WAL would lie beside the link and the other
+/// log beside the database.
+#[cfg(unix)]
+#[test]
+fn a_restore_through_a_link_is_refused_beside_an_old_log() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for (old, option) in [
+        ("link.db-wal", ""),
+        ("link.db-wal", "?mvcc"),
+        ("crew.db-log", "?mvcc"),
+    ] {
+        let dir = Dir::new("old-log-link");
+        let link = dir.file("link.db");
+        std::os::unix::fs::symlink("crew.db", &link).unwrap();
+        std::fs::write(dir.file(old), "old").unwrap();
+        let url = format!("turso://{link}{option}");
+        let error = fails(&["restore", &file, &url]);
+        assert!(error.contains(&dir.file(old)), "{error}");
+        let mut before = [old, "link.db"];
+        before.sort_unstable();
+        assert_eq!(dir.names(), before);
+        std::fs::remove_file(dir.file(old)).unwrap();
+        succeeds(&["restore", &file, &url]);
+    }
+}
+
 /// The server that made the file may have given out numbers by a clock that is ahead.
 #[test]
 fn a_restore_counts_from_the_later_of_two_clocks() {
@@ -1221,6 +1249,27 @@ fn a_non_utf8_command_line_is_refused_with_usage() {
             OsStr::new("127.0.0.1:1"),
             OsStr::new("web"),
             OsStr::from_bytes(b"\xff"),
+        ],
+        vec![
+            OsStr::new("set-repo-limit"),
+            OsStr::new("127.0.0.1:1"),
+            OsStr::from_bytes(b"we\xff"),
+            OsStr::new("1"),
+        ],
+        vec![
+            OsStr::new("set-repo-limit"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+            OsStr::new("web"),
+            OsStr::new("1"),
+        ],
+        vec![
+            OsStr::new("list-repos"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+        ],
+        vec![
+            OsStr::new("backup"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+            OsStr::new("never-written"),
         ],
     ] {
         let out = Command::new(PROGRAM)
