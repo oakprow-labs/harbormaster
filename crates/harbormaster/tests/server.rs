@@ -465,7 +465,9 @@ async fn a_request_line_that_is_not_utf8_is_refused_and_closes_the_connection() 
     let db = database().await;
     let addr = serve(Arc::clone(&db)).await;
     let mut c = Client::connect(addr).await;
-    let bad = b"{\"op\":\"insert_note\",\"id\":\"n1\",\"ts\":1,\"author\":\"a\",\"kind\":\"k\",\"body\":\"\xff\"}\n";
+    // Sent as one write, so the line after the bad one is already at the server.
+    let bad = b"{\"op\":\"insert_note\",\"id\":\"n1\",\"ts\":1,\"author\":\"a\",\"kind\":\"k\",\"body\":\"\xff\"}\n\
+        {\"op\":\"insert_task\",\"id\":\"t1\",\"title\":\"x\"}\n";
     c.writer.write_all(bad).await.unwrap();
     let mut reply = String::new();
     let read = timeout(Duration::from_secs(5), c.reader.read_line(&mut reply))
@@ -487,6 +489,7 @@ async fn a_request_line_that_is_not_utf8_is_refused_and_closes_the_connection() 
         .expect("the close must be clean");
     assert_eq!(closed, 0, "the connection stayed open: {rest:?}");
     assert!(db.get_note("n1").await.unwrap().is_none());
+    assert!(db.get_task("t1").await.unwrap().is_none());
 }
 
 #[tokio::test]
