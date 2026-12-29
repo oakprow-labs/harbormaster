@@ -1,6 +1,6 @@
 mod common;
 
-use crewlog::TursoStore;
+use crewlog::{Note, Snapshot, Store, TursoStore};
 
 async fn store() -> TursoStore {
     let s = TursoStore::open(":memory:").await.unwrap();
@@ -16,8 +16,6 @@ macro_rules! contract {
         }
     )*};
 }
-
-use crewlog::Store;
 
 contract!(
     migrate_twice_is_harmless,
@@ -156,6 +154,35 @@ async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
     for suffix in ["", "-wal"] {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
+}
+
+/// Old rows may hold U+0000, and a search still reads the whole body (ADR 0060).
+#[tokio::test]
+async fn search_finds_notes_whose_body_holds_a_zero_byte() {
+    let s = store().await;
+    let mut board = Snapshot::default();
+    board.notes.extend([
+        Note::new("nul", 1, "ann", "k", "a\0b"),
+        Note::new("plain", 2, "ann", "k", "ab"),
+        Note::new("cat", 3, "ann", "k", "cat"),
+    ]);
+    s.restore(&board, 10).await.unwrap();
+    let ids = |found: Vec<Note>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(ids(s.search_notes("b").await.unwrap()), ["nul", "plain"]);
+    assert_eq!(ids(s.search_notes("a\0b").await.unwrap()), ["nul"]);
+    assert_eq!(
+        ids(s.search_notes("").await.unwrap()),
+        ["nul", "plain", "cat"]
+    );
+    assert_eq!(ids(s.search_notes_pattern("a_b").await.unwrap()), ["nul"]);
+    assert_eq!(
+        ids(s.search_notes_pattern("a%b").await.unwrap()),
+        ["nul", "plain"]
+    );
+    assert_eq!(
+        ids(s.search_notes_pattern("___").await.unwrap()),
+        ["nul", "cat"]
+    );
 }
 
 /// Turso folds ASCII letters only (ADR 0050).
