@@ -756,14 +756,17 @@ async fn a_last_line_without_a_newline_is_served() {
     assert_eq!(replies[0]["result"], json!({}), "{replies:?}");
 }
 
+/// One byte over is found too long when the line ends, two while it is still being read.
 #[tokio::test]
 async fn a_last_line_over_the_limit_without_a_newline_gets_an_error() {
-    let replies = served(&"a".repeat(MAX_LINE_BYTES + 1)).await;
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["id"], Value::Null, "{replies:?}");
-    assert_eq!(replies[0]["error"]["code"], -32700, "{replies:?}");
-    let said = replies[0]["error"]["message"].as_str().unwrap();
-    assert!(said.contains("line too long"), "{said}");
+    for over in [1, 2] {
+        let replies = served(&"a".repeat(MAX_LINE_BYTES + over)).await;
+        assert_eq!(replies.len(), 1, "{over} over");
+        assert_eq!(replies[0]["id"], Value::Null, "{replies:?}");
+        assert_eq!(replies[0]["error"]["code"], -32700, "{replies:?}");
+        let said = replies[0]["error"]["message"].as_str().unwrap();
+        assert!(said.contains("line too long"), "{said}");
+    }
 }
 
 #[tokio::test]
