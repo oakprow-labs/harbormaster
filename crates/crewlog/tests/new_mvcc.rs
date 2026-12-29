@@ -207,6 +207,53 @@ async fn stores_that_make_one_database_at_the_same_time_share_it() {
     }
 }
 
+/// An empty file is filled in place under the lock too, so two programs that start on it
+/// do not both change its mode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stores_that_fill_one_empty_file_at_the_same_time_share_it() {
+    for round in 0..10 {
+        let folder = Folder::new(&format!("empty-same-{round}"));
+        let path = folder.file("crew.db");
+        fs::write(&path, "").unwrap();
+        let opening: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                tokio::spawn(async move { TursoStore::open_mvcc(&path).await })
+            })
+            .collect();
+        let mut stores = Vec::new();
+        for store in opening {
+            stores.push(store.await.unwrap().unwrap());
+        }
+        write(&stores[0], "n1").await;
+        for store in &stores {
+            assert!(store.get_note("n1").await.unwrap().is_some());
+        }
+        assert_eq!(folder.names(), ["crew.db", "crew.db-log", "crew.db-wal"]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_empty_file_behind_a_link_is_filled_beside_the_link() {
+    let folder = Folder::new("empty-link");
+    let link = link(&folder);
+    fs::write(folder.file("crew.db"), "").unwrap();
+    write(&TursoStore::open_mvcc(&link).await.unwrap(), "n1").await;
+    assert_eq!(
+        folder.names(),
+        [
+            "crew.db",
+            "crew.db-log",
+            "link.db",
+            "link.db-wal",
+            "second.db"
+        ]
+    );
+    let store = TursoStore::open_mvcc(&link).await.unwrap();
+    assert!(store.get_note("n1").await.unwrap().is_some());
+}
+
 #[tokio::test]
 async fn a_database_that_another_program_made_during_the_wait_is_not_replaced() {
     let folder = Folder::new("appeared");

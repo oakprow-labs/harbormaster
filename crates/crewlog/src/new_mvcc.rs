@@ -74,11 +74,12 @@ fn clear(files: &[PathBuf], database: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Makes the database at `path`, or behind it if it is a link, unless a file is there.
+/// Makes the database at `path`, or behind it if it is a link, unless a nonempty file is
+/// there. An empty file is filled in place.
 ///
-/// The lock file keeps two programs from working on the same unfinished files. It is
-/// made first and removed last, so an existing database without one beside it needs
-/// nothing cleared away.
+/// The lock file keeps two programs from working on the same unfinished files or filling
+/// one empty file at once. It is made first and removed last, so an existing nonempty
+/// database without one beside it needs nothing cleared away.
 pub(crate) async fn make_if_missing(path: &str) -> Result<(), Error> {
     let files = files(path);
     let database = &files[0];
@@ -88,23 +89,31 @@ pub(crate) async fn make_if_missing(path: &str) -> Result<(), Error> {
         None => return Ok(()),
     };
     let lock_file = with_ending(database, ".unfinished.lock");
-    let nothing_to_do = database.exists() && !lock_file.exists();
+    let empty = is_empty(database);
+    let nonempty = database.exists() && !empty;
+    let nothing_to_do = nonempty && !lock_file.exists();
     // Turso names the missing folder in its own error.
     if nothing_to_do || !folder.is_dir() {
         return Ok(());
     }
-    match make_under_lock(&files, &lock_file, folder).await {
+    match make_under_lock(&files, &lock_file, folder, path).await {
         // The lock file guards only the making. Turso takes a lock of its own on every
-        // database it opens, and that one keeps a second server out.
-        Err(_) if database.exists() => Ok(()),
+        // database it opens, and that one keeps a second server out. An empty file is
+        // never opened without the lock, since another program may be filling it.
+        Err(_) if nonempty && database.exists() && !is_empty(database) => Ok(()),
         made => made,
     }
+}
+
+fn is_empty(database: &Path) -> bool {
+    fs::metadata(database).is_ok_and(|m| m.is_file() && m.len() == 0)
 }
 
 async fn make_under_lock(
     [database, logs @ ..]: &[PathBuf; 4],
     lock_file: &Path,
     folder: &Path,
+    path: &str,
 ) -> Result<(), Error> {
     // The log's name replaces the extension, so `.unfinished` alone would give a
     // database without one the same log as its unfinished file.
@@ -112,7 +121,11 @@ async fn make_under_lock(
     let _lock = lock(database, lock_file, LOCK_ATTEMPTS).await?;
     clear(&unfinished, database)?;
     let made = if database.exists() {
-        Ok(())
+        if is_empty(database) {
+            make_in_place(database, Path::new(path)).await
+        } else {
+            Ok(())
+        }
     } else {
         make(database, logs, &unfinished, folder).await
     };
@@ -151,6 +164,20 @@ async fn make_in_one_file(name: &str) -> Result<(), Error> {
     store.checkpoint().await
 }
 
+/// Makes the database at `file` in place, naming `database` in any error.
+async fn make_in_place(database: &Path, file: &Path) -> Result<(), Error> {
+    let Some(name) = file.to_str() else {
+        return Err(Error::Config(format!(
+            "cannot make {}: its name is not UTF-8",
+            database.display()
+        )));
+    };
+    make_in_one_file(name).await.map_err(|e| match e {
+        Error::Backend(why) => cannot_make(database, why),
+        e => cannot_make(database, e),
+    })
+}
+
 /// Makes a complete database under the `unfinished` names, then gives it the name `database`.
 async fn make(
     database: &Path,
@@ -168,16 +195,7 @@ async fn make(
     }
 
     let [file, unfinished_logs @ ..] = unfinished;
-    let Some(name) = file.to_str() else {
-        return Err(Error::Config(format!(
-            "cannot make {}: its name is not UTF-8",
-            database.display()
-        )));
-    };
-    make_in_one_file(name).await.map_err(|e| match e {
-        Error::Backend(why) => cannot_make(database, why),
-        e => cannot_make(database, e),
-    })?;
+    make_in_place(database, file).await?;
     // Only the database file gets the new name, so nothing may be left in the logs.
     if let Some(log) = unfinished_logs.iter().find(|log| !is_at_most(0, log)) {
         let log = log.display();
