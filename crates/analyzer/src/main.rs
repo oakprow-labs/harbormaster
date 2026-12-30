@@ -39,12 +39,12 @@ fn follow(logs: &Path) -> Result<bool, String> {
     let mut follow = Follow::open(logs)
         .map_err(|error| format!("cannot follow: {}", shown(&error.to_string())))?;
     loop {
-        let looked = follow.look();
-        // Following goes on if nobody reads what is printed.
-        for flag in looked.flags {
+        // A flag whose printing fails still goes to its file. While standard
+        // output is open and nobody takes from it, following waits.
+        let messages = follow.look(|flag| {
             let _ = writeln!(io::stdout(), "{flag}");
-        }
-        for message in looked.messages {
+        });
+        for message in messages {
             let _ = writeln!(io::stderr(), "{message}");
         }
         std::thread::sleep(std::time::Duration::from_secs(1));

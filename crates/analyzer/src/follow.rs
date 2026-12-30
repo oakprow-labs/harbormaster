@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use harbormaster_atif::{
     Entry, FLAGS_FILE, LOG_FILE, MAX_LINE_BYTES, ReadError, Reader, check_folder, create_file,
@@ -27,16 +28,6 @@ const TURN: u64 = 4 << 20;
 /// The longest id of a run or an event that is printed.
 const MAX_ID: usize = 100;
 const CANNOT_READ: &str = "cannot read its log";
-
-/// What one look has to say. Nothing in it is text of a log.
-#[derive(Debug, Default)]
-#[non_exhaustive]
-pub struct Looked {
-    /// One line of JSON for each new flag, for standard output.
-    pub flags: Vec<String>,
-    /// For standard error.
-    pub messages: Vec<String>,
-}
 
 /// The one follower of a `LOGS` folder.
 pub struct Follow {
@@ -68,8 +59,9 @@ struct Reading {
     at: u64,
     /// The last of those bytes ended no line.
     mid_line: bool,
-    /// The length of the log when it had no further whole line.
-    waiting: Option<u64>,
+    /// The length and time of change of the log when it had no further whole
+    /// line.
+    waiting: Option<(u64, Option<SystemTime>)>,
     /// It is not an ATIF 2 events log.
     refused: bool,
 }
@@ -118,24 +110,26 @@ impl Follow {
         })
     }
 
-    /// Reads once what every log that is not done has gained.
-    pub fn look(&mut self) -> Looked {
-        let mut out = Looked::default();
+    /// Reads once what every log that is not done has gained. `print` gets one
+    /// line of JSON for each new flag, before the flag is added to its file.
+    /// The result is for standard error. Neither holds text of a log.
+    pub fn look(&mut self, mut print: impl FnMut(&str)) -> Vec<String> {
+        let mut messages = Vec::new();
         if check_folder(&self.logs).is_err() {
             let what = "cannot use LOGS";
-            once(&mut self.said, what, "", &mut out.messages);
-            return out;
+            once(&mut self.said, what, "", &mut messages);
+            return messages;
         }
-        if self.find(&mut out.messages).is_err() {
+        if self.find(&mut messages).is_err() {
             let what = "cannot list the runs";
-            once(&mut self.said, what, "", &mut out.messages);
+            once(&mut self.said, what, "", &mut messages);
         }
         for (name, run) in &mut self.runs {
             if let Some(name) = name.to_str() {
-                run.look(name, &self.logs.join(name), &mut out);
+                run.look(name, &self.logs.join(name), &mut print, &mut messages);
             }
         }
-        out
+        messages
     }
 
     /// Adds the new run folders and forgets those that are gone.
@@ -162,14 +156,20 @@ impl Follow {
 }
 
 impl Run {
-    fn look(&mut self, name: &str, folder: &Path, out: &mut Looked) {
+    fn look(
+        &mut self,
+        name: &str,
+        folder: &Path,
+        print: &mut dyn FnMut(&str),
+        messages: &mut Vec<String>,
+    ) {
         if self.left_alone || (self.done && self.done_written) {
             return;
         }
         let of = format!("run {name}: ");
         if check_folder(folder).is_err() {
             let what = "others can write to its folder";
-            once(&mut self.said, what, &of, &mut out.messages);
+            once(&mut self.said, what, &of, messages);
             return;
         }
         let flags = folder.join(FLAGS_FILE);
@@ -185,7 +185,7 @@ impl Run {
                 }
                 // Flags are printed all the same, and written when it works.
                 Err(Refused::Io) => {}
-                Err(Refused::Foreign) => return self.leave_alone(&of, out),
+                Err(Refused::Foreign) => return self.leave_alone(&of, messages),
             }
             if self.done {
                 return;
@@ -196,10 +196,10 @@ impl Run {
             let mut raised = Vec::new();
             match reading.read(name, &folder.join(LOG_FILE), &mut raised) {
                 Ok(done) => self.done = done,
-                Err(what) => once(&mut self.said, what, &of, &mut out.messages),
+                Err(what) => once(&mut self.said, what, &of, messages),
             }
             for flag in raised {
-                self.print(name, flag, out);
+                self.print(name, flag, print);
             }
         }
         if self.done {
@@ -215,21 +215,21 @@ impl Run {
             }
             Err(Refused::Io) => {
                 let what = "cannot write its flags; trying again";
-                once(&mut self.said, what, &of, &mut out.messages);
+                once(&mut self.said, what, &of, messages);
             }
-            Err(Refused::Foreign) => self.leave_alone(&of, out),
+            Err(Refused::Foreign) => self.leave_alone(&of, messages),
         }
     }
 
-    fn leave_alone(&mut self, of: &str, out: &mut Looked) {
+    fn leave_alone(&mut self, of: &str, messages: &mut Vec<String>) {
         self.left_alone = true;
         self.reading = None;
         let what = "its flags file is not of this format; both are left as they are";
-        once(&mut self.said, what, of, &mut out.messages);
+        once(&mut self.said, what, of, messages);
     }
 
     /// Takes a flag that has not been printed or written before.
-    fn print(&mut self, name: &str, mut flag: Flag, out: &mut Looked) {
+    fn print(&mut self, name: &str, mut flag: Flag, print: &mut dyn FnMut(&str)) {
         if self.printed.contains(&flag.flag) {
             return;
         }
@@ -252,7 +252,9 @@ impl Run {
             count: flag.count,
         };
         // Text and numbers only, so this cannot fail.
-        out.flags.extend(serde_json::to_string(&line).ok());
+        if let Ok(line) = serde_json::to_string(&line) {
+            print(&line);
+        }
         self.unwritten.push(flag);
     }
 }
@@ -266,20 +268,22 @@ impl Reading {
         log: &Path,
         raised: &mut Vec<Flag>,
     ) -> Result<bool, &'static str> {
-        let length = match fs::symlink_metadata(log) {
-            Ok(found) if found.is_file() => found.len(),
+        let found = match fs::symlink_metadata(log) {
+            Ok(found) if found.is_file() => found,
             Ok(_) => return Err("its log is not a plain file"),
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
             Err(_) => return Err(CANNOT_READ),
         };
+        let length = found.len();
+        let seen = (length, found.modified().ok());
         if length < self.at {
             *self = Self::new();
         }
-        if self.refused || length == self.at || self.waiting == Some(length) {
+        if self.refused || length == self.at || self.waiting == Some(seen) {
             return Ok(false);
         }
         let Some(part) = self.next_part(log, length).map_err(|_| CANNOT_READ)? else {
-            self.waiting = Some(length);
+            self.waiting = Some(seen);
             return Ok(false);
         };
         self.waiting = None;
@@ -298,6 +302,10 @@ impl Reading {
                 Ok(Some(entry)) => {
                     raised.extend(self.rules.take(&entry));
                     if ends(&entry, run) {
+                        // What the reader has to say of the end itself.
+                        if let Ok(Some(next @ Entry::TooDeep { .. })) = self.reader.next_entry() {
+                            raised.extend(self.rules.take(&next));
+                        }
                         return Ok(true);
                     }
                 }
@@ -311,21 +319,22 @@ impl Reading {
         }
     }
 
-    /// The next whole lines, at most [`TURN`] bytes of them unless one line is
-    /// longer. A part that ends no line is of a line over the limit, which the
-    /// reader does not hold. `None` while the last line has not ended.
+    /// The next whole lines: at most [`TURN`] bytes, or up to the first line
+    /// end after that. A part that ends no line is of a line over the limit,
+    /// which the reader does not hold. `None` while the last line has not
+    /// ended.
     fn next_part(&self, log: &Path, length: u64) -> io::Result<Option<Vec<u8>>> {
         let mut file = open_plain(log, OpenOptions::new().read(true))?;
         file.seek(SeekFrom::Start(self.at))?;
         let mut part = Vec::new();
         let left = length - self.at;
         (&mut file).take(left.min(TURN)).read_to_end(&mut part)?;
-        let line_end = |part: &[u8]| part.iter().rposition(|&byte| byte == b'\n');
-        let mut end = line_end(&part);
+        let line_end = |&byte: &u8| byte == b'\n';
+        let mut end = part.iter().rposition(line_end);
         if end.is_none() && left > TURN {
             let more = left.min(MAX_LINE_BYTES as u64 + 1) - TURN;
             file.take(more).read_to_end(&mut part)?;
-            end = line_end(&part);
+            end = part.iter().position(line_end);
         }
         match end {
             Some(end) => part.truncate(end + 1),

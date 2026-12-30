@@ -90,10 +90,20 @@ fn open(logs: &Path) -> Follow {
     Follow::open(logs).unwrap()
 }
 
+struct Looked {
+    flags: Vec<String>,
+    messages: Vec<String>,
+}
+
+fn take(follow: &mut Follow) -> Looked {
+    let mut flags = Vec::new();
+    let messages = follow.look(|flag| flags.push(flag.to_owned()));
+    Looked { flags, messages }
+}
+
 /// The kinds and runs that one look prints.
 fn look(follow: &mut Follow) -> Vec<String> {
-    follow
-        .look()
+    take(follow)
         .flags
         .iter()
         .map(|line| {
@@ -112,11 +122,11 @@ fn a_flag_is_printed_and_added_to_a_private_file() {
     let logs = logs("one");
     put(&logs, "a", &format!("{META}{}", failures("a", 0..3)));
     let mut follow = open(&logs);
-    assert!(follow.look().flags.is_empty());
+    assert!(take(&mut follow).flags.is_empty());
     assert!(!flags_path(&logs, "a").exists());
 
     put(&logs, "a", &failure("a", 3));
-    let looked = follow.look();
+    let looked = take(&mut follow);
 
     assert_eq!(
         looked.flags,
@@ -127,7 +137,7 @@ fn a_flag_is_printed_and_added_to_a_private_file() {
     assert!(text.contains(r#""command":"cargo test""#), "{text}");
     let bits = fs::metadata(flags_path(&logs, "a")).unwrap().permissions();
     assert_eq!(bits.mode() & 0o777, 0o600);
-    assert!(follow.look().flags.is_empty());
+    assert!(take(&mut follow).flags.is_empty());
 }
 
 #[test]
@@ -165,11 +175,11 @@ fn a_finished_run_is_marked_and_not_opened_again() {
     let patch = end("a/sub");
     put(&logs, "a", &format!("{META}{patch}"));
     let mut follow = open(&logs);
-    follow.look();
+    take(&mut follow);
     assert!(written(&logs, "a").is_empty(), "a subagent's end ended it");
 
     put(&logs, "a", &end("a"));
-    follow.look();
+    take(&mut follow);
     assert_eq!(written(&logs, "a"), ["format 1", "done"]);
 
     let log = logs.join("a/log.atif-e.jsonl");
@@ -178,7 +188,7 @@ fn a_finished_run_is_marked_and_not_opened_again() {
     drop(follow);
     assert!(look(&mut open(&logs)).is_empty());
     mode(&log, 0o000);
-    assert!(open(&logs).look().messages.is_empty());
+    assert!(take(&mut open(&logs)).messages.is_empty());
 }
 
 #[test]
@@ -217,8 +227,8 @@ fn a_pipe_a_link_and_a_damaged_log_hold_up_nothing() {
     put(&logs, "zz", &format!("{META}{}", failures("zz", 0..4)));
     let mut follow = open(&logs);
 
-    let first = follow.look();
-    let second = follow.look();
+    let first = take(&mut follow);
+    let second = take(&mut follow);
 
     assert_eq!(first.flags.len(), 1, "{:?}", first.flags);
     assert_eq!(first.messages.len(), 3, "{:?}", first.messages);
@@ -308,14 +318,14 @@ fn flags_that_cannot_be_written_are_printed_and_written_later() {
     fs::create_dir(flags_path(&logs, "a")).unwrap();
     let mut follow = open(&logs);
 
-    let first = follow.look();
-    let second = follow.look();
+    let first = take(&mut follow);
+    let second = take(&mut follow);
 
     assert_eq!(first.flags.len(), 1);
     assert_eq!(first.messages.len(), 1, "{:?}", first.messages);
     assert!(second.flags.is_empty() && second.messages.is_empty());
     fs::remove_dir(flags_path(&logs, "a")).unwrap();
-    assert!(follow.look().flags.is_empty());
+    assert!(take(&mut follow).flags.is_empty());
     let records = ["format 1", "repeat-failure", "done"];
     assert_eq!(written(&logs, "a"), records);
 }
@@ -327,7 +337,7 @@ fn flags_of_another_format_are_left_as_they_are() {
     fs::write(flags_path(&logs, "a"), "{\"format\":2}\n").unwrap();
     let mut follow = open(&logs);
 
-    let first = follow.look();
+    let first = take(&mut follow);
 
     assert!(first.flags.is_empty());
     assert_eq!(first.messages.len(), 1);
@@ -351,7 +361,7 @@ fn nothing_of_a_hostile_log_is_printed() {
     put(&logs, "a", &text);
     put(&logs, "bad name; rm", &text);
 
-    let looked = open(&logs).look();
+    let looked = take(&mut open(&logs));
 
     assert_eq!(
         looked.flags,
@@ -370,10 +380,10 @@ fn a_run_folder_that_is_removed_is_forgotten() {
     let logs = logs("removed");
     put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
     let mut follow = open(&logs);
-    follow.look();
+    take(&mut follow);
 
     fs::remove_dir_all(logs.join("a")).unwrap();
-    let gone = follow.look();
+    let gone = take(&mut follow);
     put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
 
     assert!(gone.messages.is_empty(), "{:?}", gone.messages);
@@ -489,7 +499,7 @@ fn a_file_that_is_empty_so_far_is_waited_for() {
     let logs = logs("empty");
     put(&logs, "a", "");
     let mut follow = open(&logs);
-    assert!(follow.look().messages.is_empty());
+    assert!(take(&mut follow).messages.is_empty());
 
     put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
 
@@ -503,7 +513,7 @@ fn an_unfinished_line_of_the_flags_is_cut_off_at_the_start() {
     let there = "{\"format\":1}\n{\"flag\":\"rep";
     fs::write(flags_path(&logs, "a"), there).unwrap();
 
-    open(&logs).look();
+    take(&mut open(&logs));
 
     let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
     assert_eq!(text, "{\"format\":1}\n");
@@ -566,7 +576,7 @@ fn a_file_without_a_line_end_that_is_not_ours_is_left_as_it_is() {
     put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
     fs::write(flags_path(&logs, "a"), "my notes").unwrap();
 
-    let looked = open(&logs).look();
+    let looked = take(&mut open(&logs));
 
     assert!(looked.flags.is_empty());
     assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
@@ -591,7 +601,7 @@ fn a_run_folder_that_others_can_write_to_is_refused() {
     mode(&logs.join("a"), 0o722);
     let mut follow = open(&logs);
 
-    let looked = follow.look();
+    let looked = take(&mut follow);
 
     assert!(looked.flags.is_empty());
     assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
@@ -605,7 +615,7 @@ fn logs_that_others_can_write_to_later_are_not_followed() {
     put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
     mode(&logs, 0o722);
 
-    let looked = follow.look();
+    let looked = take(&mut follow);
 
     assert!(looked.flags.is_empty());
     assert_eq!(looked.messages, ["cannot use LOGS"]);
@@ -621,7 +631,7 @@ fn a_run_id_may_have_as_many_as_the_limit_and_no_more() {
         put(&logs, run, &format!("{META}{}", failures(run, 0..4)));
     }
 
-    let looked = open(&logs).look();
+    let looked = take(&mut open(&logs));
 
     assert_eq!(looked.flags.len(), 1, "{:?}", looked.flags);
     assert!(looked.flags[0].contains(&most));
@@ -647,11 +657,11 @@ fn a_foreign_file_that_appears_later_is_left_as_it_is() {
     let logs = logs("foreign-later");
     put(&logs, "a", &format!("{META}{}", failures("a", 0..3)));
     let mut follow = open(&logs);
-    follow.look();
+    take(&mut follow);
     fs::write(flags_path(&logs, "a"), "{\"format\":2}\n").unwrap();
     put(&logs, "a", &failure("a", 3));
 
-    let looked = follow.look();
+    let looked = take(&mut follow);
 
     assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
     let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
@@ -670,7 +680,7 @@ fn what_is_in_a_file_that_could_not_be_read_at_first_is_not_added_again() {
     fs::remove_dir(flags_path(&logs, "a")).unwrap();
     let there = "{\"format\":1}\n{\"flag\":\"repeat-failure\"}\n{\"done\":true}\n";
     fs::write(flags_path(&logs, "a"), there).unwrap();
-    follow.look();
+    take(&mut follow);
 
     let records = ["format 1", "repeat-failure", "done"];
     assert_eq!(written(&logs, "a"), records);
@@ -688,7 +698,7 @@ fn a_flags_file_is_read_up_to_64_kib() {
         fs::write(flags_path(&logs, run), text).unwrap();
     }
 
-    let looked = open(&logs).look();
+    let looked = take(&mut open(&logs));
 
     assert_eq!(looked.flags.len(), 1, "{:?}", looked.flags);
     assert!(looked.flags[0].contains("most"));
@@ -702,7 +712,7 @@ fn the_file_names_the_run_by_its_folder() {
     let first = event("a", "s", json!({ "trajectory": patch }));
     put(&logs, "a", &format!("{META}{first}{}", failures("a", 0..4)));
 
-    open(&logs).look();
+    take(&mut open(&logs));
 
     let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
     assert!(text.contains(r#""run":"a""#), "{text}");

@@ -10,6 +10,6 @@ mod seen;
 mod shown;
 
 #[cfg(unix)]
-pub use follow::{Follow, Looked};
+pub use follow::Follow;
 pub use rules::{Flag, Kind, Rules, Summary};
 pub use shown::shown;

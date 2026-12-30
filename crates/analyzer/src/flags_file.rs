@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use crate::{Flag, Kind};
 
-const FORMAT: u64 = 1;
+/// The first line of a file of format 1.
+const HEADER: &[u8] = b"{\"format\":1}\n";
 /// Far over what one line of each kind of flag takes.
 const MAX_BYTES: u64 = 64 << 10;
 
@@ -48,7 +49,9 @@ pub(crate) fn read(path: &Path) -> Result<There, Refused> {
     };
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    // Ours begins with the header, or was stopped while that was written.
+    let ours = bytes.starts_with(HEADER) || HEADER.starts_with(&bytes);
+    if bytes.len() as u64 > MAX_BYTES || !ours {
         return Err(Refused::Foreign);
     }
     let end = bytes.iter().rposition(|&byte| byte == b'\n');
@@ -58,14 +61,9 @@ pub(crate) fn read(path: &Path) -> Result<There, Refused> {
         unfinished: whole < bytes.len(),
         ..There::default()
     };
-    let lines = bytes[..whole].split(|&byte| byte == b'\n');
-    for (number, line) in lines.filter(|line| !line.is_empty()).enumerate() {
+    for line in bytes[..whole].split(|&byte| byte == b'\n').skip(1) {
         let record: Value = serde_json::from_slice(line).unwrap_or_default();
-        if number == 0 {
-            if record["format"] != FORMAT {
-                return Err(Refused::Foreign);
-            }
-        } else if record["done"] == true {
+        if record["done"] == true {
             there.done = true;
         } else {
             there.flags.extend(Kind::deserialize(&record["flag"]).ok());
@@ -80,7 +78,7 @@ pub(crate) fn add(path: &Path, flags: &[Flag], done: bool) -> Result<(), Refused
     let mut there = read(path)?;
     let mut text = Vec::new();
     if there.whole == 0 {
-        text.extend_from_slice(format!("{{\"format\":{FORMAT}}}\n").as_bytes());
+        text.extend_from_slice(HEADER);
     }
     for flag in flags {
         if !there.flags.contains(&flag.flag) {
