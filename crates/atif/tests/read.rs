@@ -593,3 +593,45 @@ fn the_line_that_has_not_ended_can_be_asked_for() {
     assert!(lines.next_line().unwrap().is_none());
     assert!(matches!(lines.unfinished(), Some(Line::TooLong { at: 0 })));
 }
+
+#[test]
+fn multi_is_followed_to_its_depth_limit_and_what_is_dropped_is_said() {
+    let nested = |depth: usize| {
+        let mut canonical = String::from(r#"{"shell_command":{"command":"x"}}"#);
+        for _ in 0..depth {
+            canonical = format!(r#"{{"multi":{{"actions":[{canonical}]}}}}"#);
+        }
+        canonical
+    };
+    let depth_of = |action: &Action| {
+        let mut depth = 0;
+        let mut part = action.canonical.as_ref().unwrap();
+        while let Some(multi) = &part.multi {
+            (depth, part) = (depth + 1, &multi.actions[0]);
+        }
+        depth
+    };
+    let limit = harbormaster_atif::MAX_MULTI_DEPTH;
+    for (depth, dropped) in [(limit, false), (limit + 1, true), (38, true)] {
+        let deep = nested(depth);
+        for payload in [
+            format!(r#""action":{{"canonical":{deep}}}"#),
+            format!(r#""step":{{"actions":[{{}},{{"canonical":{deep}}}]}}"#),
+        ] {
+            let text = format!(
+                "{}\n{{\"type\":\"event\",\"event\":{{{payload}}}}}\n",
+                r#"{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}"#
+            );
+            let mut reader = Reader::new(text.as_bytes());
+            let Some(Entry::Event { event, .. }) = reader.next_entry().unwrap() else {
+                panic!("no event");
+            };
+            let action = event.action.as_ref();
+            let action = action.unwrap_or_else(|| &event.step.as_ref().unwrap().actions[1]);
+            assert_eq!(depth_of(action), depth.min(limit), "{depth}");
+            let next = reader.next_entry().unwrap();
+            assert_eq!(matches!(next, Some(Entry::TooDeep { .. })), dropped);
+            assert_eq!(next.is_none(), !dropped);
+        }
+    }
+}

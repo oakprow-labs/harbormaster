@@ -691,3 +691,23 @@ fn a_size_noted_only_by_the_result_tells_commands_apart() {
     }
     assert_eq!(log.kinds(), []);
 }
+
+#[test]
+fn actions_nested_deeper_than_the_rules_follow_make_the_log_incomplete() {
+    let mut canonical = json!({"shell_command": {"command": "cargo test", "exit_code": 1}});
+    for _ in 0..=harbormaster_atif::MAX_MULTI_DEPTH {
+        canonical = json!({"multi": {"actions": [canonical]}});
+    }
+    let mut log = Log::default();
+    log.action(json!({"action_id": "c1", "canonical": canonical}));
+
+    let (flags, rules) = log.read();
+
+    assert_eq!(flags.len(), 1);
+    assert_eq!(
+        (flags[0].flag, flags[0].why),
+        (Kind::LogIncomplete, Some("deep"))
+    );
+    assert_eq!(rules.summary().failed, 0);
+    assert_eq!(rules.summary().gaps, 1);
+}

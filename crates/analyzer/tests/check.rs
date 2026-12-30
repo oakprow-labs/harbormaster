@@ -73,7 +73,13 @@ fn a_log_that_cannot_be_read_gives_exit_code_2() {
 
 #[test]
 fn another_call_is_refused() {
-    for args in [&[][..], &["check"], &["follow", "x"], &["check", "a", "b"]] {
+    for args in [
+        &[][..],
+        &["check"],
+        &["follow"],
+        &["follow", "a", "b"],
+        &["check", "a", "b"],
+    ] {
         let (code, _, err) = run(args);
         assert_eq!(code, 2, "{args:?}");
         assert!(err.contains("check LOG"), "{err}");
