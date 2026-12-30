@@ -12,6 +12,7 @@ pub const COST_COVERS: &str = "with subagents, and with earlier spend if the ses
 #[derive(Debug, Default, Serialize)]
 pub struct OwnFields {
     pub run_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub session: String,
     /// The task that woke the run.
     #[serde(skip_serializing_if = "Option::is_none")]

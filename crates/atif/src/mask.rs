@@ -269,10 +269,21 @@ fn bearer(text: &str, start: usize, end: usize) -> Option<Found> {
     })
 }
 
+fn spelled(name: &str) -> String {
+    name.to_ascii_uppercase().replace('-', "_")
+}
+
+/// Whether a value under this name is masked in a text. For a caller that
+/// holds the value apart from its name.
+pub fn names_a_secret(name: &str) -> bool {
+    let name = spelled(name);
+    NAMES.iter().any(|known| name.contains(known))
+}
+
 /// The value in `NAME=value`, `name: value`, `--name value` and JSON.
 fn named(text: &str, start: usize, end: usize) -> Option<Found> {
-    let name = text[start..end].to_ascii_uppercase().replace('-', "_");
-    if !NAMES.iter().any(|known| name.contains(known)) {
+    let name = spelled(&text[start..end]);
+    if !names_a_secret(&name) {
         return None;
     }
     let rest = |at: usize| &text[at..];
