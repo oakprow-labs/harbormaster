@@ -143,22 +143,25 @@ fn private_keys(text: &str, found: &mut Vec<Found>) {
     }
 }
 
-/// The password of `scheme://user:password@host`.
+/// The password of `scheme://user:password@host`, also with the slashes
+/// escaped as in JSON.
 fn passwords_in_addresses(text: &str, found: &mut Vec<Found>) {
-    for (at, separator) in text.match_indices("://") {
-        let from = at + separator.len();
-        let end = run_end(text, from, |byte| {
-            !byte.is_ascii_whitespace() && !b"/?#\"'<>".contains(&byte)
-        });
-        let authority = &text[from..end];
-        if let Some(host) = authority.rfind('@')
-            && let Some(colon) = authority[..host].find(':')
-            && colon + 1 < host
-        {
-            found.push(Found {
-                at: from + colon + 1..from + host,
-                code: "url_password",
+    for separator in ["://", r":\/\/"] {
+        for (at, _) in text.match_indices(separator) {
+            let from = at + separator.len();
+            let end = run_end(text, from, |byte| {
+                !byte.is_ascii_whitespace() && !b"/?#\"'<>".contains(&byte)
             });
+            let authority = &text[from..end];
+            if let Some(host) = authority.rfind('@')
+                && let Some(colon) = authority[..host].find(':')
+                && colon + 1 < host
+            {
+                found.push(Found {
+                    at: from + colon + 1..from + host,
+                    code: "url_password",
+                });
+            }
         }
     }
 }
@@ -349,8 +352,9 @@ fn closing(text: &str, from: usize, quote: u8, escapes: usize) -> usize {
     text.len()
 }
 
-/// A quoted value ends at its quote or line; any other at a blank or quote.
-/// The `f` of `f"…"` and the like is not part of it.
+/// A quoted value ends at its quote or line, one in triple quotes at those or
+/// at the end of the text, and any other at a blank or quote. The `f` of `f"…"`
+/// and the like is not part of it.
 fn value_at(text: &str, from: usize) -> Range<usize> {
     let mut open = run_end(text, from, |byte| byte == b'\\');
     let escapes = open - from;
@@ -361,6 +365,14 @@ fn value_at(text: &str, from: usize) -> Range<usize> {
         .count();
     if matches!(text.as_bytes().get(open + prefix), Some(b'"' | b'\'')) {
         open += prefix;
+    }
+    let triple = ["\"\"\"", "'''"]
+        .into_iter()
+        .find(|quotes| escapes == 0 && text[open..].starts_with(quotes));
+    if let Some(quotes) = triple {
+        let inside = open + quotes.len();
+        let length = text[inside..].find(quotes);
+        return inside..length.map_or(text.len(), |length| inside + length);
     }
     match text.as_bytes().get(open) {
         Some(&quote @ (b'"' | b'\'')) => open + 1..closing(text, open + 1, quote, escapes),

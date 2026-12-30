@@ -51,3 +51,5 @@ Status: proposed, 2026-12-30.
 - Some harmless text is masked, such as `token: String` or `let token = self.next();` in source code, `unexpected token: EOF`, or a long name that starts with `sk-`, such as `sk-learn-contrib-packages-list`.
 - The function sees only text. A caller that holds a value apart from its name has to deal with the name.
 - Revisit: a trial shows a kind of secret that gets through, or masking that hides too much; add or narrow a rule in `crates/atif/src/mask.rs` with a test. Logs already written keep what they hold.
+
+Edit (2026-12-30): two entries of "Not found" are now found: a password in an address with escaped slashes (`https:\/\/u:x@h`), and a value in triple quotes. A triple quoted value with no end is masked to the end of the text. Triple quotes that are themselves escaped are still not found. A docstring after a name such as `class Token:` on the same line is now masked too.
