@@ -357,7 +357,7 @@ fn value_at(text: &str, from: usize) -> Range<usize> {
     let prefix = text.as_bytes()[open..]
         .iter()
         .take(3)
-        .take_while(|byte| b"bfruBFRU$#".contains(byte))
+        .take_while(|byte| b"bfruBFRUL$#@".contains(byte))
         .count();
     if matches!(text.as_bytes().get(open + prefix), Some(b'"' | b'\'')) {
         open += prefix;
