@@ -54,7 +54,7 @@ pub struct NoteFilter {
     pub limit: Option<i64>,
 }
 
-/// A note as [`Store::list_recent_notes`] gives it: with the start of its body only.
+/// A note as [`Store::list_recent_notes`] gives it: with the start of its long texts only.
 /// [`Store::get_note`] has the whole of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -62,7 +62,9 @@ pub struct NoteSummary {
     pub id: String,
     /// Unix seconds, by the writer's clock.
     pub ts: i64,
+    /// The first 200 characters of the author, or all of a shorter one.
     pub author: String,
+    /// The first 200 characters of the kind, or all of a shorter one.
     pub kind: String,
     /// As [`Note::task`].
     pub task: Option<String>,

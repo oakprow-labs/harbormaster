@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 
-use harbormaster_client::{Client, Error, Task};
+use harbormaster_client::{Client, Error, NoteFilter, NoteSummary, Task};
 
 /// One connection to the server.
 pub struct Reads(Client);
@@ -18,5 +18,17 @@ impl Reads {
 
     pub async fn list_tasks(&mut self) -> Result<Vec<Task>, Error> {
         self.0.list_tasks(None).await
+    }
+
+    /// The newest `limit` notes of the whole board, the newest first.
+    pub async fn list_recent_notes(&mut self, limit: i64) -> Result<Vec<NoteSummary>, Error> {
+        let mut filter = NoteFilter::default();
+        filter.limit = Some(limit);
+        self.0.list_recent_notes(&filter).await
+    }
+
+    /// False once a reply was not read to its end. Connect again.
+    pub fn is_usable(&self) -> bool {
+        self.0.is_usable()
     }
 }

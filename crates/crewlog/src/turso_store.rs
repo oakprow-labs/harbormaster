@@ -338,14 +338,14 @@ fn note(row: &Row) -> Result<Note, turso::Error> {
 /// text at U+0000, which an old note can hold.
 fn summary(row: &Row) -> Result<NoteSummary, turso::Error> {
     let note = note(row)?;
-    let start = note.body.chars().take(NOTE_START_CHARS).collect();
+    let start = |text: &str| text.chars().take(NOTE_START_CHARS).collect();
     Ok(NoteSummary {
         body_bytes: u64::try_from(note.body.len()).unwrap_or(u64::MAX),
-        body_start: start,
+        body_start: start(&note.body),
         id: note.id,
         ts: note.ts,
-        author: note.author,
-        kind: note.kind,
+        author: start(&note.author),
+        kind: start(&note.kind),
         task: note.task,
         received_at: note.received_at,
     })

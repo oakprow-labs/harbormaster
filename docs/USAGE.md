@@ -205,7 +205,7 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 ### The newest notes
 `list_recent_notes` shows which notes there are, on a task or not ([ADR 0163](adr/0163-list-the-newest-notes-without-their-bodies.md)).
 
-- Each has `id`, `ts`, `author`, `kind`, `task`, `received_at`, `body_start` and `body_bytes`: `{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","task":"t1","received_at":1766275201,"body_start":"Leave the old table alone.","body_bytes":26}`. `body_start` is the first 200 characters and `body_bytes` the length of the whole body. `get_note` gives all of it.
+- Each has `id`, `ts`, `author`, `kind`, `task`, `received_at`, `body_start` and `body_bytes`: `{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","task":"t1","received_at":1766275201,"body_start":"Leave the old table alone.","body_bytes":26}`. `body_start` is the first 200 characters and `body_bytes` the length of the whole body. `author` and `kind` are cut after 200 characters too. `get_note` gives all of them.
 - The newest is first, by `ts`, the writers' clocks. Notes of one second go by the bytes of their ids, the highest first.
 - A `ts` far ahead, such as one in milliseconds, keeps its note in front for good. A note from a machine whose clock is behind can miss the list.
 - `author` and `kind` are optional, must match exactly, and case counts.

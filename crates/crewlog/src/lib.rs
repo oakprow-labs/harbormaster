@@ -76,7 +76,7 @@ pub const MAX_LEASE_SECS: i64 = 28_800;
 pub const DEFAULT_RECENT_NOTES_LIMIT: i64 = 20;
 /// The most notes `list_recent_notes` returns at once.
 pub const MAX_RECENT_NOTES_LIMIT: i64 = 200;
-/// How many characters of each body `list_recent_notes` returns.
+/// How many characters of each body, author and kind `list_recent_notes` returns.
 pub const NOTE_START_CHARS: usize = 200;
 
 /// The second at which a lease of `ttl` seconds taken at `now` ends.

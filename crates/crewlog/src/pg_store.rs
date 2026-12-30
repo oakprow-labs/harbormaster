@@ -1493,10 +1493,10 @@ impl Store for PgStore {
 
     async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
         let (newest, texts, limit) = crate::recent_notes(filter, " COLLATE \"C\"")?;
-        // The bodies are cut outside, or Postgres cuts every note before it picks.
+        // The texts are cut outside, or Postgres cuts every note before it picks.
         let sql = numbered_placeholders(&format!(
-            "SELECT id, ts, author, kind, task, received_at,
-             left(body, {NOTE_START_CHARS}), octet_length(body)::bigint
+            "SELECT id, ts, left(author, {NOTE_START_CHARS}), left(kind, {NOTE_START_CHARS}),
+             task, received_at, left(body, {NOTE_START_CHARS}), octet_length(body)::bigint
              FROM (SELECT * FROM notes{newest}) n ORDER BY ts DESC, id COLLATE \"C\" DESC"
         ));
         let mut query = sqlx::query(AssertSqlSafe(sql));

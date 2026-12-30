@@ -121,7 +121,15 @@ This key can read the page and cannot change the board. The line goes to the `tu
 | Done | 50 done tasks by id, not the newest 50 |
 | Other | shown only if a task is in a state that the page does not know. Today these are `waiting` and `cancelled`; the row shows the word |
 
-A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, how often it was changed (claimed, taken over, released, assigned, cancelled or reopened), and when it last changed, as a time ago such as `5 minutes ago`. A task from before the server kept `updated_at` says `not known` in that column until its next change.
+A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, how often it was changed (claimed, taken over, released, assigned, cancelled or reopened), when it last changed, as a time ago such as `5 minutes ago`, and its last note. A task from before the server kept `updated_at` says `not known` in that column until its next change.
+
+The last note is the one with the latest time by its writer's clock. The page shows its first 100 characters, who wrote it, and how long ago the server got it. The page looks only at the newest 200 notes of the whole board:
+
+| The column says | It means |
+|---|---|
+| none | the task has no note |
+| none in the newest 200 notes | the task may have an older note |
+| not known | the server did not give its notes: it is too old for that request, took over 2 seconds, or sent over 16 MiB |
 
 ### Badges
 
@@ -136,7 +144,7 @@ No badge does not mean that all is well:
 - **A question to a person is not shown.** A task that waits for your answer looks like any other.
 - **A holder that has gone quiet is not found.** A crashed session looks healthy until its claim ends: after 15 minutes, or up to 8 hours if it asked for that.
 - **A task that has been open for days is not put under Stuck.** The page shows when it last changed (`Last changed`), but does not use that to find old tasks yet.
-- **Notes are not shown.** Ask a session to read a task's notes (`task_notes`) or to search them all (`note_search`).
+- **Only the start of the last note is shown.** Ask a session to read all of a task's notes (`task_notes`) or to search them all (`note_search`).
 - **After a restore, a task that is passed around is not found** if it was not done in the backup. "Times changed" is "not known" for such a task, also after new claims ([ADR 0063](adr/0063-backup-file.md)).
 
 ### How fresh it is

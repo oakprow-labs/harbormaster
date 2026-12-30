@@ -58,3 +58,5 @@ Edit (2026-12-24): the version also rises when a task is assigned ([ADR 0065](00
 Edit (2026-12-25): where the Edit of 2026-12-23 says "a task that was unfinished in a restore", read every task that is not `done`. A restore raises the version of `failed` and `cancelled` tasks too ([ADR 0068](0068-a-task-can-be-cancelled.md)).
 
 Edit (2026-12-29): the page now reads `updated_at` and shows it in a "Last changed" column, as a time ago, or "not known" for a task that has none. It does not use those times to find old tasks under Stuck or to sort Failed and Done yet, so the two sentences still say that.
+
+Edit (2026-12-30): the page now has a "Last note" column ([ADR 0165](0165-the-dashboard-takes-last-notes-from-the-newest-200.md)). Its text and author are cut after 100 characters like the rest.
