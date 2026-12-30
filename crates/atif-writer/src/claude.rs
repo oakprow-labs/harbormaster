@@ -482,6 +482,17 @@ fn object(bytes: &[u8]) -> Option<Value> {
     serde_json::from_slice(bytes).ok().filter(Value::is_object)
 }
 
+/// Whether a line without its end lacks a part. A blank one says nothing, and
+/// one of too many values is not parsed, so it counts as unreadable.
+pub(crate) fn is_part(bytes: &[u8]) -> bool {
+    !bytes.trim_ascii().is_empty() && !has_more_values(bytes, MAX_VALUES) && object(bytes).is_none()
+}
+
+/// The time that a line gives itself.
+pub(crate) fn own_time(bytes: &[u8]) -> Option<String> {
+    time_of(&object(bytes)?)
+}
+
 fn time_of(line: &Value) -> Option<String> {
     canonical_time(text(line, "timestamp")?)
 }

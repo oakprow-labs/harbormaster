@@ -1,0 +1,9 @@
+{"type":"system","subtype":"init","session_id":"made-up","cwd":"/work/app","model":"example-model-1","claude_code_version":"1.0.0"}
+{"type":"system","subtype":"thinking_tokens","estimated_tokens":5,"estimated_tokens_delta":5}
+{"type":"assistant","timestamp":"2026-02-03T10:00:01.000Z","parent_tool_use_id":null,"message":{"id":"msg-1","content":[{"type":"thinking","thinking":"hidden-thinking"}]}}
+{"type":"assistant","timestamp":"2026-02-03T10:00:02.000Z","parent_tool_use_id":null,"message":{"id":"msg-1","content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"cargo test"}}]}}
+{"type":"user","timestamp":"2026-02-03T10:00:03.000Z","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":"1 test failed","is_error":true}]},"tool_use_result":"Error: 1 test failed"}
+{"type":"assistant","timestamp":"2026-02-03T10:00:04.000Z","parent_tool_use_id":null,"message":{"id":"msg-2","content":[{"type":"tool_use","id":"call-2","name":"Write","input":{"file_path":"/work/app/a.rs","content":"hidden-content"}}]}}
+{"type":"user","timestamp":"2026-02-03T10:00:05.000Z","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-2","content":"File created"}]},"tool_use_result":{"type":"create","content":"hidden-content"}}
+{"type":"assistant","timestamp":"2026-02-03T10:00:06.000Z","parent_tool_use_id":null,"message":{"id":"msg-3","content":[{"type":"text","text":"Written."}]}}
+{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":20}}
