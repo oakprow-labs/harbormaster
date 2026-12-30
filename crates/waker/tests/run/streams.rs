@@ -639,6 +639,12 @@ async fn the_end_comes_after_the_last_byte_of_the_stream() {
             "late\n",
             false,
         ),
+        // It holds on to the errors only, so the stream is whole.
+        (
+            "setsid sleep 30 </dev/null >/dev/null & echo $! > left; sleep 0.5; echo out",
+            "out\n",
+            false,
+        ),
         // It does not let go, so the reading is stopped.
         (
             "setsid sleep 30 </dev/null & echo $! > left; sleep 0.5",
