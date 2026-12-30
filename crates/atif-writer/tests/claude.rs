@@ -1,0 +1,488 @@
+use harbormaster_atif::{Event, NAMESPACE, Outcome};
+use harbormaster_atif_writer::{Run, Translator};
+use serde_json::{Value, json};
+
+const FALLBACK: &str = "2026-01-01T00:00:00.000Z";
+
+struct Fed {
+    translator: Translator,
+    at: u64,
+    events: Vec<Value>,
+}
+
+impl Fed {
+    fn new() -> Self {
+        let run = Run {
+            id: "fix-1".to_owned(),
+            session: "fix".to_owned(),
+            task: Some("add-sum".to_owned()),
+        };
+        Self {
+            translator: Translator::new(run),
+            at: 0,
+            events: Vec::new(),
+        }
+    }
+
+    /// The events that this line gives.
+    fn text(&mut self, line: &str) -> Vec<Value> {
+        let events = self.translator.line(line.as_bytes(), self.at, FALLBACK);
+        self.at += line.len() as u64 + 1;
+        self.keep(events)
+    }
+
+    fn line(&mut self, line: Value) -> Vec<Value> {
+        self.text(&line.to_string())
+    }
+
+    fn keep(&mut self, events: Vec<Event>) -> Vec<Value> {
+        let events: Vec<Value> = events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .collect();
+        self.events.extend(events.clone());
+        events
+    }
+
+    fn finish(&mut self) -> Value {
+        let events = self.translator.finish(None, false, FALLBACK);
+        self.keep(events).pop().unwrap()
+    }
+
+    /// The records of the action with this id, joined.
+    fn action(&self, id: &str) -> Value {
+        let mut joined = serde_json::Map::new();
+        for event in &self.events {
+            if event["action"]["action_id"] == id {
+                joined.extend(event["action"].as_object().unwrap().clone());
+            }
+        }
+        Value::Object(joined)
+    }
+
+    fn all(&self) -> String {
+        serde_json::to_string(&self.events).unwrap()
+    }
+}
+
+fn ours(event: &Value) -> &Value {
+    &event["trajectory"]["extensions"][NAMESPACE]
+}
+
+fn init() -> Value {
+    json!({"type": "system", "subtype": "init", "session_id": "s", "cwd": "/work/app",
+        "model": "example-model-1", "claude_code_version": "1.0.0",
+        "tools": ["Bash"], "slash_commands": ["hidden-init-text"]})
+}
+
+fn stamp(second: u32) -> String {
+    format!("2026-02-03T10:00:{second:02}.000Z")
+}
+
+fn assistant(second: u32, blocks: Value) -> Value {
+    json!({"type": "assistant", "timestamp": stamp(second), "parent_tool_use_id": null,
+        "message": {"id": "msg-1", "role": "assistant", "content": blocks}})
+}
+
+fn tool_use(id: &str, name: &str, input: Value) -> Value {
+    json!({"type": "tool_use", "id": id, "name": name, "input": input})
+}
+
+fn call(second: u32, id: &str, name: &str, input: Value) -> Value {
+    assistant(second, json!([tool_use(id, name, input)]))
+}
+
+fn result(second: u32, id: &str, content: Value, is_error: Option<bool>, structured: Value) -> Value {
+    let mut block = json!({"type": "tool_result", "tool_use_id": id, "content": content});
+    if let Some(is_error) = is_error {
+        block["is_error"] = json!(is_error);
+    }
+    json!({"type": "user", "timestamp": stamp(second), "parent_tool_use_id": null,
+        "message": {"role": "user", "content": [block]}, "tool_use_result": structured})
+}
+
+fn turn_end(cost: f64, is_error: bool) -> Value {
+    json!({"type": "result", "subtype": if is_error { "error_max_turns" } else { "success" },
+        "is_error": is_error, "total_cost_usd": cost, "result": "hidden-result-text",
+        "usage": {"input_tokens": 1, "cache_creation_input_tokens": 20,
+            "cache_read_input_tokens": 300, "output_tokens": 4000}})
+}
+
+#[test]
+fn begin_and_end_describe_the_run() {
+    let mut fed = Fed::new();
+    let begin = fed.line(init());
+    assert_eq!(
+        begin,
+        [json!({"event_id": "begin", "timestamp": FALLBACK,
+            "trajectory": {
+                "agent": {"name": "claude-code", "version": "1.0.0",
+                    "model": {"name": "example-model-1"}},
+                "environments": [{"cwd": "/work/app"}],
+                "extensions": {NAMESPACE: {"run_id": "fix-1", "session": "fix",
+                    "task": "add-sum", "cut": 0, "unreadable": 0, "unknown": 0, "replaced": 0}}},
+            "extensions": {NAMESPACE: {"time_estimated": true}}})]
+    );
+    assert!(fed.line(init()).is_empty());
+    fed.line(turn_end(0.25, false));
+    let end = fed.finish();
+    assert_eq!(end["event_id"], "end");
+    assert_eq!(end["trajectory"]["status"], "completed");
+    assert_eq!(
+        end["trajectory"]["final_metrics"],
+        json!({"total_input_tokens": 321, "total_output_tokens": 4000,
+            "total_cache_read_tokens": 300, "total_cache_write_tokens": 20})
+    );
+    assert_eq!(ours(&end)["cost_usd"], 0.25);
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn usage_is_summed_and_the_last_cost_that_is_not_zero_is_kept() {
+    let mut fed = Fed::new();
+    fed.line(turn_end(0.5, false));
+    fed.line(turn_end(0.75, false));
+    fed.line(turn_end(0.0, true));
+    let end = fed.finish();
+    assert_eq!(end["trajectory"]["final_metrics"]["total_input_tokens"], 963);
+    assert_eq!(end["trajectory"]["final_metrics"]["total_output_tokens"], 12000);
+    assert_eq!(ours(&end)["cost_usd"], 0.75);
+    assert_eq!(end["trajectory"]["status"], "failed");
+}
+
+#[test]
+fn a_run_without_a_result_is_lost_and_a_given_outcome_and_cut_are_written() {
+    let mut fed = Fed::new();
+    let end = fed.finish();
+    assert_eq!(end["trajectory"]["status"], "lost");
+    assert_eq!(end["trajectory"].get("final_metrics"), None);
+    assert_eq!(fed.events[0]["event_id"], "begin");
+
+    let mut fed = Fed::new();
+    let events = fed.translator.finish(Some(Outcome::Cancelled), true, FALLBACK);
+    let end = fed.keep(events).pop().unwrap();
+    assert_eq!(end["trajectory"]["status"], "cancelled");
+    assert_eq!(ours(&end)["cut"], 1);
+}
+
+#[test]
+fn several_blocks_of_a_line_have_numbered_ids_and_the_bare_one_last() {
+    let mut fed = Fed::new();
+    fed.line(init());
+    let at = fed.at;
+    let events = fed.line(assistant(
+        1,
+        json!([
+            {"type": "thinking", "thinking": "hidden-thinking"},
+            {"type": "text", "text": "Looking."},
+            tool_use("call-1", "Bash", json!({"command": "ls", "description": "List"})),
+            tool_use("call-2", "Bash", json!({"command": "pwd"})),
+        ]),
+    ));
+    let ids: Vec<&Value> = events.iter().map(|event| &event["event_id"]).collect();
+    assert_eq!(
+        ids,
+        [&json!(format!("b{at}#1")), &json!(format!("b{at}#2")), &json!(format!("b{at}"))]
+    );
+    assert_eq!(
+        events[0]["step"],
+        json!({"source": "agent", "content": [{"text": "Looking."}]})
+    );
+    assert_eq!(events[0]["response_id"], "msg-1");
+    assert_eq!(
+        events[1]["action"],
+        json!({"action_id": "call-1", "name": "Bash",
+            "arguments": {"command": "ls", "description": "List"},
+            "canonical": {"shell_command": {"command": "ls"}}})
+    );
+    assert_eq!(events[1]["response_id"], "msg-1");
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn parallel_calls_get_their_results_in_any_order() {
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Bash", json!({"command": "false"})));
+    fed.line(call(1, "call-2", "Read", json!({"file_path": "/work/app/a.rs"})));
+    fed.line(result(2, "call-2", json!("hidden-file-text"), None, json!({})));
+    fed.line(result(3, "call-1", json!("it broke"), Some(true), json!("Error: it broke")));
+    assert_eq!(fed.action("call-1")["errored"], true);
+    assert_eq!(fed.action("call-1")["output"], json!([{"text": "it broke"}]));
+    let read = fed.action("call-2");
+    assert_eq!(read["errored"], false);
+    assert_eq!(
+        read["output"],
+        json!([{"text": "", "modified_fields": {"text": {
+            "redactions": [{"strategy": "omitted", "reason": "policy"}],
+            "extensions": {NAMESPACE: {"bytes": 16}}}}}])
+    );
+    assert_eq!(read["arguments"], json!({"file_path": "/work/app/a.rs"}));
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn the_error_mark_may_be_true_false_or_missing() {
+    let mut fed = Fed::new();
+    for (id, mark) in [("yes", Some(true)), ("no", Some(false)), ("none", None)] {
+        fed.line(call(1, id, "Bash", json!({"command": "ls"})));
+        fed.line(result(2, id, json!("ok"), mark, json!({})));
+        assert_eq!(fed.action(id)["errored"], mark == Some(true), "{id}");
+    }
+    assert!(!fed.all().contains("exit_code"));
+}
+
+#[test]
+fn a_background_start_has_no_outcome() {
+    let cases = [
+        ("Bash", json!({"backgroundTaskId": "bg-1"}), Some("bg-1")),
+        // Moved there by its time limit.
+        ("Bash", json!({"backgroundTaskId": "bg-2", "timedOutAfterMs": 120_000}), Some("bg-2")),
+        ("Agent", json!({"status": "async_launched", "agentId": "agent-1"}), Some("agent-1")),
+        ("Agent", json!({"status": "remote_launched", "taskId": "far-1"}), Some("far-1")),
+        ("Monitor", json!({"taskId": "watch-1", "timeoutMs": 1000}), Some("watch-1")),
+        ("WebFetch", json!({"detachedToolCall": true}), None),
+    ];
+    for (name, structured, task) in cases {
+        let mut fed = Fed::new();
+        fed.line(call(1, "call-1", name, json!({"command": "cargo test"})));
+        fed.line(result(2, "call-1", json!("started"), None, structured));
+        let action = fed.action("call-1");
+        assert_eq!(action.get("errored"), None, "{name}");
+        assert_eq!(action["task_detached"], true, "{name}");
+        assert_eq!(action.get("task_id").and_then(Value::as_str), task, "{name}");
+    }
+}
+
+#[test]
+fn a_finished_call_or_a_failed_start_is_not_a_background_start() {
+    for (name, mark, structured) in [
+        ("Agent", None, json!({"status": "completed", "agentId": "agent-1"})),
+        ("TaskUpdate", None, json!({"taskId": "1", "success": true})),
+        ("Bash", Some(true), json!({"backgroundTaskId": "bg-1"})),
+    ] {
+        let mut fed = Fed::new();
+        fed.line(call(1, "call-1", name, json!({})));
+        fed.line(result(2, "call-1", json!("done"), mark, structured));
+        let action = fed.action("call-1");
+        assert_eq!(action["errored"], mark == Some(true), "{name}");
+        assert_eq!(action.get("task_detached"), None, "{name}");
+        assert_eq!(action.get("task_id"), None, "{name}");
+    }
+}
+
+#[test]
+fn prompts_and_file_contents_are_left_out() {
+    let mut fed = Fed::new();
+    fed.line(json!({"type": "user", "message": {"role": "user", "content": "hidden-prompt"}}));
+    fed.line(json!({"type": "user", "message": {"role": "user",
+        "content": [{"type": "text", "text": "hidden-prompt"},
+            {"type": "image", "source": {"data": "hidden-image"}}]}}));
+    let calls = [
+        ("Write", json!({"file_path": "/work/a", "content": "hidden-content"})),
+        ("Edit", json!({"file_path": "/work/a", "old_string": "hidden-old",
+            "new_string": "hidden-new", "replace_all": true})),
+        ("NotebookEdit", json!({"notebook_path": "/work/n", "new_source": "hidden-cell"})),
+        ("MultiEdit", json!({"file_path": "/work/a", "edits": [{"old_string": "hidden-multi"}]})),
+        ("Agent", json!({"description": "find callers", "prompt": "hidden-prompt"})),
+        ("SendMessage", json!({"to": "helper", "message": "hidden-message"})),
+        ("Workflow", json!({"script": "hidden-script"})),
+    ];
+    for (name, input) in calls {
+        fed.line(call(1, name, name, input));
+    }
+    assert!(!fed.all().contains("hidden-"), "{}", fed.all());
+    let write = fed.action("Write");
+    assert_eq!(write["arguments"], json!({"content": "", "file_path": "/work/a"}));
+    assert_eq!(
+        write["modified_fields"]["arguments.content"]["extensions"][NAMESPACE]["bytes"],
+        14
+    );
+    assert_eq!(write["canonical"], json!({"file_write": {"path": "/work/a"}}));
+    assert_eq!(
+        fed.action("Edit")["canonical"],
+        json!({"file_write": {"path": "/work/a", "operation": "edit"}})
+    );
+    assert_eq!(fed.action("Edit")["arguments"]["replace_all"], true);
+    assert_eq!(fed.action("NotebookEdit")["canonical"]["file_write"]["path"], "/work/n");
+    assert_eq!(fed.action("Agent")["arguments"]["description"], "find callers");
+}
+
+#[test]
+fn an_mcp_tool_is_named_in_its_canonical_form() {
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "mcp__tracker__get_issue", json!({"number": 7})));
+    let action = fed.action("call-1");
+    assert_eq!(
+        action["canonical"],
+        json!({"mcp": {"server_name": "tracker", "tool_name": "get_issue"}})
+    );
+    assert_eq!(action["arguments"], json!({"number": 7}));
+}
+
+#[test]
+fn planted_secrets_are_masked_wherever_text_is_kept() {
+    let secret = ["ghp_", "hidden0123456789abcdef"].concat();
+    let mut fed = Fed::new();
+    let mut start = init();
+    start["cwd"] = json!(format!("/work/{secret}"));
+    fed.line(start);
+    fed.line(assistant(1, json!([{"type": "text", "text": format!("Use {secret}.")}])));
+    let mut input = json!({"command": format!("echo {secret}"), "description": secret,
+        "file_path": format!("/tmp/{secret}"), "password": "hidden-word",
+        "env": {"API_KEY": "hidden-key"}, "list": [secret]});
+    input[secret.as_str()] = json!(1);
+    fed.line(call(1, "call-1", "Bash", input));
+    fed.line(result(2, "call-1", json!([{"type": "text", "text": secret}]), None, json!({})));
+    assert!(!fed.all().contains("hidden"), "{}", fed.all());
+    let action = fed.action("call-1");
+    assert_eq!(action["arguments"]["password"], "[REDACTED]");
+    for field in ["arguments.command", "arguments.password", "canonical.shell_command.command"] {
+        assert_eq!(
+            action["modified_fields"][field]["redactions"][0]["strategy"], "masked",
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn texts_are_cut_to_the_limits_of_their_kind() {
+    let long = |length: usize| "a ".repeat(length / 2);
+    let mut fed = Fed::new();
+    let said = fed.line(assistant(1, json!([{"type": "text", "text": long(5000)}])));
+    let content = &said.last().unwrap()["step"]["content"][0];
+    assert_eq!(content["text"].as_str().unwrap().len(), 2048);
+    assert_eq!(content["modified_fields"]["text"]["truncation"]["original_bytes"], 5000);
+    let path = format!("/work/{}", long(3000));
+    fed.line(call(1, "call-1", "Bash", json!({"command": long(9000),
+        "description": long(1000), "file_path": path})));
+    fed.line(result(2, "call-1", json!(long(9000)), None, json!({})));
+    let action = fed.action("call-1");
+    assert_eq!(action["arguments"]["command"].as_str().unwrap().len(), 4096);
+    assert_eq!(action["canonical"]["shell_command"]["command"], action["arguments"]["command"]);
+    assert_eq!(action["arguments"]["description"].as_str().unwrap().len(), 200);
+    assert_eq!(action["arguments"]["file_path"], path);
+    assert_eq!(action["output"][0]["text"].as_str().unwrap().len(), 4096);
+    assert_eq!(
+        action["modified_fields"]["arguments.command"]["truncation"]["original_bytes"],
+        9000
+    );
+}
+
+#[test]
+fn only_the_first_other_arguments_are_kept() {
+    let mut input = serde_json::Map::new();
+    for number in 10..31 {
+        input.insert(format!("field{number}"), json!(number));
+    }
+    input.insert("command".to_owned(), json!("ls"));
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Bash", Value::Object(input)));
+    let action = fed.action("call-1");
+    let kept = action["arguments"].as_object().unwrap();
+    assert_eq!(kept.len(), 21);
+    assert!(kept.contains_key("command") && !kept.contains_key("field30"));
+    assert_eq!(
+        action["modified_fields"]["arguments"]["redactions"][0]["strategy"],
+        "omitted"
+    );
+}
+
+#[test]
+fn images_beside_kept_output_are_marked_as_left_out() {
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Bash", json!({"command": "ls"})));
+    let content = json!([{"type": "text", "text": "one"},
+        {"type": "image", "source": {"data": "hidden-image"}},
+        {"type": "text", "text": "two"}]);
+    fed.line(result(2, "call-1", content, None, json!({})));
+    let action = fed.action("call-1");
+    assert_eq!(action["output"], json!([{"text": "one\ntwo"}]));
+    assert_eq!(action["modified_fields"]["output"]["redactions"][0]["strategy"], "omitted");
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn a_result_without_its_call_keeps_output_only_if_it_failed() {
+    let mut fed = Fed::new();
+    fed.line(result(1, "good", json!("hidden-text"), None, json!({})));
+    fed.line(result(2, "bad", json!("it broke"), Some(true), json!({})));
+    assert_eq!(fed.action("good")["errored"], false);
+    assert_eq!(fed.action("bad")["output"][0]["text"], "it broke");
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn bookkeeping_is_silent_and_other_lines_are_counted() {
+    let mut fed = Fed::new();
+    for kind in ["rate_limit_event", "stream_event", "tool_progress", "conversation_reset"] {
+        assert!(fed.line(json!({"type": kind, "parent_tool_use_id": "call-1"})).is_empty());
+    }
+    for subtype in ["thinking_tokens", "task_summary", "task_started", "task_progress",
+        "task_updated", "task_notification", "post_turn_summary", "compact_boundary"]
+    {
+        assert!(fed.line(json!({"type": "system", "subtype": subtype})).is_empty());
+    }
+    fed.line(json!({"type": "something_new"}));
+    fed.line(json!({"type": "system", "subtype": "something_new"}));
+    fed.line(json!({}));
+    let mut helper = call(1, "call-2", "Bash", json!({"command": "hidden-command"}));
+    helper["parent_tool_use_id"] = json!("call-1");
+    assert!(fed.line(helper.clone()).is_empty());
+    helper["parent_tool_use_id"] = Value::Null;
+    helper["agent_id"] = json!("agent-1");
+    helper["type"] = json!("user");
+    assert!(fed.line(helper).is_empty());
+    let mut replaced = call(2, "call-3", "Bash", json!({"command": "hidden-command"}));
+    replaced["supersedes"] = json!(["earlier"]);
+    assert!(fed.line(replaced).is_empty());
+    let end = fed.finish();
+    assert_eq!(ours(&end)["unknown"], 5);
+    assert_eq!(ours(&end)["replaced"], 1);
+    assert_eq!(ours(&end)["unreadable"], 0);
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn each_unreadable_line_gives_a_trajectory_event() {
+    let mut fed = Fed::new();
+    fed.line(init());
+    let first = fed.text("Warning: hidden-plain-text");
+    assert_eq!(ours(&first[0])["unreadable"], 1);
+    assert!(fed.text("").is_empty());
+    assert_eq!(ours(&fed.text("[1,2]")[0])["unreadable"], 2);
+    let many = format!("{{\"type\":\"x\",\"a\":[{}1]}}", "1,".repeat(500_000));
+    assert_eq!(ours(&fed.text(&many)[0])["unreadable"], 3);
+    let events = fed.translator.too_long(fed.at, FALLBACK);
+    assert_eq!(ours(&fed.keep(events)[0])["unreadable"], 4);
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn times_never_go_back_and_those_not_of_the_line_are_marked() {
+    let mut fed = Fed::new();
+    let text = json!([{"type": "text", "text": "ok"}]);
+    let own = fed.line(assistant(5, text.clone())).pop().unwrap();
+    assert_eq!(own["timestamp"], stamp(5));
+    assert_eq!(own.get("extensions"), None);
+    let mut earlier = assistant(1, text.clone());
+    for time in [json!(stamp(1)), Value::Null, json!("yesterday")] {
+        earlier["timestamp"] = time;
+        let event = fed.line(earlier.clone()).pop().unwrap();
+        assert_eq!(event["timestamp"], stamp(5));
+        assert_eq!(event["extensions"][NAMESPACE]["time_estimated"], true);
+    }
+    assert_eq!(fed.finish()["timestamp"], stamp(5));
+}
+
+#[test]
+fn the_same_input_gives_the_same_events() {
+    let run = || {
+        let mut fed = Fed::new();
+        fed.line(init());
+        fed.line(call(1, "call-1", "Bash", json!({"command": "ls"})));
+        fed.line(result(2, "call-1", json!("a"), None, json!({})));
+        fed.finish();
+        fed.all()
+    };
+    assert_eq!(run(), run());
+}
