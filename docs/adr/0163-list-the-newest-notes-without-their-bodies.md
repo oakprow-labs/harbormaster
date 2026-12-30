@@ -1,4 +1,4 @@
-# 158. List the newest notes without their bodies
+# 163. List the newest notes without their bodies
 
 Status: proposed, 2026-12-29. Adds to ADR 0081 and 0089.
 
