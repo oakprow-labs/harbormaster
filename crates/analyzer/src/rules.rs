@@ -31,6 +31,10 @@ pub struct Flag {
     pub trajectory: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
+    /// `event_id` is what the log says, neither cut nor escaped.
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) whole_event_id: bool,
     pub count: u64,
     /// Why a log is incomplete, in our own words.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -317,11 +321,14 @@ impl Rules {
     }
 
     fn flag(&self, flag: Kind, count: u64, at: &At) -> Flag {
+        let event_id = at.event_id.map(shown);
         Flag {
+            #[cfg(unix)]
+            whole_event_id: event_id.as_deref() == at.event_id,
             flag,
             run: self.run.clone(),
             trajectory: at.trajectory.map(shown),
-            event_id: at.event_id.map(shown),
+            event_id,
             count,
             why: None,
             name: None,

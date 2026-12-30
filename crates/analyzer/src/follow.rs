@@ -274,7 +274,10 @@ impl Run {
         let line = Line {
             flag: flag.flag,
             run: name,
-            event_id: flag.event_id.as_deref().filter(|id| is_event_id(id)),
+            event_id: flag
+                .event_id
+                .as_deref()
+                .filter(|id| flag.whole_event_id && is_event_id(id)),
             count: flag.count,
         };
         // Text and numbers only, so this cannot fail.
