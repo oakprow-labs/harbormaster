@@ -2175,6 +2175,103 @@ fn a_cancelled_task_of_a_ticked_item_is_no_problem() {
 }
 
 #[test]
+fn a_new_task_waits_for_a_ticked_item_whose_task_is_still_open() {
+    let ticked = PAIR.replace("- [ ] **A-1.", "- [x] **A-1.");
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let said = reports(&server.addr, &ticked);
+        assert!(said.contains("A-1"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        assert_eq!(task(&mut c, "B-1")["state"], "waiting");
+    }
+}
+
+#[test]
+fn a_done_task_gets_no_note() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let mut c = Conn::open(&server.addr);
+        finish(&mut c, "A-1");
+        imported(&server.addr, "- [ ] **A-1. T.** Do it now.\n");
+        assert!(notes(&mut c, "A-1").is_empty(), "{}", db.kind);
+    }
+}
+
+#[test]
+fn only_the_notes_of_an_import_say_what_the_plan_said() {
+    let changed = "- [ ] **A-1. T.** Do it now.\n";
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        imported(&server.addr, changed);
+        let mut c = Conn::open(&server.addr);
+        for (id, author) in [("plan-by-bob", "bob"), ("by-hand", "harbormaster")] {
+            let reply = c.ask(&json!({"op":"insert_note_on_task","id":id,"ts":now() + 60,
+                "author":author,"kind":"observation","body":"Something else.","task":"A-1"}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            imported(&server.addr, changed);
+            let notes = notes(&mut c, "A-1");
+            assert_eq!(notes.last().unwrap(), "Something else.", "{}", db.kind);
+        }
+        assert_eq!(notes(&mut c, "A-1").len(), 3);
+    }
+}
+
+#[test]
+fn a_note_that_the_server_does_not_confirm_is_an_error() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let addr = proxy(&server.addr, |request| {
+            if request["op"] == "insert_note_on_task" {
+                Pass::Answer("{}")
+            } else {
+                Pass::On
+            }
+        });
+        let said = reports(&addr, "- [ ] **A-1. T.** Do it now.\n");
+        assert!(said.contains("did not say ok"), "{}: {said}", db.kind);
+    }
+}
+
+#[test]
+fn notes_that_differ_only_in_the_title_have_their_own_ids() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let ids = ["One", "Two"].map(|title| {
+            let (sent, id) = std::sync::mpsc::channel();
+            let addr = proxy(&server.addr, move |request| {
+                if request["op"] != "insert_note_on_task" {
+                    return Pass::On;
+                }
+                sent.send(request["id"].clone()).unwrap();
+                Pass::Answer(r#"{"ok":true}"#)
+            });
+            imported(&addr, &format!("- [ ] **A-1. {title}.** Do it.\n"));
+            id.try_recv().unwrap()
+        });
+        assert_ne!(ids[0], ids[1], "{}", db.kind);
+    }
+}
+
+#[test]
+fn a_plan_of_which_nothing_can_be_read_makes_nothing() {
+    let plan = "```\n- [ ] **A-1. T.** Do it.\n```\n";
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let said = reports(&server.addr, plan);
+        assert!(said.contains("plan line 1: "), "{said}");
+        assert!(said.contains("nothing was imported"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        absent(&mut c, &["A-1"]);
+    }
+}
+
+#[test]
 fn an_id_used_twice_never_counts_as_finished() {
     let open = "- [ ] **D-1. T.** Do it.\n";
     let ticked = "- [x] **D-1. T.** Do it.\n";
