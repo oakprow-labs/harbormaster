@@ -66,6 +66,7 @@ fn sample() -> Snapshot {
     l.state = "active".into();
     l.times_shown = 3;
     l.times_failed_after = 1;
+    l.test = Some("tests/a.rs::é \"x\"".into());
     let mut l0 = Lesson::new("l0", "f0", "web", vec![], "x");
     l0.state = "parked".into();
     l0.times_shown = i64::MAX;
@@ -118,6 +119,7 @@ async fn an_upgrade_from_number_6_keeps_every_row_and_adds_the_three_tables() {
             ("lessons", "paths", true),
             ("lessons", "repo", true),
             ("lessons", "state", true),
+            ("lessons", "test", true),
             ("lessons", "text", true),
             ("lessons", "times_failed_after", false),
             ("lessons", "times_shown", false),
@@ -154,7 +156,7 @@ async fn an_upgrade_from_number_6_keeps_every_row_and_adds_the_three_tables() {
 async fn every_failure_event_and_lesson_field_comes_back_from_a_snapshot() {
     let expected = sample();
     for place in Place::all("failure_fields") {
-        let s = place.store().await;
+        let s = with_tasks(&place, &["t0", "t1"]).await;
         for f in &expected.failures {
             s.insert_failure(f).await.unwrap();
         }
@@ -183,7 +185,10 @@ async fn every_failure_event_and_lesson_field_comes_back_from_a_snapshot() {
         );
         assert_eq!(s.get_lesson("missing").await.unwrap(), None);
         assert_eq!(s.list_lessons().await.unwrap(), expected.lessons);
-        assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
+        let mut board = s.snapshot().await.unwrap();
+        assert_eq!(board.tasks.len(), 2, "{}", place.name());
+        board.tasks.clear();
+        assert_eq!(board, expected, "{}", place.name());
     }
 }
 
@@ -212,7 +217,7 @@ async fn failure_records_survive_a_restore_from_any_database_into_any_other() {
 #[tokio::test]
 async fn duplicate_ids_keep_the_first_failure_and_lesson() {
     for place in Place::all("failure_dup") {
-        let s = place.store().await;
+        let s = with_tasks(&place, &["t"]).await;
         let mut first = Failure::new("f", "t", 1, "k", "ann", 1, "x");
         first.summary = "first".into();
         let mut second = first.clone();
@@ -234,7 +239,7 @@ async fn duplicate_ids_keep_the_first_failure_and_lesson() {
 #[tokio::test]
 async fn bad_failures_events_and_lessons_are_refused_and_write_nothing() {
     for place in Place::all("failure_bad") {
-        let s = place.store().await;
+        let s = with_tasks(&place, &["t"]).await;
         let mut f = Failure::new("f", "t", 1, "k", "ann", 1, "x");
         f.summary = "x".repeat(1025);
         assert!(matches!(
@@ -373,8 +378,17 @@ fn lesson(id: &str, failure: &str) -> Lesson {
     )
 }
 
-async fn with_failure(place: &Place) -> Db {
+/// A store with the tasks `ids`.
+async fn with_tasks(place: &Place, ids: &[&str]) -> Db {
     let s = place.store().await;
+    for id in ids {
+        s.insert_task(id, "work", 1).await.unwrap();
+    }
+    s
+}
+
+async fn with_failure(place: &Place) -> Db {
+    let s = with_tasks(place, &["t"]).await;
     s.insert_failure(&failure("f")).await.unwrap();
     s
 }
@@ -453,7 +467,6 @@ async fn a_restore_keeps_records_of_a_failure_that_is_not_there() {
 async fn the_records_of_a_removed_task_stay() {
     for place in Place::all("failure_removed_task") {
         let s = with_failure(&place).await;
-        s.insert_task("t", "work", 1).await.unwrap();
         s.insert_lesson(&lesson("l", "f")).await.unwrap();
         place
             .sql(&["DELETE FROM tasks WHERE id = 't'".into()])
@@ -490,12 +503,13 @@ const EVENT_FIELDS: [Field<FailureEvent>; 4] = [
     ("author", 200, |e, v| e.author = v),
     ("result", 1024, |e, v| e.result = v),
 ];
-const LESSON_FIELDS: [Field<Lesson>; 5] = [
+const LESSON_FIELDS: [Field<Lesson>; 6] = [
     ("id", 1024, |l, v| l.id = v),
     ("failure", 1024, |l, v| l.failure = v),
     ("repo", 200, |l, v| l.repo = v),
     ("path", 1024, |l, v| l.paths = vec![v]),
     ("text", 1000, |l, v| l.text = v),
+    ("test", 1024, |l, v| l.test = Some(v)),
 ];
 
 /// Every record with one field set to each of `values`, to be refused.
@@ -533,6 +547,12 @@ fn with_each_field(values: impl Fn(usize) -> Vec<String>) -> Vec<(String, Snapsh
     out
 }
 
+/// Without `task` and `author`, which take what a task id and a claim owner may be.
+fn strict(mut boards: Vec<(String, Snapshot)>) -> Vec<(String, Snapshot)> {
+    boards.retain(|(name, _)| !["task", "author"].contains(&name.as_str()));
+    boards
+}
+
 /// The insert and the restore both refuse each of `boards`, and write nothing.
 async fn refused_everywhere(test: &str, boards: &[(String, Snapshot)]) {
     for place in Place::all(test) {
@@ -568,6 +588,7 @@ async fn every_text_field_takes_its_limit_and_not_one_byte_more() {
     for place in Place::all("failure_at") {
         let s = with_failure(&place).await;
         let long = "x".repeat(1024);
+        s.insert_task(&"x".repeat(1024), "work", 1).await.unwrap();
         s.insert_failure(&failure(&long)).await.unwrap();
         for (i, (_, max, set)) in FAILURE_FIELDS.iter().enumerate() {
             let mut f = failure(&format!("g{i}"));
@@ -616,7 +637,7 @@ async fn control_characters_and_other_line_ends_are_refused() {
         "a\u{7f}",
     ];
     let values = |_| odd.map(str::to_owned).to_vec();
-    refused_everywhere("failure_controls", &with_each_field(values)).await;
+    refused_everywhere("failure_controls", &strict(with_each_field(values))).await;
 }
 
 #[tokio::test]
@@ -625,7 +646,7 @@ async fn a_required_field_is_not_empty() {
         .into_iter()
         .filter(|(name, _)| !["start_commit", "fingerprint", "result"].contains(&name.as_str()))
         .collect();
-    refused_everywhere("failure_empty", &boards).await;
+    refused_everywhere("failure_empty", &strict(boards)).await;
     for place in Place::all("failure_optional") {
         let s = with_failure(&place).await;
         // `failure` leaves the commit and the fingerprint empty.
@@ -728,5 +749,245 @@ async fn the_events_have_an_index_on_their_failure() {
         place
             .sql(&["DROP INDEX failure_events_failure".into()])
             .await;
+    }
+}
+
+/// A failure is recorded for a task on the board. A restore takes a board as it is.
+#[tokio::test]
+async fn a_failure_for_a_task_that_is_not_there_is_refused() {
+    for place in Place::all("failure_no_task") {
+        let s = with_failure(&place).await;
+        let mut lost = failure("lost");
+        lost.task = "nowhere".into();
+        assert_code(s.insert_failure(&lost).await, "no_such_task", &place);
+        lost.parent = Some("f".into());
+        assert_code(s.insert_failure(&lost).await, "no_such_task", &place);
+        lost.parent = Some("nowhere".into());
+        assert_code(s.insert_failure(&lost).await, "no_such_task", &place);
+        assert_eq!(s.list_failures().await.unwrap(), [failure("f")]);
+
+        // A record that was stored is still the same after its task was removed.
+        place
+            .sql(&["DELETE FROM tasks WHERE id = 't'".into()])
+            .await;
+        s.insert_failure(&failure("f")).await.unwrap();
+
+        let s = place.store().await;
+        place.sql(&["DELETE FROM failures".into()]).await;
+        let mut board = Snapshot::default();
+        board.failures.push(lost);
+        s.restore(&board, 10).await.unwrap();
+        assert_eq!(s.snapshot().await.unwrap(), board, "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn author_and_task_take_what_a_claim_and_a_task_id_may_be() {
+    let odd = ["", " ", "Ann Smith", "a/", "a\rb", "a\u{2028}b", "a\u{1b}b"];
+    for place in Place::all("failure_who") {
+        let s = place.store().await;
+        for (i, value) in odd.into_iter().enumerate() {
+            s.insert_task(value, "work", 1).await.unwrap();
+            assert!(
+                s.claim_task_leased(value, value, 0, 2, 100).await.unwrap(),
+                "{value:?}"
+            );
+            let mut f = failure(&format!("f{i}"));
+            f.task = value.into();
+            f.author = value.into();
+            s.insert_failure(&f).await.unwrap();
+            let mut e = event(&format!("e{i}"), &f.id);
+            e.author = value.into();
+            s.insert_failure_event(&e).await.unwrap();
+            assert_eq!(s.get_failure(&f.id).await.unwrap(), Some(f));
+            assert_eq!(s.list_failure_events(&e.failure).await.unwrap(), [e]);
+        }
+        let board = s.snapshot().await.unwrap();
+        let target = place.store().await;
+        place
+            .sql(
+                &[
+                    "DELETE FROM failures",
+                    "DELETE FROM failure_events",
+                    "DELETE FROM tasks",
+                ]
+                .map(str::to_owned),
+            )
+            .await;
+        target.restore(&board, 10).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_claim_version_below_0_is_refused() {
+    let mut bad = failure("g");
+    bad.claim_version = -1;
+    let mut board = Snapshot::default();
+    board.failures.push(bad);
+    refused_everywhere("failure_version", &[("claim_version".to_owned(), board)]).await;
+    for place in Place::all("failure_version_0") {
+        let s = with_failure(&place).await;
+        let mut zero = failure("g");
+        zero.claim_version = 0;
+        s.insert_failure(&zero).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn text_of_only_white_space_is_refused() {
+    let blank = ["   ", "\n\n", "\t", "\n\n\n\n\n", "\u{3000}"];
+    let values = |_| blank.map(str::to_owned).to_vec();
+    refused_everywhere("failure_blank", &strict(with_each_field(values))).await;
+}
+
+#[tokio::test]
+async fn a_refused_record_is_named() {
+    let mut bad_failure = failure("g");
+    bad_failure.summary = String::new();
+    let mut bad_event = event("e", "f");
+    bad_event.what = "done".into();
+    let mut bad_lesson = lesson("l", "f");
+    bad_lesson.state = "done".into();
+    let mut boards = [
+        Snapshot::default(),
+        Snapshot::default(),
+        Snapshot::default(),
+    ];
+    boards[0].failures.push(bad_failure);
+    boards[1].failure_events.push(bad_event);
+    boards[2].lessons.push(bad_lesson);
+    for place in Place::all("failure_named") {
+        let s = place.store().await;
+        for (board, says) in boards
+            .iter()
+            .zip(["failure g: ", "failure event e: ", "lesson l: "])
+        {
+            match s.restore(board, 10).await {
+                Err(Error::Refused { message, .. }) => {
+                    assert!(message.starts_with(says), "{message}");
+                }
+                other => panic!("{}: {other:?}", place.name()),
+            }
+        }
+    }
+}
+
+fn assert_differs(result: Result<(), Error>, field: &str, place: &Place) {
+    match result {
+        Err(Error::Refused { code, message }) => {
+            assert_eq!(code, "already_exists", "{field}, {}", place.name());
+            let says = format!("has a different `{field}`");
+            assert!(message.ends_with(&says), "{}: {message}", place.name());
+        }
+        other => panic!("{field}, {}: {other:?}", place.name()),
+    }
+}
+
+/// One way in which a record differs: the field and how to change it.
+type Change<T> = (&'static str, fn(&mut T));
+
+const FAILURE_CHANGES: [Change<Failure>; 10] = [
+    ("task", |f| f.task = "u".into()),
+    ("claim_version", |f| f.claim_version = 2),
+    ("kind", |f| f.kind = "build".into()),
+    ("author", |f| f.author = "bob".into()),
+    ("ts", |f| f.ts = 9),
+    ("start_commit", |f| f.start_commit = "abc".into()),
+    ("fingerprint", |f| f.fingerprint = "abc".into()),
+    ("summary", |f| f.summary = "other".into()),
+    ("files", |f| f.files = vec![FailureFile::new("a", "h", 1)]),
+    ("parent", |f| f.parent = Some("f".into())),
+];
+const EVENT_CHANGES: [Change<FailureEvent>; 5] = [
+    ("failure", |e| e.failure = "g".into()),
+    ("ts", |e| e.ts = 9),
+    ("what", |e| e.what = "proof".into()),
+    ("author", |e| e.author = "bob".into()),
+    ("result", |e| e.result = "other".into()),
+];
+const LESSON_CHANGES: [Change<Lesson>; 5] = [
+    ("failure", |l| l.failure = "g".into()),
+    ("repo", |l| l.repo = "web".into()),
+    ("paths", |l| l.paths = vec!["src/b.rs".into()]),
+    ("text", |l| l.text = "other".into()),
+    ("test", |l| l.test = Some("a_test".into())),
+];
+
+#[tokio::test]
+async fn another_record_with_the_id_is_refused_with_the_field_that_differs() {
+    for place in Place::all("failure_differs") {
+        let s = with_failure(&place).await;
+        s.insert_task("u", "work", 1).await.unwrap();
+        s.insert_failure(&failure("g")).await.unwrap();
+        s.insert_failure_event(&event("e", "f")).await.unwrap();
+        s.insert_lesson(&lesson("l", "f")).await.unwrap();
+        let before = s.snapshot().await.unwrap();
+        for (field, change) in FAILURE_CHANGES {
+            let mut other = failure("g");
+            change(&mut other);
+            assert_differs(s.insert_failure(&other).await, field, &place);
+        }
+        for (field, change) in EVENT_CHANGES {
+            let mut other = event("e", "f");
+            change(&mut other);
+            assert_differs(s.insert_failure_event(&other).await, field, &place);
+        }
+        for (field, change) in LESSON_CHANGES {
+            let mut other = lesson("l", "f");
+            change(&mut other);
+            assert_differs(s.insert_lesson(&other).await, field, &place);
+        }
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+
+        let mut moved = lesson("l", "f");
+        moved.state = "parked".into();
+        moved.times_shown = 7;
+        moved.times_failed_after = 7;
+        s.insert_lesson(&moved).await.unwrap();
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+    }
+}
+
+/// Ids in the order of their bytes, which no locale's order is, and events of one time that
+/// differ in one field each, with ids in the opposite order.
+fn ordered() -> Snapshot {
+    let ids = ["B", "a", "é"];
+    let mut board = Snapshot::default();
+    for id in ids {
+        board.failures.push(failure(id));
+        board.lessons.push(lesson(id, "B"));
+    }
+    let same = |id: &str, failure: &str, what: &str, author: &str, result: &str| {
+        FailureEvent::new(id, failure, 2, what, author, result)
+    };
+    board.failure_events = vec![
+        same("9", "B", "proof", "ann", "a"),
+        same("8", "B", "rerun", "B", "a"),
+        same("7", "B", "rerun", "a", "B"),
+        same("6", "B", "rerun", "a", "a"),
+        same("é", "B", "rerun", "a", "é"),
+        same("B", "B", "solved", "a", "a"),
+        same("a", "B", "solved", "a", "a"),
+        same("5", "a", "parked", "a", "a"),
+        same("4", "é", "parked", "a", "a"),
+    ];
+    board
+}
+
+#[tokio::test]
+async fn records_come_back_in_the_order_of_their_bytes() {
+    let expected = ordered();
+    let mut given = expected.clone();
+    given.failures.reverse();
+    given.failure_events.reverse();
+    given.lessons.reverse();
+    for place in Place::all("failure_order") {
+        let s = place.store().await;
+        s.restore(&given, 10).await.unwrap();
+        assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
+        assert_eq!(s.list_failures().await.unwrap(), expected.failures);
+        assert_eq!(s.list_lessons().await.unwrap(), expected.lessons);
+        let of_b = &expected.failure_events[..7];
+        assert_eq!(s.list_failure_events("B").await.unwrap(), of_b);
     }
 }

@@ -51,7 +51,7 @@ async fn an_upgrade_from_alpha_2_keeps_every_row_and_adds_the_new_tables() {
         let name = place.name();
         assert_eq!(SCHEMA_NUMBER, 7);
         let mut after = columns(&place).await;
-        assert_eq!(after.len(), before.len() + 34, "{name}");
+        assert_eq!(after.len(), before.len() + 35, "{name}");
         after.retain(|c| !before.contains(c));
         let new = [
             ("failure_events", "id", true),
@@ -79,6 +79,7 @@ async fn an_upgrade_from_alpha_2_keeps_every_row_and_adds_the_new_tables() {
             ("lessons", "state", true),
             ("lessons", "times_shown", false),
             ("lessons", "times_failed_after", false),
+            ("lessons", "test", true),
             ("repo_limits", "repo", true),
             ("repo_limits", "max_claims", false),
             ("task_blockers", "task", true),

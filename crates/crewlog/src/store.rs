@@ -586,7 +586,8 @@ pub trait Store {
     /// Records a failure. Sending the same one again changes nothing.
     ///
     /// `Error::Refused` with the code `already_exists`: another failure has the id.
-    /// `no_such_failure`: the `parent` is not there. `invalid`: see [`crate::check_failure`],
+    /// `no_such_task`: there is no task `task`. `no_such_failure`: the `parent` is not
+    /// there. `invalid`: see [`crate::check_failure`],
     /// or the failure is its own `parent`.
     fn insert_failure(&self, failure: &Failure) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_failure(&self, id: &str) -> impl Future<Output = Result<Option<Failure>, Error>> + Send;

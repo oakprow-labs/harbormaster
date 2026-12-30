@@ -104,7 +104,8 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
             text TEXT NOT NULL,
             state TEXT NOT NULL,
             times_shown BIGINT NOT NULL,
-            times_failed_after BIGINT NOT NULL
+            times_failed_after BIGINT NOT NULL,
+            test TEXT
         )",
     ],
 ];
@@ -117,7 +118,7 @@ const FAILURE: &str = "id, task, claim_version, kind, author, ts, start_commit, 
 const FAILURE_EVENT: &str = "id, failure, ts, what, author, result";
 
 /// The columns `lesson` reads.
-const LESSON: &str = "id, failure, repo, paths, text, state, times_shown, times_failed_after";
+const LESSON: &str = "id, failure, repo, paths, text, state, times_shown, times_failed_after, test";
 
 /// One more of a count of a lesson, which stops at the largest number.
 fn count_one(column: &str, marker: &str) -> String {
@@ -332,6 +333,7 @@ fn lesson(row: &PgRow) -> Result<Lesson, sqlx::Error> {
         repo: row.try_get(2)?,
         paths,
         text: row.try_get(4)?,
+        test: row.try_get(8)?,
         state: row.try_get(5)?,
         times_shown: row.try_get(6)?,
         times_failed_after: row.try_get(7)?,
@@ -994,7 +996,8 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
             .await
             .map_err(|cause| refused_row("failure event", &e.id, &cause))?;
     }
-    let insert = format!("INSERT INTO lessons ({LESSON}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)");
+    let insert =
+        format!("INSERT INTO lessons ({LESSON}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)");
     for l in &board.lessons {
         sqlx::query(AssertSqlSafe(insert.as_str()))
             .bind(&l.id)
@@ -1005,6 +1008,7 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
             .bind(&l.state)
             .bind(l.times_shown)
             .bind(l.times_failed_after)
+            .bind(&l.test)
             .execute(&mut *conn)
             .await
             .map_err(|cause| refused_row("lesson", &l.id, &cause))?;
@@ -1480,7 +1484,8 @@ impl Store for PgStore {
         let sql = format!(
             "INSERT INTO failures ({FAILURE})
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE CAST(? AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM failures WHERE id = ?)
+             WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?)
+               AND (CAST(? AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM failures WHERE id = ?))
              ON CONFLICT (id) DO NOTHING"
         );
         let changed = self
@@ -1496,6 +1501,7 @@ impl Store for PgStore {
                     .bind(&f.summary)
                     .bind(&files)
                     .bind(&f.parent)
+                    .bind(&f.task)
                     .bind(&f.parent)
                     .bind(&f.parent)
             })
@@ -1504,8 +1510,11 @@ impl Store for PgStore {
             return Ok(());
         }
         let stored = self.get_failure(&f.id).await?;
+        if stored.is_none() && self.get_task(&f.task).await?.is_none() {
+            return Err(crate::no_such_task(&f.task));
+        }
         let parent = f.parent.as_deref().unwrap_or_default();
-        failures::not_written("failure", stored, |s| s == f, parent)
+        failures::not_written("failure", stored, |s| s.differs(f), parent)
     }
 
     async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
@@ -1548,7 +1557,7 @@ impl Store for PgStore {
         let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = $1");
         let query = sqlx::query(AssertSqlSafe(sql)).bind(&e.id);
         let stored = read_all(query, &self.pool, failure_event).await?.pop();
-        failures::not_written("event", stored, |s| s == e, &e.failure)
+        failures::not_written("event", stored, |s| s.differs(e), &e.failure)
     }
 
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
@@ -1566,7 +1575,7 @@ impl Store for PgStore {
         let paths = json::encode_paths(&l.paths);
         let sql = format!(
             "INSERT INTO lessons ({LESSON})
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM failures WHERE id = ?)
              ON CONFLICT (id) DO NOTHING"
         );
@@ -1580,6 +1589,7 @@ impl Store for PgStore {
                     .bind(&l.state)
                     .bind(l.times_shown)
                     .bind(l.times_failed_after)
+                    .bind(&l.test)
                     .bind(&l.failure)
             })
             .await?;
@@ -1587,7 +1597,7 @@ impl Store for PgStore {
             return Ok(());
         }
         let stored = self.get_lesson(&l.id).await?;
-        failures::not_written("lesson", stored, |s| s.same_record(l), &l.failure)
+        failures::not_written("lesson", stored, |s| s.differs(l), &l.failure)
     }
 
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {

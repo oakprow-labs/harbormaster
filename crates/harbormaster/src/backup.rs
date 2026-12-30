@@ -152,6 +152,7 @@ struct LessonRow {
     state: String,
     times_shown: i64,
     times_failed_after: i64,
+    test: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -357,6 +358,7 @@ impl From<&Lesson> for LessonRow {
             state: l.state.clone(),
             times_shown: l.times_shown,
             times_failed_after: l.times_failed_after,
+            test: l.test.clone(),
         }
     }
 }
@@ -367,6 +369,7 @@ impl From<LessonRow> for Lesson {
         l.state = row.state;
         l.times_shown = row.times_shown;
         l.times_failed_after = row.times_failed_after;
+        l.test = row.test;
         l
     }
 }

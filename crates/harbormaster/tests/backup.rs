@@ -779,6 +779,7 @@ fn board_with_failures() -> Snapshot {
     lesson.state = "active".into();
     lesson.times_shown = 3;
     lesson.times_failed_after = 1;
+    lesson.test = Some("tests/a.rs::é".into());
     board.lessons.push(lesson);
     board
 }
@@ -793,6 +794,7 @@ fn failure_memory_is_written_and_read_back() {
         "{text}"
     );
     assert!(text.contains(r#""lesson":{"id":"l1""#), "{text}");
+    assert!(text.contains(r#""test":"tests/a.rs::é""#), "{text}");
     assert!(
         text.contains(r#""failures":2,"failure_events":3,"lessons":1"#),
         "{text}"
@@ -872,4 +874,63 @@ fn a_repeated_event_id_is_refused() {
         Err(Error::RepeatedId { line: 3, id }) => assert_eq!(id, "e"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_wrong_count_of_failure_memory_is_refused() {
+    let text = written(&board_with_failures());
+    let lines: Vec<_> = text.lines().collect();
+    let lines = &lines[..lines.len() - 1];
+    let counts = |failures, events, lessons| {
+        format!(
+            r#""tasks":2,"notes":2,"repo_limits":2,"task_ends":2,"failures":{failures},"failure_events":{events},"lessons":{lessons}"#
+        )
+    };
+    read(sealed_with(lines, &counts(2, 3, 1))).unwrap();
+    for stated in [1, 3] {
+        let e = read(sealed_with(lines, &counts(stated, 3, 1))).unwrap_err();
+        assert!(
+            matches!(e, Error::FailureCount { stated: s, found: 2 } if s == stated),
+            "{e:?}"
+        );
+    }
+    for stated in [2, 4] {
+        let e = read(sealed_with(lines, &counts(2, stated, 1))).unwrap_err();
+        assert!(
+            matches!(e, Error::FailureEventCount { stated: s, found: 3 } if s == stated),
+            "{e:?}"
+        );
+    }
+    for stated in [0, 2] {
+        let e = read(sealed_with(lines, &counts(2, 3, stated))).unwrap_err();
+        assert!(
+            matches!(e, Error::LessonCount { stated: s, found: 1 } if s == stated),
+            "{e:?}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_failure_or_lesson_id_is_refused() {
+    let header = r#"{"backup":{"format":1,"schema":7,"made_by":"9","taken_at":0}}"#;
+    let failure = r#"{"failure":{"id":"f","task":"t","claim_version":1,"kind":"k","author":"ann","ts":1,"start_commit":"","fingerprint":"","summary":"s","files":[],"parent":null}}"#;
+    let lesson = r#"{"lesson":{"id":"l","failure":"f","repo":"r","paths":[],"text":"x","state":"new","times_shown":0,"times_failed_after":0}}"#;
+    for (line, counts, repeated) in [
+        (failure, r#""tasks":0,"notes":0,"failures":2"#, "f"),
+        (lesson, r#""tasks":0,"notes":0,"lessons":2"#, "l"),
+    ] {
+        match read(sealed_with(&[header, line, line], counts)) {
+            Err(Error::RepeatedId { line: 3, id }) => assert_eq!(id, repeated),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_refused_failure_memory_row_is_named() {
+    let header = r#"{"backup":{"format":1,"schema":7,"made_by":"9","taken_at":0}}"#;
+    let lesson = r#"{"lesson":{"id":"l7","failure":"f","repo":"r","paths":[],"text":"x","state":"done","times_shown":0,"times_failed_after":0}}"#;
+    let counts = r#""tasks":0,"notes":0,"lessons":1"#;
+    let (_, reason) = bad_line(&sealed_with(&[header, lesson], counts));
+    assert!(reason.starts_with("lesson l7: "), "{reason}");
 }

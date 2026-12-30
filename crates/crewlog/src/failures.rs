@@ -5,7 +5,7 @@
 use crate::{Error, check_not_negative, invalid};
 
 /// The longest id of a failure, an event or a lesson, the longest name of a task in one of
-/// them, and the longest path, in bytes.
+/// them, and the longest path or name of a test, in bytes.
 const MAX_ID_BYTES: usize = crate::MAX_ID_BYTES;
 /// The longest kind, author, repo, commit, fingerprint or file hash, in bytes.
 const MAX_WORD_BYTES: usize = crate::MAX_NAME_BYTES;
@@ -138,6 +138,8 @@ pub struct Lesson {
     pub repo: String,
     pub paths: Vec<String>,
     pub text: String,
+    /// The test that the lesson promises, by name, if it names one.
+    pub test: Option<String>,
     /// One of [`LESSON_STATES`].
     pub state: String,
     pub times_shown: i64,
@@ -158,30 +160,113 @@ impl Lesson {
             repo: repo.into(),
             paths,
             text: text.into(),
+            test: None,
             state: LESSON_STATES[0].into(),
             times_shown: 0,
             times_failed_after: 0,
         }
     }
 
-    /// Whether `other` is this lesson sent again. The state and the counts may have moved.
-    pub(crate) fn same_record(&self, other: &Self) -> bool {
-        (&self.failure, &self.repo, &self.paths, &self.text)
-            == (&other.failure, &other.repo, &other.paths, &other.text)
+    /// The first field in which `other`, with the same id, is another lesson. The state
+    /// and the counts may have moved.
+    pub(crate) fn differs(&self, other: &Self) -> Option<&'static str> {
+        let Self {
+            id: _,
+            failure,
+            repo,
+            paths,
+            text,
+            test,
+            state: _,
+            times_shown: _,
+            times_failed_after: _,
+        } = self;
+        first_differing([
+            ("failure", *failure == other.failure),
+            ("repo", *repo == other.repo),
+            ("paths", *paths == other.paths),
+            ("text", *text == other.text),
+            ("test", *test == other.test),
+        ])
     }
 }
 
-/// Free text, which is shown to agents and in terminals: 1 to `max` bytes, and no control
-/// character or line end but line feed and tab.
-fn check_free(field: &str, value: &str, max: usize) -> Result<(), Error> {
-    crate::check_text(field, value)?;
-    if value.is_empty() {
-        return Err(invalid(format!("`{field}` must not be empty")));
+impl Failure {
+    /// The first field in which `other`, with the same id, is another failure.
+    pub(crate) fn differs(&self, other: &Self) -> Option<&'static str> {
+        let Self {
+            id: _,
+            task,
+            claim_version,
+            kind,
+            author,
+            ts,
+            start_commit,
+            fingerprint,
+            summary,
+            files,
+            parent,
+        } = self;
+        first_differing([
+            ("task", *task == other.task),
+            ("claim_version", *claim_version == other.claim_version),
+            ("kind", *kind == other.kind),
+            ("author", *author == other.author),
+            ("ts", *ts == other.ts),
+            ("start_commit", *start_commit == other.start_commit),
+            ("fingerprint", *fingerprint == other.fingerprint),
+            ("summary", *summary == other.summary),
+            ("files", *files == other.files),
+            ("parent", *parent == other.parent),
+        ])
     }
+}
+
+impl FailureEvent {
+    /// The first field in which `other`, with the same id, is another event.
+    pub(crate) fn differs(&self, other: &Self) -> Option<&'static str> {
+        let Self {
+            id: _,
+            failure,
+            ts,
+            what,
+            author,
+            result,
+        } = self;
+        first_differing([
+            ("failure", *failure == other.failure),
+            ("ts", *ts == other.ts),
+            ("what", *what == other.what),
+            ("author", *author == other.author),
+            ("result", *result == other.result),
+        ])
+    }
+}
+
+fn first_differing<const N: usize>(fields: [(&'static str, bool); N]) -> Option<&'static str> {
+    let differing = fields.into_iter().find(|(_, same)| !same);
+    differing.map(|(field, _)| field)
+}
+
+/// A claim owner or a task id, which may be any text the databases hold.
+fn check_as_claimed(field: &str, value: &str, max: usize) -> Result<(), Error> {
+    crate::check_text(field, value)?;
     if value.len() > max {
         return Err(invalid(format!(
             "`{field}` must be at most {max} bytes, not {}",
             value.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Free text, which is shown to agents and in terminals: 1 to `max` bytes, not only white
+/// space, and no control character or line end but line feed and tab.
+fn check_free(field: &str, value: &str, max: usize) -> Result<(), Error> {
+    check_as_claimed(field, value, max)?;
+    if value.trim().is_empty() {
+        return Err(invalid(format!(
+            "`{field}` must not be empty or only white space"
         )));
     }
     let refused = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
@@ -217,12 +302,27 @@ fn check_listed(field: &str, value: &str, listed: &[&str]) -> Result<(), Error> 
     )))
 }
 
+/// Says which record was refused, as a restore and a backup file have many.
+fn named(what: &str, id: &str, checked: Result<(), Error>) -> Result<(), Error> {
+    checked.map_err(|e| match e {
+        Error::Refused { code, message } => Error::Refused {
+            code,
+            message: format!("{what} {}: {message}", crate::shown(id)),
+        },
+        other => other,
+    })
+}
+
 /// Refuses a failure that the databases must not hold.
 pub fn check_failure(failure: &Failure) -> Result<(), Error> {
+    named("failure", &failure.id, check_failure_fields(failure))
+}
+
+fn check_failure_fields(failure: &Failure) -> Result<(), Error> {
     check_free("id", &failure.id, MAX_ID_BYTES)?;
-    check_free("task", &failure.task, MAX_ID_BYTES)?;
+    check_as_claimed("task", &failure.task, MAX_ID_BYTES)?;
     check_word("kind", &failure.kind)?;
-    check_word("author", &failure.author)?;
+    check_as_claimed("author", &failure.author, MAX_WORD_BYTES)?;
     check_not_negative("claim_version", failure.claim_version)?;
     for (field, value) in [
         ("start_commit", &failure.start_commit),
@@ -256,10 +356,14 @@ pub(crate) fn check_new_failure(failure: &Failure) -> Result<(), Error> {
 
 /// Refuses an event that the databases must not hold.
 pub fn check_failure_event(event: &FailureEvent) -> Result<(), Error> {
+    named("failure event", &event.id, check_event_fields(event))
+}
+
+fn check_event_fields(event: &FailureEvent) -> Result<(), Error> {
     check_free("id", &event.id, MAX_ID_BYTES)?;
     check_free("failure", &event.failure, MAX_ID_BYTES)?;
     check_listed("what", &event.what, &FAILURE_EVENTS)?;
-    check_word("author", &event.author)?;
+    check_as_claimed("author", &event.author, MAX_WORD_BYTES)?;
     if !event.result.is_empty() {
         check_free("result", &event.result, MAX_EVENT_RESULT_BYTES)?;
     }
@@ -268,6 +372,10 @@ pub fn check_failure_event(event: &FailureEvent) -> Result<(), Error> {
 
 /// Refuses a lesson that the databases must not hold.
 pub fn check_lesson(lesson: &Lesson) -> Result<(), Error> {
+    named("lesson", &lesson.id, check_lesson_fields(lesson))
+}
+
+fn check_lesson_fields(lesson: &Lesson) -> Result<(), Error> {
     check_free("id", &lesson.id, MAX_ID_BYTES)?;
     check_free("failure", &lesson.failure, MAX_ID_BYTES)?;
     check_word("repo", &lesson.repo)?;
@@ -282,17 +390,21 @@ pub fn check_lesson(lesson: &Lesson) -> Result<(), Error> {
             "`text` must have at most {MAX_LESSON_LINES} lines, not {lines}"
         )));
     }
+    if let Some(test) = &lesson.test {
+        check_free("test", test, MAX_ID_BYTES)?;
+    }
     check_listed("state", &lesson.state, &LESSON_STATES)?;
     check_not_negative("times_shown", lesson.times_shown)?;
     check_not_negative("times_failed_after", lesson.times_failed_after)
 }
 
 /// The answer to an insert that wrote nothing. `stored` has the id of the record, and
-/// `same` says whether it is the same record; without one, the failure `needs` is missing.
+/// `differs` names a field if it is another record; without one, the failure `needs` is
+/// missing.
 pub(crate) fn not_written<T>(
     what: &str,
     stored: Option<T>,
-    same: impl FnOnce(&T) -> bool,
+    differs: impl FnOnce(&T) -> Option<&'static str>,
     needs: &str,
 ) -> Result<(), Error> {
     let refused = |code: &str, message| {
@@ -301,11 +413,11 @@ pub(crate) fn not_written<T>(
             message,
         })
     };
-    match stored {
-        Some(stored) if same(&stored) => Ok(()),
-        Some(_) => refused(
+    match stored.as_ref().map(differs) {
+        Some(None) => Ok(()),
+        Some(Some(field)) => refused(
             "already_exists",
-            format!("another {what} with this `id` exists"),
+            format!("another {what} with this `id` exists and has a different `{field}`"),
         ),
         None => refused(
             "no_such_failure",

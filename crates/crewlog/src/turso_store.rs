@@ -108,7 +108,8 @@ pub(crate) const STEPS: [Step; SCHEMA_NUMBER as usize] = [
             text TEXT NOT NULL,
             state TEXT NOT NULL,
             times_shown INTEGER NOT NULL,
-            times_failed_after INTEGER NOT NULL
+            times_failed_after INTEGER NOT NULL,
+            test TEXT
         )",
     ],
 ];
@@ -121,7 +122,7 @@ const FAILURE: &str = "id, task, claim_version, kind, author, ts, start_commit, 
 const FAILURE_EVENT: &str = "id, failure, ts, what, author, result";
 
 /// The columns `lesson` reads.
-const LESSON: &str = "id, failure, repo, paths, text, state, times_shown, times_failed_after";
+const LESSON: &str = "id, failure, repo, paths, text, state, times_shown, times_failed_after, test";
 
 /// One more of a count of a lesson, which stops at the largest number.
 fn count_one(column: &str, marker: &str) -> String {
@@ -471,6 +472,7 @@ fn lesson(row: &Row) -> Result<Lesson, turso::Error> {
         repo: text(row.get_value(2)?)?,
         paths,
         text: text(row.get_value(4)?)?,
+        test: nullable(row.get_value(8)?, text)?,
         state: text(row.get_value(5)?)?,
         times_shown: int(row.get_value(6)?)?,
         times_failed_after: int(row.get_value(7)?)?,
@@ -517,6 +519,7 @@ fn lesson_row(l: &Lesson) -> Vec<Value> {
         s(&l.state),
         Value::Integer(l.times_shown),
         Value::Integer(l.times_failed_after),
+        text_or_null(&l.test),
     ]
 }
 
@@ -1266,7 +1269,7 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
     for e in &board.failure_events {
         insert.execute(failure_event_row(e)).await?;
     }
-    let sql = format!("INSERT INTO lessons ({LESSON}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+    let sql = format!("INSERT INTO lessons ({LESSON}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
     let mut insert = conn.prepare(&sql).await?;
     for l in &board.lessons {
         insert.execute(lesson_row(l)).await?;
@@ -1751,15 +1754,19 @@ impl Store for TursoStore {
         let sql = format!(
             "INSERT INTO failures ({FAILURE})
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
-             WHERE ?11 IS NULL OR EXISTS (SELECT 1 FROM failures WHERE id = ?11)
+             WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?2)
+               AND (?11 IS NULL OR EXISTS (SELECT 1 FROM failures WHERE id = ?11))
              ON CONFLICT (id) DO NOTHING"
         );
         if self.run(&sql, failure_row(f)).await? == 1 {
             return Ok(());
         }
         let stored = self.get_failure(&f.id).await?;
+        if stored.is_none() && self.get_task(&f.task).await?.is_none() {
+            return Err(crate::no_such_task(&f.task));
+        }
         let parent = f.parent.as_deref().unwrap_or_default();
-        failures::not_written("failure", stored, |s| s == f, parent)
+        failures::not_written("failure", stored, |s| s.differs(f), parent)
     }
 
     async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
@@ -1786,7 +1793,12 @@ impl Store for TursoStore {
         }
         let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = ?1");
         let stored = self.look_up(&sql, vec![s(&e.id)], failure_event).await?;
-        failures::not_written("event", stored.into_iter().next(), |s| s == e, &e.failure)
+        failures::not_written(
+            "event",
+            stored.into_iter().next(),
+            |s| s.differs(e),
+            &e.failure,
+        )
     }
 
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
@@ -1801,7 +1813,7 @@ impl Store for TursoStore {
         crate::check_lesson(l)?;
         let sql = format!(
             "INSERT INTO lessons ({LESSON})
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
              WHERE EXISTS (SELECT 1 FROM failures WHERE id = ?2)
              ON CONFLICT (id) DO NOTHING"
         );
@@ -1809,7 +1821,7 @@ impl Store for TursoStore {
             return Ok(());
         }
         let stored = self.get_lesson(&l.id).await?;
-        failures::not_written("lesson", stored, |s| s.same_record(l), &l.failure)
+        failures::not_written("lesson", stored, |s| s.differs(l), &l.failure)
     }
 
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
