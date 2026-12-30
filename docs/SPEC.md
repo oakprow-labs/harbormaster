@@ -77,7 +77,7 @@ Schema number 5 changes no table: from it on a task can be `cancelled` (ADR 0068
 | `owner` | TEXT | who failed it; NULL for a cancelled one |
 | `ended_at` | integer | its `updated_at` before the reopen; NULL if it ended before schema number 2 |
 
-Failure memory, since schema number 7 ([ADR 0158](adr/0158-failure-memory.md)). Every column but `parent` is not null.
+Failure memory, since schema number 7 ([ADR 0164](adr/0164-failure-memory.md)). Every column but `parent` and `test` is not null.
 
 `failures`, one row for each thing that broke; never changed or deleted:
 | Column | Type | Meaning |
@@ -115,8 +115,9 @@ Failure memory, since schema number 7 ([ADR 0158](adr/0158-failure-memory.md)). 
 | `state` | TEXT | `new`, `active` or `parked` |
 | `times_shown` | integer | how often it was shown |
 | `times_failed_after` | integer | how often work failed although it was shown |
+| `test` | TEXT, nullable | the name of the test that the lesson promises |
 
-Limits, in bytes: ids, `task`, file names and paths 1,024; `summary` and `result` 1,024; `kind`, `author`, `repo`, `start_commit`, `fingerprint` and file hashes 200, and these have no spaces, no control characters and text on both sides of a `/`; `text` 1,000 and 5 lines. A failure names up to 32 files and a lesson up to 32 paths. Other text has no control character or line end but line feed and tab.
+Limits, in bytes: ids, `task`, file names, paths and `test` 1,024; `summary` and `result` 1,024; `kind`, `author`, `repo`, `start_commit`, `fingerprint` and file hashes 200. `kind`, `repo`, `start_commit` and `fingerprint` have no spaces, no control characters and text on both sides of a `/`. `task` and `author` take what a task id and a claim owner may be, also nothing; `text` 1,000 and 5 lines. A failure names up to 32 files and a lesson up to 32 paths. Other text is not only white space and has no control character or line end but line feed and tab. A failure for a task that does not exist is refused as `no_such_task`; a restore takes it.
 
 Records of a task that was removed stay, and so do records that point at a failure that was removed by hand.
 

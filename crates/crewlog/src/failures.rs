@@ -1,5 +1,5 @@
 //! Failure memory: failures, what happened to them later, and the lessons learned from
-//! them (ADR 0158). Failures and events are only added. A lesson's two counts rise; nothing
+//! them (ADR 0164). Failures and events are only added. A lesson's two counts rise; nothing
 //! else of it changes.
 
 use crate::{Error, check_not_negative, invalid};

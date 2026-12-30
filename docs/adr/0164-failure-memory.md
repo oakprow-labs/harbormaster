@@ -1,4 +1,4 @@
-# 158. Failure memory: failures, their events and lessons, with schema number 7
+# 164. Failure memory: failures, their events and lessons, with schema number 7
 
 Status: proposed, 2026-12-29.
 
@@ -21,24 +21,29 @@ after it is shown.
 - `failure_events(id, failure, ts, what, author, result)` holds what happened later to a
   failure. `what` is one of `replayed`, `rerun`, `solved`, `proof` or `parked`. Events
   are only added.
-- `lessons(id, failure, repo, paths, text, state, times_shown, times_failed_after)` holds
-  a lesson learned from a failure. `paths` is a JSON array of path strings. `state` is
-  `new`, `active` or `parked`, and `new` for a new lesson.
+- `lessons(id, failure, repo, paths, text, state, times_shown, times_failed_after, test)`
+  holds a lesson learned from a failure. `paths` is a JSON array of path strings. `state` is
+  `new`, `active` or `parked`, and `new` for a new lesson. `test`, which may be NULL,
+  names the test that the lesson promises.
 - The writer chooses each `id`, the key of its table, so that a record sent again after a
-  lost reply is stored once. Another record with the id is refused as `already_exists`.
-  For a lesson the state and the counts are not compared, since they may have moved.
-- An insert refuses an event or a lesson of a failure that is not there, and a failure
-  whose `parent` is not there, as `no_such_failure`, in the statement that writes. A
-  failure cannot be its own parent. A restore takes such records, so that a board with a
-  row removed by hand can still be restored.
-- Every field has a limit, in bytes: ids, `task`, file names and paths 1,024; `summary`
-  and `result` 1,024; `kind`, `author`, `repo`, `start_commit`, `fingerprint` and file
+  lost reply is stored once. Another record with the id is refused as `already_exists`,
+  with the first field that differs. For a lesson the state and the counts are not
+  compared, since they may have moved.
+- An insert refuses a failure whose `task` is not there as `no_such_task`, an event or a
+  lesson of a failure that is not there, and a failure whose `parent` is not there, as
+  `no_such_failure`, in the statement that writes. A failure cannot be its own parent. A
+  restore takes such records, so that a board with a row removed by hand can still be
+  restored.
+- Every field has a limit, in bytes: ids, `task`, file names, paths and `test` 1,024;
+  `summary` and `result` 1,024; `kind`, `author`, `repo`, `start_commit`, `fingerprint` and file
   hashes 200; a lesson's `text` 1,000 and 5 lines. A failure names at most 32 files and a
-  lesson at most 32 paths. `kind`, `author`, `repo`, `start_commit` and `fingerprint` are
-  names as in [ADR 0060](0060-refusal-codes-and-portable-text.md). Other text has no
-  control character or line end but line feed and tab. `start_commit`, `fingerprint` and
-  `result` may be empty; nothing else may. A size, a count and `claim_version` are 0 or
-  more. A restore and a backup file are checked in the same way.
+  lesson at most 32 paths. `kind`, `repo`, `start_commit` and `fingerprint` are names as
+  in [ADR 0060](0060-refusal-codes-and-portable-text.md). `task` and `author` take what a
+  task id and a claim owner may be: any text without U+0000, also none, up to the limit.
+  Other text is not only white space and has no control character or line end but line
+  feed and tab. `start_commit`, `fingerprint` and `result` may be empty, and `test` may
+  be NULL; nothing else may. A size, a count and `claim_version` are 0 or more. A restore
+  and a backup file are checked in the same way, and a refusal names the record.
 - `count_lesson_shown` and `count_lesson_failed_after` add one in the database and stop
   at the largest integer, so two callers at once both count.
 - Records of a removed task stay: nothing removes a failure, event or lesson with its
@@ -67,10 +72,14 @@ after it is shown.
 - Events without a key: a writer that repeats a call would store the event twice.
 - `serde_json` in `crewlog` for the two array columns: a new direct dependency, which
   needs the owner's yes, although `turso` already brings it into the build.
+- Names as in ADR 0060 for `author`, and free text for `task`: a worker that can claim
+  and fail a task could then not record why.
+- Accepting a failure for a task that is not there: a mistyped id would pass unnoticed.
+- The name of the test only in the `result` of a `proof` event: a lesson could not name
+  the test before it is proved, and adding a column after a release takes another schema
+  number.
 - A call that overwrites a lesson's state and counts: two callers at once would lose a
   count.
-- The server's arrival time, as `received_at` of notes: nothing sends these records over
-  the wire yet. Adding it after a release takes another schema number.
 
 ## Consequences
 
@@ -87,10 +96,16 @@ after it is shown.
 - A limit can be raised later, but a lowered one would make existing backups unreadable.
   A new state or event word needs no new table, but a build without it refuses a backup
   that has it.
+- The arrival time at the server, as `received_at` of notes, is open: nothing sends these
+  records over the wire yet, and no column holds it. It is to be decided with the server
+  request, before schema 7 is released.
+- Characters that turn the direction of text (U+202A to U+202E, U+2066 to U+2069) are
+  accepted, so a terminal may show such text in another order.
 - A count that is sent again after a lost reply is counted twice. No call changes a
   lesson's state yet.
 - Reading the lessons of one repo reads them all.
 
 Revisit: when a server request records failures, decide on the arrival time before
 schema 7 is released, and add a list of lessons by repo; when lessons are shown and
-tracked, add a call for the state. Only the arrival time would add a stored column.
+tracked, add a call for the state. The arrival time would add a stored column, and so
+would anything else that the request or the tracking needs to keep.
