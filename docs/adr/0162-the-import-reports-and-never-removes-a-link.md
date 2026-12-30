@@ -1,6 +1,6 @@
 # 162. The import reports what differs and never removes a link
 
-Status: accepted, 2026-12-29. Builds on [ADR 0133](0133-plan-file-with-one-item-per-step.md) and [ADR 0071](0071-create-a-task-with-its-brief.md).
+Status: proposed, 2026-12-30. Builds on [ADR 0133](0133-plan-file-with-one-item-per-step.md) and [ADR 0071](0071-create-a-task-with-its-brief.md).
 
 ## Context
 
@@ -8,10 +8,11 @@ IMPORT-2 puts the open items of a plan on the board, and may run again after the
 
 ## Decision
 
-- The import makes tasks and writes notes. It never removes a link. A link that the plan no longer names is reported, unless its blocker is `done`.
+- The import makes tasks and writes notes. It never removes a link. A link that the plan no longer makes, because the item no longer names it or the ticked item it names has a `cancelled` task, is reported unless its blocker is `done`.
 - A reported item is left as it was, or not made. The others are imported, and the command exits 1. An item that depends on one that has no task is reported too.
+- A problem from the reader makes the command exit 1 as well. The items the reader accepts are still imported.
 - A dependency counts as finished only if the reader accepts its item, the item is ticked and its task, if the import made one, is `done` or `cancelled`.
-- A ticked item with a `cancelled` task is not reported: a person ended that task, and the plan says the step is done.
+- A ticked item with a `cancelled` task is not reported: a person ended that task, and the plan says the step is done. A task that still waits for it is reported, since it would wait for ever.
 - The maker of the tasks and the author of the notes is `harbormaster`. A task of anyone else with an item's ID is reported and not touched or linked to.
 - A task has no repo.
 - A note is written if the item differs from the newest import note on the task, or from the task if there is none. Its id is made of the task, the title, the text and the id of the note before. Its time is at least one second later than that note's.
@@ -24,14 +25,15 @@ All of these are the author's own.
 
 - Removing a link that the plan no longer names: a task could be claimed before what it waits for is done, for a mistake in the plan or a task that somebody else made.
 - Stopping the whole import for one reported item: since no request adds a link, one new dependency would keep every later item out.
-- Reporting a `cancelled` task of a ticked item: nothing the plan can say would settle it.
+- Reporting a `cancelled` task of a ticked item by itself: nothing the plan can say would settle it.
+- Exit 0 when the reader skips some items: a script could not tell that part of the plan is missing from the board.
 - A note id made of the title and text alone: a text that comes back would write no note.
 - Checking the server's limits before sending: the limits would be kept in two places.
 - A second name, `import`, for the command.
 
 ## Consequences
 
-- A link that the plan no longer names stays until a person removes it.
+- A link that the plan no longer makes stays until a person removes it.
 - Note times can be a little ahead of the clock if a task gets several notes in one second.
 
 Revisit: if the board gets a request that adds a link, the import can add new dependencies instead of reporting them; that changes `compare` in `crates/harbormaster/src/import.rs`. If plans of several repos share a board, the command needs a repo argument, which can be added without breaking a caller.

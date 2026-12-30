@@ -119,7 +119,8 @@ pub async fn run(addr: &str) -> Result<(), Failure> {
         })
         .collect();
 
-    let (mut made, mut noted, mut reported) = (0, 0, false);
+    let (mut made, mut noted) = (0, 0);
+    let mut reported = !plan.problems.is_empty();
     for item in plan.items.iter().filter(|item| item.importable) {
         match import(&mut server, &mut board, item, &finished).await {
             Ok(Done::Made) => made += 1,
@@ -137,7 +138,7 @@ pub async fn run(addr: &str) -> Result<(), Failure> {
         "tasks made: {made}, notes written: {noted}, items left unchanged: {unchanged}"
     ));
     if reported {
-        return Err("some items were reported and left unchanged".into());
+        return Err("problems were reported; see above".into());
     }
     Ok(())
 }
@@ -218,11 +219,10 @@ async fn compare(
         .filter(|dep| !task.blocked_by.iter().any(|b| b.id == *dep))
         .filter(|dep| board.tasks.get(*dep).is_none_or(|t| t.state != "done"))
         .collect();
-    let depends_on = item.depends_on.as_deref().unwrap_or_default();
     let dropped: Vec<&str> = task
         .blocked_by
         .iter()
-        .filter(|b| b.state != "done" && !depends_on.contains(&b.id))
+        .filter(|b| b.state != "done" && !wanted.contains(&b.id.as_str()))
         .map(|b| b.id.as_str())
         .collect();
     let mut differs = Vec::new();
@@ -234,7 +234,7 @@ async fn compare(
     }
     if !dropped.is_empty() {
         differs.push(format!(
-            "{id} no longer depends on {} in the plan, but its task still waits for it",
+            "the plan no longer makes {id} wait for {}, but its task still does",
             dropped.join(", ")
         ));
     }

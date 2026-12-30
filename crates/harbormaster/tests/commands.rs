@@ -1936,8 +1936,8 @@ fn imports_twice(db: &Database) {
 - [ ] **F-1. Bad.** Bad.
   _Depends on: NOPE-1._
 ";
-    let out = import_plan(&server.addr, broken);
-    assert!(out.status.success(), "{}", said(&out));
+    let said = reports(&server.addr, broken);
+    assert!(said.contains("plan line 3: unknown ID NOPE-1"), "{said}");
     assert!(c.ask(&json!({"op":"get_task","id":"E-1"}))["task"]["id"] == "E-1");
     assert!(c.ask(&json!({"op":"get_task","id":"F-1"}))["task"].is_null());
 
@@ -1946,8 +1946,7 @@ fn imports_twice(db: &Database) {
 - [x] **A-1. Broken.**\n  _Depends on: NOPE-1._
 - [ ] **I-1. Fine.** Do I.
 ";
-    let out = import_plan(&server.addr, malformed_ticked);
-    assert!(out.status.success(), "{}", said(&out));
+    reports(&server.addr, malformed_ticked);
     assert!(c.ask(&json!({"op":"get_task","id":"I-1"}))["task"]["id"] == "I-1");
 }
 
@@ -2059,7 +2058,7 @@ fn an_import_never_removes_a_link_when_a_ticked_item_cannot_be_read() {
             "- [ ] **A-1. T.** Do it.",
             "- [x] **A-1. T.** Do it.\n  _Depends on: NOPE-1._",
         );
-        imported(&server.addr, &broken);
+        reports(&server.addr, &broken);
         let mut c = Conn::open(&server.addr);
         assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
         assert_eq!(task(&mut c, "B-1")["state"], "waiting");
@@ -2171,6 +2170,24 @@ fn a_cancelled_task_of_a_ticked_item_is_no_problem() {
         assert_eq!(reply["cancelled"], true, "{reply}");
         imported(&server.addr, &PAIR.replace("- [ ] **A-1.", "- [x] **A-1."));
         assert_eq!(task(&mut c, "B-1")["state"], "open", "{}", db.kind);
+    }
+}
+
+#[test]
+fn a_task_that_still_waits_for_a_cancelled_task_of_a_ticked_item_is_reported() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, PAIR);
+        let mut c = Conn::open(&server.addr);
+        let reply = c.ask(&json!({"op":"cancel_task","id":"A-1","expected_version":0}));
+        assert_eq!(reply["cancelled"], true, "{reply}");
+        let ticked = PAIR.replace("- [ ] **A-1.", "- [x] **A-1.");
+        let said = reports(&server.addr, &ticked);
+        assert!(said.contains("B-1") && said.contains("A-1"), "{said}");
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        let reply = c.ask(&json!({"op":"remove_blocker","id":"B-1","blocker":"A-1"}));
+        assert_eq!(reply["removed"], true, "{reply}");
+        imported(&server.addr, &ticked);
     }
 }
 

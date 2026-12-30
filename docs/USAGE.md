@@ -169,13 +169,13 @@ tasks made: 3, notes written: 0, items left unchanged: 12
 - Running it again leaves a task as it was, except that a changed title or text becomes one note on it. The newest such note has what the plan says now, also when a text goes back to an earlier one. A task that is `done` gets none.
 - No link is ever removed.
 - These are reported, and the item's task is left as it was, or not made. The other items are imported, and the command exits 1:
-  - an item that depends on something its task does not wait for, or whose task still waits for something the item no longer names;
-  - a ticked item whose task is `open`, `waiting`, `claimed` or `failed`. A `cancelled` one is no problem;
-  - a task with the item's ID that somebody else made;
+  - an item that depends on something its task does not wait for, or whose task still waits for something the item no longer names, or for a `cancelled` task of a ticked item;
+  - a ticked item whose task is `open`, `waiting`, `claimed` or `failed`. A `cancelled` one is no problem by itself;
+  - an unticked item whose ID belongs to a task that somebody else made;
   - an item that depends on one that has no task to link to, and so everything behind it;
   - an item that the server refuses, for example for more than 100 dependencies.
 - To settle a link that differs, send [`remove_blocker`](#a-task-that-waits-for-others) or change the plan. No request adds a link to a task that exists.
-- Problems from the reader go to stderr. An item the reader does not accept is skipped; if it accepts none, nothing is imported and the command exits 1.
+- Problems from the reader go to stderr and make the command exit 1. An item the reader does not accept is skipped and the others are imported; if it accepts none, nothing is imported.
 - An import that was cut off is completed by running it again.
 - A server of `0.2.0-alpha.2` or older cannot link tasks. The command notices this first, says that the server is too old and makes nothing.
 
