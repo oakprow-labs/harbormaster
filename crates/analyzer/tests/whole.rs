@@ -214,13 +214,26 @@ impl Scene {
         fs::read_dir(&self.streams).unwrap().count()
     }
 
+    fn log_is_ended(&self) -> bool {
+        self.log().contains(r#""status":"completed""#)
+    }
+
+    /// The writer keeps the raw files of a run beside its log.
+    fn raw_is_kept(&self) {
+        assert_eq!(self.run_folders(), 1);
+        for name in ["stream.jsonl", "about.json", "end.json"] {
+            assert!(!self.of_run(&self.streams, name).is_empty(), "{name}");
+        }
+    }
+
     /// Waits for the end of the analyzer's work and checks what is left.
     async fn is_flagged_once(&self) {
         until("the flags of the ended run", || {
             self.flags().ends_with("{\"done\":true}\n")
         })
         .await;
-        until("no raw folder", || self.run_folders() == 0).await;
+        until("an ended log", || self.log_is_ended()).await;
+        self.raw_is_kept();
         let flags: Vec<Value> = self
             .flags()
             .lines()
@@ -302,10 +315,7 @@ async fn a_run_ends_as_well_and_as_fast_with_the_analyzer_killed() {
     let took = scene.agent_run(|| drop(analyzer)).await;
 
     assert!(took < SOON, "{took:?}");
-    until("an ended log", || {
-        scene.log().contains(r#""status":"completed""#) && scene.run_folders() == 0
-    })
-    .await;
+    until("an ended log", || scene.log_is_ended()).await;
     assert!(!scene.flags().contains("repeat-failure"));
 
     let _analyzer = scene.analyzer();
