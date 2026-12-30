@@ -1,6 +1,9 @@
 //! Writes the log of one run while it goes on. Nothing is kept of where it
 //! stopped: after a stop or an error the stream is translated again from its
 //! start, and the log goes on after its last event.
+//!
+//! Following a run removes nothing: its raw files stay beside the ended log,
+//! which leaves out and cuts things. [`remove_run`] removes them.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, Write};
@@ -31,7 +34,7 @@ pub(crate) const ABOUT: &str = "about.json";
 const STREAM: &str = "stream.jsonl";
 const END: &str = "end.json";
 /// What is removed from a run folder. `about.json` goes last: a folder that
-/// still has it is looked at again.
+/// still has it says which run it is, so a removal can be taken up again.
 const RUN_FILES: [&str; 4] = [STREAM, END, "end.json.new", ABOUT];
 
 /// How a log is put on the disk. [`OsDisk`] does it; a test can fail instead.
@@ -39,7 +42,7 @@ pub trait Disk {
     fn write(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
     /// Returns once a file or a folder is on the disk.
     fn sync(&mut self, file: &File) -> io::Result<()>;
-    /// Removes a file of a run whose log is synced.
+    /// Removes a file of a run.
     fn remove(&mut self, file: &Path) -> io::Result<()> {
         fs::remove_file(file)
     }
@@ -63,7 +66,8 @@ impl Disk for OsDisk {
 pub enum Look {
     /// The run is not over, or its folder is not ready.
     Going,
-    /// The log is ended and synced, and the files of the run are removed.
+    /// The log is ended, written and synced. The files of the run stay as
+    /// they are.
     Ended,
     /// There is no run folder.
     Gone,
@@ -80,6 +84,8 @@ pub struct Follower {
     /// `None` until the first look, and again after an error.
     open: Option<Open>,
     left_alone: bool,
+    /// The ended log could not be put on the disk.
+    unsynced: bool,
 }
 
 /// A run whose stream and log are open.
@@ -117,6 +123,7 @@ impl Follower {
             max_log: MAX_LOG_SIZE,
             open: None,
             left_alone: false,
+            unsynced: false,
         }
     }
 
@@ -130,6 +137,9 @@ impl Follower {
     /// Appends what the stream has gained since the last look, and ends the log
     /// once the run is over. After an error the next look starts again from
     /// what is on the disk.
+    ///
+    /// A log found already ended is synced and not written. Only after this
+    /// follower failed to sync it is it written over itself first.
     pub fn look(&mut self, disk: &mut impl Disk, now: SystemTime) -> io::Result<Look> {
         if self.left_alone {
             return Ok(Look::LeftAlone);
@@ -149,13 +159,18 @@ impl Follower {
             Look::Going => self.open = Some(open),
             Look::Ended => {
                 let folder = run_folder(&self.logs, open.translator.trajectory_id())?;
-                settle(disk, &folder, &self.logs, false)?;
-                remove(disk, &self.raw)?;
+                self.settle(disk, &folder)?;
             }
             Look::LeftAlone => self.left_alone = true,
             Look::Gone => {}
         }
         Ok(look)
+    }
+
+    fn settle(&mut self, disk: &mut impl Disk, folder: &Path) -> io::Result<()> {
+        let settled = settle(disk, folder, &self.logs, self.unsynced);
+        self.unsynced = settled.is_err();
+        settled
     }
 
     /// Opens the stream and the log, and cuts an unfinished line off the log.
@@ -197,8 +212,7 @@ impl Follower {
             .as_ref()
             .is_some_and(|last| last.trajectory == about.run_id && last.id == "end");
         if ended {
-            settle(disk, &folder, &self.logs, true)?;
-            remove(disk, &self.raw)?;
+            self.settle(disk, &folder)?;
             return Ok(Started::Look(Look::Ended));
         }
         let stream = self.raw.join(STREAM);
@@ -370,9 +384,9 @@ impl Log {
     }
 }
 
-/// Puts an ended log and the folders that lead to it on the disk. A log from
-/// before is written again over itself first, for after a sync that failed the
-/// next one can succeed although the bytes never reached the disk.
+/// Puts an ended log and the folders that lead to it on the disk. With `again`
+/// the log is written over itself first, for after a sync that failed the next
+/// one can succeed although the bytes never reached the disk.
 fn settle(disk: &mut impl Disk, folder: &Path, logs: &Path, again: bool) -> io::Result<()> {
     let path = folder.join(LOG);
     let mut file = open_plain(&path, OpenOptions::new().read(true).write(true))?;
@@ -387,8 +401,13 @@ fn settle(disk: &mut impl Disk, folder: &Path, logs: &Path, again: bool) -> io::
     disk.sync(&File::open(logs)?)
 }
 
-/// Removes the files of a run, and then its folder if that left it empty.
-fn remove(disk: &mut impl Disk, raw: &Path) -> io::Result<()> {
+/// Removes the files of the run in `raw`, and then the folder if that left it
+/// empty. Other files stay. A removal that stopped half way can be run again,
+/// and a folder that is not there counts as removed.
+///
+/// It does not ask whether the run is over or its log is written: that is for
+/// the caller.
+pub fn remove_run(disk: &mut impl Disk, raw: &Path) -> io::Result<()> {
     match check_folder(raw) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         checked => checked?,
