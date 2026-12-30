@@ -198,6 +198,9 @@ fn reports_an_indented_box_outside_an_item() {
     }
     let plan = read("- Links\n  - [docs](x)\n  -[a](b)\n  - text [ ]\n1. [docs](x)\n1.5 [x] up\n");
     assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    let plan =
+        read("Notes\n  - [1] a footnote\n1. [1] a source\n  - [docs] text\n1. [docs] text\n");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
     let plan = after_b("  Text.\n  - [ ] **C-1. Text.**");
     assert!(plan.problems.is_empty(), "{:?}", plan.problems);
     assert_eq!(item(&plan, "A-1").text, "Do.\nText.\n- [ ] **C-1. Text.**");

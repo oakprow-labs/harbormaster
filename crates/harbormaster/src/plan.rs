@@ -120,6 +120,7 @@ fn report(problems: &mut Vec<Problem>, line: usize, message: impl Into<String>) 
 }
 
 /// Whether the line starts a bulleted or numbered entry with a checkbox, however it is spaced.
+/// A digit between the brackets makes a reference, not a checkbox.
 fn is_box(line: &str) -> bool {
     let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
     let after_marker = if number.len() < line.len() {
@@ -130,7 +131,11 @@ fn is_box(line: &str) -> bool {
     after_marker
         .and_then(|rest| rest.trim_start().strip_prefix('['))
         .and_then(|rest| rest.split_once(']'))
-        .is_some_and(|(mark, rest)| mark.chars().count() <= 1 && !rest.starts_with('('))
+        .is_some_and(|(mark, rest)| {
+            mark.chars().count() <= 1
+                && !mark.starts_with(|c: char| c.is_ascii_digit())
+                && !rest.starts_with('(')
+        })
 }
 
 /// The item whose first line is `raw`, and the words after its title.
