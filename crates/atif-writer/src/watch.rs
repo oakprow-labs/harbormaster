@@ -1,7 +1,7 @@
 //! Follows every run in `STREAMS` into `LOGS`. Once an hour it removes old
 //! logs, but none of a run that it still follows, and the raw files of ended
-//! runs whose log is old or gone. The caller calls [`Watch::look`] about once a
-//! second.
+//! runs whose log is old or gone. It also finishes a removal of raw files that
+//! stopped half way. The caller calls [`Watch::look`] about once a second.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -92,14 +92,16 @@ impl Watch {
                 return out;
             }
         }
-        if let Err(error) = self.find() {
+        let listed = self.find();
+        if let Err(error) = &listed {
             self.said
                 .once(format!("cannot list the runs: {error}"), &mut out);
         }
         self.runs
             .retain(|name, run| run.look(name, &self.streams, disk, now, &mut out));
-        // After the runs: what has just ended is counted.
-        if !within(self.cleaned, now, CLEAN_EVERY) {
+        // After the runs: what has just ended is counted. Not without the list:
+        // a run that is not in it yet would not count as followed.
+        if listed.is_ok() && !within(self.cleaned, now, CLEAN_EVERY) {
             self.cleaned = Some(now);
             self.clean(disk, now, &mut out);
         }
@@ -196,7 +198,13 @@ impl Watched {
             return true;
         }
         self.failed = None;
-        match self.follower.look(disk, now) {
+        let looked = self.follower.look(disk, now).and_then(|look| {
+            if !self.follower.left_over() {
+                return Ok(look);
+            }
+            remove_run(disk, &streams.join(name)).map(|()| Look::Gone)
+        });
+        match looked {
             Ok(Look::Going) => true,
             Ok(Look::Ended) => {
                 self.ended = true;

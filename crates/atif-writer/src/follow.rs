@@ -84,6 +84,9 @@ pub struct Follower {
     /// `None` until the first look, and again after an error.
     open: Option<Open>,
     left_alone: bool,
+    /// The run is over by the time in its `about.json`, and has no stream and
+    /// no log.
+    left_over: bool,
     /// The ended log could not be put on the disk.
     unsynced: bool,
 }
@@ -123,6 +126,7 @@ impl Follower {
             max_log: MAX_LOG_SIZE,
             open: None,
             left_alone: false,
+            left_over: false,
             unsynced: false,
         }
     }
@@ -132,6 +136,12 @@ impl Follower {
     pub fn max_log(mut self, bytes: u64) -> Self {
         self.max_log = bytes;
         self
+    }
+
+    /// Whether the last look found that a removal of the raw files of this run
+    /// stopped half way, so that it can be finished.
+    pub(crate) fn left_over(&self) -> bool {
+        self.left_over
     }
 
     /// Appends what the stream has gained since the last look, and ends the log
@@ -176,6 +186,7 @@ impl Follower {
     /// Opens the stream and the log, and cuts an unfinished line off the log.
     fn start(&mut self, disk: &mut impl Disk, now: SystemTime) -> io::Result<Started> {
         let waiting = Ok(Started::Look(Look::Going));
+        self.left_over = false;
         match check_folder(&self.raw) {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(Started::Look(Look::Gone));
@@ -217,6 +228,7 @@ impl Follower {
         }
         let stream = self.raw.join(STREAM);
         if plain(&stream)?.is_none() {
+            self.left_over = !there && is_lost(about.latest_end, now);
             return waiting;
         }
         let stream = open_plain(&stream, OpenOptions::new().read(true))?;
@@ -274,8 +286,7 @@ impl Open {
         // Looked at before the stream is read: it is written after the last
         // byte of the stream. One that cannot be understood counts as none.
         let end = read_small(&raw.join(END))?.and_then(|bytes| End::from_json(&bytes).ok());
-        let seconds = now.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
-        let lost = seconds.as_secs() >= self.latest_end.saturating_add(LOST_AFTER);
+        let lost = is_lost(self.latest_end, now);
         let removed = plain(&raw.join(STREAM))?.is_none();
         // A removed file can still be read, but not one that was made shorter.
         let length = self.stream.metadata()?.len();
@@ -323,6 +334,12 @@ impl Open {
             Look::Ended
         })
     }
+}
+
+/// Whether a run without an end is lost by now.
+fn is_lost(latest_end: u64, now: SystemTime) -> bool {
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
+    seconds.as_secs() >= latest_end.saturating_add(LOST_AFTER)
 }
 
 impl Log {
