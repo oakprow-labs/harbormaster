@@ -118,14 +118,16 @@ pub struct NoteFilter {
     pub limit: Option<i64>,
 }
 
-/// A note as [`Client::list_recent_notes`] gives it: with the start of its body only.
+/// A note as [`Client::list_recent_notes`] gives it: with the start of its long texts only.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[non_exhaustive]
 pub struct NoteSummary {
     pub id: String,
     /// Unix seconds, by the writer's clock.
     pub ts: i64,
+    /// The first 200 characters of the author, or all of a shorter one.
     pub author: String,
+    /// The first 200 characters of the kind, or all of a shorter one.
     pub kind: String,
     /// As [`Note::task`].
     pub task: Option<String>,

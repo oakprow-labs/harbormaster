@@ -548,6 +548,38 @@ pub async fn a_listed_note_has_the_start_of_its_body_and_its_length<S: Store>(s:
     assert_eq!(got.unwrap()[0].task.as_deref(), Some("t1"));
 }
 
+/// Neither has a limit of its own, so a list of notes could be too long to read.
+pub async fn recent_notes_cut_a_long_author_and_kind<S: Store>(s: &S) {
+    let e = "\u{e9}";
+    let long = [
+        e.repeat(199),
+        e.repeat(200),
+        e.repeat(201),
+        "y".repeat(100_000),
+    ];
+    let wanted = [e.repeat(199), e.repeat(200), e.repeat(200), "y".repeat(200)];
+    for (ts, text) in (0..).zip(&long) {
+        let n = Note::new(format!("n{ts}"), ts, text.clone(), text.clone(), "b");
+        s.insert_note(&n, ts).await.unwrap();
+    }
+    let mut got = s.list_recent_notes(&NoteFilter::default()).await.unwrap();
+    got.reverse();
+    let authors: Vec<_> = got.iter().map(|n| n.author.clone()).collect();
+    let kinds: Vec<_> = got.iter().map(|n| n.kind.clone()).collect();
+    assert_eq!(authors, wanted);
+    assert_eq!(kinds, wanted);
+
+    // A filter still takes the whole text, and `get_note` gives it.
+    let whole = filter(Some(&long[2]), Some(&long[2]), None);
+    let got = s.list_recent_notes(&whole).await.unwrap();
+    assert_eq!(
+        got.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        ["n2"]
+    );
+    let note = s.get_note("n2").await.unwrap().unwrap();
+    assert_eq!((note.author, note.kind), (long[2].clone(), long[2].clone()));
+}
+
 pub async fn a_filter_with_u0000_is_refused<S: Store>(s: &S) {
     for (author, kind, field) in [(Some("a\0b"), None, "author"), (None, Some("\0"), "kind")] {
         let got = s.list_recent_notes(&filter(author, kind, None)).await;

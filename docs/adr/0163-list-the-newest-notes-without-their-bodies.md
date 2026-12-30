@@ -34,3 +34,5 @@ Whoever has their own `Store` in Rust must add the method. No existing request, 
 Revisit: if the order by the writers' clocks hides notes in use; order by `received_at`, and by `ts` where it is missing, in both stores. It changes no field.
 
 Revisit: if the read is too slow on a large board; add the index, made like the one of ADR 0151, and keep Turso off it in the other reads with `ORDER BY +ts, id`.
+
+Edit (2026-12-30): a summary now has only the first 200 characters of `author` and of `kind`, as of the body: 200 notes with long ones could make a reply too long to read. A filter still matches the whole text, and `get_note` gives it. Rejected (the author's own alternative): a length limit on a new note's `author` and `kind`, which would refuse notes that are taken today.
