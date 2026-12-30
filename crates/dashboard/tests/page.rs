@@ -2,15 +2,16 @@
 
 mod tasks;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crewlog::{Db, Store, connect};
 use harbormaster::{Server, WriterQueue, backup};
 use harbormaster_client::{Client, Task};
-use harbormaster_dashboard::board::{Board, Snapshot, Trouble, View};
+use harbormaster_dashboard::board::{Board, LastNotes, Snapshot, TaskNote, Trouble, View};
 use harbormaster_dashboard::page;
-use tasks::{Row, list, open};
+use tasks::{NoteRow, Row, list, open};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::time::{Instant, advance, pause};
@@ -55,9 +56,26 @@ async fn read(rows: &[Row<'_>]) -> Vec<Task> {
     tokio::join!(client.list_tasks(None), answer).0.unwrap()
 }
 
+fn last_notes(rows: &[Row<'_>]) -> LastNotes {
+    let by_task = rows
+        .iter()
+        .filter_map(|row| {
+            let note = row.note?;
+            let shown = TaskNote {
+                text: note.text.to_owned(),
+                author: note.author.to_owned(),
+                received_at: note.received_at,
+            };
+            Some((row.id.to_owned(), shown))
+        })
+        .collect();
+    LastNotes { by_task, all: true }
+}
+
 async fn snapshot(rows: &[Row<'_>]) -> Arc<Snapshot> {
     Arc::new(Snapshot {
         tasks: read(rows).await,
+        last_notes: Some(last_notes(rows)),
         now: NOW,
         began: Instant::now(),
     })
@@ -161,9 +179,9 @@ mod contents {
 <h2>Stuck <bdi>1</bdi></h2>
 <p>The claim has ended or has no end, or nobody holds the task and it was changed <bdi>10</bdi> times or more. Not found yet: a holder who has gone quiet, and a task that has been open for days. This page shows when a task last changed, but does not use that to find old tasks yet.</p>
 <table>
-<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th><th>Last changed</th></tr></thead>
+<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th><th>Last changed</th><th>Last note</th></tr></thead>
 <tbody>
-<tr><td><strong><bdi>Fix the build</bdi></strong> <code><bdi>t1</bdi></code> <span class="badge">claim ended <bdi>5 minutes</bdi> ago</span></td><td data-label="State"><bdi>claimed</bdi></td><td data-label="Holder"><bdi>agent-1</bdi></td><td data-label="Claim ends"><bdi>13:56:10 UTC</bdi></td><td data-label="Times changed"><bdi>1</bdi></td><td data-label="Last changed"><bdi>not known</bdi></td></tr>
+<tr><td><strong><bdi>Fix the build</bdi></strong> <code><bdi>t1</bdi></code> <span class="badge">claim ended <bdi>5 minutes</bdi> ago</span></td><td data-label="State"><bdi>claimed</bdi></td><td data-label="Holder"><bdi>agent-1</bdi></td><td data-label="Claim ends"><bdi>13:56:10 UTC</bdi></td><td data-label="Times changed"><bdi>1</bdi></td><td data-label="Last changed"><bdi>not known</bdi></td><td data-label="Last note">none</td></tr>
 </tbody>
 </table>
 </section>
@@ -176,9 +194,9 @@ mod contents {
 <h2>Open <bdi>1</bdi></h2>
 <p>Nobody holds these.</p>
 <table>
-<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th><th>Last changed</th></tr></thead>
+<thead><tr><th>Task</th><th>State</th><th>Holder</th><th>Claim ends</th><th>Times changed</th><th>Last changed</th><th>Last note</th></tr></thead>
 <tbody>
-<tr><td><strong><bdi>T</bdi></strong> <code><bdi>t2</bdi></code></td><td data-label="State"><bdi>open</bdi></td><td data-label="Holder"></td><td data-label="Claim ends"></td><td data-label="Times changed"><bdi>0</bdi></td><td data-label="Last changed"><bdi>not known</bdi></td></tr>
+<tr><td><strong><bdi>T</bdi></strong> <code><bdi>t2</bdi></code></td><td data-label="State"><bdi>open</bdi></td><td data-label="Holder"></td><td data-label="Claim ends"></td><td data-label="Times changed"><bdi>0</bdi></td><td data-label="Last changed"><bdi>not known</bdi></td><td data-label="Last note">none</td></tr>
 </tbody>
 </table>
 </section>
@@ -383,6 +401,70 @@ mod contents {
     }
 
     #[tokio::test]
+    async fn the_last_note_is_shown_with_its_author_and_time() {
+        for (text, received_at, cell) in [
+            (
+                "tests pass",
+                Some(NOW - 5 * MINUTE),
+                "<bdi>tests pass</bdi> <span class=\"by\">by <bdi>ann</bdi>, <bdi>5 minutes</bdi> ago</span>",
+            ),
+            (
+                "tests pass",
+                Some(NOW + 1),
+                "<bdi>tests pass</bdi> <span class=\"by\">by <bdi>ann</bdi>, <bdi>0 seconds</bdi> ago</span>",
+            ),
+            (
+                "tests pass",
+                None,
+                "<bdi>tests pass</bdi> <span class=\"by\">by <bdi>ann</bdi>, time not known</span>",
+            ),
+            (
+                " \n",
+                None,
+                "(no text) <span class=\"by\">by <bdi>ann</bdi>, time not known</span>",
+            ),
+        ] {
+            let with = Row {
+                note: Some(NoteRow {
+                    text,
+                    author: "ann",
+                    received_at,
+                }),
+                ..in_state("done", "with")
+            };
+            let rows = [with, in_state("done", "without")];
+            for page in [board(&rows).await, finished(&rows).await] {
+                assert_eq!(page.matches("<th>Last note</th>").count(), 1, "{page}");
+                for cell in [cell, "none"] {
+                    let cell = format!("<td data-label=\"Last note\">{cell}</td></tr>");
+                    assert_eq!(page.matches(&cell).count(), 1, "{cell}: {page}");
+                }
+            }
+        }
+    }
+
+    /// "none" only if every note was there to look through.
+    #[tokio::test]
+    async fn a_note_that_may_have_been_missed_is_not_called_none() {
+        let whole = snapshot(&[open("t")]).await;
+        let not_all = LastNotes {
+            by_task: HashMap::new(),
+            all: false,
+        };
+        for (last_notes, cell) in [
+            (Some(not_all), "none in the newest 200 notes"),
+            (None, "not known"),
+        ] {
+            let page = page::board(&View::Current(Arc::new(Snapshot {
+                last_notes,
+                ..(*whole).clone()
+            })));
+            let cell = format!("<td data-label=\"Last note\">{cell}</td>");
+            assert_eq!(page.as_str().matches(&cell).count(), 1, "{page:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_end_of_a_claim_is_shown_with_the_time_left() {
         for (row, cell) in [
             (
@@ -523,7 +605,8 @@ mod ended {
         for page in [board(&rows).await, finished(&rows).await] {
             let cells = "<td data-label=\"Finished by\"><bdi>agent-1</bdi></td>\
                          <td data-label=\"Times changed\"><bdi>1</bdi></td>\
-                         <td data-label=\"Last changed\"><bdi>not known</bdi></td></tr>";
+                         <td data-label=\"Last changed\"><bdi>not known</bdi></td>\
+                         <td data-label=\"Last note\">none</td></tr>";
             assert!(section(&page, "done").contains(cells), "{page}");
         }
     }
@@ -655,6 +738,11 @@ mod hostile {
                 version: 10,
                 lease_until: Some(NOW),
                 updated_at: None,
+                note: Some(NoteRow {
+                    text,
+                    author: text,
+                    received_at: Some(NOW),
+                }),
             })
             .to_vec()
     }
@@ -680,8 +768,8 @@ mod hostile {
     #[tokio::test]
     async fn no_text_becomes_markup() {
         for (write, texts) in [
-            (page::board as fn(&View) -> _, 5 * 3 + 1),
-            (page::finished, 2 * 3),
+            (page::board as fn(&View) -> _, 5 * 5 + 1),
+            (page::finished, 2 * 5),
         ] {
             let harmless = write(&View::Current(snapshot(&rows_with("x")).await)).into_string();
             assert_nested(&harmless);
@@ -729,6 +817,28 @@ mod hostile {
                 assert!(page.contains(&shown), "{start} {length}");
                 assert!(page.len() < 10_000, "{start} {length}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_note_and_a_long_author_are_cut_after_100_characters() {
+        for (length, cut) in [(100, ""), (101, "… (cut)"), (512 * 1024, "… (cut)")] {
+            let long = "é".repeat(length);
+            let page = board(&[Row {
+                note: Some(NoteRow {
+                    text: &long,
+                    author: &long,
+                    received_at: None,
+                }),
+                ..open("t")
+            }])
+            .await;
+            let part = format!("<bdi>{}</bdi>{cut}", "é".repeat(100));
+            let cell = format!(
+                "<td data-label=\"Last note\">{part} <span class=\"by\">by {part}, time not known</span></td>"
+            );
+            assert!(page.contains(&cell), "{length}");
+            assert!(page.len() < 10_000, "{length}");
         }
     }
 
@@ -804,6 +914,33 @@ async fn page_about(db: Db) -> String {
     let view = Board::new(addr).look().await;
     assert!(matches!(*view, View::Current(_)), "{view:?}");
     page::board(&view).into_string()
+}
+
+#[tokio::test]
+async fn the_last_notes_come_from_a_real_server() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let db = connect("turso://:memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    for id in ["with", "without"] {
+        db.insert_task(id, "work", now).await.unwrap();
+    }
+    let long = format!("<b>last</b>{}", "é".repeat(400_000));
+    for (id, ts, body) in [("b", now - 1, &*long), ("a", now - 2, "earlier")] {
+        let note = crewlog::Note::new(id, ts, "ann", "note", body);
+        db.insert_note_on_task(&note, "with", now).await.unwrap();
+    }
+    let note = crewlog::Note::new("c", now, "ann", "note", "on no task");
+    db.insert_note(&note, now).await.unwrap();
+    let page = page_about(db).await;
+    let shown = format!(
+        "<td data-label=\"Last note\"><bdi>&lt;b&gt;last&lt;/b&gt;{}</bdi>… (cut) ",
+        "é".repeat(89)
+    );
+    assert_eq!(page.matches(&shown).count(), 1, "{page}");
+    let none = "<td data-label=\"Last note\">none</td>";
+    assert_eq!(page.matches(none).count(), 1, "{page}");
+    assert!(!page.contains("earlier") && !page.contains("on no task"));
 }
 
 /// A restore gives each task that is not `done` a version that is a time (ADR 0063).

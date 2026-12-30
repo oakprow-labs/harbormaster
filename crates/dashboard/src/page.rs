@@ -1,9 +1,8 @@
 //! The two pages, written from what the last read of the board gave.
 //!
-//! The pages show when a task last changed, but do not show yet what was last noted on it
-//! or whether it waits for a person. The last note and questions are missing for every
-//! task, so the page says that once in the sections it matters to, and not again on each
-//! task.
+//! The pages show when a task last changed and what was last noted on it, but do not show
+//! yet whether it waits for a person. Questions are missing for every task, so the page
+//! says that once in the sections it matters to, and not again on each task.
 
 use std::borrow::Cow;
 
@@ -263,9 +262,9 @@ fn write_parts(html: &mut Html, snapshot: &Snapshot, parts: &[Part]) {
             for (name, _) in part.columns {
                 html.fixed("<th>").fixed(name).fixed("</th>");
             }
-            html.fixed("</tr></thead>\n<tbody>\n");
+            html.fixed("<th>Last note</th></tr></thead>\n<tbody>\n");
             for &i in &part.shown {
-                row(html, &snapshot.tasks[i], snapshot.now, part.columns);
+                row(html, &snapshot.tasks[i], snapshot, part.columns);
             }
             html.fixed("</tbody>\n</table>\n");
         }
@@ -273,7 +272,8 @@ fn write_parts(html: &mut Html, snapshot: &Snapshot, parts: &[Part]) {
     }
 }
 
-fn row(html: &mut Html, task: &Task, now: i64, columns: &[Column]) {
+fn row(html: &mut Html, task: &Task, snapshot: &Snapshot, columns: &[Column]) {
+    let now = snapshot.now;
     html.fixed("<tr><td><strong>");
     if task.title.trim().is_empty() {
         html.fixed("(no title)");
@@ -298,7 +298,39 @@ fn row(html: &mut Html, task: &Task, now: i64, columns: &[Column]) {
         }
         html.fixed("</td>");
     }
-    html.fixed("</tr>\n");
+    html.fixed("<td data-label=\"Last note\">");
+    last_note(html, task, snapshot);
+    html.fixed("</td></tr>\n");
+}
+
+/// The author stands apart from the text, so that a text cannot name another one.
+fn last_note(html: &mut Html, task: &Task, snapshot: &Snapshot) {
+    let Some(notes) = &snapshot.last_notes else {
+        html.fixed("not known");
+        return;
+    };
+    let Some(note) = notes.by_task.get(&task.id) else {
+        html.fixed(if notes.all {
+            "none"
+        } else {
+            "none in the newest 200 notes"
+        });
+        return;
+    };
+    if note.text.trim().is_empty() {
+        html.fixed("(no text)");
+    } else {
+        html.text(&note.text, SHORT);
+    }
+    html.fixed(" <span class=\"by\">by ")
+        .text(&note.author, SHORT);
+    match note.received_at {
+        Some(at) => html
+            .fixed(", ")
+            .text(&span(snapshot.now.saturating_sub(at).max(0)), SHORT)
+            .fixed(" ago</span>"),
+        None => html.fixed(", time not known</span>"),
+    };
 }
 
 fn reason(badge: &Badge) -> Option<Html> {
