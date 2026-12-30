@@ -2,5 +2,6 @@
 
 mod claude;
 mod keep_text;
+mod subagents;
 
 pub use claude::{Run, Translator};

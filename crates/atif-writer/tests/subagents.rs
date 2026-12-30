@@ -122,7 +122,7 @@ fn background(id: &str, command: &str) -> Value {
 
 fn result(id: &str, is_error: bool, structured: Value) -> Value {
     let block = json!({"type": "tool_result", "tool_use_id": id,
-        "content": "hidden-content", "is_error": is_error});
+        "content": "some output", "is_error": is_error});
     let mut line = json!({"type": "user", "parent_tool_use_id": null,
         "message": {"content": [block]}});
     if !structured.is_null() {
@@ -191,19 +191,21 @@ fn a_foreground_subagent_has_a_trajectory_of_its_own() {
         json!({"action_id": "agent-1-end", "name": "task_end",
             "task_id": "agent-1", "errored": false})
     );
-    fed.line(result(
+    let mut answer = result(
         "call-1",
         false,
         json!({"status": "completed", "agentId": "agent-1"}),
-    ));
-    fed.finish();
+    );
+    answer["message"]["content"][0]["content"] = json!("hidden-answer");
+    fed.line(answer);
+    fed.line(json!({"type": "result", "subtype": "success", "is_error": false}));
+    assert_eq!(fed.unknown(), 0);
     assert_eq!(fed.action(MAIN, "call-1")["errored"], false);
     assert_eq!(fed.action(MAIN, "call-2"), json!({}));
     assert_eq!(fed.action(HELPER, "call-2")["errored"], false);
     assert_eq!(fed.patches(HELPER, "status"), [json!("completed")]);
     assert_eq!(fed.patches(HELPER, "parent_reason").len(), 1);
     assert!(!fed.all().contains("hidden-"));
-    assert_eq!(fed.unknown(), 0);
     assert!(fed.flags().is_empty());
 }
 

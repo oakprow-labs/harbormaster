@@ -2,8 +2,6 @@
 //! one JSON object on each line, as events of a log. A state machine: it reads
 //! no file and no clock.
 
-use std::collections::{HashMap, VecDeque};
-
 use harbormaster_atif::{
     Action, Agent, Canonical, Environment, Event, FilePath, FinalMetrics, Mcp, Model, NAMESPACE,
     Outcome, OwnFields, Part, ShellCommand, Step, Trajectory, canonical_time, has_more_values,
@@ -14,14 +12,13 @@ use serde_json::{Map, Value, json};
 use crate::keep_text::{
     ARGUMENT, COMMAND, Limit, OUTPUT, SAID, WHOLE, argument, keep, mark, name as short, omitted,
 };
+use crate::subagents::{Bounded, Subagents, status};
 
 /// The most JSON values of one line that are parsed: far over what a result
 /// holds, and few enough that the line takes little memory.
 const MAX_VALUES: usize = 500_000;
 /// The longest line that is parsed.
 const MAX_LINE: usize = 8 << 20;
-/// The most calls without a result that are remembered.
-const MAX_CALLS: usize = 1000;
 /// The most arguments of a call that are kept, beside its command and paths.
 const MAX_ARGUMENTS: usize = 20;
 
@@ -37,7 +34,7 @@ const SILENT: [&str; 7] = [
 ];
 
 /// The same for the subtypes of `system` messages, `init` apart.
-const SILENT_SYSTEM: [&str; 30] = [
+const SILENT_SYSTEM: [&str; 29] = [
     "status",
     "compact_boundary",
     "local_command_output",
@@ -45,7 +42,6 @@ const SILENT_SYSTEM: [&str; 30] = [
     "hook_progress",
     "hook_response",
     "plugin_install",
-    "task_notification",
     "task_started",
     "task_progress",
     "task_updated",
@@ -88,34 +84,24 @@ enum Payload {
     Trajectory(Box<Trajectory>),
 }
 
-/// The name of each call that has no result yet, the oldest forgotten first.
+/// A call that has no result yet.
 #[derive(Default)]
-struct Calls {
-    names: HashMap<String, String>,
-    by_age: VecDeque<String>,
+struct Call {
+    name: String,
+    /// Whether it asked to be run in the background.
+    background: bool,
+    /// The background task that was started for it.
+    task: Option<String>,
 }
 
-impl Calls {
-    fn put(&mut self, id: String, name: String) {
-        if self.names.insert(id.clone(), name).is_none() {
-            self.by_age.push_back(id);
-        }
-        while self.by_age.len() > MAX_CALLS {
-            if let Some(oldest) = self.by_age.pop_front() {
-                self.names.remove(&oldest);
-            }
-        }
-    }
-
-    fn take(&mut self, id: &str) -> Option<String> {
-        let name = self.names.remove(id)?;
-        self.by_age.retain(|open| open != id);
-        Some(name)
-    }
+/// A task that runs, or ran, beside the agent that started it.
+struct Task {
+    trajectory: String,
+    ends: u64,
 }
 
-/// Turns the lines of one stream into the events of its main trajectory.
-/// Lines of subagents are only counted.
+/// Turns the lines of one stream into the events of its trajectories: the
+/// main one, and one for each subagent.
 pub struct Translator {
     run: Run,
     /// Of the last event.
@@ -123,7 +109,11 @@ pub struct Translator {
     begun: bool,
     /// Whether the agent has been written.
     described: bool,
-    calls: Calls,
+    calls: Bounded<Call>,
+    /// The trajectory of each call that a subagent made, also after its result.
+    callers: Bounded<String>,
+    tasks: Bounded<Task>,
+    subagents: Subagents,
     usage: Option<FinalMetrics>,
     cost: Option<f64>,
     failed: Option<bool>,
@@ -140,7 +130,10 @@ impl Translator {
             time: None,
             begun: false,
             described: false,
-            calls: Calls::default(),
+            calls: Bounded::default(),
+            callers: Bounded::default(),
+            tasks: Bounded::default(),
+            subagents: Subagents::default(),
             usage: None,
             cost: None,
             failed: None,
@@ -155,9 +148,10 @@ impl Translator {
         &self.run.id
     }
 
-    /// The events of the line that starts at byte `at`. `fallback` is the time
-    /// of an event if neither its line nor an event before it has one.
-    pub fn line(&mut self, bytes: &[u8], at: u64, fallback: &str) -> Vec<Event> {
+    /// The events of the line that starts at byte `at`, each with the id of its
+    /// trajectory. `fallback` is the time of an event if neither its line nor
+    /// an event before it has one.
+    pub fn line(&mut self, bytes: &[u8], at: u64, fallback: &str) -> Vec<(String, Event)> {
         if bytes.len() > MAX_LINE {
             return self.unread(at, fallback);
         }
@@ -179,12 +173,12 @@ impl Translator {
     }
 
     /// The events of a line that was not taken in for its length.
-    pub fn too_long(&mut self, at: u64, fallback: &str) -> Vec<Event> {
+    pub fn too_long(&mut self, at: u64, fallback: &str) -> Vec<(String, Event)> {
         self.unread(at, fallback)
     }
 
     /// A line that is not read, for its length or because it is no JSON object.
-    fn unread(&mut self, at: u64, fallback: &str) -> Vec<Event> {
+    fn unread(&mut self, at: u64, fallback: &str) -> Vec<(String, Event)> {
         let mut events = Vec::new();
         if !self.begun {
             events.push(self.begin(None, None, fallback));
@@ -194,14 +188,19 @@ impl Translator {
             extensions: self.own(),
             ..Trajectory::default()
         };
-        let payloads = vec![Payload::Trajectory(Box::new(patch))];
+        let payloads = vec![self.main(Payload::Trajectory(Box::new(patch)))];
         self.stamped(payloads, at, None, fallback, &mut events);
         events
     }
 
     /// The last events. Without an `outcome` the last result says how the run
     /// ended, and without a result nothing did.
-    pub fn finish(&mut self, outcome: Option<Outcome>, cut: bool, fallback: &str) -> Vec<Event> {
+    pub fn finish(
+        &mut self,
+        outcome: Option<Outcome>,
+        cut: bool,
+        fallback: &str,
+    ) -> Vec<(String, Event)> {
         let mut events = Vec::new();
         if !self.begun {
             events.push(self.begin(None, None, fallback));
@@ -212,14 +211,20 @@ impl Translator {
             Some(true) => Outcome::Failed,
             None => Outcome::Lost,
         });
+        for id in self.subagents.open() {
+            let (trajectory, payload) = self.ended(&id, outcome);
+            let event = self.event("end".to_owned(), payload, None, fallback);
+            events.push((trajectory, event));
+        }
         let patch = Trajectory {
-            status: json!(outcome).as_str().map(str::to_owned),
+            status: Some(status(outcome).to_owned()),
             final_metrics: self.usage.take(),
             extensions: self.own(),
             ..Trajectory::default()
         };
         let payload = Payload::Trajectory(Box::new(patch));
-        events.push(self.event("end".to_owned(), payload, None, fallback));
+        let end = self.event("end".to_owned(), payload, None, fallback);
+        events.push((self.run.id.clone(), end));
         events
     }
 
@@ -237,12 +242,42 @@ impl Translator {
         .extensions()
     }
 
-    fn begin(&mut self, init: Option<&Value>, time: Option<String>, fallback: &str) -> Event {
+    fn main(&self, payload: Payload) -> (String, Payload) {
+        (self.run.id.clone(), payload)
+    }
+
+    fn subagent_trajectory(&self, id: &str) -> String {
+        format!("{}/{id}", self.run.id)
+    }
+
+    /// The status of a subagent's trajectory.
+    fn ended(&self, id: &str, outcome: Outcome) -> (String, Payload) {
+        let patch = Trajectory {
+            status: Some(status(outcome).to_owned()),
+            ..Trajectory::default()
+        };
+        let payload = Payload::Trajectory(Box::new(patch));
+        (self.subagent_trajectory(id), payload)
+    }
+
+    /// The trajectory of a call: the main one unless a subagent made it.
+    fn caller(&self, call: Option<&str>) -> String {
+        let subagent = call.and_then(|call| self.callers.get(call));
+        subagent.unwrap_or(&self.run.id).clone()
+    }
+
+    fn begin(
+        &mut self,
+        init: Option<&Value>,
+        time: Option<String>,
+        fallback: &str,
+    ) -> (String, Event) {
         self.begun = true;
         let mut patch = init.map(|line| self.agent(line)).unwrap_or_default();
         patch.extensions = self.own();
         let payload = Payload::Trajectory(Box::new(patch));
-        self.event("begin".to_owned(), payload, time, fallback)
+        let event = self.event("begin".to_owned(), payload, time, fallback);
+        (self.run.id.clone(), event)
     }
 
     fn agent(&mut self, init: &Value) -> Trajectory {
@@ -266,20 +301,21 @@ impl Translator {
     /// and the bare `b<at>` last.
     fn stamped(
         &mut self,
-        payloads: Vec<Payload>,
+        payloads: Vec<(String, Payload)>,
         at: u64,
         time: Option<String>,
         fallback: &str,
-        events: &mut Vec<Event>,
+        events: &mut Vec<(String, Event)>,
     ) {
         let count = payloads.len();
-        for (number, payload) in (1..).zip(payloads) {
+        for (number, (trajectory, payload)) in (1..).zip(payloads) {
             let id = if number < count {
                 format!("b{at}#{number}")
             } else {
                 format!("b{at}")
             };
-            events.push(self.event(id, payload, time.clone(), fallback));
+            let event = self.event(id, payload, time.clone(), fallback);
+            events.push((trajectory, event));
         }
     }
 
@@ -319,23 +355,10 @@ impl Translator {
         event
     }
 
-    fn payloads(&mut self, line: &Value) -> Vec<Payload> {
+    fn payloads(&mut self, line: &Value) -> Vec<(String, Payload)> {
         let kind = text(line, "type").unwrap_or_default();
-        if matches!(kind, "assistant" | "user") {
-            let given = |key| line.get(key).is_some_and(|value| !value.is_null());
-            if given("parent_tool_use_id") || given("agent_id") {
-                self.unknown += 1;
-                return Vec::new();
-            }
-            let replaces = |value: &Value| value.as_array().is_none_or(|ids| !ids.is_empty());
-            if given("supersedes") && replaces(&line["supersedes"]) {
-                self.replaced += 1;
-                return Vec::new();
-            }
-        }
         match kind {
-            "assistant" => self.said(line),
-            "user" => self.results(line),
+            "assistant" | "user" => self.message(kind, line),
             "result" => {
                 self.totals(line);
                 Vec::new()
@@ -344,8 +367,13 @@ impl Translator {
                 Some("init") if self.begun && !self.described => {
                     let mut patch = self.agent(line);
                     patch.extensions = self.own();
-                    vec![Payload::Trajectory(Box::new(patch))]
+                    vec![self.main(Payload::Trajectory(Box::new(patch)))]
                 }
+                Some("task_started") => {
+                    self.started(line);
+                    Vec::new()
+                }
+                Some("task_notification") => self.notified(line),
                 Some(subtype) if subtype == "init" || SILENT_SYSTEM.contains(&subtype) => {
                     Vec::new()
                 }
@@ -363,8 +391,111 @@ impl Translator {
         }
     }
 
+    /// A message of the main agent or of a subagent.
+    fn message(&mut self, kind: &str, line: &Value) -> Vec<(String, Payload)> {
+        let given = |key| line.get(key).is_some_and(|value| !value.is_null());
+        let replaces = |value: &Value| value.as_array().is_none_or(|ids| !ids.is_empty());
+        if given("supersedes") && replaces(&line["supersedes"]) {
+            self.replaced += 1;
+            return Vec::new();
+        }
+        let mut payloads = Vec::new();
+        let mut trajectory = self.run.id.clone();
+        if given("parent_tool_use_id") || given("agent_id") {
+            let call = text(line, "parent_tool_use_id").map(short);
+            let id = text(line, "agent_id").map(short).or_else(|| call.clone());
+            let known = id.and_then(|id| {
+                let first = self.subagents.line(&id, call.as_deref())?;
+                Some((id, first))
+            });
+            let Some((id, first)) = known else {
+                self.unknown += 1;
+                return Vec::new();
+            };
+            trajectory = self.subagent_trajectory(&id);
+            if first {
+                let patch = self.helper(line, call);
+                let payload = Payload::Trajectory(Box::new(patch));
+                payloads.push((trajectory.clone(), payload));
+            }
+        }
+        if kind == "assistant" {
+            let said = self.said(line, &trajectory);
+            payloads.extend(said.into_iter().map(|said| (trajectory.clone(), said)));
+        } else {
+            payloads.extend(self.results(line, &trajectory));
+        }
+        payloads
+    }
+
+    /// What the first event of a subagent's trajectory says of it.
+    fn helper(&self, line: &Value, call: Option<String>) -> Trajectory {
+        let name = text(line, "subagent_type").map_or_else(|| "subagent".to_owned(), short);
+        Trajectory {
+            parent_trajectory_id: Some(self.caller(call.as_deref())),
+            parent_action_id: call,
+            parent_reason: Some("subagent".to_owned()),
+            agent: Some(Agent {
+                name: Some(name),
+                ..Agent::default()
+            }),
+            ..Trajectory::default()
+        }
+    }
+
+    fn started(&mut self, line: &Value) {
+        let call = text(line, "tool_use_id").map(short);
+        if let Some(call) = call.and_then(|call| self.calls.get_mut(&call)) {
+            call.task = text(line, "task_id").map(short);
+        }
+    }
+
+    /// The end of a background task: an action of its own in the trajectory
+    /// that started it, and the end of its subagent if it is one.
+    fn notified(&mut self, line: &Value) -> Vec<(String, Payload)> {
+        let Some(task) = text(line, "task_id").map(short) else {
+            return Vec::new();
+        };
+        let call = text(line, "tool_use_id").map(short);
+        let (errored, outcome) = match text(line, "status") {
+            Some("completed") => (Some(false), Some(Outcome::Completed)),
+            Some("failed") => (Some(true), Some(Outcome::Failed)),
+            Some("stopped") => (None, Some(Outcome::Cancelled)),
+            _ => (None, None),
+        };
+        let mut payloads = Vec::new();
+        if let Some(outcome) = outcome {
+            for id in self.subagents.end_of_task(&task, call.as_deref()) {
+                payloads.push(self.ended(&id, outcome));
+            }
+        }
+        let (trajectory, ends) = match self.tasks.get(&task) {
+            Some(known) => (known.trajectory.clone(), known.ends + 1),
+            None => (self.caller(call.as_deref()), 1),
+        };
+        // A task that is resumed ends more than once.
+        let id = match ends {
+            1 => format!("{task}-end"),
+            _ => format!("{task}-end-{ends}"),
+        };
+        let known = Task {
+            trajectory: trajectory.clone(),
+            ends,
+        };
+        self.tasks.put(task.clone(), known);
+        let action = Action {
+            action_id: Some(id),
+            name: Some("task_end".to_owned()),
+            task_id: Some(task),
+            errored,
+            ..Action::default()
+        };
+        payloads.push((trajectory, Payload::Action(Box::new(action), None)));
+        payloads
+    }
+
     /// The text and tool calls of the agent. Thinking gives nothing.
-    fn said(&mut self, line: &Value) -> Vec<Payload> {
+    fn said(&mut self, line: &Value, trajectory: &str) -> Vec<Payload> {
         let response = line["message"]["id"].as_str().map(short);
         let mut payloads = Vec::new();
         for block in blocks(line) {
@@ -380,7 +511,7 @@ impl Translator {
                         payloads.push(Payload::Step(step, response.clone()));
                     }
                 }
-                Some("tool_use") => match self.call(block) {
+                Some("tool_use") => match self.call(block, trajectory) {
                     Some(action) => {
                         payloads.push(Payload::Action(Box::new(action), response.clone()));
                     }
@@ -393,10 +524,18 @@ impl Translator {
         payloads
     }
 
-    fn call(&mut self, block: &Value) -> Option<Action> {
+    fn call(&mut self, block: &Value, trajectory: &str) -> Option<Action> {
         let id = short(text(block, "id")?);
         let tool = text(block, "name").unwrap_or_default();
-        self.calls.put(id.clone(), short(tool));
+        let call = Call {
+            name: short(tool),
+            background: block["input"]["run_in_background"] == true,
+            task: None,
+        };
+        self.calls.put(id.clone(), call);
+        if trajectory != self.run.id {
+            self.callers.put(id.clone(), trajectory.to_owned());
+        }
         let mut action = Action {
             action_id: Some(id),
             name: Some(short(tool)),
@@ -413,7 +552,7 @@ impl Translator {
         Some(action)
     }
 
-    fn results(&mut self, line: &Value) -> Vec<Payload> {
+    fn results(&mut self, line: &Value, trajectory: &str) -> Vec<(String, Payload)> {
         // A replayed message repeats results that were read before.
         if line["isReplay"] == true {
             return Vec::new();
@@ -429,24 +568,47 @@ impl Translator {
                 self.unknown += 1;
                 continue;
             };
-            let tool = self.calls.take(&id).unwrap_or_default();
+            let call = self.calls.take(&id).unwrap_or_default();
             let failed = block["is_error"] == true;
+            let started = structured.filter(|result| !failed && detached(&call.name, result));
+            // A subagent's lines carry no structured result: there only the
+            // call says that its work goes on.
+            let unsaid = !failed && line.get("tool_use_result").is_none() && call.background;
             let mut action = Action {
-                action_id: Some(id),
+                action_id: Some(id.clone()),
                 ..Action::default()
             };
-            match structured.filter(|result| !failed && detached(&tool, result)) {
-                Some(result) => {
-                    action.task_detached = Some(true);
-                    action.task_id = ["backgroundTaskId", "taskId", "agentId"]
+            if started.is_some() || unsaid {
+                action.task_detached = Some(true);
+                let named = started.and_then(|result| {
+                    ["backgroundTaskId", "taskId", "agentId"]
                         .iter()
                         .find_map(|key| text(result, key))
-                        .map(short);
+                });
+                action.task_id = named.map(short).or(call.task);
+                if let Some(task) = &action.task_id {
+                    let ends = self.tasks.get(task).map_or(0, |known| known.ends);
+                    let known = Task {
+                        trajectory: trajectory.to_owned(),
+                        ends,
+                    };
+                    self.tasks.put(task.clone(), known);
                 }
-                None => action.errored = Some(failed),
+            } else {
+                action.errored = Some(failed);
+                let outcome = if failed {
+                    Outcome::Failed
+                } else {
+                    Outcome::Completed
+                };
+                for subagent in self.subagents.end_of_call(&id) {
+                    payloads.push(self.ended(&subagent, outcome));
+                }
             }
-            output(&block["content"], failed || is_shell(&tool), &mut action);
-            payloads.push(Payload::Action(Box::new(action), None));
+            let kept = failed || is_shell(&call.name);
+            output(&block["content"], kept, &mut action);
+            let payload = Payload::Action(Box::new(action), None);
+            payloads.push((trajectory.to_owned(), payload));
         }
         payloads
     }
