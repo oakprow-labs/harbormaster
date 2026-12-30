@@ -184,7 +184,7 @@ impl Waiting {
                 let _ = word.write_all(b"go\n");
                 self.run.errors = Some(tokio::spawn(async move {
                     // As for all output of a run without a stream, nothing is said.
-                    let _ = keep(errors, log, LOG).await;
+                    keep(errors, log, LOG, |_| {}).await;
                 }));
             }
         }
@@ -273,14 +273,12 @@ impl Run {
             .ok_or_else(|| io::Error::other("it has no process id"))?;
         let failed = Arc::new(OnceLock::new());
         let failure = Arc::clone(&failed);
-        let output = tokio::spawn(async move {
-            // The log is where this would be said.
-            if let Err(e) = keep(from, kept, cap).await
-                && is_stream
-            {
+        let output = tokio::spawn(keep(from, kept, cap, move |e| {
+            // The log is where a failed write to it would be said.
+            if is_stream {
                 let _ = failure.set(e);
             }
-        });
+        }));
         let run = Self {
             child,
             group,
@@ -412,10 +410,15 @@ async fn is_cut(cut: &mut Cut) {
 }
 
 /// Copies the output of a run up to the limit, and reads the rest so that the run can go on.
-/// Returns when the output ends, with the error of a write if one failed.
-async fn keep(mut from: impl AsyncRead + Unpin, mut to: File, cap: Cap) -> io::Result<()> {
+/// Returns when the output ends. A write that fails is told to `failed` at once, as the end
+/// may never be seen.
+async fn keep(
+    mut from: impl AsyncRead + Unpin,
+    mut to: File,
+    cap: Cap,
+    mut failed: impl FnMut(io::Error),
+) {
     let mut left = Some(cap.most);
-    let mut outcome = Ok(());
     let mut buffer = [0; 8 * 1024];
     while let Ok(read @ 1..) = from.read(&mut buffer).await {
         let Some(room) = left else { continue };
@@ -425,11 +428,10 @@ async fn keep(mut from: impl AsyncRead + Unpin, mut to: File, cap: Cap) -> io::R
             written = written.and_then(|()| to.write_all(cap.note));
         }
         left = (written.is_ok() && read <= room).then(|| room - read);
-        if written.is_err() {
-            outcome = written;
+        if let Err(e) = written {
+            failed(e);
         }
     }
-    outcome
 }
 
 /// Asks every process of the group to end, and ends what is left after a while.
@@ -653,9 +655,11 @@ mod tests {
         let (mut to, from) = tokio::net::UnixStream::pair().unwrap();
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
         let send = async move { to.write_all(&vec![0; 3 << 20]).await };
-        let both = async { tokio::join!(keep(from, full.unwrap(), STREAM), send) };
-        let (kept, sent) = timeout(Duration::from_secs(60), both).await.unwrap();
-        assert!(kept.is_err());
+        let mut failed = None;
+        let keeps = keep(from, full.unwrap(), STREAM, |e| failed = Some(e));
+        let both = async { tokio::join!(keeps, send) };
+        let ((), sent) = timeout(Duration::from_secs(60), both).await.unwrap();
+        assert!(failed.is_some());
         sent.unwrap();
     }
 
