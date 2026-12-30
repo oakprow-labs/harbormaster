@@ -44,22 +44,14 @@ fn a_good_run_gives_the_summary_and_exit_code_0() {
 fn flags_are_printed_as_json_and_give_exit_code_1() {
     let (code, out, _) = check(&sample("failures.atif-e.jsonl"));
     assert_eq!(code, 1, "{out}");
-    assert_eq!(
-        out,
-        concat!(
-            r#"{"flag":"log-incomplete","run":"fix-1798621200","trajectory":"fix-1798621200","event_id":"end","count":1,"why":"cut"}"#,
-            "\n",
-            "actions: 4, failed: 4, unknown: 0, gaps: 3\n",
-        )
-        .replace(
-            r#"{"flag":"log-incomplete""#,
-            concat!(
-                r#"{"flag":"repeat-failure","run":"fix-1798621200","trajectory":"fix-1798621200","event_id":"b450","count":4,"name":"shell","command":"cargo test"}"#,
-                "\n",
-                r#"{"flag":"log-incomplete""#,
-            ),
-        )
+    let run = r#""run":"fix-1798621200","trajectory":"fix-1798621200""#;
+    let expected = format!(
+        "{{\"flag\":\"repeat-failure\",{run},\"event_id\":\"b450\",\"count\":4,\
+         \"name\":\"shell\",\"command\":\"cargo test\"}}\n\
+         {{\"flag\":\"log-incomplete\",{run},\"event_id\":\"end\",\"count\":1,\"why\":\"cut\"}}\n\
+         actions: 4, failed: 4, unknown: 0, gaps: 3\n"
     );
+    assert_eq!(out, expected);
 }
 
 #[test]
