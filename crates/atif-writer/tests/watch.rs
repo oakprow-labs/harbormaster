@@ -262,7 +262,10 @@ mod unix {
         let first = folders.watch();
         assert!(folders.refused().contains("another writer"));
         drop(first);
-        folders.watch();
+        // A program that another test is starting holds the lock for a moment.
+        wait_for("the lock", || {
+            Watch::open(&folders.streams, &folders.logs).is_ok()
+        });
         let lock = fs::metadata(folders.logs.join("follow.lock")).unwrap();
         assert_eq!(lock.permissions().mode() & 0o777, 0o600);
     }
