@@ -7,12 +7,17 @@ use std::process::ExitCode;
 use harbormaster_analyzer::{Rules, shown};
 use harbormaster_atif::Reader;
 
-const USAGE: &str = "usage: harbormaster-analyzer check LOG";
+const USAGE: &str = "usage: harbormaster-analyzer check LOG
+       harbormaster-analyzer follow LOGS";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [command, log] if command == "check" => check(Path::new(log)),
+        #[cfg(unix)]
+        [command, logs] if command == "follow" => follow(Path::new(logs)),
+        #[cfg(not(unix))]
+        [command, _] if command == "follow" => Err("`follow` does not work on Windows".to_owned()),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -23,6 +28,26 @@ fn main() -> ExitCode {
             let _ = writeln!(io::stderr(), "{message}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Returns only if it cannot start. It can be killed at any moment.
+#[cfg(unix)]
+fn follow(logs: &Path) -> Result<bool, String> {
+    use harbormaster_analyzer::Follow;
+
+    let mut follow = Follow::open(logs)
+        .map_err(|error| format!("cannot follow: {}", shown(&error.to_string())))?;
+    loop {
+        let looked = follow.look();
+        // Following goes on if nobody reads what is printed.
+        for flag in looked.flags {
+            let _ = writeln!(io::stdout(), "{flag}");
+        }
+        for message in looked.messages {
+            let _ = writeln!(io::stderr(), "{message}");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 
