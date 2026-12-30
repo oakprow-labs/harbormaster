@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use crewlog::{Error, NewTask, Note, Store, TursoStore};
+use crewlog::{Error, Failure, FailureEvent, Lesson, NewTask, Note, Store, TursoStore};
 use tokio::runtime::{Builder, Runtime};
 
 /// A loop stops by itself after this long, so that a timer that it holds up fires in
@@ -349,5 +349,40 @@ async fn a_write_of_links_that_is_dropped_at_its_first_pause_stores_nothing() {
         drop_at_first_pause("create_task", s.create_task(&new, 1)).await;
         drop_at_first_pause("remove_blocker", s.remove_blocker("linked", "a")).await;
         assert_eq!(s.snapshot().await.unwrap(), before);
+    }
+}
+
+/// Failure memory follows the same rule: its reads by key give way first, and a write of it
+/// that reads by key to see why it changed nothing does not give way again.
+#[tokio::test]
+async fn the_reads_by_id_of_failure_memory_give_way_and_its_writes_only_once() {
+    for mvcc in [false, true] {
+        let folder = Folder::new(&format!("failures-{mvcc}"));
+        let s = folder.open(mvcc).await;
+        s.migrate().await.unwrap();
+        s.insert_task("t", "work", 0).await.unwrap();
+        let failure = Failure::new("f", "t", 1, "k", "ann", 1, "x");
+        let event = FailureEvent::new("e", "f", 1, "solved", "ann", "");
+        let lesson = Lesson::new("l", "f", "web", vec![], "text");
+        s.insert_failure(&failure).await.unwrap();
+        s.insert_failure_event(&event).await.unwrap();
+        s.insert_lesson(&lesson).await.unwrap();
+
+        drop_at_first_pause("get_failure", s.get_failure("f")).await;
+        drop_at_first_pause("get_lesson", s.get_lesson("l")).await;
+
+        let (again, out) = pauses(s.insert_failure(&failure)).await;
+        out.unwrap();
+        assert_eq!(again, 1, "insert_failure");
+        let lost = Failure::new("g", "gone", 1, "k", "ann", 1, "x");
+        let (again, out) = pauses(s.insert_failure(&lost)).await;
+        assert!(out.is_err());
+        assert_eq!(again, 1, "insert_failure without its task");
+        let (again, out) = pauses(s.insert_failure_event(&event)).await;
+        out.unwrap();
+        assert_eq!(again, 1, "insert_failure_event");
+        let (again, out) = pauses(s.insert_lesson(&lesson)).await;
+        out.unwrap();
+        assert_eq!(again, 1, "insert_lesson");
     }
 }

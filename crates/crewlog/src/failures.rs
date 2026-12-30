@@ -297,8 +297,9 @@ fn check_listed(field: &str, value: &str, listed: &[&str]) -> Result<(), Error> 
         return Ok(());
     }
     Err(invalid(format!(
-        "`{field}` must be one of {}, not {value:?}",
-        listed.join(", ")
+        "`{field}` must be one of {}, not {}",
+        listed.join(", "),
+        crate::shown(value)
     )))
 }
 

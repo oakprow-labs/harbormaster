@@ -891,6 +891,20 @@ impl TursoStore {
         Ok(links::gather(rows).into_iter().next())
     }
 
+    /// [`Store::get_failure`] without giving way, for a write that reads after it has run.
+    async fn failure_by_id(&self, id: &str) -> Result<Option<Failure>, Error> {
+        let sql = format!("SELECT {FAILURE} FROM failures WHERE id = ?1");
+        let rows = self.look_up(&sql, vec![s(id)], failure).await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// [`Store::get_lesson`] without giving way, for a write that reads after it has run.
+    async fn lesson_by_id(&self, id: &str) -> Result<Option<Lesson>, Error> {
+        let sql = format!("SELECT {LESSON} FROM lessons WHERE id = ?1");
+        let rows = self.look_up(&sql, vec![s(id)], lesson).await?;
+        Ok(rows.into_iter().next())
+    }
+
     /// Reads a list or a count, which can grow with the board, so not on the caller's thread.
     pub(crate) async fn rows<T: Send + 'static>(
         &self,
@@ -1793,8 +1807,8 @@ impl Store for TursoStore {
         if self.run(&sql, failure_row(f)).await? == 1 {
             return Ok(());
         }
-        let stored = self.get_failure(&f.id).await?;
-        if stored.is_none() && self.get_task(&f.task).await?.is_none() {
+        let stored = self.failure_by_id(&f.id).await?;
+        if stored.is_none() && self.task_by_id(&f.task).await?.is_none() {
             return Err(crate::no_such_task(&f.task));
         }
         let parent = f.parent.as_deref().unwrap_or_default();
@@ -1802,9 +1816,8 @@ impl Store for TursoStore {
     }
 
     async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
-        let sql = format!("SELECT {FAILURE} FROM failures WHERE id = ?1");
-        let rows = self.look_up(&sql, vec![s(id)], failure).await?;
-        Ok(rows.into_iter().next())
+        tokio::task::yield_now().await;
+        self.failure_by_id(id).await
     }
 
     async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
@@ -1852,14 +1865,13 @@ impl Store for TursoStore {
         if self.run(&sql, lesson_row(l)).await? == 1 {
             return Ok(());
         }
-        let stored = self.get_lesson(&l.id).await?;
+        let stored = self.lesson_by_id(&l.id).await?;
         failures::not_written("lesson", stored, |s| s.differs(l), &l.failure)
     }
 
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
-        let sql = format!("SELECT {LESSON} FROM lessons WHERE id = ?1");
-        let rows = self.look_up(&sql, vec![s(id)], lesson).await?;
-        Ok(rows.into_iter().next())
+        tokio::task::yield_now().await;
+        self.lesson_by_id(id).await
     }
 
     async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {

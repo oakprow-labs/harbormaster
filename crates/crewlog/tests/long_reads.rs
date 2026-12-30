@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
-use crewlog::{Db, Note, Store, connect};
+use crewlog::{Db, Failure, FailureEvent, Lesson, Note, Store, connect};
 
 const NOTES: usize = 40;
 const LETTERS: usize = 8 * 1024;
@@ -174,6 +174,32 @@ async fn a_read_has_closed_its_connection_when_it_answers() {
             drop(db);
             assert_eq!(open_in(&board.dir), 0, "{}", board.name());
             db = board.open().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_lists_of_failure_memory_leave_the_callers_thread() {
+    for board in Board::both("failures") {
+        let db = board.filled().await;
+        for i in 0..NOTES {
+            let id = format!("r{i}");
+            let failure = Failure::new(&id, "t", 1, "k", "ann", 1, "x");
+            db.insert_failure(&failure).await.unwrap();
+            let event = FailureEvent::new(&id, "r0", 1, "solved", "ann", "");
+            db.insert_failure_event(&event).await.unwrap();
+            let lesson = Lesson::new(&id, &id, "web", vec![], "text");
+            db.insert_lesson(&lesson).await.unwrap();
+        }
+        for (read, left) in [
+            ("failures", leaves_this_thread(|| db.list_failures()).await),
+            (
+                "events",
+                leaves_this_thread(|| db.list_failure_events("r0")).await,
+            ),
+            ("lessons", leaves_this_thread(|| db.list_lessons()).await),
+        ] {
+            assert!(left, "{read}, {}", board.name());
         }
     }
 }

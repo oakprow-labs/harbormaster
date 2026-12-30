@@ -991,3 +991,23 @@ async fn records_come_back_in_the_order_of_their_bytes() {
         assert_eq!(s.list_failure_events("B").await.unwrap(), of_b);
     }
 }
+
+/// A state and what happened are names a caller sent, so a refusal shows them as it shows
+/// other names (ADR 0160): a blank character escaped, and a long one cut.
+#[test]
+fn a_refused_state_or_event_is_shown_as_other_names_are() {
+    let long = "x".repeat(101);
+    for (value, wanted) in [
+        ("a\u{2800}", "\"a\\u{2800}\""),
+        (long.as_str(), "(101 bytes)"),
+    ] {
+        let mut l = lesson("l", "f");
+        l.state = value.into();
+        let mut e = event("e", "f");
+        e.what = value.into();
+        for checked in [crewlog::check_lesson(&l), crewlog::check_failure_event(&e)] {
+            let text = checked.unwrap_err().to_string();
+            assert!(text.contains(wanted), "{text}");
+        }
+    }
+}
