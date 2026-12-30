@@ -1,0 +1,140 @@
+//! Removes old logs. A log that is not ended stays, and nothing is removed
+//! through a link.
+
+use std::fs::{self, Metadata, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use harbormaster_atif::open_plain;
+use serde_json::Value;
+
+use crate::log_folder::{FLAGS, LOG, check_folder};
+
+/// How long an ended log is kept.
+pub const MAX_LOG_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// The most bytes that all ended logs and their flags may have together.
+pub const MAX_LOG_BYTES: u64 = 1 << 30;
+
+/// A log that has not changed for this long counts as ended.
+const QUIET: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+
+/// How much of the end of a log is read to find its last line, which is far
+/// shorter when it ends a run.
+const TAIL: u64 = 1 << 20;
+
+struct Ended {
+    folder: PathBuf,
+    age: Duration,
+    bytes: u64,
+}
+
+/// Removes the ended logs in `logs` that last changed more than `max_age`
+/// before `now`, and then the oldest until all ended logs have at most
+/// `max_bytes`. A log is ended if its last whole line ends the main trajectory,
+/// or if it has not changed for two days.
+///
+/// Only the log and its flags are removed, and then the run folder if that left
+/// it empty. A log that cannot be removed does not keep the others; the first
+/// such error is returned.
+pub fn clean(logs: &Path, now: SystemTime, max_age: Duration, max_bytes: u64) -> io::Result<()> {
+    check_folder(logs)?;
+    let mut ended = Vec::new();
+    let mut failed = None;
+    for entry in fs::read_dir(logs)? {
+        match ended_log(entry?.path(), now) {
+            Ok(found) => ended.extend(found),
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    ended.sort_by(|a, b| b.age.cmp(&a.age).then_with(|| a.folder.cmp(&b.folder)));
+    // Sparse files can report sizes whose sum does not fit in 64 bits.
+    let mut total: u128 = ended.iter().map(|log| u128::from(log.bytes)).sum();
+    for log in ended {
+        if log.age <= max_age && total <= u128::from(max_bytes) {
+            break;
+        }
+        match remove(&log.folder) {
+            Ok(()) => total -= u128::from(log.bytes),
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// The log of this run folder, if it has one that is ended.
+fn ended_log(folder: PathBuf, now: SystemTime) -> io::Result<Option<Ended>> {
+    // A link, a file, or a folder that others could put links into.
+    if check_folder(&folder).is_err() {
+        return Ok(None);
+    }
+    let log = folder.join(LOG);
+    let Some(found) = plain(&log)? else {
+        return Ok(None);
+    };
+    // A time after `now` counts as `now`.
+    let age = now.duration_since(found.modified()?).unwrap_or_default();
+    let run_id = folder.file_name().and_then(|name| name.to_str());
+    if age < QUIET && !run_id.map_or(Ok(false), |id| ends_the_run(&log, id))? {
+        return Ok(None);
+    }
+    let flags = plain(&folder.join(FLAGS))?.map_or(0, |flags| flags.len());
+    Ok(Some(Ended {
+        bytes: found.len().saturating_add(flags),
+        folder,
+        age,
+    }))
+}
+
+/// What there is at `path`, if it is a plain file and not a link to one.
+fn plain(path: &Path) -> io::Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found).filter(Metadata::is_file)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the last whole line of the log is the event `end` of the trajectory
+/// `run_id`.
+fn ends_the_run(log: &Path, run_id: &str) -> io::Result<bool> {
+    let mut file = open_plain(log, OpenOptions::new().read(true))?;
+    let start = file.metadata()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.take(TAIL).read_to_end(&mut tail)?;
+    let mut parts = tail.rsplit(|&byte| byte == b'\n');
+    // What follows the last line end is not a whole line.
+    parts.next();
+    let Some(line) = parts.next() else {
+        return Ok(false);
+    };
+    // Without a line end before it, the line may have begun before `start`.
+    if parts.next().is_none() && start > 0 {
+        return Ok(false);
+    }
+    let record: Value = serde_json::from_slice(line).unwrap_or_default();
+    Ok(record["type"] == "event"
+        && record["trajectory_id"] == run_id
+        && record["event"]["event_id"] == "end")
+}
+
+fn remove(folder: &Path) -> io::Result<()> {
+    // The log goes last, so a folder that still has files is looked at again.
+    for name in [FLAGS, LOG] {
+        let file = folder.join(name);
+        if plain(&file)?.is_some() {
+            fs::remove_file(file)?;
+        }
+    }
+    match fs::remove_dir(folder) {
+        // Something that is not ours keeps the folder.
+        Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => Err(error),
+        _ => Ok(()),
+    }
+}

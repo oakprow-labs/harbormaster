@@ -1,7 +1,12 @@
-//! Translates the saved output of an agent program into an ATIF 2 events log.
+//! Translates the saved output of an agent program into an ATIF 2 events log,
+//! and looks after the folder of such logs.
 
 mod claude;
+#[cfg(unix)]
+mod clean;
 mod keep_text;
+#[cfg(unix)]
+mod log_folder;
 mod subagents;
 
 use std::fs::{self, File};
@@ -12,6 +17,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use harbormaster_atif::{Event, Line, Lines, Writer, create_file, time_from_millis};
 
 pub use claude::{Run, Translator};
+#[cfg(unix)]
+pub use clean::{MAX_LOG_AGE, MAX_LOG_BYTES, clean};
+#[cfg(unix)]
+pub use log_folder::run_folder;
 
 /// Writes the log of one saved Claude Code stream. `log` must not exist yet,
 /// and is removed again if the stream cannot be translated whole, unless the
