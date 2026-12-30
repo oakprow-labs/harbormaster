@@ -159,6 +159,38 @@ fn a_stream_that_is_not_a_plain_file_makes_no_log() {
 }
 
 #[test]
+fn only_a_claude_stream_is_converted() {
+    let log = fresh("other-kind.atif-e.jsonl");
+    let (code, error) = run(&[
+        "convert",
+        "other",
+        sample().to_str().unwrap(),
+        log.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2, "{error}");
+    assert!(
+        error.starts_with("usage: harbormaster-atif-writer "),
+        "{error}"
+    );
+    assert!(!log.exists());
+}
+
+#[test]
+fn the_error_names_the_path_it_is_about() {
+    let log = fresh("named.atif-e.jsonl");
+    let missing = fresh("named-missing.jsonl");
+    let (_, stream_error) = convert(&missing, &log);
+    fs::write(&log, "kept").unwrap();
+    let (_, log_error) = convert(&sample(), &log);
+    for (error, name) in [(stream_error, "STREAM"), (log_error, "LOG")] {
+        let start = format!("cannot convert: {name}: ");
+        assert!(error.starts_with(&start), "{error}");
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(!error.contains(env!("CARGO_TARGET_TMPDIR")), "{error}");
+    }
+}
+
+#[test]
 fn a_last_line_without_its_end_is_read_if_it_is_whole() {
     let whole = converted("whole", br#"{"type":"result","is_error":false}"#);
     let end = &whole.last().unwrap().1;

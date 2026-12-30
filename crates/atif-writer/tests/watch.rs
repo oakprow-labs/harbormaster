@@ -9,7 +9,7 @@ mod unix {
     use std::time::{Duration, Instant, SystemTime};
 
     use harbormaster_atif::{About, End, Entry, Outcome, Reader};
-    use harbormaster_atif_writer::{Disk, OsDisk, Watch};
+    use harbormaster_atif_writer::{Disk, MAX_LOG_BYTES, OsDisk, Watch};
 
     const LATEST_END: u64 = 4_000_000_000;
     const LINE: &str = concat!(
@@ -331,6 +331,148 @@ mod unix {
         assert!(folders.log("second").exists());
         look(&mut watch, now + 3600);
         assert!(!folders.log("second").exists());
+    }
+
+    const DAY: u64 = 24 * 60 * 60;
+    const NOW: u64 = 100 * DAY;
+
+    fn dated(path: &Path, seconds: u64) {
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_modified(at(seconds)).unwrap();
+    }
+
+    #[test]
+    fn the_first_and_the_hourly_clean_keep_the_log_of_a_followed_run() {
+        let folders = Folders::new("followed");
+        folders.start("a", 1);
+        assert!(look(&mut folders.watch(), NOW).is_empty());
+        dated(&folders.log("a"), NOW - 20 * DAY);
+
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, NOW).is_empty());
+        assert!(folders.log("a").exists(), "gone at the first clean");
+
+        dated(&folders.log("a"), NOW - 20 * DAY);
+        assert!(look(&mut watch, NOW + 3600).is_empty());
+        assert!(folders.log("a").exists(), "gone at the hourly clean");
+
+        folders.end("a");
+        assert!(look(&mut watch, NOW + 3601).is_empty());
+        assert_eq!(ids(&folders.log("a")), expected(1));
+    }
+
+    #[test]
+    fn the_log_of_a_followed_run_does_not_count_towards_the_size_limit() {
+        let folders = Folders::new("full");
+        folders.start("a", 1);
+        assert!(look(&mut folders.watch(), NOW).is_empty());
+        dated(&folders.log("a"), NOW - 4 * DAY);
+        private(&folders.logs.join("other"));
+        // Sparse: it takes no room on the disk.
+        let other = File::create(folders.log("other")).unwrap();
+        other.set_len(MAX_LOG_BYTES).unwrap();
+        dated(&folders.log("other"), NOW - 3 * DAY);
+
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, NOW).is_empty());
+        assert!(folders.log("a").exists());
+        assert!(folders.log("other").exists());
+
+        other.set_len(MAX_LOG_BYTES + 1).unwrap();
+        dated(&folders.log("other"), NOW - 3 * DAY);
+        assert!(look(&mut watch, NOW + 3600).is_empty());
+        assert!(folders.log("a").exists());
+        assert!(!folders.log("other").exists());
+    }
+
+    /// Fails every write, each time with another message.
+    #[derive(Default)]
+    struct Faults(u32);
+
+    impl Disk for Faults {
+        fn write(&mut self, _: &mut File, _: &[u8]) -> io::Result<()> {
+            self.0 += 1;
+            Err(io::Error::other(format!("fault {}", self.0)))
+        }
+
+        fn sync(&mut self, _: &File) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn at_most_8_different_messages_are_said_for_one_run() {
+        let folders = Folders::new("messages");
+        folders.over("a");
+        let mut watch = folders.watch();
+        let mut disk = Faults::default();
+        let mut said = |seconds| watch.look(&mut disk, at(seconds));
+        for fault in 1..=8 {
+            let messages = said(100 + 10 * fault);
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert!(
+                messages[0].contains(&format!("fault {fault};")),
+                "{messages:?}"
+            );
+        }
+        assert!(said(190).is_empty());
+        assert_eq!(disk.0, 9, "the ninth message was not one of its own");
+    }
+
+    #[test]
+    fn a_broken_run_that_vanishes_is_dropped_before_it_is_tried_again() {
+        let folders = Folders::new("dropped");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert_eq!(watch.look(&mut NoSpace, at(100)).len(), 1);
+        fs::remove_dir_all(folders.streams.join("a")).unwrap();
+        assert!(look(&mut watch, 101).is_empty());
+        folders.over("a");
+        assert!(look(&mut watch, 102).is_empty());
+        assert!(!folders.raw("a"));
+    }
+
+    // A run that is still followed keeps its log, so the hourly clean shows
+    // which runs are.
+    #[test]
+    fn a_run_that_ended_is_followed_no_more() {
+        let folders = Folders::new("ended");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, NOW).is_empty());
+        dated(&folders.log("a"), NOW - 20 * DAY);
+        assert!(look(&mut watch, NOW + 3600).is_empty());
+        assert!(!folders.log("a").exists());
+    }
+
+    #[test]
+    fn a_run_that_is_gone_is_followed_no_more() {
+        let folders = Folders::new("gone");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert_eq!(watch.look(&mut NoSpace, at(NOW)).len(), 1);
+        fs::remove_dir_all(folders.streams.join("a")).unwrap();
+        assert!(look(&mut watch, NOW + 1).is_empty());
+        dated(&folders.log("a"), NOW - 20 * DAY);
+        assert!(look(&mut watch, NOW + 3600).is_empty());
+        assert!(!folders.log("a").exists());
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_cleaned_is_said() {
+        let folders = Folders::new("stuck");
+        let stuck = folders.logs.join("a");
+        private(&stuck);
+        fs::write(folders.log("a"), "{}\n").unwrap();
+        dated(&folders.log("a"), NOW - 20 * DAY);
+        mode(&stuck, 0o500);
+        let mut watch = folders.watch();
+        let first = look(&mut watch, NOW);
+        let second = look(&mut watch, NOW + 3600);
+        mode(&stuck, 0o700);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].starts_with("cannot clean: "), "{first:?}");
+        assert!(second.is_empty(), "{second:?}");
     }
 
     /// The real program, killed when dropped.
