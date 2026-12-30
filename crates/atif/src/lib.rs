@@ -1,7 +1,9 @@
 //! Agent runs as [ATIF 2](https://github.com/harbor-framework/atif) events logs.
 
+mod cut;
 mod files;
 mod lines;
+mod mask;
 mod own;
 mod read;
 mod record;
@@ -9,6 +11,7 @@ mod run;
 mod time;
 mod write;
 
+pub use cut::{Kept, left_out, mask_and_cut};
 pub use files::{create_file, create_folder, open_plain};
 pub use lines::{Line, Lines};
 pub use own::{COST_COVERS, NAMESPACE, OwnFields};
