@@ -32,23 +32,27 @@ pub use watch::Watch;
 
 /// Writes the log of one saved Claude Code stream. `log` must not exist yet,
 /// and is removed again if the stream cannot be translated whole, unless the
-/// program is killed.
+/// program is killed. An error in opening one of the two begins with `STREAM: `
+/// or `LOG: `.
 pub fn convert(stream: &Path, log: &Path) -> io::Result<()> {
     // Asked before the file is opened: a named pipe would make that wait.
-    if !fs::metadata(stream)?.is_file() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "the stream is not a plain file",
-        ));
+    if !fs::metadata(stream).map_err(of("STREAM"))?.is_file() {
+        let error = io::Error::new(ErrorKind::InvalidInput, "the stream is not a plain file");
+        return Err(of("STREAM")(error));
     }
-    let file = File::open(stream)?;
-    let out = create_file(log)?;
+    let file = File::open(stream).map_err(of("STREAM"))?;
+    let out = create_file(log).map_err(of("LOG"))?;
     let written = write(file, stream, out);
     if written.is_err() {
         // The first error is the one to report.
         let _ = fs::remove_file(log);
     }
     written
+}
+
+/// Says which of the two paths an error is about.
+fn of(path: &'static str) -> impl Fn(io::Error) -> io::Error {
+    move |error| io::Error::new(error.kind(), format!("{path}: {error}"))
 }
 
 fn write(mut file: File, stream: &Path, out: File) -> io::Result<()> {

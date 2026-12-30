@@ -1,8 +1,8 @@
-//! Follows every run in `STREAMS` into `LOGS`, and removes old logs once an
-//! hour. The caller calls [`Watch::look`] about once a second.
+//! Follows every run in `STREAMS` into `LOGS`, and once an hour removes old
+//! logs, but none of a run that it still follows. The caller calls [`Watch::look`] about once a second.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use harbormaster_atif::{create_file, open_plain};
 
-use crate::clean::{MAX_LOG_AGE, MAX_LOG_BYTES, clean};
+use crate::clean::{MAX_LOG_AGE, MAX_LOG_BYTES, clean_but};
 use crate::follow::{ABOUT, Disk, Follower, Look};
 use crate::log_folder::check_folder;
 
@@ -97,7 +97,9 @@ impl Watch {
         // After the runs: what has just ended is counted.
         if !within(self.cleaned, now, CLEAN_EVERY) {
             self.cleaned = Some(now);
-            if let Err(error) = clean(&self.logs, now, MAX_LOG_AGE, MAX_LOG_BYTES) {
+            let followed = |run: &OsStr| self.runs.contains_key(run);
+            let cleaned = clean_but(&self.logs, now, MAX_LOG_AGE, MAX_LOG_BYTES, followed);
+            if let Err(error) = cleaned {
                 self.said.once(format!("cannot clean: {error}"), &mut out);
             }
         }

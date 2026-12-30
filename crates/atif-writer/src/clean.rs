@@ -1,6 +1,7 @@
 //! Removes old logs. A log that is not ended stays, and nothing is removed
 //! through a link.
 
+use std::ffi::OsStr;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -41,11 +42,27 @@ struct Ended {
 /// to since it was looked at stays. A log that cannot be removed does not keep
 /// the others; the first such error is returned.
 pub fn clean(logs: &Path, now: SystemTime, max_age: Duration, max_bytes: u64) -> io::Result<()> {
+    clean_but(logs, now, max_age, max_bytes, |_| false)
+}
+
+/// [`clean`], which neither removes nor counts the log of a run that is
+/// `followed`.
+pub(crate) fn clean_but(
+    logs: &Path,
+    now: SystemTime,
+    max_age: Duration,
+    max_bytes: u64,
+    followed: impl Fn(&OsStr) -> bool,
+) -> io::Result<()> {
     check_folder(logs)?;
     let mut ended = Vec::new();
     let mut failed = None;
     for entry in fs::read_dir(logs)? {
-        match ended_log(entry?.path(), now) {
+        let entry = entry?;
+        if followed(&entry.file_name()) {
+            continue;
+        }
+        match ended_log(entry.path(), now) {
             Ok(found) => ended.extend(found),
             Err(error) => {
                 failed.get_or_insert(error);
