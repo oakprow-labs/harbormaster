@@ -1,6 +1,8 @@
 use std::io::{self, Read};
 
-use harbormaster_atif::{Action, Entry, Event, Line, Lines, MAX_LINE_BYTES, ReadError, Reader};
+use harbormaster_atif::{
+    Action, Entry, Event, Line, Lines, MAX_LINE_BYTES, MAX_LINE_VALUES, ReadError, Reader,
+};
 
 const GOOD: &str = include_str!("data/good.atif-e.jsonl");
 const FAILURES: &str = include_str!("data/failures.atif-e.jsonl");
@@ -539,4 +541,35 @@ fn deep_nesting_and_random_bytes_do_not_panic() {
         }
         let _ = entries(&log);
     }
+}
+
+/// An event line with this many values: a list of zeros in an unknown field.
+fn line_of_values(values: usize) -> String {
+    // The record, its type, the event, the list and its items.
+    let zeros = vec!["0"; values - 4].join(",");
+    format!("{{\"type\":\"event\",\"event\":{{\"x\":[{zeros}]}}}}")
+}
+
+#[test]
+fn a_line_with_too_many_values_is_not_parsed() {
+    for (values, read) in [
+        (MAX_LINE_VALUES - 1, true),
+        (MAX_LINE_VALUES, true),
+        (MAX_LINE_VALUES + 1, false),
+    ] {
+        let log = format!("{META}\n{}\n", line_of_values(values));
+        let entry = &entries(log.as_bytes()).unwrap()[0];
+        assert_eq!(matches!(entry, Entry::Event { .. }), read, "{values}");
+        assert_eq!(matches!(entry, Entry::TooLong { .. }), !read, "{values}");
+    }
+}
+
+#[test]
+fn text_in_a_string_is_not_counted_as_values() {
+    let text = r#"\" [{, \\"#.repeat(MAX_LINE_VALUES);
+    let log = format!("{META}\n{{\"type\":\"event\",\"event\":{{\"event_id\":\"{text}\"}}}}\n");
+    assert!(matches!(
+        entries(log.as_bytes()).unwrap()[..],
+        [Entry::Event { .. }]
+    ));
 }

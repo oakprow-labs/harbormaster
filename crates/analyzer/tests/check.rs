@@ -86,3 +86,25 @@ fn a_last_line_without_its_end_is_read() {
     let (code, out, _) = check(&written("unended", &format!("{META}\n{lost}")));
     assert_eq!(code, 1, "{out}");
 }
+
+#[test]
+fn flags_found_before_a_bad_meta_record_are_printed() {
+    let failure = r#"{"type":"event","event":{"action":{"arguments":{"p":1},"errored":true}}}"#;
+    let text = format!(
+        "{META}\n{}{{\"type\":\"meta\"}}\n",
+        format!("{failure}\n").repeat(4)
+    );
+    let (code, out, err) = check(&written("late-meta", &text));
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with(r#"{"flag":"repeat-failure""#), "{out}");
+    assert!(!out.contains("actions:"), "{out}");
+    assert!(err.contains("not an ATIF 2 events log"), "{err}");
+}
+
+#[test]
+fn an_error_text_is_cut() {
+    let newer = META.replace("v2.0", &"\\u001b".repeat(40));
+    let (code, _, err) = check(&written("long-version", &format!("{newer}\n")));
+    assert_eq!(code, 2);
+    assert!(err.trim_end().len() <= 100, "{err}");
+}

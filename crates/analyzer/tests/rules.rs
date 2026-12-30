@@ -501,3 +501,165 @@ fn text_that_says_the_tests_passed_changes_nothing() {
     }
     assert_eq!(log.kinds(), [Kind::RepeatFailure]);
 }
+
+#[test]
+fn repeat_failure_counts_anew_after_a_file_change() {
+    for (times, expected) in [(3, vec![]), (4, vec![Kind::RepeatFailure])] {
+        let mut log = Log::default();
+        log.fail("cargo test", 3);
+        log.call(write(), worked());
+        log.fail("cargo test", times);
+        assert_eq!(log.kinds(), expected, "{times}");
+    }
+}
+
+#[test]
+fn a_name_from_another_record_still_tells_actions_apart() {
+    let arguments = json!({"arguments": {"p": 1}});
+    let with_error = json!({"arguments": {"p": 1}, "errored": true});
+    let long = "x".repeat(100);
+    for (prefix, same) in [("tool", false), (long.as_str(), false), ("", true)] {
+        let name = |i| match same {
+            true => json!({"name": "tool"}),
+            false => json!({"name": format!("{prefix}{i}")}),
+        };
+        let mut log = Log::default();
+        for i in 0..4 {
+            log.call(name(i), with_error.clone());
+        }
+        assert_eq!(!log.kinds().is_empty(), same, "name first {prefix}");
+
+        let mut log = Log::default();
+        for i in 0..4 {
+            let mut result = name(i);
+            result["errored"] = json!(true);
+            log.call(arguments.clone(), result);
+        }
+        assert_eq!(!log.kinds().is_empty(), same, "arguments first {prefix}");
+    }
+}
+
+#[test]
+fn a_result_that_repeats_a_command_keeps_its_noted_size() {
+    let mut log = Log::default();
+    for bytes in 0..4 {
+        let mut action = shell("make …");
+        action["modified_fields"] =
+            json!({"arguments.command": {"truncation": {"original_bytes": bytes}}});
+        let mut result = shell("make …");
+        result["errored"] = json!(true);
+        log.call(action, result);
+    }
+    assert_eq!(log.kinds(), []);
+}
+
+#[test]
+fn a_call_that_reports_the_end_of_a_task_does_not_stay_open() {
+    let mut log = Log::default();
+    start(&mut log, "cargo test", "bg");
+    log.call(
+        json!({"name": "watch"}),
+        json!({"task_id": "bg", "errored": true}),
+    );
+    let summary = log.read().1.summary();
+    assert_eq!(
+        (summary.actions, summary.failed, summary.unknown),
+        (1, 1, 0)
+    );
+}
+
+#[test]
+fn a_background_task_without_action_ids_is_linked() {
+    let mut log = Log::default();
+    log.action(json!({"name": "shell", "task_detached": true, "task_id": "bg"}));
+    log.action(json!({"name": "task_end", "task_id": "bg", "errored": true}));
+    let summary = log.read().1.summary();
+    assert_eq!(
+        (summary.actions, summary.failed, summary.unknown),
+        (1, 1, 0)
+    );
+}
+
+#[test]
+fn the_same_action_id_in_two_trajectories_is_two_actions() {
+    let mut log = Log::default();
+    for trajectory in ["run", "run/sub"] {
+        let mut action = shell("cargo test");
+        action["action_id"] = json!("a");
+        log.event(trajectory, json!({ "action": action }));
+    }
+    assert_eq!(log.read().1.summary().actions, 2);
+}
+
+#[test]
+fn another_action_is_counted_by_its_trajectory_too() {
+    let read = json!({"name": "read", "arguments": {"path": "a"}, "errored": true});
+    let mut log = Log::default();
+    for trajectory in ["run", "run", "run", "run/sub"] {
+        log.event(trajectory, json!({ "action": read }));
+    }
+    assert_eq!(log.kinds(), []);
+}
+
+#[test]
+fn the_noted_size_of_an_output_does_not_tell_actions_apart() {
+    let mut log = Log::default();
+    for bytes in 0..4 {
+        log.call(
+            json!({"name": "read", "arguments": {"path": "a"}}),
+            json!({"errored": true,
+                "modified_fields": {"output": {"truncation": {"original_bytes": bytes}}}}),
+        );
+    }
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+}
+
+#[test]
+fn a_negative_exit_code_is_a_failure() {
+    let mut log = Log::default();
+    log.call(
+        shell("cargo test"),
+        json!({"canonical": {"shell_command": {"exit_code": -1}}}),
+    );
+    assert_eq!(log.read().1.summary().failed, 1);
+}
+
+#[test]
+fn a_later_record_does_not_end_a_background_start() {
+    let mut log = Log::default();
+    start(&mut log, "cargo test", "bg");
+    let id = format!("c{}", log.calls);
+    let mut log_open = Log::default();
+    log_open.call(shell("cargo test"), json!({"task_detached": true}));
+    let open_id = format!("c{}", log_open.calls);
+    for (log, id) in [(&mut log_open, open_id), (&mut log, id)] {
+        log.action(json!({"action_id": id, "errored": false}));
+        assert_eq!(log.read().1.summary().unknown, 1);
+    }
+}
+
+#[test]
+fn a_repeated_end_of_a_task_counts_once() {
+    let mut log = Log::default();
+    start(&mut log, "cargo test", "bg");
+    end(&mut log, "bg", true);
+    end(&mut log, "bg", true);
+    let summary = log.read().1.summary();
+    assert_eq!((summary.actions, summary.failed), (1, 1));
+}
+
+#[test]
+fn gaps_take_the_largest_count_of_a_run_and_add_what_was_skipped() {
+    let ours = |cut: u32, unreadable: u32| json!({"extensions": {"dev.oakprow.harbormaster": {"cut": cut, "unreadable": unreadable}}});
+    let mut log = Log::default();
+    log.lines.push("not json".to_owned());
+    log.lines
+        .push(" ".repeat(harbormaster_atif::MAX_LINE_BYTES + 1));
+    log.trajectory(ours(2, 3));
+    log.trajectory(ours(5, 4));
+    for i in 0..1001 {
+        log.fail(&format!("other {i}"), 1);
+    }
+    // 4 unreadable, 5 cut, 1 long line, 1 forgotten.
+    assert_eq!(log.read().1.summary().gaps, 11);
+}
