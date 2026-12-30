@@ -1,0 +1,275 @@
+//! The made-up secrets are put together at run time, so that no scanner takes
+//! this file for a leak.
+
+use std::time::{Duration, Instant};
+
+use harbormaster_atif::{Kept, mask_and_cut};
+use serde_json::json;
+
+const GONE: &str = "[REDACTED]";
+
+fn masked(text: &str) -> Kept {
+    mask_and_cut(text, usize::MAX, 0)
+}
+
+fn made_up(length: usize) -> String {
+    "q7Rz".chars().cycle().take(length).collect()
+}
+
+fn join(parts: &[&str]) -> String {
+    parts.concat()
+}
+
+fn jwt() -> String {
+    join(&[
+        "ey",
+        "J",
+        &made_up(12),
+        ".",
+        &made_up(20),
+        ".",
+        &made_up(30),
+    ])
+}
+
+fn key_block(label: &str, end: bool) -> String {
+    let dashes = "-".repeat(5);
+    let mut block = format!("{dashes}BEGIN {label}{dashes}\n{}\n", made_up(64));
+    if end {
+        block += &format!("{dashes}END {label}{dashes}");
+    }
+    block
+}
+
+#[track_caller]
+fn assert_masks(before: &str, secret: &str, after: &str, code: &str) {
+    let places = [
+        ("", ""),
+        ("", " and then more"),
+        ("some text first: ", ""),
+        ("one\n", "\ntwo"),
+    ];
+    for (start, end) in places {
+        let kept = masked(&format!("{start}{before}{secret}{after}{end}"));
+        assert_eq!(kept.text, format!("{start}{before}{GONE}{after}{end}"));
+        let mark = json!({"redactions":
+            [{"strategy": "masked", "reason": "secret", "code": code, "count": 1}]});
+        assert_eq!(kept.mark, Some(json!(mark)), "{before}");
+    }
+}
+
+#[track_caller]
+fn assert_keeps(text: &str) {
+    let kept = masked(text);
+    assert_eq!(kept.text, text);
+    assert_eq!(kept.mark, None, "{text}");
+}
+
+#[test]
+fn known_key_prefixes_are_masked() {
+    let prefixes = [
+        ["gh", "p_"],
+        ["gh", "o_"],
+        ["gh", "u_"],
+        ["gh", "s_"],
+        ["gh", "r_"],
+        ["github", "_pat_"],
+        ["sk", "-"],
+        ["sk", "-ant-api03-"],
+        ["sk", "_live_"],
+        ["sk", "_test_"],
+        ["rk", "_live_"],
+        ["wh", "sec_"],
+        ["xox", "b-"],
+        ["xox", "p-"],
+        ["xox", "a-"],
+        ["xox", "r-"],
+        ["xox", "s-"],
+        ["AI", "za"],
+        ["gl", "pat-"],
+        ["np", "m_"],
+        ["py", "pi-"],
+        ["h", "f_"],
+    ];
+    for prefix in prefixes {
+        let key = prefix.concat() + &made_up(36);
+        assert_masks("use ", &key, " here", "key_prefix");
+    }
+    for prefix in [["AK", "IA"], ["AS", "IA"]] {
+        let key = prefix.concat() + &"Q7RZ".repeat(4);
+        assert_masks("use ", &key, " here", "key_prefix");
+    }
+}
+
+#[test]
+fn a_key_is_found_after_an_escaped_line_end_and_with_dotted_parts() {
+    let key = join(&["gh", "p_", &made_up(36)]);
+    assert_masks(r"a line\n", &key, "", "key_prefix");
+    let long = join(&["gh", "s_12345_", &jwt()]);
+    assert_masks("use ", &long, " here", "key_prefix");
+}
+
+#[test]
+fn private_key_blocks_are_masked_whole_or_to_the_end() {
+    for label in ["PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"] {
+        assert_masks("the key:\n", &key_block(label, true), "", "private_key");
+        let open = masked(&format!("head\n{}more", key_block(label, false)));
+        assert_eq!(open.text, format!("head\n{GONE}"));
+    }
+    assert_keeps(&key_block("CERTIFICATE", true));
+    let two = key_block("PRIVATE KEY", true);
+    let kept = masked(&format!("{two}\nbetween\n{two}"));
+    assert_eq!(kept.text, format!("{GONE}\nbetween\n{GONE}"));
+    assert_eq!(kept.mark.unwrap()["redactions"][0]["count"], 2);
+}
+
+#[test]
+fn passwords_in_addresses_bearer_tokens_and_web_tokens_are_masked() {
+    let secret = made_up(14);
+    assert_masks(
+        "postgres://app:",
+        &secret,
+        "@db.example:5432/x",
+        "url_password",
+    );
+    assert_masks("redis://:", &secret, "@db.example", "url_password");
+    assert_masks(
+        "https://me:",
+        &format!("p@{secret}"),
+        "@host.example",
+        "url_password",
+    );
+    assert_masks("Authorization: Bearer ", &secret, "", "bearer_token");
+    assert_masks(
+        "curl -H 'authorization: bearer ",
+        &secret,
+        "'",
+        "bearer_token",
+    );
+    assert_masks("cookie ", &jwt(), " end", "web_token");
+}
+
+#[test]
+fn values_after_secret_names_are_masked() {
+    let secret = made_up(14);
+    let forms = [
+        ("GITHUB_TOKEN=", ""),
+        ("export AWS_SECRET_ACCESS_KEY=\"", "\""),
+        ("DB_PASSWORD='", "' ./run"),
+        ("api_key = ", ""),
+        ("apiKey: ", ""),
+        ("x-api-key: ", ""),
+        ("password: \"", "\""),
+        ("run --token ", " --verbose"),
+        ("run --client-secret=", ""),
+        ("{\"access_token\": \"", "\", \"n\": 1}"),
+        ("{\\\"password\\\": \\\"", "\\\"}"),
+        ("?access_token=", ""),
+        ("Token := ", ""),
+        ("'secret' => '", "'"),
+        ("API_TOKEN: Basic ", ""),
+    ];
+    for (before, after) in forms {
+        assert_masks(before, &secret, after, "named_value");
+    }
+    assert_masks("PASSWORD=", "12345678", "", "named_value");
+    let spaced = "two words";
+    assert_masks("password: \"", spaced, "\"", "named_value");
+}
+
+#[test]
+fn near_misses_stay() {
+    for text in [
+        "token_count = 12",
+        "max_tokens: 4096,",
+        "commit 3f9c2a7b1d8e4f60a5b2c9d7e1f4a8b6c0d3e5f7",
+        "open /home/me/app/src/token.rs:12: now",
+        "use crate::secret::Store;",
+        "if token.is_empty() { return }",
+        "the password was wrong",
+        "Bearer tokens are described here",
+        "npm_config_registry_of_the_project",
+        "task-management-and-planning-overview",
+        "ASIA_PACIFIC_REGION_NAMES",
+        "https://host.example:8080/a@b",
+        "git@example.com:org/repo.git",
+        "eyJ is how such a token starts",
+        "--password-stdin < file",
+        "--token --verbose",
+        "password=",
+        "secret: {",
+        "GITHUB_TOKEN=[REDACTED]",
+    ] {
+        assert_keeps(text);
+    }
+    assert_keeps(&join(&["gh", "p_", &made_up(15)]));
+}
+
+#[test]
+fn each_kind_has_its_own_count() {
+    let key = join(&["gh", "p_", &made_up(36)]);
+    let kept = masked(&format!("{key} {key} PASSWORD={key}x! {}", jwt()));
+    assert_eq!(kept.text, format!("{GONE} {GONE} PASSWORD={GONE} {GONE}"));
+    let codes: Vec<_> = kept.mark.unwrap()["redactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["code"].clone(), entry["count"].clone()))
+        .collect();
+    let expected = [("key_prefix", 2), ("named_value", 1), ("web_token", 1)];
+    assert_eq!(
+        codes,
+        expected.map(|(code, count)| (json!(code), json!(count)))
+    );
+}
+
+/// A search that grows with the square of the length would run for hours here.
+#[test]
+fn hostile_text_takes_time_in_line_with_its_length() {
+    let dashes = "-".repeat(5);
+    let begin = format!("{dashes}BEGIN ");
+    let pieces = [
+        "a",
+        " ",
+        "-",
+        "\\",
+        "\"",
+        "@",
+        ":",
+        "://",
+        "://a:@",
+        "sk-",
+        "sk-a ",
+        "eyJ-",
+        "eyJ.",
+        "eyJa.a",
+        "token",
+        "token=",
+        "token=1)",
+        "token=))",
+        "token=\"",
+        "token \\",
+        "--token -",
+        "--token  ",
+        "bearer ",
+        "bearer.",
+        "Bearer a.",
+        "PASSWORD: ",
+        "-----END ",
+        begin.as_str(),
+    ];
+    let mut texts: Vec<String> = pieces
+        .iter()
+        .map(|piece| piece.repeat((8 << 20) / piece.len()))
+        .collect();
+    texts.push(format!("{begin}PRIVATE KEY{dashes}").repeat(200_000));
+    texts.push(format!("token{}", " ".repeat(8 << 20)));
+    texts.push(format!("token={}", "1".repeat(8 << 20)));
+    for text in texts {
+        let start = Instant::now();
+        mask_and_cut(&text, 1024, 3072);
+        let taken = start.elapsed();
+        let sample: String = text.chars().take(24).collect();
+        assert!(taken < Duration::from_secs(20), "{sample:?} took {taken:?}");
+    }
+}
