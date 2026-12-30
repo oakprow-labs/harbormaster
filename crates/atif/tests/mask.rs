@@ -290,6 +290,13 @@ fn a_scheme_word_on_its_own_is_not_followed() {
 fn a_secret_inside_another_is_masked_with_it() {
     let block = key_block("PRIVATE KEY", true);
     assert_masks("SECRET=\"", &block, "\"", "private_key");
+    // The value starts before the key and stops at the end of its first line.
+    for before in ["SECRET=\"key: ", "password: \"x"] {
+        let kept = masked(&format!("{before}{block}\""));
+        let start = &before[..=before.find('"').unwrap()];
+        assert_eq!(kept.text, format!("{start}{GONE}\""));
+        assert_eq!(kept.mark.unwrap()["redactions"][0]["count"], 1);
+    }
 }
 
 #[test]
@@ -341,6 +348,99 @@ fn a_flag_value_may_start_with_one_dash() {
     assert_keeps("--token --a-very-long-flag-name");
 }
 
+#[test]
+fn only_some_keys_may_hold_underscores_and_dashes() {
+    let rest = format!("q7Rz_q7Rz-{}", made_up(12));
+    for prefix in [
+        ["gh", "s_"],
+        ["github", "_pat_"],
+        ["sk", "-"],
+        ["sk", "_live_"],
+        ["sk", "_test_"],
+        ["rk", "_live_"],
+        ["wh", "sec_"],
+        ["xox", "b-"],
+        ["xox", "p-"],
+        ["xox", "a-"],
+        ["xox", "r-"],
+        ["xox", "s-"],
+        ["AI", "za"],
+        ["gl", "pat-"],
+        ["py", "pi-"],
+    ] {
+        assert_masks("use ", &(prefix.concat() + &rest), " here", "key_prefix");
+    }
+    for prefix in [
+        ["gh", "p_"],
+        ["gh", "o_"],
+        ["gh", "u_"],
+        ["gh", "r_"],
+        ["np", "m_"],
+        ["h", "f_"],
+        ["shp", "at_"],
+    ] {
+        assert_keeps(&(prefix.concat() + &rest));
+    }
+}
+
+#[test]
+fn short_forms_at_their_limits() {
+    assert_masks("ftp://u:", "x", "@host.example", "url_password");
+    let key = join(&["gh", "p_", &made_up(36)]);
+    for before in [r"a\r", r"a\t"] {
+        assert_masks(before, &key, "", "key_prefix");
+    }
+    for text in [
+        "100%a",
+        "%",
+        "Bearer authentication",
+        "--token <your-own-token>",
+        "--token >made-up-file.txt",
+        "--token |made-up-command",
+        "--token &made-up-command",
+    ] {
+        assert_keeps(text);
+    }
+}
+
+#[test]
+fn a_prefixed_string_is_masked_inside_its_quotes() {
+    let secret = made_up(14);
+    for before in [
+        "password = f\"",
+        "password = b\"",
+        "password = u'",
+        "password = rb'",
+        "PASSWORD=$'",
+    ] {
+        assert_masks(before, &secret, &before[before.len() - 1..], "named_value");
+    }
+    assert_masks("password = r#\"", &secret, "\"#", "named_value");
+}
+
+#[test]
+fn a_value_on_a_continued_line_and_after_other_assignments_is_masked() {
+    let secret = made_up(14);
+    for before in [
+        "run --password \\\n ",
+        "run --token \\\r\n\t",
+        "TOKEN=\\\n",
+        "TOKEN+=",
+        "TOKEN ?= ",
+    ] {
+        assert_masks(before, &secret, "", "named_value");
+    }
+}
+
+#[test]
+fn an_empty_or_yes_or_no_value_stays_unless_it_is_a_password() {
+    for word in ["null", "true", "false", "None", "nil"] {
+        assert_keeps(&format!("{{\"token\": {word}, \"n\": 1}}"));
+        assert_masks("password: ", word, "", "named_value");
+        assert_masks("token: \"", word, "\"", "named_value");
+    }
+}
+
 /// A search that grows with the square of the length would take 64 times as
 /// long for 8 times the text.
 #[test]
@@ -378,6 +478,9 @@ fn hostile_text_takes_time_in_line_with_its_length() {
         "--token  ",
         "bearer ",
         "bearer.",
+        "token=\\\n",
+        "--token \\\n",
+        "token=rb",
         "Bearer a.",
         "PASSWORD: ",
         "-----END ",
