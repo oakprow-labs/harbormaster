@@ -28,6 +28,7 @@ struct Ended {
     folder: PathBuf,
     age: Duration,
     bytes: u64,
+    modified: SystemTime,
 }
 
 /// Removes the ended logs in `logs` that last changed more than `max_age`
@@ -36,8 +37,9 @@ struct Ended {
 /// or if it has not changed for two days.
 ///
 /// Only the log and its flags are removed, and then the run folder if that left
-/// it empty. A log that cannot be removed does not keep the others; the first
-/// such error is returned.
+/// it empty. A log that somebody else removed counts as removed, and one written
+/// to since it was looked at stays. A log that cannot be removed does not keep
+/// the others; the first such error is returned.
 pub fn clean(logs: &Path, now: SystemTime, max_age: Duration, max_bytes: u64) -> io::Result<()> {
     check_folder(logs)?;
     let mut ended = Vec::new();
@@ -57,12 +59,15 @@ pub fn clean(logs: &Path, now: SystemTime, max_age: Duration, max_bytes: u64) ->
         if log.age <= max_age && total <= u128::from(max_bytes) {
             break;
         }
-        match remove(&log.folder) {
-            Ok(()) => total -= u128::from(log.bytes),
+        let gone = match remove(&log) {
+            Ok(()) => log.bytes,
+            // The files can be gone although the folder could not be removed.
             Err(error) => {
                 failed.get_or_insert(error);
+                log.bytes.saturating_sub(left(&log.folder))
             }
-        }
+        };
+        total -= u128::from(gone);
     }
     failed.map_or(Ok(()), Err)
 }
@@ -77,17 +82,28 @@ fn ended_log(folder: PathBuf, now: SystemTime) -> io::Result<Option<Ended>> {
     let Some(found) = plain(&log)? else {
         return Ok(None);
     };
+    let modified = found.modified()?;
     // A time after `now` counts as `now`.
-    let age = now.duration_since(found.modified()?).unwrap_or_default();
+    let age = now.duration_since(modified).unwrap_or_default();
     let run_id = folder.file_name().and_then(|name| name.to_str());
-    if age < QUIET && !run_id.map_or(Ok(false), |id| ends_the_run(&log, id))? {
-        return Ok(None);
+    if age < QUIET {
+        let Some(run_id) = run_id else {
+            return Ok(None);
+        };
+        match ends_the_run(&log, run_id) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            // Removed by somebody else since it was found.
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
     }
     let flags = plain(&folder.join(FLAGS))?.map_or(0, |flags| flags.len());
     Ok(Some(Ended {
         bytes: found.len().saturating_add(flags),
         folder,
         age,
+        modified,
     }))
 }
 
@@ -124,19 +140,45 @@ fn ends_the_run(log: &Path, run_id: &str) -> io::Result<bool> {
         && record["event"]["event_id"] == "end")
 }
 
-fn remove(folder: &Path) -> io::Result<()> {
+fn remove(listed: &Ended) -> io::Result<()> {
+    let folder = &listed.folder;
+    if let Some(found) = plain(&folder.join(LOG))?
+        && found.modified()? != listed.modified
+    {
+        return Ok(());
+    }
     // The log goes last, so a folder that still has files is looked at again.
     for name in [FLAGS, LOG] {
         let file = folder.join(name);
         if plain(&file)?.is_some() {
-            fs::remove_file(file)?;
+            unless_gone(fs::remove_file(file))?;
         }
     }
-    match fs::remove_dir(folder) {
+    match unless_gone(fs::remove_dir(folder)) {
         // Something that is not ours keeps the folder.
         Err(error) if error.kind() != ErrorKind::DirectoryNotEmpty => Err(error),
         _ => Ok(()),
     }
+}
+
+/// A removal of what somebody else has removed already is done.
+fn unless_gone(removal: io::Result<()>) -> io::Result<()> {
+    match removal {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// The bytes of the log and its flags that are still there. What cannot be
+/// looked at counts as still there.
+fn left(folder: &Path) -> u64 {
+    [FLAGS, LOG].iter().fold(0, |sum, name| {
+        let bytes = match plain(&folder.join(name)) {
+            Ok(found) => found.map_or(0, |found| found.len()),
+            Err(_) => u64::MAX,
+        };
+        sum.saturating_add(bytes)
+    })
 }
 
 #[cfg(test)]
