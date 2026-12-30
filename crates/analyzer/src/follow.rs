@@ -367,3 +367,25 @@ fn lock(path: &Path) -> io::Result<File> {
         Err(TryLockError::Error(error)) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which parts are taken cannot be seen from outside: a part that is left
+    /// is only read again.
+    #[test]
+    fn the_unfinished_rest_of_a_long_line_is_taken() {
+        let log = std::env::temp_dir().join(format!("follow-rest-{}", std::process::id()));
+        fs::write(&log, "rest").unwrap();
+        let mut reading = Reading::new();
+        let whole_line_wanted = reading.next_part(&log, 4).unwrap();
+        reading.mid_line = true;
+
+        let rest = reading.next_part(&log, 4).unwrap();
+
+        fs::remove_file(&log).unwrap();
+        assert_eq!(whole_line_wanted, None);
+        assert_eq!(rest, Some(b"rest".to_vec()));
+    }
+}

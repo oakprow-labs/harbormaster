@@ -719,3 +719,57 @@ fn the_file_names_the_run_by_its_folder() {
     assert!(text.contains(r#""run":"a""#), "{text}");
     assert!(!text.contains("other"), "{text}");
 }
+
+#[test]
+fn an_event_id_of_the_writer_is_printed() {
+    let logs = logs("writer-id");
+    let results: String = (1..=4)
+        .map(|number| {
+            let line = failure("a", number);
+            line.replace(&format!(r#""b{number}""#), &format!(r#""b689#{number}""#))
+        })
+        .collect();
+    put(&logs, "a", &format!("{META}{results}"));
+
+    let looked = take(&mut open(&logs));
+
+    assert_eq!(
+        looked.flags,
+        [r#"{"flag":"repeat-failure","run":"a","event_id":"b689#4","count":4}"#]
+    );
+}
+
+#[test]
+fn a_run_folder_removed_during_a_look_is_not_reported() {
+    let logs = logs("removed-during");
+    for run in ["a", "b"] {
+        put(&logs, run, &format!("{META}{}", failures(run, 0..4)));
+    }
+    let mut printed = 0;
+
+    let messages = open(&logs).look(|_| {
+        printed += 1;
+        let _ = fs::remove_dir_all(logs.join("b"));
+    });
+
+    assert_eq!(printed, 1);
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
+#[test]
+fn an_end_that_could_not_be_written_after_a_flag_is_written_later() {
+    let logs = logs("end-later");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
+    let mut follow = open(&logs);
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+    mode(&flags_path(&logs, "a"), 0o400);
+    put(&logs, "a", &end("a"));
+    assert_eq!(take(&mut follow).messages.len(), 1);
+    assert_eq!(written(&logs, "a"), ["format 1", "repeat-failure"]);
+
+    mode(&flags_path(&logs, "a"), 0o600);
+    take(&mut follow);
+
+    let records = ["format 1", "repeat-failure", "done"];
+    assert_eq!(written(&logs, "a"), records);
+}
