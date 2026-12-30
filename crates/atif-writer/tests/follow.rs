@@ -7,7 +7,7 @@ mod unix {
     use std::time::{Duration, SystemTime};
 
     use harbormaster_atif::{About, End, Entry, Event, Outcome, Reader};
-    use harbormaster_atif_writer::{Disk, Follower, Look, OsDisk};
+    use harbormaster_atif_writer::{Disk, Follower, Look, OsDisk, remove_run};
     use serde_json::Value;
 
     const LATEST_END: u64 = 1_000_000;
@@ -142,6 +142,20 @@ mod unix {
         ids(&folders.log())
     }
 
+    /// Every file of the raw folder, by name.
+    fn raw_files(folders: &Folders) -> Vec<(String, Vec<u8>)> {
+        let entries = fs::read_dir(&folders.raw).unwrap();
+        let mut files: Vec<(String, Vec<u8>)> = entries
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                (name, fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
     /// Takes so many bytes and then has no space. A sync works `syncs` times.
     struct Full {
         bytes: usize,
@@ -175,8 +189,11 @@ mod unix {
     }
 
     #[test]
-    fn a_run_that_is_over_becomes_a_log_and_its_stream_goes() {
+    fn a_run_that_is_over_becomes_a_log_and_its_stream_stays() {
         let folders = Folders::over("whole", STREAM);
+        let raw = raw_files(&folders);
+        let names: Vec<&str> = raw.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["about.json", "end.json", "stream.jsonl"]);
         assert_eq!(look(&mut folders.follower()), Look::Ended);
         // Where each line of the stream starts.
         let at: Vec<usize> = std::iter::once(0)
@@ -197,7 +214,7 @@ mod unix {
             ]
         );
         assert_eq!(status(&folders.log()), "completed");
-        assert!(!folders.raw.exists());
+        assert_eq!(raw_files(&folders), raw);
         let mode = fs::metadata(folders.log()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
@@ -257,10 +274,10 @@ mod unix {
             assert!(folders.raw.join("stream.jsonl").exists());
             let written = fs::read(folders.log()).unwrap();
 
-            // Another writer, as after a kill between `end` and the removal.
+            // Another writer, as after a kill between `end` and the sync.
             assert_eq!(look(&mut folders.follower()), Look::Ended);
 
-            assert!(!folders.raw.exists());
+            assert!(folders.raw.join("stream.jsonl").exists());
             assert_eq!(fs::read(folders.log()).unwrap(), written);
         }
     }
@@ -272,30 +289,100 @@ mod unix {
             bytes: usize::MAX,
             syncs: 0,
         };
-        folders.follower().look(&mut disk, at(100)).unwrap_err();
-        // A sync that failed can have dropped what was not yet on the disk.
-        let error = folders.follower().look(&mut Full::after(0), at(100));
-        assert_eq!(error.unwrap_err().kind(), ErrorKind::StorageFull);
-        assert!(folders.raw.join("stream.jsonl").exists());
+        let mut follower = folders.follower();
+        follower.look(&mut disk, at(100)).unwrap_err();
+        // A sync that failed can have dropped what was not yet on the disk. It
+        // is still to be written again after a write that failed too.
+        for _ in 0..2 {
+            let error = follower.look(&mut Full::after(0), at(100));
+            assert_eq!(error.unwrap_err().kind(), ErrorKind::StorageFull);
+            assert!(folders.raw.join("stream.jsonl").exists());
+        }
+        assert_eq!(look(&mut follower), Look::Ended);
+        // It is on the disk now, so nothing is left to write.
+        let after = follower.look(&mut Full::after(0), at(100));
+        assert_eq!(after.unwrap(), Look::Ended);
+    }
+
+    #[test]
+    fn an_ended_log_is_not_written_again_at_a_fresh_start() {
+        let folders = Folders::over("fresh", STREAM);
+        let raw = raw_files(&folders);
+        assert_eq!(look(&mut folders.follower()), Look::Ended);
+        let written = fs::read(folders.log()).unwrap();
+        let log = File::options().write(true).open(folders.log()).unwrap();
+        log.set_modified(at(1000)).unwrap();
+
+        let mut follower = folders.follower();
+        for _ in 0..2 {
+            let again = follower.look(&mut Full::after(0), at(100));
+            assert_eq!(again.unwrap(), Look::Ended);
+        }
+
+        assert_eq!(fs::read(folders.log()).unwrap(), written);
+        let changed = fs::metadata(folders.log()).unwrap().modified().unwrap();
+        assert_eq!(changed, at(1000));
+        assert_eq!(raw_files(&folders), raw);
+    }
+
+    #[test]
+    fn an_ended_log_is_synced_at_a_fresh_start() {
+        let folders = Folders::over("fresh-sync", STREAM);
+        assert_eq!(look(&mut folders.follower()), Look::Ended);
+        for syncs in 0..3 {
+            let mut disk = Full { bytes: 0, syncs };
+            let error = folders.follower().look(&mut disk, at(100));
+            assert_eq!(error.unwrap_err().kind(), ErrorKind::StorageFull);
+        }
+    }
+
+    #[test]
+    fn a_log_that_lost_its_end_is_translated_again() {
+        let folders = Folders::over("lost-end", STREAM);
+        assert_eq!(look(&mut folders.follower()), Look::Ended);
+        let whole = ids(&folders.log());
+        let written = fs::read_to_string(folders.log()).unwrap();
+        let end = written.lines().last().unwrap();
+        // As a power loss can leave it.
+        fs::write(folders.log(), &written[..written.len() - end.len() - 1]).unwrap();
+        assert_eq!(look(&mut folders.follower()), Look::Ended);
+        assert_eq!(ids(&folders.log()), whole);
     }
 
     #[test]
     fn a_removal_that_stopped_half_way_is_finished() {
         let folders = Folders::over("half", STREAM);
-        let kept = fs::read(folders.raw.join("about.json")).unwrap();
         assert_eq!(look(&mut folders.follower()), Look::Ended);
-        fs::create_dir(&folders.raw).unwrap();
-        fs::set_permissions(&folders.raw, Permissions::from_mode(0o700)).unwrap();
-        folders.put("about.json", &kept);
+        for name in ["stream.jsonl", "end.json"] {
+            fs::remove_file(folders.raw.join(name)).unwrap();
+        }
         assert_eq!(look(&mut folders.follower()), Look::Ended);
+        remove_run(&mut OsDisk, &folders.raw).unwrap();
         assert!(!folders.raw.exists());
+        // Also once nothing is left to remove.
+        remove_run(&mut OsDisk, &folders.raw).unwrap();
+    }
+
+    #[test]
+    fn a_linked_run_folder_is_not_emptied() {
+        let folders = Folders::over("linked-removal", STREAM);
+        let elsewhere = folders.raw.with_file_name("elsewhere");
+        fs::rename(&folders.raw, &elsewhere).unwrap();
+        symlink(&elsewhere, &folders.raw).unwrap();
+        remove_run(&mut OsDisk, &folders.raw).unwrap_err();
+        assert!(elsewhere.join("stream.jsonl").exists());
+        assert!(elsewhere.join("about.json").exists());
     }
 
     #[test]
     fn a_folder_with_something_else_in_it_stays() {
         let folders = Folders::over("else", STREAM);
         folders.put("notes.txt", b"mine");
+        folders.put("end.json.new", b"{");
+        let raw = raw_files(&folders);
         assert_eq!(look(&mut folders.follower()), Look::Ended);
+        assert_eq!(raw_files(&folders), raw);
+        remove_run(&mut OsDisk, &folders.raw).unwrap();
         let left: Vec<_> = fs::read_dir(&folders.raw)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -647,12 +734,18 @@ mod unix {
 
     #[test]
     fn about_is_the_last_file_of_a_run_to_be_removed() {
-        for removals in 0..3 {
+        for removals in 0..4 {
             let folders = Folders::over("stuck", STREAM);
-            let error = folders.follower().look(&mut Stuck(removals), at(100));
+            folders.put("end.json.new", b"{");
+            assert_eq!(look(&mut folders.follower()), Look::Ended);
+            let error = remove_run(&mut Stuck(removals), &folders.raw);
             assert_eq!(error.unwrap_err().kind(), ErrorKind::PermissionDenied);
             assert!(folders.raw.join("about.json").exists(), "{removals}");
+            // The stream goes first.
+            let stream = folders.raw.join("stream.jsonl").exists();
+            assert_eq!(stream, removals == 0, "{removals}");
             assert_eq!(look(&mut folders.follower()), Look::Ended, "{removals}");
+            remove_run(&mut OsDisk, &folders.raw).unwrap();
             assert!(!folders.raw.exists(), "{removals}");
         }
     }
