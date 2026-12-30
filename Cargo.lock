@@ -1060,9 +1060,15 @@ dependencies = [
 name = "harbormaster-analyzer"
 version = "0.2.0-alpha.2"
 dependencies = [
+ "crewlog",
+ "harbormaster",
  "harbormaster-atif",
+ "harbormaster-atif-writer",
+ "harbormaster-client",
+ "harbormaster-waker",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

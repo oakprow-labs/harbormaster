@@ -16,3 +16,11 @@ workspace = true
 harbormaster-atif = { version = "=0.2.0-alpha.2", path = "../atif" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+
+[dev-dependencies]
+crewlog = { version = "=0.2.0-alpha.2", path = "../crewlog" }
+harbormaster = { version = "=0.2.0-alpha.2", path = "../harbormaster" }
+harbormaster-atif-writer = { version = "=0.2.0-alpha.2", path = "../atif-writer" }
+harbormaster-client = { version = "=0.2.0-alpha.2", path = "../client" }
+harbormaster-waker = { version = "=0.2.0-alpha.2", path = "../waker" }
+tokio = { version = "1.54.2", features = ["rt", "macros", "sync", "time"] }
