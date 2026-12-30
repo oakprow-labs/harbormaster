@@ -88,7 +88,7 @@ enum Payload {
 #[derive(Default)]
 struct Call {
     name: String,
-    /// Whether it asked to be run in the background, or was started there.
+    /// Whether its work goes on in the background.
     background: bool,
     /// The background task that was started for it.
     task: Option<String>,
@@ -530,7 +530,8 @@ impl Translator {
         let tool = text(block, "name").unwrap_or_default();
         let call = Call {
             name: short(tool),
-            background: block["input"]["run_in_background"] == true,
+            // A `Monitor` call always goes on after its result.
+            background: tool == "Monitor" || block["input"]["run_in_background"] == true,
             task: None,
         };
         self.calls.put(id.clone(), call);

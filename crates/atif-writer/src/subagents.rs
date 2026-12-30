@@ -9,7 +9,7 @@ use harbormaster_atif::Outcome;
 const MAX_REMEMBERED: usize = 1000;
 const MAX_SUBAGENTS: usize = 256;
 
-/// A map that forgets its oldest entry.
+/// A map that forgets the entry that was put longest ago.
 pub(crate) struct Bounded<T> {
     entries: HashMap<String, T>,
     by_age: VecDeque<String>,
@@ -26,9 +26,10 @@ impl<T> Default for Bounded<T> {
 
 impl<T> Bounded<T> {
     pub fn put(&mut self, key: String, value: T) {
-        if self.entries.insert(key.clone(), value).is_none() {
-            self.by_age.push_back(key);
+        if self.entries.insert(key.clone(), value).is_some() {
+            self.by_age.retain(|kept| *kept != key);
         }
+        self.by_age.push_back(key);
         while self.by_age.len() > MAX_REMEMBERED {
             if let Some(oldest) = self.by_age.pop_front() {
                 self.entries.remove(&oldest);
