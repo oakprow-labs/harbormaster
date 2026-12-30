@@ -260,13 +260,14 @@ fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
 
 fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
     format!(
-        "{owner} holds no live claim on {} at version {version}; it expired, was taken over, or is already final",
+        "{} holds no live claim on {} at version {version}; it expired, was taken over, or is already final",
+        shown_id(owner),
         shown_id(id)
     )
 }
 
-/// An id that may be on no task, so it can be anything and as long as a request. It is
-/// shown as in the server's refusal `no_such_task`: cut if it is long, and written as a
+/// An id that may be on no task, or a holder's name, so it can be anything and as long as a
+/// request. It is shown as in the server's refusal `no_such_task`: cut if it is long, and written as a
 /// Rust string if it is empty or has a space or a character to escape. Unlike the server,
 /// it leaves blank characters such as U+2800 as they are.
 fn shown_id(id: &str) -> String {
@@ -306,7 +307,7 @@ fn task_json(t: &Task) -> Value {
 /// Why a task that a claim or takeover did not get is not available.
 fn why_refused(t: &Task) -> String {
     let id = shown_id(&t.id);
-    let by = t.owner.as_deref().unwrap_or("someone");
+    let by = shown_id(t.owner.as_deref().unwrap_or("someone"));
     match (t.state.as_str(), t.lease_until) {
         ("claimed", Some(until)) => format!("{id} is held by {by} until {until}"),
         ("claimed", None) => format!("{id} is held by {by} with no lease"),
@@ -717,7 +718,8 @@ impl McpServer {
                         Ok(json!({"renewed": true, "lease_until": l.lease_until}))
                     }
                     Ok(_) => Err(format!(
-                        "{owner} has no live lease on {} at version {version}",
+                        "{} has no live lease on {} at version {version}",
+                        shown_id(&owner),
                         shown_id(&id)
                     )),
                     Err(e) => Err(fail(name, &e)),
