@@ -925,6 +925,30 @@ fn a_refusal_shows_an_odd_id_of_a_task_in_quotes() {
     }
 }
 
+/// A name the caller made up is shown by the same rule as an id.
+#[test]
+fn an_unknown_name_is_quoted_if_odd_and_cut_if_long() {
+    let long = "n".repeat(5000);
+    let cut = format!("{}... (5000 bytes)", "n".repeat(100));
+    let mut mcp = Mcp::start(&[]);
+    for (name, shown) in [("a\nb", r#""a\nb""#), (long.as_str(), cut.as_str())] {
+        let call = |id: u8, method: &str, params: Value| {
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string()
+        };
+        let reply = mcp.ask(&call(1, name, json!({})));
+        let says = format!("method not found: {shown}");
+        assert_eq!(reply["error"]["message"], says);
+        let reply = mcp.ask(&call(2, "tools/call", json!({"name":name})));
+        let says = format!("unknown tool: {shown}");
+        assert_eq!(reply["error"]["message"], says);
+        let params = json!({"name":"task_list","arguments":{name:1}});
+        let reply = mcp.ask(&call(3, "tools/call", params));
+        let says = format!("unknown argument `{shown}`; the arguments are state, repo, for");
+        assert_eq!(reply["result"]["content"][0]["text"], says);
+    }
+    assert_eq!(mcp.finish(), [json!(null); 0], "nothing reached the server");
+}
+
 /// The server says only `false`, so each tool reads the task to say why.
 #[test]
 fn task_cancel_and_task_reopen_send_the_version_and_say_why_nothing_changed() {

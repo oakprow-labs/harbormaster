@@ -189,7 +189,8 @@ fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !fits(k)) {
         None => Ok(()),
         Some(k) => Err(format!(
-            "unknown argument `{k}`; the arguments are {}",
+            "unknown argument `{}`; the arguments are {}",
+            shown_id(k),
             known.join(", ")
         )),
     }
@@ -266,8 +267,8 @@ fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
     )
 }
 
-/// An id that may be on no task, or a holder's name, so it can be anything and as long as a
-/// request. It is shown as in the server's refusal `no_such_task`: cut if it is long, and
+/// An id that may be on no task, a holder's name, or a name the caller made up, so it can
+/// be anything and as long as a request. It is shown as in the server's refusal `no_such_task`: cut if it is long, and
 /// written as a Rust string if it is empty or has a space or a character to escape. Unlike
 /// the server, it leaves blank characters such as U+2800 as they are.
 fn shown_id(id: &str) -> String {
@@ -573,7 +574,10 @@ impl McpServer {
             "tools/list" => json!({"tools": tool_defs()}),
             "tools/call" => self.call_tool(params).await?,
             m if m.starts_with("notifications/") => Value::Null,
-            m => return Err(RpcError::new(-32601, format!("method not found: {m}"))),
+            m => {
+                let message = format!("method not found: {}", shown_id(m));
+                return Err(RpcError::new(-32601, message));
+            }
         };
         if modern && let Some(o) = result.as_object_mut() {
             o.insert("resultType".into(), json!("complete"));
@@ -597,7 +601,10 @@ impl McpServer {
             Some(_) => return Err(RpcError::invalid_params("`arguments` must be an object")),
         };
         if !TOOL_NAMES.contains(&name) {
-            return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
+            return Err(RpcError::invalid_params(format!(
+                "unknown tool: {}",
+                shown_id(name)
+            )));
         }
         Ok(tool_result(self.run_limited(name, args).await))
     }
@@ -837,7 +844,7 @@ impl McpServer {
                     Err(e) => Err(fail(name, &e)),
                 }
             }
-            other => Err(format!("unknown tool: {other}")),
+            other => Err(format!("unknown tool: {}", shown_id(other))),
         }
     }
 
