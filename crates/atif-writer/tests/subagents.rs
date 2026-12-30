@@ -556,3 +556,143 @@ fn a_task_started_in_the_background_without_asking_is_not_a_success() {
         assert_eq!(start.get("errored").is_none(), backgrounded);
     }
 }
+
+/// The line as the subagent of this id prints it, with no parent call.
+fn of_agent(mut line: Value, agent: &str) -> Value {
+    line["agent_id"] = json!(agent);
+    line["parent_tool_use_id"] = Value::Null;
+    line
+}
+
+#[test]
+fn a_line_with_only_an_agent_id_belongs_to_that_subagent() {
+    let mut fed = Fed::new();
+    let events = fed.line(of_agent(bash("call-2", "ls"), "agent-1"));
+    assert!(events.iter().all(|(of, _)| of == HELPER));
+    assert_eq!(fed.patches(HELPER, "parent_trajectory_id"), [json!(MAIN)]);
+    assert!(fed.patches(HELPER, "parent_action_id").is_empty());
+    fed.line(of_agent(result("call-2", false, Value::Null), "agent-1"));
+    assert_eq!(fed.action(HELPER, "call-2")["errored"], false);
+    assert_eq!(fed.action(MAIN, "call-2"), json!({}));
+    assert_eq!(fed.unknown(), 0);
+}
+
+#[test]
+fn a_task_end_of_an_unknown_status_has_no_outcome() {
+    let mut fed = Fed::new();
+    fed.line(of(prompt(), "agent-1", "call-1"));
+    fed.line(notification("agent-1", "call-1", "something_new"));
+    assert!(fed.patches(HELPER, "status").is_empty());
+    let end = fed.action(MAIN, "agent-1-end");
+    assert_eq!(end["name"], "task_end");
+    assert_eq!(end.get("errored"), None);
+}
+
+#[test]
+fn a_notification_without_a_call_goes_to_where_its_task_started() {
+    let mut fed = Fed::new();
+    fed.line(of(background("call-1", "cargo test"), "agent-1", "call-0"));
+    fed.line(of(
+        result("call-1", false, json!({"backgroundTaskId": "task-1"})),
+        "agent-1",
+        "call-0",
+    ));
+    let mut line = notification("task-1", "call-1", "failed");
+    line.as_object_mut().unwrap().remove("tool_use_id");
+    fed.line(line);
+    assert_eq!(fed.action(HELPER, "task-1-end")["errored"], true);
+    assert_eq!(fed.action(MAIN, "task-1-end"), json!({}));
+}
+
+#[test]
+fn a_notification_without_a_call_ends_no_other_subagent() {
+    let mut fed = Fed::new();
+    fed.line(of_agent(prompt(), "agent-1"));
+    let mut line = notification("task-9", "call-9", "failed");
+    line.as_object_mut().unwrap().remove("tool_use_id");
+    fed.line(line);
+    assert!(fed.patches(HELPER, "status").is_empty());
+}
+
+#[test]
+fn a_line_without_a_call_does_not_reopen_a_subagent() {
+    let mut fed = Fed::new();
+    fed.line(of(prompt(), "agent-1", "call-1"));
+    fed.line(result("call-1", false, Value::Null));
+    fed.line(of_agent(bash("call-2", "ls"), "agent-1"));
+    fed.line(run_result(true));
+    fed.finish();
+    assert_eq!(fed.patches(HELPER, "status"), [json!("completed")]);
+}
+
+#[test]
+fn the_result_of_the_call_that_resumed_a_subagent_ends_it() {
+    let mut fed = Fed::new();
+    fed.line(of(prompt(), "agent-1", "call-1"));
+    fed.line(result("call-1", false, Value::Null));
+    fed.line(of(prompt(), "agent-1", "call-2"));
+    fed.line(result("call-2", true, Value::Null));
+    assert_eq!(
+        fed.patches(HELPER, "status"),
+        [json!("completed"), json!("failed")]
+    );
+}
+
+#[test]
+fn a_task_of_a_call_does_not_end_an_ended_subagent_again() {
+    let mut fed = Fed::new();
+    fed.line(of(prompt(), "agent-1", "call-1"));
+    fed.line(result("call-1", false, Value::Null));
+    fed.line(notification("task-1", "call-1", "failed"));
+    assert_eq!(fed.patches(HELPER, "status"), [json!("completed")]);
+}
+
+#[test]
+fn a_replayed_line_of_a_subagent_repeats_no_result() {
+    let mut fed = Fed::new();
+    fed.line(of(bash("call-2", "ls"), "agent-1", "call-1"));
+    let mut line = of(result("call-2", false, Value::Null), "agent-1", "call-1");
+    line["isReplay"] = json!(true);
+    assert!(fed.line(line).is_empty());
+}
+
+#[test]
+fn a_secret_in_the_id_of_a_subagent_or_task_is_masked() {
+    let secret = ["ghp_", "hidden0123456789abcdef"].concat();
+    let mut fed = Fed::new();
+    fed.line(of(prompt(), &secret, "call-1"));
+    fed.line(notification(&secret, "call-1", "completed"));
+    assert!(fed.all().contains("task_end"));
+    assert!(!fed.all().contains("hidden0123"));
+}
+
+/// A `Monitor` call always goes on after its result.
+#[test]
+fn a_monitor_of_a_subagent_is_not_a_success() {
+    let mut fed = Fed::new();
+    let monitor = call("call-1", "Monitor", json!({"command": "tail -f log"}));
+    fed.line(of(monitor, "agent-1", "call-0"));
+    fed.line(json!({"type": "system", "subtype": "task_started",
+        "task_id": "task-1", "tool_use_id": "call-1"}));
+    fed.line(of(
+        result("call-1", false, Value::Null),
+        "agent-1",
+        "call-0",
+    ));
+    let start = fed.action(HELPER, "call-1");
+    assert_eq!(start["task_detached"], true);
+    assert_eq!(start["task_id"], "task-1");
+    assert_eq!(start.get("errored"), None);
+}
+
+#[test]
+fn a_task_that_ends_again_is_the_youngest_of_those_remembered() {
+    let mut fed = Fed::new();
+    for number in 0..1000 {
+        fed.line(notification(&format!("task-{number}"), "call-1", "failed"));
+    }
+    fed.line(notification("task-0", "call-1", "failed"));
+    fed.line(notification("task-1000", "call-1", "failed"));
+    let third = fed.line(notification("task-0", "call-1", "failed"));
+    assert_eq!(third[0].1["action"]["action_id"], "task-0-end-3");
+}
