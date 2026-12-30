@@ -388,7 +388,12 @@ fn a_password_with_a_colon_or_after_escaped_slashes_is_masked() {
     let secret = format!("{}:{}", made_up(6), made_up(8));
     assert_masks("https://u:", &secret, "@host.example", "url_password");
     let secret = made_up(14);
-    assert_masks(r"https:\/\/u:", &secret, r"@host.example\/a", "url_password");
+    assert_masks(
+        r"https:\/\/u:",
+        &secret,
+        r"@host.example\/a",
+        "url_password",
+    );
     assert_keeps(r"https:\/\/host.example:8080\/a@b");
 }
 
