@@ -51,7 +51,7 @@ fn one_action(fields: &str) -> Action {
 fn a_good_run() {
     let events = events(GOOD);
     let (run, begin) = &events[0];
-    assert_eq!(run, "fix-1767085200");
+    assert_eq!(run, "fix-1798621200");
     assert_eq!(begin.event_id.as_deref(), Some("begin"));
     assert_eq!(begin.timestamp.as_deref(), Some("2026-12-30T09:00:01.000Z"));
     let start = begin.trajectory.as_ref().unwrap();
@@ -156,11 +156,11 @@ fn a_background_test_that_fails_later() {
 fn a_subagent() {
     let events = events(SUBAGENT);
     let (child, first) = &events[2];
-    assert_eq!(child, "fix-1767085200/agent-1");
+    assert_eq!(child, "fix-1798621200/agent-1");
     let patch = first.trajectory.as_ref().unwrap();
     assert_eq!(
         patch.parent_trajectory_id.as_deref(),
-        Some("fix-1767085200")
+        Some("fix-1798621200")
     );
     assert_eq!(patch.parent_action_id.as_deref(), Some("call-1"));
     assert_eq!(patch.parent_reason.as_deref(), Some("subagent"));
