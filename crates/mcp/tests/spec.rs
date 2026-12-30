@@ -851,6 +851,80 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
     }
 }
 
+/// Whoever made the task chose its id, and a line end in it would read as text of the tool.
+#[test]
+fn a_refusal_shows_an_odd_id_of_a_task_in_quotes() {
+    let task = |state: &str, version: i64, lease: &str| {
+        format!(
+            r#"{{"task":{{"id":"t\n1","title":"x","state":"{state}","owner":"pc/bob","version":{version},"lease_until":{lease}}}}}"#
+        )
+    };
+    let get = r#"{"op":"get_task","id":"t\n1"}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t\n1","owner":"pc/ann","expected_version":4,"ttl":900,"shows_brief":true}"#;
+    check_call(
+        "task_claim",
+        r#"{"id":"t\n1","owner":"pc/ann"}"#,
+        &[
+            (get, &task("open", 4, "null")),
+            (claim, r#"{"claimed":false}"#),
+        ],
+        &Says::Error(
+            r#""t\n1" was claimed by someone else first; list the open tasks again and pick another one at random"#,
+        ),
+    );
+    let args = r#"{"id":"t\n1","expected_version":4}"#;
+    for (tool, stored, why) in [
+        (
+            "task_cancel",
+            task("claimed", 4, "4102444800"),
+            r#""t\n1" is held by pc/bob until 4102444800"#,
+        ),
+        (
+            "task_cancel",
+            task("claimed", 4, "null"),
+            r#""t\n1" is held by pc/bob with no lease"#,
+        ),
+        (
+            "task_cancel",
+            task("open", 4, "null"),
+            r#""t\n1" was given back a moment ago; try again"#,
+        ),
+        (
+            "task_cancel",
+            task("done", 4, "null"),
+            r#""t\n1" is already done"#,
+        ),
+        (
+            "task_cancel",
+            task("open", 5, "null"),
+            r#""t\n1" is at version 5 now, not 4; read it again with task_get"#,
+        ),
+        (
+            "task_reopen",
+            task("failed", 4, "null"),
+            r#""t\n1" changed a moment ago; try again"#,
+        ),
+        (
+            "task_reopen",
+            task("done", 4, "null"),
+            r#""t\n1" is done, and a done task stays done"#,
+        ),
+        (
+            "task_reopen",
+            task("open", 4, "null"),
+            r#""t\n1" is open; only a failed or cancelled task can be reopened"#,
+        ),
+    ] {
+        let (op, reply) = match tool {
+            "task_cancel" => ("cancel_task", r#"{"cancelled":false}"#),
+            _ => ("reopen_task", r#"{"reopened":false}"#),
+        };
+        let line = format!(r#"{{"op":"{op}","id":"t\n1","expected_version":4}}"#);
+        let wire = [(line.as_str(), reply), (get, stored.as_str())];
+        check_call(tool, args, &wire, &Says::Error(why));
+    }
+}
+
 /// The server says only `false`, so each tool reads the task to say why.
 #[test]
 fn task_cancel_and_task_reopen_send_the_version_and_say_why_nothing_changed() {

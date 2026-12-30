@@ -305,7 +305,7 @@ fn task_json(t: &Task) -> Value {
 
 /// Why a task that a claim or takeover did not get is not available.
 fn why_refused(t: &Task) -> String {
-    let id = &t.id;
+    let id = shown_id(&t.id);
     let by = t.owner.as_deref().unwrap_or("someone");
     match (t.state.as_str(), t.lease_until) {
         ("claimed", Some(until)) => format!("{id} is held by {by} until {until}"),
@@ -318,7 +318,8 @@ fn why_refused(t: &Task) -> String {
 fn another_version(t: &Task, expected: i64) -> String {
     format!(
         "{} is at version {} now, not {expected}; read it again with task_get",
-        t.id, t.version
+        shown_id(&t.id),
+        t.version
     )
 }
 
@@ -333,7 +334,7 @@ fn why_unchanged(t: &Task, expected: i64) -> String {
 
 /// Why a task that was to be reopened at version `expected` was not.
 fn why_not_reopened(t: &Task, expected: i64) -> String {
-    let id = &t.id;
+    let id = shown_id(&t.id);
     match t.state.as_str() {
         "failed" | "cancelled" if t.version == expected => {
             format!("{id} changed a moment ago; try again")
@@ -648,7 +649,7 @@ impl McpServer {
                 let id = str_arg(args, "id")?;
                 match client.get_note(&id).await {
                     Ok(Some(n)) => Ok(note_json(&n)),
-                    Ok(None) => Err(format!("no note {id}")),
+                    Ok(None) => Err(format!("no note {}", shown_id(&id))),
                     Err(e) => Err(fail(name, &e)),
                 }
             }
@@ -716,7 +717,8 @@ impl McpServer {
                         Ok(json!({"renewed": true, "lease_until": l.lease_until}))
                     }
                     Ok(_) => Err(format!(
-                        "{owner} has no live lease on {id} at version {version}"
+                        "{owner} has no live lease on {} at version {version}",
+                        shown_id(&id)
                     )),
                     Err(e) => Err(fail(name, &e)),
                 }
@@ -885,7 +887,8 @@ impl McpServer {
                 "taken_over": task.state == "claimed"}))
         } else if task.state != "claimed" {
             Err(format!(
-                "{id} was claimed by someone else first; list the open tasks again and pick another one at random"
+                "{} was claimed by someone else first; list the open tasks again and pick another one at random",
+                shown_id(id)
             ))
         } else {
             // The holder may have changed since the first read.
