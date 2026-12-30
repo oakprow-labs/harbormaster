@@ -455,8 +455,11 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{Files, Run, ask_waker_to_end, seconds};
+    #[cfg(target_os = "linux")]
+    use super::{STREAM, keep};
     use crate::config::Config;
     use crate::rules::Start;
+    use crate::streams::RunStream;
 
     /// As when the waker is killed before it has written the group.
     #[tokio::test]
@@ -487,6 +490,52 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(!ended.unwrap().unwrap().success());
         assert!(!began && is_free);
+    }
+
+    /// The same for a run that keeps its stream, where the word goes through a socket.
+    #[tokio::test]
+    async fn a_program_with_a_stream_does_not_begin_if_its_waker_dies_first() {
+        let name = format!("harbormaster-waker-agent-stream-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let streams = folder.join("streams");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&streams).unwrap();
+        let dir = folder.display();
+        let text = format!("[pc/a]\nprogram = /bin/sh\narg = -c\narg = touch began\ndir = {dir}");
+        let session = &Config::parse(&text).unwrap().sessions[0];
+        let start = Start {
+            session: "pc/a".into(),
+            task: None,
+            tasks: 0,
+            note: None,
+            note_task: None,
+            pings: 0,
+        };
+        let files = Files::new(&folder, "pc/a");
+        let stream = RunStream::in_folder(&streams).unwrap();
+        let waiting = Run::prepare_streamed(session, &start, files.clone(), stream).unwrap();
+        let mut run = waiting.run;
+        drop(waiting.word);
+        let ended = timeout(Duration::from_secs(60), run.child.wait()).await;
+        let began = folder.join("began").exists();
+        let is_free = files.is_free();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!ended.unwrap().unwrap().success());
+        assert!(!began && is_free);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_reader_reads_on_after_a_write_that_failed() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut to, from) = tokio::net::UnixStream::pair().unwrap();
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+        let send = async move { to.write_all(&vec![0; 3 << 20]).await };
+        let both = async { tokio::join!(keep(from, full.unwrap(), STREAM), send) };
+        let (kept, sent) = timeout(Duration::from_secs(60), both).await.unwrap();
+        assert!(kept.is_err());
+        sent.unwrap();
     }
 
     #[tokio::test]
