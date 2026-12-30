@@ -228,7 +228,7 @@ fn line_1_must_be_the_meta_record() {
 #[test]
 fn a_meta_record_may_repeat_if_it_still_fits() {
     assert!(
-        entries(format!("{META}\n\n{META}\n").as_bytes())
+        entries(format!("{META}\n\n \t\r\n{META}\n").as_bytes())
             .unwrap()
             .is_empty()
     );
@@ -283,10 +283,10 @@ fn lines_that_are_no_record_are_reported() {
 
 #[test]
 fn a_field_of_the_wrong_type_counts_as_missing() {
-    let action = one_action(
-        r#""action_id":7,"name":["x"],"arguments":[1],"errored":"true","error":[],
-           "task_detached":1,"canonical":["x"],"output":{"text":"x"},"modified_fields":3"#,
-    );
+    let action = one_action(concat!(
+        r#""action_id":7,"name":["x"],"arguments":[1],"errored":"true","error":[],"#,
+        r#""task_detached":1,"canonical":["x"],"output":{"text":"x"},"modified_fields":3"#
+    ));
     assert_eq!(action, Action::default());
     let action = one_action(r#""output":["x",["y"],{"text":5},{"text":"z"}]"#);
     let texts: Vec<_> = action.output.iter().map(|p| p.text.as_deref()).collect();
