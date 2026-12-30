@@ -8,6 +8,8 @@ Two optional programs watch the runs that [`harbormaster-waker`](WAKER.md) start
 Neither stands between the agent and anything it needs: an agent goes on whether they run or not. Neither opens a network connection, and nothing goes to the board. A flag only tells you; it stops nothing.
 
 ## What is kept
+**Both are kept: the clean log, and beside it the raw output.** The raw output has everything that the agent printed, secrets and subagent prompts included, **with nothing masked**. Only your user can read it. It is kept in case the log does not show enough. How long, and how to remove it, is under [The raw output](#the-raw-output).
+
 **Hiding secrets cannot find every one.** Treat the logs as if they can hold a password or a key, and do not share one before you have read it.
 
 | In the log | How much |
@@ -24,7 +26,42 @@ Neither stands between the agent and anything it needs: an agent goes on whether
 
 Much of what was masked, cut or left out is marked in the log, but not all of it. The work folder, the model, the agent version, names and ids are masked without a mark, and the prompt of the run, the reasoning and system text are left out without one. So **no mark does not mean that nothing is missing**. A file's text can still get in: through a shell command or its output, an error message, or the agent's own words. Which forms of secret are missed is listed in [ADR 0165](adr/0165-secrets-are-masked-before-text-is-cut.md).
 
-**The raw stream is not masked.** To write the log, the waker keeps everything that the agent printed, secrets and subagent prompts included. Only your user can read it. The writer deletes it once the log is finished and on the disk. While no writer runs, it stays until newer runs push it out. Claude Code also keeps transcripts of its own, which harbormaster does not touch.
+Claude Code also keeps transcripts of its own, which harbormaster does not touch.
+
+### The raw output
+The raw output of one run lies in a folder of your `streams` folder, such as `~/.local/state/harbormaster-streams/RUN/`, where `RUN` is the name of the folder of its log. `stream.jsonl` there is what the agent printed, up to 32 MiB. `about.json` and `end.json` say which run it was and how it ended.
+
+It is removed:
+
+- **14 days after its log last changed**, together with its log. `follow` does this once an hour.
+- **Sooner when newer runs need the room.** All raw output together has at most 256 MiB and 100 folders, and the waker removes the oldest runs that are over.
+- **With its log, when the log goes by size** (all logs together have at most 1 GiB).
+
+Nothing removes it by age while the writer does not run, and `clean` removes logs only. A run that is broken (the writer says so) or left alone (its stream no longer matches its log) keeps its raw output until the waker needs the room.
+
+**To look something up** that the log leaves out or cuts, search `stream.jsonl`. For a tool call, take its `action_id` from the log and keep the quotes:
+
+```sh
+grep -F '"ID"' ~/.local/state/harbormaster-streams/RUN/stream.jsonl
+```
+
+It prints the lines of the call and of its result, whole and **with any secrets in them**. A line is JSON, so line ends in an output show as `\n`. For other text, search for some words of it.
+
+**To remove the raw output of ended runs at once**, also while the writer runs:
+
+```sh
+cd ~/.local/state/harbormaster-streams &&
+for run in *; do
+  if tail -n 1 ~/.local/state/harbormaster-logs/"$run"/log.atif-e.jsonl 2>/dev/null |
+    grep -q "^{\"event\":{\"event_id\":\"end\",.*\"trajectory_id\":\"$run\",\"type\":\"event\"}\$"
+  then rm -r -- "$run"; fi
+done
+```
+
+It removes a run only if the last line of its log ends the run. The logs stay, also when the writer is started again, but nothing more can be looked up.
+
+- **Do not remove the folder of a run that is still going.** Its log ends early, marked as cut, and the rest of what the agent prints is lost.
+- To delete a log by hand, delete its raw folder first. Otherwise a writer that is started again can write the log anew.
 
 ## Set it up
 You need a waker that works, as [WAKER.md](WAKER.md) says, on Linux or macOS. **This has only been run on Linux, with a script in the place of Claude Code.**
@@ -75,7 +112,7 @@ You need a waker that works, as [WAKER.md](WAKER.md) says, on Linux or macOS. **
    harbormaster-analyzer follow ~/.local/state/harbormaster-logs
    ```
 
-Both look once a second and run until you end them. You may end either at any time, with Ctrl-C or `kill`, and start it again: it carries on from what is on the disk.
+Both look once a second and run until you end them. You may end either at any time, with Ctrl-C or `kill`, and start it again: it carries on from what is on the disk. For a run whose log has not ended, the writer reads the raw output again from its start and adds what the log does not have yet.
 
 **Run only one of each.** A second one with the same logs folder is refused, but nothing stops a second writer on the same streams folder with another logs folder.
 
@@ -111,7 +148,7 @@ harbormaster-atif-writer convert claude run.jsonl run.atif-e.jsonl
 ```
 
 ## What each flag means
-An action **failed** if Claude Code marked its result as an error, and **succeeded** if the result has no such mark. An action without a result counts as neither. A command moved to the background counts when its task ends, and not at all if no end is seen. Two shell commands are the same if their text is the same; other actions if their name and arguments are. The main agent and each subagent are counted apart.
+An action **failed** if Claude Code marked its result as an error, and **succeeded** if the result has no such mark. An action without a result counts as neither. A command moved to the background counts when its task ends, and not at all if no end is seen. A background task that ends with status `stopped` counts as neither failed nor succeeded. Two shell commands are the same if their text is the same; other actions if their name and arguments are. The main agent and each subagent are counted apart.
 
 | Flag | Raised when | False alarms and misses |
 |---|---|---|
@@ -142,10 +179,11 @@ The writer and the analyzer check that a file is a plain one before they open it
 | A file path or a name | 64 KiB | the middle is left out |
 | Line of a log, when the analyzer reads it | 16 MiB and 100,000 JSON values | skipped, `log-incomplete` |
 | Log of one run (not with `convert`) | 32 MiB | the rest is left out |
-| Ended logs and their flags | 14 days, and 1 GiB together | the oldest are removed |
+| Ended logs and their flags | 14 days, and 1 GiB together | the oldest are removed, each with its raw output |
+| Raw output of an ended run | 14 days after its log last changed | removed; sooner as under **All streams** |
 | What the analyzer remembers of a run | 1,000 failed actions, 1,000 unfinished ones, 1,000 background tasks | the oldest are forgotten, `log-incomplete` |
 
-A run whose end was never written is ended as lost five minutes after the latest time it could have ended. A log that has not changed for two days counts as ended. The writer removes old logs once an hour; this does it at once:
+A run whose end was never written is ended as lost five minutes after the latest time it could have ended. A log that has not changed for two days counts as ended, but `follow` keeps the log of a run that it still follows. `follow` removes old logs and raw output when it starts and then once an hour. This removes old logs at once, and no raw output:
 
 ```sh
 harbormaster-atif-writer clean ~/.local/state/harbormaster-logs
@@ -184,7 +222,7 @@ RestartSec=60
 WantedBy=default.target
 ```
 
-Check them, then turn them on:
+Check them, then turn them on. Without a login session, `systemd-analyze --user verify` needs `XDG_RUNTIME_DIR` set to a private folder, such as one that `mktemp -d` makes.
 
 ```sh
 systemd-analyze --user verify ~/.config/systemd/user/harbormaster-atif-writer.service ~/.config/systemd/user/harbormaster-analyzer.service

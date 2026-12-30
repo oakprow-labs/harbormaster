@@ -94,7 +94,7 @@ stream = claude
 
 `streams` goes above the first session and is a whole path. Make the folder yourself. It cannot be the waker's state folder or lie in it; the waker does not start then. Give each waker its own: a waker does not know the runs of another, and would remove their folders also while they go on. Better put it on another file system, so that it cannot fill the disk that the state is on.
 
-**The stream is kept as printed, with nothing masked.** It has whatever the agent printed, secrets included. Only your user can read it. It stays until the [ATIF writer](ATIF.md) has made its log, or else until newer runs push it out. Claude Code also keeps transcripts of its own, which harbormaster does not touch.
+**The stream is kept as printed, with nothing masked.** It has whatever the agent printed, secrets included. Only your user can read it. The [ATIF writer](ATIF.md) keeps it after it has made the log, and removes it 14 days after the log last changed, or with the log. Newer runs push it out sooner when they need the room, and without the writer only they remove it ([ATIF.md](ATIF.md#the-raw-output)). Claude Code also keeps transcripts of its own, which harbormaster does not touch.
 
 Each run gets a folder named for the session and the start time, with:
 
