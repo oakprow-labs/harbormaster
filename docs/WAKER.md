@@ -100,10 +100,22 @@ Each run gets a folder named for the session and the start time, with:
 
 - `about.json`: the session, the folder the agent works in, when it started and by when it has ended, and the task and note that woke it.
 - `stream.jsonl`: the standard output, at most 32 MiB. What comes after that is left out, with no line that says so, and the agent goes on.
+- `end.json`, once the run is over: how it ended, and whether the stream is cut.
 
 Errors go to `output-….log` as before.
 
-All streams together have at most 256 MiB and 100 folders, to which the small `about.json` files can add a little. Before a run, the oldest folders of runs that are over are removed until one more fits. A run that goes on counts as 32 MiB, so at most eight runs keep a stream at once. Removing deletes only `about.json`, `stream.jsonl` and `end.json`, and then the folder if it is empty. Links and other names are left alone.
+`end.json` looks like `{"format":1,"outcome":"completed","cut":false}`. It is there whole or not at all, and nothing is added to the stream after it. `outcome` is one of:
+
+| `outcome` | The run |
+|---|---|
+| `completed` | ended well |
+| `failed` | ended with an error, or took too long |
+| `cancelled` | was ended by the waker because the waker ended |
+| `lost` | was started by an earlier waker, so how it ended is not known |
+
+`cut` is true if the stream may lack a part of what was printed: it reached its limit, a write failed, or the waker stopped reading before the end. For `lost` it is always true. A waker that is killed writes nothing; the next one writes `lost` when it sees that the run is over. A run can be left with no `end.json`: the state or the disk failed, or a run did not end in the time that a waker has to end. An end that cannot be written is one line in the log, and nothing else changes.
+
+All streams together have at most 256 MiB and 100 folders, to which the small `about.json` and `end.json` files can add a little. Before a run, the oldest folders of runs that are over are removed until one more fits. A run that goes on counts as 32 MiB, so at most eight runs keep a stream at once. Removing deletes only `about.json`, `stream.jsonl`, `end.json` and `end.json.new` (an end that was not finished), and then the folder if it is empty. Links and other names are left alone.
 
 **A stream never holds up an agent.** If its folder cannot be made or there is no room, the run goes on without a stream: the log says so in one line, and the output goes to `output-….log` as always.
 
