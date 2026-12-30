@@ -138,3 +138,36 @@ fn remove(folder: &Path) -> io::Result<()> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::SystemTime;
+
+    use super::{QUIET, ended_log, remove};
+    use crate::log_folder::{FLAGS, LOG};
+
+    // No caller can write to a log between the listing and the removal.
+    #[test]
+    fn a_log_written_to_after_it_was_listed_stays_with_its_flags() {
+        let folder = Path::new(&std::env::temp_dir())
+            .join(format!("harbormaster-clean-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+        fs::write(folder.join(LOG), "quiet").unwrap();
+        fs::write(folder.join(FLAGS), "").unwrap();
+        let now = SystemTime::now();
+        let log = File::options().write(true).open(folder.join(LOG)).unwrap();
+        log.set_modified(now - 2 * QUIET).unwrap();
+        let listed = ended_log(folder.clone(), now).unwrap().unwrap();
+        log.set_modified(now).unwrap();
+
+        remove(&listed).unwrap();
+
+        let kept = folder.join(LOG).exists() && folder.join(FLAGS).exists();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(kept);
+    }
+}

@@ -5,6 +5,8 @@ mod unix {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::Barrier;
+    use std::thread;
     use std::time::{Duration, SystemTime};
 
     use harbormaster_atif::{Event, Writer};
@@ -118,6 +120,77 @@ mod unix {
     }
 
     #[test]
+    fn a_log_whose_folder_cannot_be_removed_is_counted_as_gone() {
+        let logs = fresh("stuck-folder");
+        let folders: Vec<PathBuf> = (1..=5)
+            .rev()
+            .map(|day| ended(&logs, &format!("run{day}"), day * DAY))
+            .collect();
+        let four = folders[1..].iter().map(|folder| size(folder)).sum();
+        mode(&logs, 0o500);
+        let result = by_size(&logs, four);
+        mode(&logs, 0o700);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!folders[0].join(LOG).exists());
+        for folder in &folders[1..] {
+            assert!(folder.join(LOG).exists(), "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn two_cleaners_at_once_remove_no_more_than_one_and_do_not_fail() {
+        for round in 0..20 {
+            let logs = fresh("twice");
+            let folders: Vec<PathBuf> = (1..=40)
+                .rev()
+                .map(|hour| ended(&logs, &format!("run{hour:02}"), hour * DAY / 24))
+                .collect();
+            let fits = folders[20..].iter().map(|folder| size(folder)).sum();
+            let start = Barrier::new(2);
+            thread::scope(|scope| {
+                let cleaners = [(); 2].map(|()| {
+                    scope.spawn(|| {
+                        start.wait();
+                        by_size(&logs, fits)
+                    })
+                });
+                for cleaner in cleaners {
+                    cleaner.join().unwrap().unwrap();
+                }
+            });
+            let kept: Vec<bool> = folders.iter().map(|f| f.join(LOG).exists()).collect();
+            assert_eq!(kept, [[false; 20], [true; 20]].concat(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_last_line_ends_a_log_only_if_it_and_both_its_line_ends_are_in_the_last_mebibyte() {
+        const TAIL: usize = 1 << 20;
+        for (length, removed) in [(TAIL - 2, true), (TAIL - 1, false), (TAIL, false)] {
+            let logs = fresh(&format!("tail-{length}"));
+            let mut log = text(&[("run", "begin"), ("run", "end")]);
+            // Spaces after the JSON make the last line as long as wanted.
+            log.pop();
+            let start = log.iter().rposition(|&byte| byte == b'\n').unwrap() + 1;
+            log.resize(start + length, b' ');
+            log.push(b'\n');
+            let folder = put(&logs, "run", &log, Duration::ZERO);
+            clean(&logs, now(), MAX_LOG_AGE, 0).unwrap();
+            assert_eq!(!folder.exists(), removed, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_log_of_one_line_that_ends_the_run_is_ended() {
+        let logs = fresh("one-line");
+        let whole = text(&[("run", "end")]);
+        let lines: Vec<&[u8]> = whole.split_inclusive(|&byte| byte == b'\n').collect();
+        let folder = put(&logs, "run", lines.last().unwrap(), Duration::ZERO);
+        clean(&logs, now(), MAX_LOG_AGE, 0).unwrap();
+        assert!(!folder.exists());
+    }
+
+    #[test]
     fn a_log_that_is_not_ended_stays_while_it_changed_lately() {
         let logs = fresh("open");
         let under = open(&logs, "under", 2 * DAY - SECOND);
@@ -160,6 +233,12 @@ mod unix {
             ("unfinished", whole[..whole.len() - 1].to_vec()),
             ("empty", Vec::new()),
             ("junk", b"end\n".to_vec()),
+            (
+                "not-an-event",
+                br#"{"type":"step","trajectory_id":"run","event":{"event_id":"end"}}
+"#
+                .to_vec(),
+            ),
         ];
         for (name, log) in kept {
             let logs = logs.join(name);
