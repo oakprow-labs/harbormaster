@@ -13,9 +13,6 @@ use harbormaster_atif::{Event, Line, Lines, Writer, create_file, time_from_milli
 
 pub use claude::{Run, Translator};
 
-/// The longest line of a stream that is read.
-const MAX_STREAM_LINE: usize = 8 << 20;
-
 /// Writes the log of one saved Claude Code stream. `log` must not exist yet,
 /// and is removed again if the stream cannot be translated whole.
 pub fn convert(stream: &Path, log: &Path) -> io::Result<()> {
@@ -87,7 +84,7 @@ fn lines(file: &mut File, length: u64) -> io::Result<Lines<impl Read + '_>> {
     file.rewind()?;
     Ok(Lines::new(
         file.take(length).chain(&b"\n"[..]),
-        MAX_STREAM_LINE,
+        claude::MAX_LINE,
     ))
 }
 

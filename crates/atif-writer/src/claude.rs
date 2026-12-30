@@ -17,8 +17,8 @@ use crate::subagents::{Bounded, Subagents, status};
 /// The most JSON values of one line that are parsed: far over what a result
 /// holds, and few enough that the line takes little memory.
 const MAX_VALUES: usize = 500_000;
-/// The longest line that is parsed.
-const MAX_LINE: usize = 8 << 20;
+/// The longest line of a stream that is read.
+pub(crate) const MAX_LINE: usize = 8 << 20;
 /// The most arguments of a call that are kept, beside its command and paths.
 const MAX_ARGUMENTS: usize = 20;
 
@@ -540,7 +540,7 @@ impl Translator {
         }
         let mut action = Action {
             action_id: Some(id),
-            name: Some(short(tool)),
+            name: Some(tool_name(tool)),
             ..Action::default()
         };
         let mut canonical = Canonical {
@@ -656,7 +656,9 @@ fn object(bytes: &[u8]) -> Option<Value> {
 /// Whether a line without its end lacks a part. A blank one says nothing, and
 /// one of too many values is not parsed, so it counts as unreadable.
 pub(crate) fn is_part(bytes: &[u8]) -> bool {
-    !bytes.trim_ascii().is_empty() && !has_more_values(bytes, MAX_VALUES) && object(bytes).is_none()
+    !bytes.trim_ascii().is_empty()
+        && !has_more_values(bytes, MAX_VALUES)
+        && serde_json::from_slice::<Value>(bytes).is_err()
 }
 
 /// The time that a line gives itself.
@@ -716,6 +718,18 @@ fn mcp(tool: &str) -> Option<Mcp> {
         server_name: Some(short(server)),
         tool_name: Some(short(tool)),
     })
+}
+
+/// The name of an MCP tool is also masked part by part: a secret is known only
+/// at the start of a word.
+fn tool_name(tool: &str) -> String {
+    match mcp(tool) {
+        Some(Mcp {
+            server_name: Some(server),
+            tool_name: Some(tool),
+        }) => short(&format!("mcp__{server}__{tool}")),
+        _ => short(tool),
+    }
 }
 
 fn arguments(
