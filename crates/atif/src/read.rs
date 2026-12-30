@@ -9,6 +9,12 @@ use crate::{Line, Lines};
 /// The longest line that is read: the least the spec asks of a reader.
 pub const MAX_LINE_BYTES: usize = 16 << 20;
 
+/// The most JSON values that are read from one line, so that a line of many
+/// small values cannot take far more memory than its own size.
+pub const MAX_LINE_VALUES: usize = 100_000;
+/// The nesting at which `serde_json` gives up.
+const PARSER_DEPTH: u32 = 128;
+
 #[derive(Debug, PartialEq)]
 pub enum Entry {
     Event {
@@ -16,12 +22,9 @@ pub enum Entry {
         event: Box<Event>,
     },
     /// A line that is not a record.
-    Unreadable {
-        at: u64,
-    },
-    TooLong {
-        at: u64,
-    },
+    Unreadable { at: u64 },
+    /// A line with more bytes or values than are read.
+    TooLong { at: u64 },
 }
 
 #[derive(Debug)]
@@ -82,6 +85,9 @@ impl<R: Read> Reader<R> {
             };
             let (mut record, bad) = match line {
                 Line::Whole { bytes, .. } if bytes.trim_ascii().is_empty() => continue,
+                Line::Whole { at, bytes } if too_many_values(bytes) => {
+                    (Map::new(), Entry::TooLong { at })
+                }
                 Line::Whole { at, bytes } => (
                     serde_json::from_slice::<Map<String, Value>>(bytes).unwrap_or_default(),
                     Entry::Unreadable { at },
@@ -117,6 +123,32 @@ impl<R: Read> Reader<R> {
             }
         }
     }
+}
+
+/// Counts what can start a value in JSON, outside strings, and the line itself.
+/// The parser refuses deep nesting by itself, so the count ends there.
+fn too_many_values(line: &[u8]) -> bool {
+    let (mut values, mut depth, mut text, mut escaped) = (1, 0_u32, false, false);
+    for &byte in line {
+        if escaped {
+            escaped = false;
+        } else if text {
+            escaped = byte == b'\\';
+            text = byte != b'"';
+        } else {
+            match byte {
+                b'"' => text = true,
+                b'{' | b'[' => (values, depth) = (values + 1, depth + 1),
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                b',' => values += 1,
+                _ => {}
+            }
+            if values > MAX_LINE_VALUES || depth > PARSER_DEPTH {
+                break;
+            }
+        }
+    }
+    values > MAX_LINE_VALUES
 }
 
 fn refusal(meta: &Meta) -> Option<String> {

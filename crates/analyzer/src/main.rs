@@ -34,17 +34,25 @@ fn check(log: &Path) -> Result<bool, String> {
     let mut reader = Reader::new(file.chain(&b"\n"[..]));
     let mut rules = Rules::new();
     let mut flags = Vec::new();
-    while let Some(entry) = reader.next_entry().map_err(|error| cannot(&error))? {
-        flags.extend(rules.take(&entry));
-    }
-    if reader.meta().is_none() {
-        return Err("not an ATIF 2 events log: no meta record".to_owned());
-    }
+    // What was found before an error is still printed.
+    let failed = loop {
+        match reader.next_entry() {
+            Ok(Some(entry)) => flags.extend(rules.take(&entry)),
+            Ok(None) if reader.meta().is_none() => {
+                break Some("not an ATIF 2 events log: no meta record".to_owned());
+            }
+            Ok(None) => break None,
+            Err(error) => break Some(cannot(&error)),
+        }
+    };
     let mut out = io::stdout().lock();
     let mut print = || -> io::Result<()> {
         for flag in &flags {
             serde_json::to_writer(&mut out, flag)?;
             writeln!(out)?;
+        }
+        if failed.is_some() {
+            return Ok(());
         }
         let all = rules.summary();
         writeln!(
@@ -54,5 +62,8 @@ fn check(log: &Path) -> Result<bool, String> {
         )
     };
     print().map_err(|error| cannot(&error))?;
-    Ok(!flags.is_empty())
+    match failed {
+        Some(message) => Err(message),
+        None => Ok(!flags.is_empty()),
+    }
 }

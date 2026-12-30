@@ -54,7 +54,12 @@ pub struct Summary {
 /// What is held of an action until its outcome is known.
 #[derive(Default)]
 struct Act {
-    key: Option<u64>,
+    /// Of the shell command and its noted size.
+    command_key: Option<u64>,
+    /// Of the trajectory, arguments and noted sizes of any other action.
+    arguments_key: Option<u64>,
+    /// Of the whole name; `name` is cut.
+    name_key: Option<u64>,
     changes_files: bool,
     detached: bool,
     task: Option<u64>,
@@ -177,9 +182,14 @@ impl Rules {
         let success = success(action);
 
         if let (false, Some(task), Some(success)) = (detached, task, success)
-            && self.tasks.get(task).is_some_and(|(start, _)| *start != id)
+            && let Some((start, _)) = self.tasks.get(task)
+            && (start.is_none() || *start != id)
             && let Some((_, start)) = self.tasks.remove(task)
         {
+            // A call that only reported the end is not an action of its own.
+            if id.and_then(|id| self.open.remove(id)).is_some() {
+                self.actions = self.actions.saturating_sub(1);
+            }
             self.close(id);
             self.settle(start, success, at);
             return;
@@ -227,8 +237,9 @@ impl Rules {
         act.changes_files |= parts.iter().any(|part| {
             part.file_write.is_some() || part.file_move.is_some() || part.file_delete.is_some()
         });
-        if act.name.is_none() {
-            act.name = action.name.as_deref().map(shown);
+        if let (None, Some(name)) = (act.name_key, &action.name) {
+            act.name_key = Some(self.hasher.hash_one(name));
+            act.name = Some(shown(name));
         }
         let shell = action.canonical.as_ref();
         let command = shell.and_then(|all| all.shell_command.as_ref()?.command.as_deref());
@@ -237,34 +248,47 @@ impl Rules {
             .iter()
             .filter(|(field, _)| field.starts_with("arguments"))
             .collect();
-        let sizes_text = serde_json::to_string(&sizes).unwrap_or_default();
         if let Some(command) = command {
             // Only the size of the command: that of its description may vary.
             let size = action.modified_fields.get("arguments.command");
             let size = size.map(Value::to_string);
-            act.key = Some(self.hasher.hash_one((trajectory, 0, command, size)));
-            act.command = Some(shown(command));
-        } else if act.key.is_none() {
+            // A result may repeat the command without its size.
+            if act.command_key.is_none() || size.is_some() {
+                act.command_key = Some(self.hasher.hash_one((trajectory, command, size)));
+                act.command = Some(shown(command));
+            }
+        } else if act.arguments_key.is_none() {
             let arguments = action.arguments.as_ref().filter(|all| !all.is_empty());
             if arguments.is_some() || !sizes.is_empty() {
                 let arguments = arguments.and_then(|all| serde_json::to_string(all).ok());
-                let all = (trajectory, 1, &action.name, arguments, sizes_text);
-                act.key = Some(self.hasher.hash_one(all));
+                let sizes = serde_json::to_string(&sizes).unwrap_or_default();
+                act.arguments_key = Some(self.hasher.hash_one((trajectory, arguments, sizes)));
             }
         }
     }
 
+    /// What makes two actions the same; `None` if it is never compared.
+    fn key(&self, act: &Act) -> Option<u64> {
+        let other = || {
+            let arguments = act.arguments_key?;
+            Some(self.hasher.hash_one((1, arguments, act.name_key)))
+        };
+        let command = act.command_key.map(|key| self.hasher.hash_one((0, key)));
+        command.or_else(other)
+    }
+
     fn settle(&mut self, act: Act, success: bool, at: &At) {
+        let key = self.key(&act);
         if success {
             self.succeeded += 1;
             self.changes += u64::from(act.changes_files);
-            if let Some(key) = act.key {
+            if let Some(key) = key {
                 self.failures.remove(key);
             }
             return;
         }
         self.failed += 1;
-        let Some(key) = act.key else { return };
+        let Some(key) = key else { return };
         let mut failures = self.failures.remove(key).unwrap_or_default();
         if failures.changes != self.changes {
             failures.since_change = 0;
