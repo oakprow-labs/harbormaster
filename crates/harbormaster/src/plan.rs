@@ -122,7 +122,7 @@ fn is_box(line: &str) -> bool {
     line.strip_prefix(['-', '*', '+'])
         .and_then(|rest| rest.trim_start().strip_prefix('['))
         .and_then(|rest| rest.split_once(']'))
-        .is_some_and(|(mark, _)| mark.chars().count() <= 1)
+        .is_some_and(|(mark, rest)| mark.chars().count() <= 1 && !rest.starts_with('('))
 }
 
 /// The item whose first line is `raw`, and the words after its title.
