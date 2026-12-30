@@ -37,3 +37,5 @@ All of these are the author's own.
 - Note times can be a little ahead of the clock if a task gets several notes in one second.
 
 Revisit: if the board gets a request that adds a link, the import can add new dependencies instead of reporting them; that changes `compare` in `crates/harbormaster/src/import.rs`. If plans of several repos share a board, the command needs a repo argument, which can be added without breaking a caller.
+
+Edit (2026-12-30): the reader also reports a box with other space before its `[`, and an indented box that is in no item. Until now it skipped both without a word, so the command could exit 0 with steps left out. An indented box inside an item is still part of its text. An indented link is not reported.
