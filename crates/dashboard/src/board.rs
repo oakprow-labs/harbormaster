@@ -18,6 +18,8 @@ pub const MAX_AGE: Duration = Duration::from_secs(5);
 pub const CONNECT_TIME: Duration = Duration::from_secs(5);
 /// The time for a whole read, connecting and a second attempt included.
 pub const READ_TIME: Duration = Duration::from_secs(10);
+/// The most a read waits for the notes, so that the tasks are not held back for them.
+pub const NOTES_TIME: Duration = Duration::from_secs(2);
 /// How much each reply of a read may bring, in bytes: 16 MiB.
 pub const MAX_READ: usize = 16 * 1024 * 1024;
 
@@ -161,7 +163,9 @@ impl Board {
             .await
             .unwrap_or(Err(Trouble::Slow))?;
         // The tasks are worth showing without the notes.
-        let newest = timeout_at(end, connection.list_recent_notes(NEWEST_NOTES.into())).await;
+        let notes_end = end.min(Instant::now() + NOTES_TIME);
+        let newest = connection.list_recent_notes(NEWEST_NOTES.into());
+        let newest = timeout_at(notes_end, newest).await;
         let snapshot = Snapshot {
             tasks,
             last_notes: newest.ok().and_then(Result::ok).map(last_notes),

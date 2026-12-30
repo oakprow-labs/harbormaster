@@ -490,22 +490,30 @@ mod last_notes {
         assert_eq!(fake.requests(), [1, 2]);
     }
 
-    /// Tasks and notes share the 10 seconds, and notes that do not come cost no tasks.
+    /// The page does not wait long for notes, and they never outlast the read.
     #[tokio::test(start_paused = true)]
     async fn notes_that_hang_end_with_the_read() {
         let mut fake = fake(
             Vec::new(),
-            [Act::SendAfter(secs(4), list("t1")), Act::Send(list("t2"))],
+            [
+                Act::SendAfter(secs(4), list("t1")),
+                Act::Send(list("t2")),
+                Act::SendAfter(secs(9), list("t3")),
+            ],
         )
         .await;
         let board = fake.board();
-        for (request, id, before) in [(1, "t1", secs(4)), (2, "t2", Duration::ZERO)] {
+        for (request, id, tasks_after, over_after) in [
+            (1, "t1", secs(4), secs(6)),
+            (2, "t2", Duration::ZERO, secs(2)),
+            (3, "t3", secs(9), secs(10)),
+        ] {
             let looking = look(&board);
             fake.arrived(request).await;
             settle().await;
-            advance(before).await;
+            advance(tasks_after).await;
             settle().await;
-            advance(secs(10) - before - MS).await;
+            advance(over_after - tasks_after - MS).await;
             settle().await;
             assert!(!looking.is_finished(), "too early");
             advance(MS).await;
@@ -516,7 +524,7 @@ mod last_notes {
             assert_eq!(snapshot.last_notes, None);
             advance(secs(5)).await;
         }
-        assert_eq!(fake.requests(), [1, 2]);
+        assert_eq!(fake.requests(), [1, 2, 3]);
     }
 }
 

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use harbormaster_client::Task;
 
-use crate::board::{Snapshot, View};
+use crate::board::{NEWEST_NOTES, Snapshot, View};
 use crate::html::Html;
 use crate::rules::{self, Badge, Ended, PASSED_AROUND_VERSION, Section, place};
 
@@ -18,6 +18,9 @@ const TITLE: usize = 200;
 const ID: usize = 1024;
 /// The most characters shown of anything else.
 const SHORT: usize = 100;
+
+// The text of a last note's cell names this number.
+const _: () = assert!(NEWEST_NOTES == 200);
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;

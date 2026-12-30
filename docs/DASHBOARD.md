@@ -129,7 +129,7 @@ The last note is the one with the latest time by its writer's clock. The page sh
 |---|---|
 | none | the task has no note |
 | none in the newest 200 notes | the task may have an older note |
-| not known | the server did not give its notes: it is too old for that request, took too long, or sent over 16 MiB |
+| not known | the server did not give its notes: it is too old for that request, took over 2 seconds, or sent over 16 MiB |
 
 ### Badges
 
