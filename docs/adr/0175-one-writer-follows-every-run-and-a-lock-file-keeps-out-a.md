@@ -35,7 +35,7 @@ These alternatives are the author's own.
 - An error that goes away and comes back is not said again.
 - If the raw files of an ended run cannot be removed and its log goes by size or by hand, they stay, and a later start writes the log anew if the stream is still among them.
 - A log that goes by size after its raw files were looked at leaves a small window: a stop before those are removed, and the next start writes the log anew. The same happens to a log that `clean` or somebody removes if the writer starts again before its next hourly clean.
-- A run that is going, broken or left alone is never touched by the removal. A run that is left alone keeps its raw output until the waker's limits push it out (ADR 0167).
+- A run that is going, broken or left alone is never touched by the removal. A run that is left alone keeps its raw output until the waker's limits push it out (ADR 0167). The log of a broken run can still go by age, and is then written anew once the run works again.
 - Nothing removes raw output by age while no writer runs; the `clean` command removes logs only. So secrets in it can stay on the disk longer than 14 days, readable only by the same user.
 - A folder that is removed and made again under the same name between two looks is not seen as new.
 - Revisit: if several STREAMS or LOGS setups on one machine become usual; a second lock in STREAMS would be added in `watch.rs`.
