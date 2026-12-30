@@ -642,7 +642,8 @@ fn a_run_id_may_have_as_many_as_the_limit_and_no_more() {
 fn a_log_cut_back_by_one_byte_is_read_again() {
     let logs = logs("one-byte");
     let text = format!("{META}{}", failures("a", 0..4));
-    let longer = format!("{META}{}", filler(text.len() - META.len() + 1));
+    let longer = format!("{META}{}", filler(text.len() - META.len()));
+    assert_eq!(longer.len(), text.len() + 1);
     put(&logs, "a", &longer);
     let mut follow = open(&logs);
     assert!(look(&mut follow).is_empty());
