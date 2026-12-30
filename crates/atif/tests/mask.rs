@@ -246,6 +246,8 @@ fn hostile_text_takes_time_in_line_with_its_length() {
     let dashes = "-".repeat(5);
     let begin = format!("{dashes}BEGIN ");
     let pieces = [
+        "\\--token",
+        "]--token",
         "bearer=",
         "token\\\"",
         "token=\\",
