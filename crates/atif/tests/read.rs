@@ -148,6 +148,7 @@ fn a_background_test_that_fails_later() {
     assert_eq!(start.task_detached, Some(true));
     assert_eq!(start.errored, None, "a missing mark stays missing");
     assert_eq!(end.name.as_deref(), Some("task_end"));
+    assert_eq!(start.task_id.as_deref(), Some("bg-1"));
     assert_eq!(end.task_id, start.task_id);
     assert_eq!(end.errored, Some(true));
 }
@@ -340,6 +341,16 @@ fn whole_numbers_may_be_text() {
 fn an_action_keeps_our_own_fields() {
     let action = one_action(r#""extensions":{"dev.oakprow.harbormaster":{"bytes":7}}"#);
     assert_eq!(action.extensions["dev.oakprow.harbormaster"]["bytes"], 7);
+}
+
+#[test]
+fn an_event_keeps_our_own_fields() {
+    let log = format!(
+        "{META}\n{}\n",
+        r#"{"type":"event","event":{"extensions":{"dev.oakprow.harbormaster":{"bytes":7}}}}"#
+    );
+    let event = events(&log).remove(0).1;
+    assert_eq!(event.extensions["dev.oakprow.harbormaster"]["bytes"], 7);
 }
 
 #[test]
