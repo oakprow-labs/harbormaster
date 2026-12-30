@@ -35,3 +35,5 @@ All of these are the author's own.
 - The writer does not check how deeply JSON is nested, nor the form of a time or that an action has an id. Its callers must.
 - The types are built by their fields, so a new field changes their callers. All of them are in this repository.
   Revisit: the crate is published; mark the types `#[non_exhaustive]` and add constructors.
+
+Edit (2026-12-30): the writer now refuses a line nested 128 levels or more, which the reader would skip. The form of a time and the id of an action are still for the caller.
