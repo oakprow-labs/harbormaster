@@ -10,7 +10,14 @@ fn values_are_counted_against_the_callers_limit() {
 
 #[test]
 fn a_name_tells_of_a_secret_as_it_does_in_a_text() {
-    for name in ["token", "GH_TOKEN", "client-secret", "password", "apiKey", "api-key"] {
+    for name in [
+        "token",
+        "GH_TOKEN",
+        "client-secret",
+        "password",
+        "apiKey",
+        "api-key",
+    ] {
         assert!(names_a_secret(name), "{name}");
     }
     for name in ["command", "tokio", "pass", "key"] {

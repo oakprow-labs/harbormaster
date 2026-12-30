@@ -92,7 +92,13 @@ fn call(second: u32, id: &str, name: &str, input: Value) -> Value {
     assistant(second, json!([tool_use(id, name, input)]))
 }
 
-fn result(second: u32, id: &str, content: Value, is_error: Option<bool>, structured: Value) -> Value {
+fn result(
+    second: u32,
+    id: &str,
+    content: Value,
+    is_error: Option<bool>,
+    structured: Value,
+) -> Value {
     let mut block = json!({"type": "tool_result", "tool_use_id": id, "content": content});
     if let Some(is_error) = is_error {
         block["is_error"] = json!(is_error);
@@ -144,8 +150,14 @@ fn usage_is_summed_and_the_last_cost_that_is_not_zero_is_kept() {
     fed.line(turn_end(0.75, false));
     fed.line(turn_end(0.0, true));
     let end = fed.finish();
-    assert_eq!(end["trajectory"]["final_metrics"]["total_input_tokens"], 963);
-    assert_eq!(end["trajectory"]["final_metrics"]["total_output_tokens"], 12000);
+    assert_eq!(
+        end["trajectory"]["final_metrics"]["total_input_tokens"],
+        963
+    );
+    assert_eq!(
+        end["trajectory"]["final_metrics"]["total_output_tokens"],
+        12000
+    );
     assert_eq!(ours(&end)["cost_usd"], 0.75);
     assert_eq!(end["trajectory"]["status"], "failed");
 }
@@ -159,7 +171,9 @@ fn a_run_without_a_result_is_lost_and_a_given_outcome_and_cut_are_written() {
     assert_eq!(fed.events[0]["event_id"], "begin");
 
     let mut fed = Fed::new();
-    let events = fed.translator.finish(Some(Outcome::Cancelled), true, FALLBACK);
+    let events = fed
+        .translator
+        .finish(Some(Outcome::Cancelled), true, FALLBACK);
     let end = fed.keep(events).pop().unwrap();
     assert_eq!(end["trajectory"]["status"], "cancelled");
     assert_eq!(ours(&end)["cut"], 1);
@@ -182,7 +196,11 @@ fn several_blocks_of_a_line_have_numbered_ids_and_the_bare_one_last() {
     let ids: Vec<&Value> = events.iter().map(|event| &event["event_id"]).collect();
     assert_eq!(
         ids,
-        [&json!(format!("b{at}#1")), &json!(format!("b{at}#2")), &json!(format!("b{at}"))]
+        [
+            &json!(format!("b{at}#1")),
+            &json!(format!("b{at}#2")),
+            &json!(format!("b{at}"))
+        ]
     );
     assert_eq!(
         events[0]["step"],
@@ -203,11 +221,31 @@ fn several_blocks_of_a_line_have_numbered_ids_and_the_bare_one_last() {
 fn parallel_calls_get_their_results_in_any_order() {
     let mut fed = Fed::new();
     fed.line(call(1, "call-1", "Bash", json!({"command": "false"})));
-    fed.line(call(1, "call-2", "Read", json!({"file_path": "/work/app/a.rs"})));
-    fed.line(result(2, "call-2", json!("hidden-file-text"), None, json!({})));
-    fed.line(result(3, "call-1", json!("it broke"), Some(true), json!("Error: it broke")));
+    fed.line(call(
+        1,
+        "call-2",
+        "Read",
+        json!({"file_path": "/work/app/a.rs"}),
+    ));
+    fed.line(result(
+        2,
+        "call-2",
+        json!("hidden-file-text"),
+        None,
+        json!({}),
+    ));
+    fed.line(result(
+        3,
+        "call-1",
+        json!("it broke"),
+        Some(true),
+        json!("Error: it broke"),
+    ));
     assert_eq!(fed.action("call-1")["errored"], true);
-    assert_eq!(fed.action("call-1")["output"], json!([{"text": "it broke"}]));
+    assert_eq!(
+        fed.action("call-1")["output"],
+        json!([{"text": "it broke"}])
+    );
     let read = fed.action("call-2");
     assert_eq!(read["errored"], false);
     assert_eq!(
@@ -236,10 +274,26 @@ fn a_background_start_has_no_outcome() {
     let cases = [
         ("Bash", json!({"backgroundTaskId": "bg-1"}), Some("bg-1")),
         // Moved there by its time limit.
-        ("Bash", json!({"backgroundTaskId": "bg-2", "timedOutAfterMs": 120_000}), Some("bg-2")),
-        ("Agent", json!({"status": "async_launched", "agentId": "agent-1"}), Some("agent-1")),
-        ("Agent", json!({"status": "remote_launched", "taskId": "far-1"}), Some("far-1")),
-        ("Monitor", json!({"taskId": "watch-1", "timeoutMs": 1000}), Some("watch-1")),
+        (
+            "Bash",
+            json!({"backgroundTaskId": "bg-2", "timedOutAfterMs": 120_000}),
+            Some("bg-2"),
+        ),
+        (
+            "Agent",
+            json!({"status": "async_launched", "agentId": "agent-1"}),
+            Some("agent-1"),
+        ),
+        (
+            "Agent",
+            json!({"status": "remote_launched", "taskId": "far-1"}),
+            Some("far-1"),
+        ),
+        (
+            "Monitor",
+            json!({"taskId": "watch-1", "timeoutMs": 1000}),
+            Some("watch-1"),
+        ),
         ("WebFetch", json!({"detachedToolCall": true}), None),
     ];
     for (name, structured, task) in cases {
@@ -249,14 +303,22 @@ fn a_background_start_has_no_outcome() {
         let action = fed.action("call-1");
         assert_eq!(action.get("errored"), None, "{name}");
         assert_eq!(action["task_detached"], true, "{name}");
-        assert_eq!(action.get("task_id").and_then(Value::as_str), task, "{name}");
+        assert_eq!(
+            action.get("task_id").and_then(Value::as_str),
+            task,
+            "{name}"
+        );
     }
 }
 
 #[test]
 fn a_finished_call_or_a_failed_start_is_not_a_background_start() {
     for (name, mark, structured) in [
-        ("Agent", None, json!({"status": "completed", "agentId": "agent-1"})),
+        (
+            "Agent",
+            None,
+            json!({"status": "completed", "agentId": "agent-1"}),
+        ),
         ("TaskUpdate", None, json!({"taskId": "1", "success": true})),
         ("Bash", Some(true), json!({"backgroundTaskId": "bg-1"})),
     ] {
@@ -278,13 +340,31 @@ fn prompts_and_file_contents_are_left_out() {
         "content": [{"type": "text", "text": "hidden-prompt"},
             {"type": "image", "source": {"data": "hidden-image"}}]}}));
     let calls = [
-        ("Write", json!({"file_path": "/work/a", "content": "hidden-content"})),
-        ("Edit", json!({"file_path": "/work/a", "old_string": "hidden-old",
-            "new_string": "hidden-new", "replace_all": true})),
-        ("NotebookEdit", json!({"notebook_path": "/work/n", "new_source": "hidden-cell"})),
-        ("MultiEdit", json!({"file_path": "/work/a", "edits": [{"old_string": "hidden-multi"}]})),
-        ("Agent", json!({"description": "find callers", "prompt": "hidden-prompt"})),
-        ("SendMessage", json!({"to": "helper", "message": "hidden-message"})),
+        (
+            "Write",
+            json!({"file_path": "/work/a", "content": "hidden-content"}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/work/a", "old_string": "hidden-old",
+            "new_string": "hidden-new", "replace_all": true}),
+        ),
+        (
+            "NotebookEdit",
+            json!({"notebook_path": "/work/n", "new_source": "hidden-cell"}),
+        ),
+        (
+            "MultiEdit",
+            json!({"file_path": "/work/a", "edits": [{"old_string": "hidden-multi"}]}),
+        ),
+        (
+            "Agent",
+            json!({"description": "find callers", "prompt": "hidden-prompt"}),
+        ),
+        (
+            "SendMessage",
+            json!({"to": "helper", "message": "hidden-message"}),
+        ),
         ("Workflow", json!({"script": "hidden-script"})),
     ];
     for (name, input) in calls {
@@ -292,25 +372,42 @@ fn prompts_and_file_contents_are_left_out() {
     }
     assert!(!fed.all().contains("hidden-"), "{}", fed.all());
     let write = fed.action("Write");
-    assert_eq!(write["arguments"], json!({"content": "", "file_path": "/work/a"}));
+    assert_eq!(
+        write["arguments"],
+        json!({"content": "", "file_path": "/work/a"})
+    );
     assert_eq!(
         write["modified_fields"]["arguments.content"]["extensions"][NAMESPACE]["bytes"],
         14
     );
-    assert_eq!(write["canonical"], json!({"file_write": {"path": "/work/a"}}));
+    assert_eq!(
+        write["canonical"],
+        json!({"file_write": {"path": "/work/a"}})
+    );
     assert_eq!(
         fed.action("Edit")["canonical"],
         json!({"file_write": {"path": "/work/a", "operation": "edit"}})
     );
     assert_eq!(fed.action("Edit")["arguments"]["replace_all"], true);
-    assert_eq!(fed.action("NotebookEdit")["canonical"]["file_write"]["path"], "/work/n");
-    assert_eq!(fed.action("Agent")["arguments"]["description"], "find callers");
+    assert_eq!(
+        fed.action("NotebookEdit")["canonical"]["file_write"]["path"],
+        "/work/n"
+    );
+    assert_eq!(
+        fed.action("Agent")["arguments"]["description"],
+        "find callers"
+    );
 }
 
 #[test]
 fn an_mcp_tool_is_named_in_its_canonical_form() {
     let mut fed = Fed::new();
-    fed.line(call(1, "call-1", "mcp__tracker__get_issue", json!({"number": 7})));
+    fed.line(call(
+        1,
+        "call-1",
+        "mcp__tracker__get_issue",
+        json!({"number": 7}),
+    ));
     let action = fed.action("call-1");
     assert_eq!(
         action["canonical"],
@@ -326,17 +423,30 @@ fn planted_secrets_are_masked_wherever_text_is_kept() {
     let mut start = init();
     start["cwd"] = json!(format!("/work/{secret}"));
     fed.line(start);
-    fed.line(assistant(1, json!([{"type": "text", "text": format!("Use {secret}.")}])));
+    fed.line(assistant(
+        1,
+        json!([{"type": "text", "text": format!("Use {secret}.")}]),
+    ));
     let mut input = json!({"command": format!("echo {secret}"), "description": secret,
         "file_path": format!("/tmp/{secret}"), "password": "hidden-word",
         "env": {"API_KEY": "hidden-key"}, "list": [secret]});
     input[secret.as_str()] = json!(1);
     fed.line(call(1, "call-1", "Bash", input));
-    fed.line(result(2, "call-1", json!([{"type": "text", "text": secret}]), None, json!({})));
+    fed.line(result(
+        2,
+        "call-1",
+        json!([{"type": "text", "text": secret}]),
+        None,
+        json!({}),
+    ));
     assert!(!fed.all().contains("hidden"), "{}", fed.all());
     let action = fed.action("call-1");
     assert_eq!(action["arguments"]["password"], "[REDACTED]");
-    for field in ["arguments.command", "arguments.password", "canonical.shell_command.command"] {
+    for field in [
+        "arguments.command",
+        "arguments.password",
+        "canonical.shell_command.command",
+    ] {
         assert_eq!(
             action["modified_fields"][field]["redactions"][0]["strategy"], "masked",
             "{field}"
@@ -351,15 +461,29 @@ fn texts_are_cut_to_the_limits_of_their_kind() {
     let said = fed.line(assistant(1, json!([{"type": "text", "text": long(5000)}])));
     let content = &said.last().unwrap()["step"]["content"][0];
     assert_eq!(content["text"].as_str().unwrap().len(), 2048);
-    assert_eq!(content["modified_fields"]["text"]["truncation"]["original_bytes"], 5000);
+    assert_eq!(
+        content["modified_fields"]["text"]["truncation"]["original_bytes"],
+        5000
+    );
     let path = format!("/work/{}", long(3000));
-    fed.line(call(1, "call-1", "Bash", json!({"command": long(9000),
-        "description": long(1000), "file_path": path})));
+    fed.line(call(
+        1,
+        "call-1",
+        "Bash",
+        json!({"command": long(9000),
+        "description": long(1000), "file_path": path}),
+    ));
     fed.line(result(2, "call-1", json!(long(9000)), None, json!({})));
     let action = fed.action("call-1");
     assert_eq!(action["arguments"]["command"].as_str().unwrap().len(), 4096);
-    assert_eq!(action["canonical"]["shell_command"]["command"], action["arguments"]["command"]);
-    assert_eq!(action["arguments"]["description"].as_str().unwrap().len(), 200);
+    assert_eq!(
+        action["canonical"]["shell_command"]["command"],
+        action["arguments"]["command"]
+    );
+    assert_eq!(
+        action["arguments"]["description"].as_str().unwrap().len(),
+        200
+    );
     assert_eq!(action["arguments"]["file_path"], path);
     assert_eq!(action["output"][0]["text"].as_str().unwrap().len(), 4096);
     assert_eq!(
@@ -397,7 +521,10 @@ fn images_beside_kept_output_are_marked_as_left_out() {
     fed.line(result(2, "call-1", content, None, json!({})));
     let action = fed.action("call-1");
     assert_eq!(action["output"], json!([{"text": "one\ntwo"}]));
-    assert_eq!(action["modified_fields"]["output"]["redactions"][0]["strategy"], "omitted");
+    assert_eq!(
+        action["modified_fields"]["output"]["redactions"][0]["strategy"],
+        "omitted"
+    );
     assert!(!fed.all().contains("hidden-"));
 }
 
@@ -414,13 +541,31 @@ fn a_result_without_its_call_keeps_output_only_if_it_failed() {
 #[test]
 fn bookkeeping_is_silent_and_other_lines_are_counted() {
     let mut fed = Fed::new();
-    for kind in ["rate_limit_event", "stream_event", "tool_progress", "conversation_reset"] {
-        assert!(fed.line(json!({"type": kind, "parent_tool_use_id": "call-1"})).is_empty());
+    for kind in [
+        "rate_limit_event",
+        "stream_event",
+        "tool_progress",
+        "conversation_reset",
+    ] {
+        assert!(
+            fed.line(json!({"type": kind, "parent_tool_use_id": "call-1"}))
+                .is_empty()
+        );
     }
-    for subtype in ["thinking_tokens", "task_summary", "task_started", "task_progress",
-        "task_updated", "task_notification", "post_turn_summary", "compact_boundary"]
-    {
-        assert!(fed.line(json!({"type": "system", "subtype": subtype})).is_empty());
+    for subtype in [
+        "thinking_tokens",
+        "task_summary",
+        "task_started",
+        "task_progress",
+        "task_updated",
+        "task_notification",
+        "post_turn_summary",
+        "compact_boundary",
+    ] {
+        assert!(
+            fed.line(json!({"type": "system", "subtype": subtype}))
+                .is_empty()
+        );
     }
     fed.line(json!({"type": "something_new"}));
     fed.line(json!({"type": "system", "subtype": "something_new"}));

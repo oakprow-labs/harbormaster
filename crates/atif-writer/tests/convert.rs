@@ -114,7 +114,10 @@ fn an_existing_log_is_not_touched() {
 
 #[test]
 fn a_stream_that_is_not_a_plain_file_makes_no_log() {
-    for stream in [fresh("missing.jsonl"), PathBuf::from(env!("CARGO_TARGET_TMPDIR"))] {
+    for stream in [
+        fresh("missing.jsonl"),
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
+    ] {
         let log = fresh("none.atif-e.jsonl");
         let (code, error) = convert(&stream, &log);
         assert_eq!(code, 2, "{error}");
@@ -127,12 +130,18 @@ fn a_stream_that_is_not_a_plain_file_makes_no_log() {
 fn a_last_line_without_its_end_is_read_if_it_is_whole() {
     let whole = converted("whole", br#"{"type":"result","is_error":false}"#);
     let end = &whole.last().unwrap().1;
-    assert_eq!(end.trajectory.as_ref().unwrap().status.as_deref(), Some("completed"));
+    assert_eq!(
+        end.trajectory.as_ref().unwrap().status.as_deref(),
+        Some("completed")
+    );
     assert_eq!(count(end, "cut"), 0);
 
     let part = converted("part", br#"{"type":"result","is_err"#);
     let end = &part.last().unwrap().1;
-    assert_eq!(end.trajectory.as_ref().unwrap().status.as_deref(), Some("lost"));
+    assert_eq!(
+        end.trajectory.as_ref().unwrap().status.as_deref(),
+        Some("lost")
+    );
     assert_eq!((count(end, "cut"), count(end, "unreadable")), (1, 0));
 }
 
@@ -143,7 +152,12 @@ fn a_line_over_the_limit_is_unreadable_and_the_rest_is_read() {
         let fill = "a".repeat(length - start.len() - 2);
         format!("{start}{fill}\"}}\n")
     };
-    let stream = [line(8 << 20), line((8 << 20) + 1), "{\"type\":\"odd\"}\n".to_owned()].concat();
+    let stream = [
+        line(8 << 20),
+        line((8 << 20) + 1),
+        "{\"type\":\"odd\"}\n".to_owned(),
+    ]
+    .concat();
     let events = converted("long", stream.as_bytes());
     let end = &events.last().unwrap().1;
     assert_eq!((count(end, "unreadable"), count(end, "unknown")), (1, 2));
