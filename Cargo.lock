@@ -1057,6 +1057,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "harbormaster-analyzer"
+version = "0.2.0-alpha.2"
+dependencies = [
+ "harbormaster-atif",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "harbormaster-atif"
 version = "0.2.0-alpha.2"
 dependencies = [

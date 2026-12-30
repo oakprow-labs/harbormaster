@@ -1,0 +1,18 @@
+[package]
+name = "harbormaster-analyzer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Flags agent runs that fail in a loop, from their ATIF 2 events logs"
+
+[lints]
+workspace = true
+
+[dependencies]
+harbormaster-atif = { path = "../atif" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
