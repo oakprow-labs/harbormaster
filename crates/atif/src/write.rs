@@ -22,6 +22,11 @@ impl<W: Write> Writer<W> {
         Ok(writer)
     }
 
+    /// What is written to, so that the lines in a buffer can be taken out.
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.out
+    }
+
     /// Refuses an event without a trajectory, an id or a time, and one whose
     /// line the reader would skip. Nothing is written then. The form of the
     /// time, and that an action has an id, are for the caller to see to.

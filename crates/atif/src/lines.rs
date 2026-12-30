@@ -31,6 +31,24 @@ impl<R: Read> Lines<R> {
         }
     }
 
+    /// The last line, if it has not ended, as far as [`Lines::next_line`] has
+    /// read it.
+    pub fn unfinished(&self) -> Option<Line<'_>> {
+        (!self.ended && self.length > 0).then(|| self.current())
+    }
+
+    fn current(&self) -> Line<'_> {
+        let at = self.at;
+        if self.length > self.limit as u64 {
+            Line::TooLong { at }
+        } else {
+            Line::Whole {
+                at,
+                bytes: &self.line,
+            }
+        }
+    }
+
     /// `None` means that no further line has ended yet.
     pub fn next_line(&mut self) -> io::Result<Option<Line<'_>>> {
         if self.ended {
@@ -58,15 +76,7 @@ impl<R: Read> Lines<R> {
             self.ended = end.is_some();
             self.input.consume(used);
         }
-        let at = self.at;
-        Ok(Some(if self.length > self.limit as u64 {
-            Line::TooLong { at }
-        } else {
-            Line::Whole {
-                at,
-                bytes: &self.line,
-            }
-        }))
+        Ok(Some(self.current()))
     }
 }
 
