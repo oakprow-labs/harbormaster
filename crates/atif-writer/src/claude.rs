@@ -18,6 +18,8 @@ use crate::keep_text::{
 /// The most JSON values of one line that are parsed: far over what a result
 /// holds, and few enough that the line takes little memory.
 const MAX_VALUES: usize = 500_000;
+/// The longest line that is parsed.
+const MAX_LINE: usize = 8 << 20;
 /// The most calls without a result that are remembered.
 const MAX_CALLS: usize = 1000;
 /// The most arguments of a call that are kept, beside its command and paths.
@@ -156,6 +158,9 @@ impl Translator {
     /// The events of the line that starts at byte `at`. `fallback` is the time
     /// of an event if neither its line nor an event before it has one.
     pub fn line(&mut self, bytes: &[u8], at: u64, fallback: &str) -> Vec<Event> {
+        if bytes.len() > MAX_LINE {
+            return self.unread(at, fallback);
+        }
         if bytes.trim_ascii().is_empty() {
             return Vec::new();
         }
@@ -448,7 +453,9 @@ impl Translator {
 
     /// Sums what a result message reports.
     fn totals(&mut self, line: &Value) {
-        self.failed = Some(line["is_error"] == true);
+        // Either of the two can be the only sign of it.
+        let error = text(line, "subtype").is_some_and(|subtype| subtype.starts_with("error"));
+        self.failed = Some(line["is_error"] == true || error);
         if let Some(cost) = line["total_cost_usd"].as_f64().filter(|&cost| cost != 0.0) {
             self.cost = Some(cost);
         }

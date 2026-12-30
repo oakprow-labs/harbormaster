@@ -2,7 +2,7 @@
 //! the limit of its kind, and what was changed or left out is marked.
 
 use harbormaster_atif::{left_out, mask_and_cut, names_a_secret};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Bytes kept from the start and from the end of a text.
 pub(crate) type Limit = (usize, usize);
@@ -41,19 +41,56 @@ pub(crate) fn omitted(value: &Value) -> Value {
 /// no mask stays as it is; any other that is not a text becomes its JSON.
 pub(crate) fn argument(key: &str, value: &Value) -> (Value, Option<Value>) {
     if names_a_secret(key) && can_be_secret(key, value) {
-        let mark = serde_json::json!({"redactions": [
-            {"strategy": "masked", "reason": "secret", "code": "named_value", "count": 1}
-        ]});
-        return (REDACTED.into(), Some(mark));
+        return (REDACTED.into(), Some(hidden_by_name(None, 1)));
     }
-    let text = match value {
+    let mut safe = value.clone();
+    let hidden = hide_named(&mut safe);
+    let text = match &safe {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    match keep(&text, ARGUMENT) {
-        (_, None) => (value.clone(), None),
-        (text, mark) => (text.into(), mark),
+    let (kept, mark) = keep(&text, ARGUMENT);
+    let value = match mark {
+        Some(_) => kept.into(),
+        None => safe,
+    };
+    let mark = match hidden {
+        0 => mark,
+        count => Some(hidden_by_name(mark, count)),
+    };
+    (value, mark)
+}
+
+/// Masks each value inside this one that is under a name of a secret, and
+/// counts them.
+fn hide_named(value: &mut Value) -> u64 {
+    match value {
+        Value::Array(items) => items.iter_mut().map(hide_named).sum(),
+        Value::Object(fields) => fields
+            .iter_mut()
+            .map(|(key, value)| {
+                if names_a_secret(key) && can_be_secret(key, value) {
+                    *value = REDACTED.into();
+                    1
+                } else {
+                    hide_named(value)
+                }
+            })
+            .sum(),
+        _ => 0,
     }
+}
+
+/// Adds to a mark that `count` values were masked for their names.
+fn hidden_by_name(mark: Option<Value>, count: u64) -> Value {
+    let entry =
+        json!({"strategy": "masked", "reason": "secret", "code": "named_value", "count": count});
+    let mut mark = mark.unwrap_or_else(|| json!({}));
+    match mark["redactions"].as_array_mut() {
+        Some(entries) => entries.push(entry),
+        None => mark["redactions"] = json!([entry]),
+    }
+    mark
 }
 
 /// As in a text: a count such as `max_tokens` stays.
