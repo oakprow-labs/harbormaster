@@ -3,6 +3,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashSet;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -230,7 +231,17 @@ impl Scene {
         assert_eq!(flags[0]["flag"], "repeat-failure");
         assert_eq!(flags[0]["count"], 4);
         assert_eq!(flags[0]["command"], "cargo test");
-        assert!(self.log().contains(r#""status":"completed""#));
+        let log = self.log();
+        assert!(log.contains(r#""status":"completed""#));
+        let ids: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .map(|record| record["event"]["event_id"].clone())
+            .filter(|id| !id.is_null())
+            .collect();
+        let once: HashSet<String> = ids.iter().map(Value::to_string).collect();
+        assert!(!ids.is_empty(), "{log}");
+        assert_eq!(once.len(), ids.len(), "{log}");
         let printed = fs::read_to_string(self.root.join("printed")).unwrap();
         assert_eq!(printed.matches("repeat-failure").count(), 1, "{printed}");
         assert!(!printed.contains("cargo"), "{printed}");
