@@ -211,6 +211,16 @@ fn an_indented_box_does_not_hide_that_an_item_lost_its_dependencies() {
     assert!(!item(&plan, "A-1").importable);
 }
 
+/// The dependency line below such a box may be the item's.
+#[test]
+fn a_box_at_the_margin_does_not_hide_that_an_item_lost_its_dependencies() {
+    for line in ["1. [ ] step", "10) [x] step", "-  [ ] step", "-[ ] step"] {
+        let plan = after_b(&format!("  Text.\n{line}\n  _Depends on: B-1._"));
+        assert_eq!(lines(&plan), [4, 5], "{line}");
+        assert!(!item(&plan, "A-1").importable, "{line}");
+    }
+}
+
 #[test]
 fn reports_an_empty_title_or_text() {
     for text in [

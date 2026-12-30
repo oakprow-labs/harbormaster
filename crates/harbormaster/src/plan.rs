@@ -103,8 +103,10 @@ pub fn read(text: &str) -> Plan {
         } else {
             inside = false;
             let starts = ["- [", "* [", "+ ["];
-            if starts.iter().any(|start| raw.starts_with(start)) || is_box(raw) {
-                near = false;
+            let broken = starts.iter().any(|start| raw.starts_with(start));
+            if broken || is_box(raw) {
+                // A box of another shape may be a step, as in the indented case.
+                near &= !broken;
                 report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
             }
         }
