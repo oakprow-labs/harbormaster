@@ -128,6 +128,9 @@ async fn restore_to_turso_file(
         finish(&built)?;
         return publish(&built, database);
     };
+    if there.is_dir() {
+        return Err(format!("{url:?} names a directory, not a database file").into());
+    }
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",

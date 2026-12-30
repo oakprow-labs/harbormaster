@@ -906,6 +906,31 @@ fn a_database_url_without_a_path_is_refused_before_anything_is_cleared() {
     }
 }
 
+/// `./` with the ending of a restore is `./.restoring`, which is somebody's own here.
+#[test]
+fn a_database_url_that_names_a_directory_is_refused_before_anything_is_cleared() {
+    let dir = Dir::new("directory-path");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let theirs = dir.0.join(".restoring/board.db");
+    std::fs::create_dir(dir.0.join(".restoring")).unwrap();
+    std::fs::write(&theirs, "mine").unwrap();
+    for url in ["turso://./", "turso://./?mvcc", "sqlite://./", "turso://."] {
+        let out = Command::new(PROGRAM)
+            .current_dir(&dir.0)
+            .args(["restore", &file, url])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{url}: {}", said(&out));
+        assert!(
+            said(&out).contains("names a directory"),
+            "{url}: {}",
+            said(&out)
+        );
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{url}");
+    }
+}
+
 /// A link to a database that is not there yet is a normal way to set one up (ADR 0084).
 #[cfg(unix)]
 #[test]
