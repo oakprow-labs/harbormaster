@@ -566,7 +566,7 @@ fn a_line_with_too_many_values_is_not_parsed() {
 
 #[test]
 fn text_in_a_string_is_not_counted_as_values() {
-    let text = r#"\" [{, \\"#.repeat(MAX_LINE_VALUES);
+    let text = r#"\" ,,, \\"#.repeat(MAX_LINE_VALUES);
     let log = format!("{META}\n{{\"type\":\"event\",\"event\":{{\"event_id\":\"{text}\"}}}}\n");
     assert!(matches!(
         entries(log.as_bytes()).unwrap()[..],

@@ -606,9 +606,9 @@ fn the_noted_size_of_an_output_does_not_tell_actions_apart() {
     let mut log = Log::default();
     for bytes in 0..4 {
         log.call(
-            json!({"name": "read", "arguments": {"path": "a"}}),
-            json!({"errored": true,
+            json!({"name": "read", "arguments": {"path": "a"}, "errored": true,
                 "modified_fields": {"output": {"truncation": {"original_bytes": bytes}}}}),
+            Value::Null,
         );
     }
     assert_eq!(log.kinds(), [Kind::RepeatFailure]);
