@@ -663,3 +663,31 @@ fn gaps_take_the_largest_count_of_a_run_and_add_what_was_skipped() {
     // 4 unreadable, 5 cut, 1 long line, 1 forgotten.
     assert_eq!(log.read().1.summary().gaps, 11);
 }
+
+#[test]
+fn a_record_of_the_start_itself_is_not_the_end_of_its_task() {
+    let mut log = Log::default();
+    log.fail("cargo test", 3);
+    start(&mut log, "cargo test", "bg");
+    let id = format!("c{}", log.calls);
+    // So many other actions that the id of the start is forgotten.
+    for i in 0..1000 {
+        log.call(shell(&format!("other {i}")), worked());
+    }
+    log.action(json!({"action_id": id, "task_id": "bg", "errored": false}));
+    end(&mut log, "bg", true);
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+}
+
+#[test]
+fn a_size_noted_only_by_the_result_tells_commands_apart() {
+    let mut log = Log::default();
+    for bytes in 0..4 {
+        let mut result = shell("make …");
+        result["errored"] = json!(true);
+        result["modified_fields"] =
+            json!({"arguments.command": {"truncation": {"original_bytes": bytes}}});
+        log.call(shell("make …"), result);
+    }
+    assert_eq!(log.kinds(), []);
+}

@@ -153,10 +153,43 @@ fn our_own_fields() {
         "cut": 1, "unreadable": 2, "unknown": 3, "replaced": 4,
     });
     assert_eq!(json!(own.extensions()), json!({ NAMESPACE: fields }));
+    // Both are on disk, so a change to them is a change of format.
+    assert_eq!(NAMESPACE, "dev.oakprow.harbormaster");
+    assert_eq!(
+        COST_COVERS,
+        "with subagents, and with earlier spend if the session was resumed"
+    );
     own.task = Some("add-sum".to_owned());
     own.cost_usd = Some(0.5);
     fields["task"] = json!("add-sum");
     fields["cost_usd"] = json!(0.5);
     fields["cost_covers"] = json!(COST_COVERS);
     assert_eq!(json!(own.extensions()), json!({ NAMESPACE: fields }));
+}
+
+#[test]
+fn a_cost_that_is_no_number_is_no_cost() {
+    let without = OwnFields::default().extensions();
+    for cost in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let own = OwnFields {
+            cost_usd: Some(cost),
+            ..OwnFields::default()
+        };
+        assert_eq!(own.extensions(), without, "{cost}");
+    }
+}
+
+#[test]
+fn a_line_nested_deeper_than_the_reader_takes_is_refused() {
+    let nested = |depth: usize| {
+        let value = (0..depth).fold(json!("["), |inner, _| Value::Array(vec![inner]));
+        written(&event(Action {
+            arguments: json!({ "a": value }).as_object().cloned(),
+            ..Action::default()
+        }))
+    };
+    // The line, the event, the action and the arguments are four levels more.
+    assert_eq!(entries(&nested(123).unwrap()).len(), 1);
+    let error = nested(124).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
 }

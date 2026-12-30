@@ -384,6 +384,30 @@ fn only_some_keys_may_hold_underscores_and_dashes() {
 }
 
 #[test]
+fn a_password_with_a_colon_or_after_escaped_slashes_is_masked() {
+    let secret = format!("{}:{}", made_up(6), made_up(8));
+    assert_masks("https://u:", &secret, "@host.example", "url_password");
+    let secret = made_up(14);
+    assert_masks(r"https:\/\/u:", &secret, r"@host.example\/a", "url_password");
+    assert_keeps(r"https:\/\/host.example:8080\/a@b");
+}
+
+#[test]
+fn a_value_in_triple_quotes_is_masked() {
+    let secret = format!("{}\n \"{}", made_up(10), made_up(10));
+    for quotes in ["\"\"\"", "'''"] {
+        let before = format!("password = {quotes}");
+        assert_masks(&before, &secret, quotes, "named_value");
+        let before = format!("token = f{quotes}");
+        assert_masks(&before, &secret, quotes, "named_value");
+        // With no end, it goes to the end of the text.
+        let kept = masked(&format!("password = {quotes}{secret}"));
+        assert_eq!(kept.text, format!("password = {quotes}{GONE}"));
+        assert_keeps(&format!("password = {quotes}{quotes}"));
+    }
+}
+
+#[test]
 fn short_forms_at_their_limits() {
     assert_masks("ftp://u:", "x", "@host.example", "url_password");
     let key = join(&["gh", "p_", &made_up(36)]);
@@ -465,6 +489,9 @@ fn hostile_text_takes_time_in_line_with_its_length() {
         ":",
         "://",
         "://a:@",
+        r":\/\/a:@",
+        "token='''",
+        "token=\"\"\"",
         "sk-",
         "sk-a ",
         "eyJ-",
