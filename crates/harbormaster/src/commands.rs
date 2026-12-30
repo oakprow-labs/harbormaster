@@ -327,11 +327,18 @@ fn size(board: &Snapshot) -> String {
         board.tasks.len(),
         board.notes.len()
     );
-    match board.repo_limits.len() {
-        0 => rows,
-        1 => format!("{rows}, and 1 repo limit"),
-        limits => format!("{rows}, and {limits} repo limits"),
-    }
+    [
+        (board.repo_limits.len(), "repo limit"),
+        (board.failures.len(), "failure"),
+        (board.failure_events.len(), "failure event"),
+        (board.lessons.len(), "lesson"),
+    ]
+    .into_iter()
+    .fold(rows, |said, (count, what)| match count {
+        0 => said,
+        1 => format!("{said}, and 1 {what}"),
+        _ => format!("{said}, and {count} {what}s"),
+    })
 }
 
 fn exists(file: &Path) -> Failure {

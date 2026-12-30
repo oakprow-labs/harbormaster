@@ -309,12 +309,15 @@ async fn an_upgrade_from_number_5_keeps_every_row_and_can_reopen() {
             s.migrate().await.unwrap();
         }
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 6);
+        assert_eq!(SCHEMA_NUMBER, 7);
         let mut after = columns(&place).await;
         let added: Vec<_> = after
             .extract_if(.., |(table, ..)| table == "task_ends")
             .map(|(_, column, _)| column)
             .collect();
+        after.retain(|(table, ..)| {
+            !["failures", "failure_events", "lessons"].contains(&table.as_str())
+        });
         assert_eq!(after, before, "{name}");
         assert_eq!(added, ["task", "version", "state", "owner", "ended_at"]);
         let board = s.snapshot().await.unwrap();

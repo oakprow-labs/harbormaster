@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Read};
 use std::iter;
 
-use crewlog::{Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Task, TaskEnd};
+use crewlog::{
+    Failure, FailureEvent, FailureFile, Lesson, Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot,
+    Task, TaskEnd,
+};
 use serde::{Deserialize, Serialize};
 
 /// The number in the first line. A file with another number is refused.
@@ -18,6 +21,8 @@ const LIMITS_SCHEMA: i64 = 3;
 const LINKS_SCHEMA: i64 = 4;
 /// The schema number from which a board has records of ended tasks (ADR 0068).
 const ENDS_SCHEMA: i64 = 6;
+/// The schema number from which a board has failures, their events and lessons.
+const FAILURES_SCHEMA: i64 = 7;
 /// The highest version of a task in a file: 2^53, as far as every reader of JSON counts
 /// exactly. Above the highest number the databases know there is no next claim. A restore
 /// makes a version of `taken_at` in milliseconds, so that has a limit too.
@@ -34,6 +39,9 @@ enum Line {
     Note(NoteRow),
     RepoLimit(RepoLimitRow),
     TaskEnd(TaskEndRow),
+    Failure(FailureRow),
+    FailureEvent(FailureEventRow),
+    Lesson(LessonRow),
     End(End),
 }
 
@@ -100,6 +108,55 @@ struct TaskEndRow {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FailureFileRow {
+    name: String,
+    hash: String,
+    size: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailureRow {
+    id: String,
+    task: String,
+    claim_version: i64,
+    kind: String,
+    author: String,
+    ts: i64,
+    start_commit: String,
+    fingerprint: String,
+    summary: String,
+    files: Vec<FailureFileRow>,
+    parent: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailureEventRow {
+    id: String,
+    failure: String,
+    ts: i64,
+    what: String,
+    author: String,
+    result: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LessonRow {
+    id: String,
+    failure: String,
+    repo: String,
+    paths: Vec<String>,
+    text: String,
+    state: String,
+    times_shown: i64,
+    times_failed_after: i64,
+    test: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct End {
     tasks: usize,
     notes: usize,
@@ -109,6 +166,13 @@ struct End {
     /// Files with a schema below 6 do not have it: nothing was reopened.
     #[serde(default)]
     task_ends: usize,
+    /// Files with a schema below 7 do not have them: there was no failure memory.
+    #[serde(default)]
+    failures: usize,
+    #[serde(default)]
+    failure_events: usize,
+    #[serde(default)]
+    lessons: usize,
     checksum: String,
 }
 
@@ -208,6 +272,108 @@ impl From<TaskEndRow> for TaskEnd {
     }
 }
 
+impl From<&Failure> for FailureRow {
+    fn from(f: &Failure) -> Self {
+        Self {
+            id: f.id.clone(),
+            task: f.task.clone(),
+            claim_version: f.claim_version,
+            kind: f.kind.clone(),
+            author: f.author.clone(),
+            ts: f.ts,
+            start_commit: f.start_commit.clone(),
+            fingerprint: f.fingerprint.clone(),
+            summary: f.summary.clone(),
+            files: f
+                .files
+                .iter()
+                .map(|file| FailureFileRow {
+                    name: file.name.clone(),
+                    hash: file.hash.clone(),
+                    size: file.size,
+                })
+                .collect(),
+            parent: f.parent.clone(),
+        }
+    }
+}
+
+impl From<FailureRow> for Failure {
+    fn from(row: FailureRow) -> Self {
+        let mut f = Failure::new(
+            row.id,
+            row.task,
+            row.claim_version,
+            row.kind,
+            row.author,
+            row.ts,
+            row.summary,
+        );
+        f.start_commit = row.start_commit;
+        f.fingerprint = row.fingerprint;
+        f.files = row
+            .files
+            .into_iter()
+            .map(|file| FailureFile::new(file.name, file.hash, file.size))
+            .collect();
+        f.parent = row.parent;
+        f
+    }
+}
+
+impl From<&FailureEvent> for FailureEventRow {
+    fn from(e: &FailureEvent) -> Self {
+        Self {
+            id: e.id.clone(),
+            failure: e.failure.clone(),
+            ts: e.ts,
+            what: e.what.clone(),
+            author: e.author.clone(),
+            result: e.result.clone(),
+        }
+    }
+}
+
+impl From<FailureEventRow> for FailureEvent {
+    fn from(row: FailureEventRow) -> Self {
+        Self::new(
+            row.id,
+            row.failure,
+            row.ts,
+            row.what,
+            row.author,
+            row.result,
+        )
+    }
+}
+
+impl From<&Lesson> for LessonRow {
+    fn from(l: &Lesson) -> Self {
+        Self {
+            id: l.id.clone(),
+            failure: l.failure.clone(),
+            repo: l.repo.clone(),
+            paths: l.paths.clone(),
+            text: l.text.clone(),
+            state: l.state.clone(),
+            times_shown: l.times_shown,
+            times_failed_after: l.times_failed_after,
+            test: l.test.clone(),
+        }
+    }
+}
+
+impl From<LessonRow> for Lesson {
+    fn from(row: LessonRow) -> Self {
+        let mut l = Lesson::new(row.id, row.failure, row.repo, row.paths, row.text);
+        l.state = row.state;
+        l.times_shown = row.times_shown;
+        l.times_failed_after = row.times_failed_after;
+        l.test = row.test;
+        l
+    }
+}
+
 /// 64-bit FNV-1a. It finds damage; it does not stop someone who wants to deceive.
 struct Checksum(u64);
 
@@ -250,11 +416,20 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
     let limits = snapshot.repo_limits.iter();
     let limits = limits.map(|l| Line::RepoLimit(l.into()));
     let ends = snapshot.task_ends.iter().map(|e| Line::TaskEnd(e.into()));
+    let failures = snapshot.failures.iter().map(|f| Line::Failure(f.into()));
+    let events = snapshot
+        .failure_events
+        .iter()
+        .map(|e| Line::FailureEvent(e.into()));
+    let lessons = snapshot.lessons.iter().map(|l| Line::Lesson(l.into()));
     let mut before_end = iter::once(header)
         .chain(tasks)
         .chain(notes)
         .chain(limits)
-        .chain(ends);
+        .chain(ends)
+        .chain(failures)
+        .chain(events)
+        .chain(lessons);
     let mut sum = Checksum::new();
     let mut ended = false;
     iter::from_fn(move || {
@@ -268,6 +443,9 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
                     notes: snapshot.notes.len(),
                     repo_limits: snapshot.repo_limits.len(),
                     task_ends: snapshot.task_ends.len(),
+                    failures: snapshot.failures.len(),
+                    failure_events: snapshot.failure_events.len(),
+                    lessons: snapshot.lessons.len(),
                     checksum: sum.hex(),
                 })
             }
@@ -310,7 +488,7 @@ pub enum Error {
     LineEndings,
     /// A line is not one that this version writes. The first line is number 1.
     BadLine { line: usize, reason: String },
-    /// Two tasks, or two notes, have the same id.
+    /// Two tasks, notes, failures, events or lessons have the same id.
     RepeatedId { line: usize, id: String },
     /// The last line gives other numbers of tasks and notes than the file has.
     Count {
@@ -321,6 +499,12 @@ pub enum Error {
     RepoLimitCount { stated: usize, found: usize },
     /// The last line gives another number of records of ended tasks than the file has.
     TaskEndCount { stated: usize, found: usize },
+    /// The last line gives another number of failures than the file has.
+    FailureCount { stated: usize, found: usize },
+    /// The last line gives another number of failure events than the file has.
+    FailureEventCount { stated: usize, found: usize },
+    /// The last line gives another number of lessons than the file has.
+    LessonCount { stated: usize, found: usize },
     /// The contents were changed after the file was written.
     Checksum,
     /// Something follows the last line of the backup.
@@ -367,6 +551,18 @@ impl std::fmt::Display for Error {
             Self::TaskEndCount { stated, found } => write!(
                 f,
                 "the backup should have {stated} records of ended tasks, but has {found}"
+            ),
+            Self::FailureCount { stated, found } => write!(
+                f,
+                "the backup should have {stated} failures, but has {found}"
+            ),
+            Self::FailureEventCount { stated, found } => write!(
+                f,
+                "the backup should have {stated} failure events, but has {found}"
+            ),
+            Self::LessonCount { stated, found } => write!(
+                f,
+                "the backup should have {stated} lessons, but has {found}"
             ),
             Self::Checksum => {
                 f.write_str("the backup is damaged: its contents do not match its checksum")
@@ -492,6 +688,9 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let mut note_ids = HashSet::new();
     let mut limited = HashSet::new();
     let mut ended = HashSet::new();
+    let mut failure_ids = HashSet::new();
+    let mut event_ids = HashSet::new();
+    let mut lesson_ids = HashSet::new();
     let mut sum = Checksum::new();
     let mut number = 1;
     let end = loop {
@@ -575,6 +774,65 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                 }
                 snapshot.task_ends.push(row.into());
             }
+            Line::Failure(_) if header.schema < FAILURES_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `failure`", header.schema),
+                });
+            }
+            Line::Failure(row) => {
+                let id = row.id.clone();
+                let failure: Failure = row.into();
+                crewlog::check_failure(&failure).map_err(|e| Error::BadLine {
+                    line: number,
+                    reason: e.to_string(),
+                })?;
+                if !failure_ids.insert(id.clone()) {
+                    return Err(Error::RepeatedId { line: number, id });
+                }
+                snapshot.failures.push(failure);
+            }
+            Line::FailureEvent(_) if header.schema < FAILURES_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!(
+                        "a board with schema {} has no `failure_event`",
+                        header.schema
+                    ),
+                });
+            }
+            Line::FailureEvent(row) => {
+                let event: FailureEvent = row.into();
+                crewlog::check_failure_event(&event).map_err(|e| Error::BadLine {
+                    line: number,
+                    reason: e.to_string(),
+                })?;
+                if !event_ids.insert(event.id.clone()) {
+                    return Err(Error::RepeatedId {
+                        line: number,
+                        id: event.id,
+                    });
+                }
+                snapshot.failure_events.push(event);
+            }
+            Line::Lesson(_) if header.schema < FAILURES_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `lesson`", header.schema),
+                });
+            }
+            Line::Lesson(row) => {
+                let id = row.id.clone();
+                let lesson: Lesson = row.into();
+                crewlog::check_lesson(&lesson).map_err(|e| Error::BadLine {
+                    line: number,
+                    reason: e.to_string(),
+                })?;
+                if !lesson_ids.insert(id.clone()) {
+                    return Err(Error::RepeatedId { line: number, id });
+                }
+                snapshot.lessons.push(lesson);
+            }
             Line::End(end) => break end,
         }
     };
@@ -591,6 +849,18 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let (stated, found) = (end.task_ends, snapshot.task_ends.len());
     if stated != found {
         return Err(Error::TaskEndCount { stated, found });
+    }
+    let (stated, found) = (end.failures, snapshot.failures.len());
+    if stated != found {
+        return Err(Error::FailureCount { stated, found });
+    }
+    let (stated, found) = (end.failure_events, snapshot.failure_events.len());
+    if stated != found {
+        return Err(Error::FailureEventCount { stated, found });
+    }
+    let (stated, found) = (end.lessons, snapshot.lessons.len());
+    if stated != found {
+        return Err(Error::LessonCount { stated, found });
     }
     if end.checksum != sum.hex() {
         return Err(Error::Checksum);

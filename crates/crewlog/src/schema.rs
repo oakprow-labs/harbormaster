@@ -3,7 +3,7 @@
 use crate::Error;
 
 /// The number `migrate` gives a database: which changes to the tables it has (ADR 0059).
-pub const SCHEMA_NUMBER: i64 = 6;
+pub const SCHEMA_NUMBER: i64 = 7;
 
 /// Statements that take a database from one number to the next. On Turso an upgrade
 /// that was cut off runs them again, so each must be safe to repeat. There, a column
@@ -253,7 +253,7 @@ mod tests {
                     assert_eq!(old_columns(&s).await, before, "after {done}");
 
                     s.migrate().await.unwrap();
-                    assert_eq!(s.schema_number().await.unwrap(), 6, "after {done}");
+                    assert_eq!(s.schema_number().await.unwrap(), 7, "after {done}");
                     assert_eq!(old_columns(&s).await, before, "after {done}");
                     let t = s.get_task("old").await.unwrap().unwrap();
                     assert_eq!((t.created_at, t.updated_at), (None, None));
@@ -312,6 +312,12 @@ mod tests {
         refused_by_the_builds_that_know("reopen", 6, &[2, 3, 4, 5]).await;
     }
 
+    /// Every build before failure memory refuses a database that has it.
+    #[tokio::test]
+    async fn a_database_with_failure_memory_is_refused_by_the_builds_before_it() {
+        refused_by_the_builds_that_know("failures", 7, &[2, 3, 4, 5, 6]).await;
+    }
+
     /// Tells a program that is to be killed which file to upgrade and how far.
     const KILLED_FILE: &str = "CREWLOG_KILLED_FILE";
 
@@ -357,6 +363,9 @@ mod tests {
     const LIMIT_ROWS: &str = "SELECT repo, max_claims FROM repo_limits";
     const LINK_ROWS: &str = "SELECT task, blocker FROM task_blockers";
     const END_ROWS: &str = "SELECT task FROM task_ends";
+    const FAILURE_ROWS: &str = "SELECT id FROM failures";
+    const FAILURE_EVENT_ROWS: &str = "SELECT failure FROM failure_events";
+    const LESSON_ROWS: &str = "SELECT id FROM lessons";
 
     /// Kills an upgrade from `from` to `to` after each of its `statements` and completes
     /// it. The rows that were there stay, and the new tables are empty.
@@ -427,6 +436,23 @@ mod tests {
             for (from, statements) in [(2, 6), (3, 5), (4, 4), (5, 4)] {
                 let new_tables = [LIMIT_ROWS, LINK_ROWS, END_ROWS];
                 killed_after_each_statement(mvcc, from, 6, statements, &new_tables).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turso_upgrade_to_failure_memory_survives_kill_9_after_each_statement() {
+        for mvcc in [false, true] {
+            for (from, statements) in [(2, 9), (3, 8), (4, 7), (5, 7), (6, 6)] {
+                let new_tables = [
+                    LIMIT_ROWS,
+                    LINK_ROWS,
+                    END_ROWS,
+                    FAILURE_ROWS,
+                    FAILURE_EVENT_ROWS,
+                    LESSON_ROWS,
+                ];
+                killed_after_each_statement(mvcc, from, 7, statements, &new_tables).await;
             }
         }
     }
@@ -697,12 +723,16 @@ mod tests {
     const PG_LIMITS: &str = pg_store::STEPS[2][0];
     const PG_LINKS: &str = pg_store::STEPS[3][0];
     const PG_ENDS: &str = pg_store::STEPS[5][0];
+    const PG_FAILURES_0: &str = pg_store::STEPS[6][0];
+    const PG_FAILURES_1: &str = pg_store::STEPS[6][1];
+    const PG_FAILURES_2: &str = pg_store::STEPS[6][2];
     const WAIT: &str = "SELECT pg_sleep(1)";
     /// Upgrades from number 2 which wait at one place. The first two go to number 3 and
     /// wait before or after its one statement. The next six go to number 4 or 5 and wait
-    /// before, between or after the two statements. The last four go to number 6 and wait
-    /// before one of its three statements or after the last.
-    const WAITING: [&[Step]; 12] = [
+    /// before, between or after the two statements. The next four go to number 6 and wait
+    /// before one of its three statements or after the last. The last four go to number 7
+    /// and wait before, between or after its three statements.
+    const WAITING: [&[Step]; 16] = [
         &[pg_store::STEPS[0], pg_store::STEPS[1], &[WAIT, PG_LIMITS]],
         &[pg_store::STEPS[0], pg_store::STEPS[1], &[PG_LIMITS, WAIT]],
         &[
@@ -776,6 +806,42 @@ mod tests {
             pg_store::STEPS[4],
             &[PG_ENDS, WAIT],
         ],
+        &[
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            pg_store::STEPS[3],
+            pg_store::STEPS[4],
+            pg_store::STEPS[5],
+            &[WAIT, PG_FAILURES_0, PG_FAILURES_1, PG_FAILURES_2],
+        ],
+        &[
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            pg_store::STEPS[3],
+            pg_store::STEPS[4],
+            pg_store::STEPS[5],
+            &[PG_FAILURES_0, WAIT, PG_FAILURES_1, PG_FAILURES_2],
+        ],
+        &[
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            pg_store::STEPS[3],
+            pg_store::STEPS[4],
+            pg_store::STEPS[5],
+            &[PG_FAILURES_0, PG_FAILURES_1, WAIT, PG_FAILURES_2],
+        ],
+        &[
+            pg_store::STEPS[0],
+            pg_store::STEPS[1],
+            pg_store::STEPS[2],
+            pg_store::STEPS[3],
+            pg_store::STEPS[4],
+            pg_store::STEPS[5],
+            &[PG_FAILURES_0, PG_FAILURES_1, PG_FAILURES_2, WAIT],
+        ],
     ];
 
     /// Not a test of its own but the program that is killed.
@@ -822,12 +888,13 @@ mod tests {
         assert_eq!(pg.number().await, 2, "at {at}");
         let tables = "SELECT count(*) FROM pg_tables
             WHERE schemaname = $1
-            AND tablename IN ('repo_limits', 'task_blockers', 'task_ends')";
+            AND tablename IN ('repo_limits', 'task_blockers', 'task_ends',
+              'failures', 'failure_events', 'lessons')";
         pg.wait_for(tables, 0).await;
         s.upgrade(&pg_store::STEPS[..to]).await.unwrap();
         let to = i64::try_from(to).unwrap();
         assert_eq!(pg.number().await, to, "at {at}");
-        let added = to.min(4) - 2 + i64::from(to >= 6);
+        let added = to.min(4) - 2 + i64::from(to >= 6) + 3 * i64::from(to >= 7);
         pg.wait_for(tables, added).await;
         assert_eq!(pg.task_row("t").await, before, "at {at}");
         if to >= 4 {
@@ -849,7 +916,7 @@ mod tests {
     #[tokio::test]
     async fn a_postgres_upgrade_to_the_links_survives_kill_9_around_each_statement() {
         for at in 2..WAITING.len() {
-            assert_eq!(pg_store::STEPS[2..].concat().len(), 3);
+            assert_eq!(pg_store::STEPS[2..].concat().len(), 6);
             killed_while_it_waits(at).await;
         }
     }

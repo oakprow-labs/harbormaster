@@ -1,5 +1,7 @@
 use std::future::Future;
 
+use crate::{Failure, FailureEvent, Lesson};
+
 /// An append-only note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -280,6 +282,12 @@ pub struct Snapshot {
     pub links: Vec<Link>,
     /// In the order of the bytes of `task`, then of `version`.
     pub task_ends: Vec<TaskEnd>,
+    /// In the order of their ids' bytes.
+    pub failures: Vec<Failure>,
+    /// In the order of the bytes of `failure`, then ts, what, author, result and id.
+    pub failure_events: Vec<FailureEvent>,
+    /// In the order of their ids' bytes.
+    pub lessons: Vec<Lesson>,
 }
 
 impl Snapshot {
@@ -304,6 +312,12 @@ impl Snapshot {
         board
             .task_ends
             .sort_by(|a, b| (&a.task, a.version).cmp(&(&b.task, b.version)));
+        board.failures.sort_by(|a, b| a.id.cmp(&b.id));
+        board.failure_events.sort_by(|a, b| {
+            (&a.failure, a.ts, &a.what, &a.author, &a.result, &a.id)
+                .cmp(&(&b.failure, b.ts, &b.what, &b.author, &b.result, &b.id))
+        });
+        board.lessons.sort_by(|a, b| a.id.cmp(&b.id));
         board
     }
 }
@@ -609,4 +623,45 @@ pub trait Store {
         &self,
         filter: &NoteFilter,
     ) -> impl Future<Output = Result<Vec<NoteSummary>, Error>> + Send;
+    /// Records a failure. Sending the same one again changes nothing.
+    ///
+    /// `Error::Refused` with the code `already_exists`: another failure has the id.
+    /// `no_such_task`: there is no task `task`. `no_such_failure`: the `parent` is not
+    /// there. `invalid`: see [`crate::check_failure`],
+    /// or the failure is its own `parent`.
+    fn insert_failure(&self, failure: &Failure) -> impl Future<Output = Result<(), Error>> + Send;
+    fn get_failure(&self, id: &str) -> impl Future<Output = Result<Option<Failure>, Error>> + Send;
+    /// Every failure, in the order of their ids' bytes.
+    fn list_failures(&self) -> impl Future<Output = Result<Vec<Failure>, Error>> + Send;
+    /// Appends an event to a failure. Sending the same one again changes nothing.
+    ///
+    /// `Error::Refused` with the code `already_exists`, `no_such_failure` or `invalid` (see
+    /// [`crate::check_failure_event`]).
+    fn insert_failure_event(
+        &self,
+        event: &FailureEvent,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// The events of `failure`, oldest first by `ts`, then what, author,
+    /// result and id.
+    fn list_failure_events(
+        &self,
+        failure: &str,
+    ) -> impl Future<Output = Result<Vec<FailureEvent>, Error>> + Send;
+    /// Records a lesson. Sending the same one again changes nothing, also after its state
+    /// or counts have moved.
+    ///
+    /// `Error::Refused` with the code `already_exists`, `no_such_failure` or `invalid` (see
+    /// [`crate::check_lesson`]).
+    fn insert_lesson(&self, lesson: &Lesson) -> impl Future<Output = Result<(), Error>> + Send;
+    fn get_lesson(&self, id: &str) -> impl Future<Output = Result<Option<Lesson>, Error>> + Send;
+    /// Every lesson, in the order of their ids' bytes.
+    fn list_lessons(&self) -> impl Future<Output = Result<Vec<Lesson>, Error>> + Send;
+    /// Adds one to `times_shown`, up to `i64::MAX`. False if there is no such lesson.
+    /// Sending it again counts again.
+    fn count_lesson_shown(&self, id: &str) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Adds one to `times_failed_after`, in the same way.
+    fn count_lesson_failed_after(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<bool, Error>> + Send;
 }

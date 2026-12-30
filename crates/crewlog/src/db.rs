@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{
-    CheckpointTask, Created, Error, NewTask, Note, NoteFilter, NoteSummary, PgStore, Repo,
-    Snapshot, Store, Task, TursoStore,
+    CheckpointTask, Created, Error, Failure, FailureEvent, Lesson, NewTask, Note, NoteFilter,
+    NoteSummary, PgStore, Repo, Snapshot, Store, Task, TursoStore,
 };
 
 /// A store opened from a URL; see [`connect`].
@@ -319,6 +319,76 @@ impl Store for Db {
         match self {
             Db::Turso(s) => s.list_recent_notes(filter).await,
             Db::Postgres(s) => s.list_recent_notes(filter).await,
+        }
+    }
+
+    async fn insert_failure(&self, failure: &Failure) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.insert_failure(failure).await,
+            Db::Postgres(s) => s.insert_failure(failure).await,
+        }
+    }
+
+    async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
+        match self {
+            Db::Turso(s) => s.get_failure(id).await,
+            Db::Postgres(s) => s.get_failure(id).await,
+        }
+    }
+
+    async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
+        match self {
+            Db::Turso(s) => s.list_failures().await,
+            Db::Postgres(s) => s.list_failures().await,
+        }
+    }
+
+    async fn insert_failure_event(&self, event: &FailureEvent) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.insert_failure_event(event).await,
+            Db::Postgres(s) => s.insert_failure_event(event).await,
+        }
+    }
+
+    async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
+        match self {
+            Db::Turso(s) => s.list_failure_events(failure).await,
+            Db::Postgres(s) => s.list_failure_events(failure).await,
+        }
+    }
+
+    async fn insert_lesson(&self, lesson: &Lesson) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.insert_lesson(lesson).await,
+            Db::Postgres(s) => s.insert_lesson(lesson).await,
+        }
+    }
+
+    async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
+        match self {
+            Db::Turso(s) => s.get_lesson(id).await,
+            Db::Postgres(s) => s.get_lesson(id).await,
+        }
+    }
+
+    async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {
+        match self {
+            Db::Turso(s) => s.list_lessons().await,
+            Db::Postgres(s) => s.list_lessons().await,
+        }
+    }
+
+    async fn count_lesson_shown(&self, id: &str) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.count_lesson_shown(id).await,
+            Db::Postgres(s) => s.count_lesson_shown(id).await,
+        }
+    }
+
+    async fn count_lesson_failed_after(&self, id: &str) -> Result<bool, Error> {
+        match self {
+            Db::Turso(s) => s.count_lesson_failed_after(id).await,
+            Db::Postgres(s) => s.count_lesson_failed_after(id).await,
         }
     }
 }

@@ -28,6 +28,8 @@ pub fn numbered_placeholders(sql: &str) -> String {
 }
 
 mod db;
+mod failures;
+mod json;
 mod links;
 mod new_mvcc;
 mod pg_store;
@@ -37,6 +39,11 @@ mod store;
 mod turso_store;
 
 pub use db::{Db, connect};
+pub use failures::{
+    FAILURE_EVENTS, Failure, FailureEvent, FailureFile, LESSON_STATES, Lesson,
+    MAX_EVENT_RESULT_BYTES, MAX_FAILURE_FILES, MAX_FAILURE_SUMMARY_BYTES, MAX_LESSON_LINES,
+    MAX_LESSON_PATHS, MAX_LESSON_TEXT_BYTES, check_failure, check_failure_event, check_lesson,
+};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
 pub use store::{
@@ -185,7 +192,13 @@ pub(crate) fn check_repo_limit(repo: &str, limit: Option<i64>) -> Result<(), Err
 pub(crate) fn check_board(board: &Snapshot) -> Result<(), Error> {
     let mut limits = board.repo_limits.iter();
     limits.try_for_each(|l| check_limit(l.max_claims))?;
-    board.tasks.iter().try_for_each(check_stored)
+    board.tasks.iter().try_for_each(check_stored)?;
+    board.failures.iter().try_for_each(check_failure)?;
+    board
+        .failure_events
+        .iter()
+        .try_for_each(check_failure_event)?;
+    board.lessons.iter().try_for_each(check_lesson)
 }
 
 /// Refuses a task as a reader sees it: what only a reader sees would be lost, or stored as
@@ -202,8 +215,12 @@ fn check_stored(task: &Task) -> Result<(), Error> {
 }
 
 fn check_limit(limit: i64) -> Result<(), Error> {
-    if limit < 0 {
-        return Err(invalid(format!("`limit` must be 0 or more, not {limit}")));
+    check_not_negative("limit", limit)
+}
+
+fn check_not_negative(field: &str, value: i64) -> Result<(), Error> {
+    if value < 0 {
+        return Err(invalid(format!("`{field}` must be 0 or more, not {value}")));
     }
     Ok(())
 }
@@ -241,6 +258,16 @@ pub(crate) fn recent_notes<'a>(
 /// or Turso does not use the index, and reads every task that has ever ended.
 pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfinished
      ON tasks (repo) WHERE state NOT IN ('done', 'failed', 'cancelled')";
+
+/// The indexes `migrate` makes where they are missing. None is a schema step (ADR 0151).
+pub(crate) const INDEXES: [(&str, &str); 2] = [
+    ("tasks_unfinished", UNFINISHED_INDEX),
+    // Without it, the events of one failure are found by reading those of all.
+    (
+        "failure_events_failure",
+        "CREATE INDEX IF NOT EXISTS failure_events_failure ON failure_events (failure)",
+    ),
+];
 
 /// Whether the task that a statement inserts is in a repo that is new beside others: one
 /// that [`Store::list_repos`] did not give, while it gave another. For a `RETURNING`, where a
@@ -290,14 +317,9 @@ pub(crate) fn deleted_meanwhile() -> Error {
 }
 
 /// Refuses to restore into a database that has rows.
-pub(crate) fn check_empty(
-    tasks: i64,
-    notes: i64,
-    limits: i64,
-    links: i64,
-    ends: i64,
-) -> Result<(), Error> {
-    if [tasks, notes, limits, links, ends] == [0; 5] {
+pub(crate) fn check_empty(counts: [i64; 8]) -> Result<(), Error> {
+    let [tasks, notes, limits, links, ends, failures, events, lessons] = counts;
+    if counts == [0; 8] {
         return Ok(());
     }
     let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
@@ -306,6 +328,9 @@ pub(crate) fn check_empty(
         (limits, "repo limit"),
         (links, "task link"),
         (ends, "task end"),
+        (failures, "failure"),
+        (events, "failure event"),
+        (lessons, "lesson"),
     ] {
         if n > 0 {
             has += &format!(", and {}", count(n, what));

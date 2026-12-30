@@ -52,7 +52,7 @@ Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for t
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | integer primary key | always 1 |
-| `version` | integer, not null | which changes to the tables this database has; now 6 |
+| `version` | integer, not null | which changes to the tables this database has; now 7 |
 
 `repo_limits`, since schema number 3 ([ADR 0066](adr/0066-a-repo-can-limit-its-claims.md)). A repo with no row has no limit:
 | Column | Type | Meaning |
@@ -77,11 +77,55 @@ Schema number 5 changes no table: from it on a task can be `cancelled` (ADR 0068
 | `owner` | TEXT | who failed it; NULL for a cancelled one |
 | `ended_at` | integer | its `updated_at` before the reopen; NULL if it ended before schema number 2 |
 
-Beside the primary keys there is one index, `tasks_unfinished`: `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)). `migrate` makes it if it is missing, also in a database that has the schema number already. Note search scans `body`, with `LIKE`, or with `instr` for a keyword on Turso (see ADR 0011).
+Failure memory, since schema number 7 ([ADR 0164](adr/0164-failure-memory.md)). Every column but `parent` and `test` is not null.
+
+`failures`, one row for each thing that broke; never changed or deleted:
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT primary key | chosen by the writer |
+| `task` | TEXT | the `id` of the task that was worked on |
+| `claim_version` | integer | the version of the claim |
+| `kind` | TEXT | a word for what kind of failure it is |
+| `author` | TEXT | who recorded it |
+| `ts` | integer | unix seconds, by the writer's clock |
+| `start_commit` | TEXT | the commit the run started from; empty if not known |
+| `fingerprint` | TEXT | tells the same failure apart from others; empty if there is none |
+| `summary` | TEXT | what broke |
+| `files` | TEXT | a JSON array of `{name, hash, size}`; the files themselves stay outside |
+| `parent` | TEXT, nullable | the failure this one follows from |
+
+`failure_events`, what happened to a failure later; only added:
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT primary key | chosen by the writer |
+| `failure` | TEXT | the `id` of the failure |
+| `ts` | integer | unix seconds, by the writer's clock |
+| `what` | TEXT | `replayed`, `rerun`, `solved`, `proof` or `parked` |
+| `author` | TEXT | who did it |
+| `result` | TEXT | what came of it; may be empty |
+
+`lessons`, what was learned from a failure:
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT primary key | chosen by the writer |
+| `failure` | TEXT | the `id` of the failure |
+| `repo` | TEXT | where the lesson applies |
+| `paths` | TEXT | a JSON array of the paths it applies to |
+| `text` | TEXT | the lesson |
+| `state` | TEXT | `new`, `active` or `parked` |
+| `times_shown` | integer | how often it was shown |
+| `times_failed_after` | integer | how often work failed although it was shown |
+| `test` | TEXT, nullable | the name of the test that the lesson promises |
+
+Limits, in bytes: ids, `task`, file names, paths and `test` 1,024; `summary` and `result` 1,024; `kind`, `author`, `repo`, `start_commit`, `fingerprint` and file hashes 200. `kind`, `repo`, `start_commit` and `fingerprint` have no spaces, no control characters and text on both sides of a `/`. `task` and `author` take what a task id and a claim owner may be, also nothing; `text` 1,000 and 5 lines. A failure names up to 32 files and a lesson up to 32 paths. Other text is not only white space and has no control character or line end but line feed and tab. A failure for a task that does not exist is refused as `no_such_task`; a restore takes it.
+
+Records of a task that was removed stay, and so do records that point at a failure that was removed by hand.
+
+Beside the primary keys there are two indexes: `tasks_unfinished`, `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)), and `failure_events_failure`, `failure_events (failure)`. `migrate` makes each if it is missing, also in a database that has the schema number already. Note search scans `body`, with `LIKE`, or with `instr` for a keyword on Turso (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
-- `migrate()`: create the tables if missing, upgrade an older database and write its schema number; make the index if it is missing. A database with a higher number than this version knows is `Error::Unsupported` and nothing changes (ADR 0059).
+- `migrate()`: create the tables if missing, upgrade an older database and write its schema number; make the indexes that are missing. A database with a higher number than this version knows is `Error::Unsupported` and nothing changes (ADR 0059).
 - `insert_note(&Note, now)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op and `received_at` stays the first `now`.
 - `get_note(id) -> Option<Note>`; `count_notes() -> i64`.
 - `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case (Turso: ASCII letters only; Postgres: the database's locale; ADR 0050); `%`, `_` and `\` are ordinary characters.
@@ -92,7 +136,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `remove_blocker(id, blocker) -> bool`: the task no longer waits for that one. False if it did not. The task itself does not change.
 - Every operation that changes a task, except `renew_lease`, sets `updated_at` to its `now`. The store never reads a clock.
 - `get_task(id) -> Option<Task>`; `list_tasks(state) -> Vec<Task>`: in id order, all of them or those in one state. The list has no briefs. Both report an open task with a blocker that is not `done` as `waiting`, so a list of `open` leaves it out, and both give the id and the state of each blocker in `blocked_by` (ADR 0067).
-- `snapshot() -> Snapshot`: every task, note, limit, link and record of an ended task with every column, briefs included, read in one transaction. A database with another schema number is `Error::Unsupported` ([ADR 0063](adr/0063-backup-file.md)).
+- `snapshot() -> Snapshot`: every task, note, limit, link, record of an ended task, failure, event and lesson with every column, briefs included, read in one transaction. A database with another schema number is `Error::Unsupported` ([ADR 0063](adr/0063-backup-file.md)).
 - `restore(&Snapshot, now)`: puts a board in an empty database, all or nothing; a database with rows is `Refused` with the code `not_empty` and does not change. A limit below 0 is `invalid`, as in `set_repo_limit`, and so is a task that is `waiting` or has a `blocked_by`: links go in `links`. The version of a task that is not `done` becomes `now` in milliseconds, or one more than it was if that is higher; every other field is stored as it is.
 - `claim_task_leased(id, owner, expected_version, now, ttl) -> bool`: `UPDATE tasks SET owner=?, state='claimed', version=version+1, lease_until=? WHERE id=? AND version=? AND state='open'`, where `lease_until` is `now + ttl`; one row updated means the claim won, so of two claimers with the same version only one gets `true`. Only an open task can be claimed (ADR 0052). There is no other way to claim, so every claim ends (ADR 0056). The statement also asks for three more things, here and in `reclaim_expired`. If the rest is right, the first of them that is missing gives a refusal: `not_for_you` if the task is for someone other than `owner` ([ADR 0065](adr/0065-a-task-for-someone-is-kept-for-them.md)), `waiting` if a blocker of the task is not `done` (ADR 0067), and `repo_full` if the task's repo has no place left (ADR 0066).
 - `renew_lease(id, owner, version, now, ttl) -> bool`: moves the end of the owner's live lease (`now < lease_until`) to `now + ttl`. `version` must be the claim's version, which stays the same.
@@ -108,6 +152,9 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `insert_note_on_task(note, task_id, now)`: writes the note, with its task, whatever the task's state and whoever holds it. Without such a task it is refused as `no_such_task`. A repeated id is a no-op, as in `insert_note`.
 - `list_notes(task_id) -> Vec<Note>`: the notes that belong to the task, by `ts`, then `id`; none for a task that does not exist.
 - `list_recent_notes(&NoteFilter) -> Vec<NoteSummary>`: the newest notes first, by `ts`, then by id in byte order, optionally only those of one `author` and one `kind`, exactly. At most `limit`: 20 when left out, from 0 to 200, otherwise `invalid`. Each has the first 200 characters of its body and the body's length in bytes, not the whole body ([ADR 0163](adr/0163-list-the-newest-notes-without-their-bodies.md)).
+- `insert_failure(&Failure)`, `insert_failure_event(&FailureEvent)`, `insert_lesson(&Lesson)`: sending the same record again changes nothing; for a lesson the state and counts do not count. Another record with the id is `already_exists`. An event or lesson of a failure that is not there, or a failure whose `parent` is not there, is `no_such_failure`. A value over a limit, an empty required one, or a failure that is its own `parent` is `invalid`. A restore takes records of a failure that is not there.
+- `get_failure(id)`, `list_failures()`, `get_lesson(id)`, `list_lessons()`: lists are in id order. `list_failure_events(failure)`: by `ts`, then `what`, `author`, `result` and `id`.
+- `count_lesson_shown(id) -> bool`, `count_lesson_failed_after(id) -> bool`: add one to the count, up to the largest integer; false if there is no such lesson. A repeated call counts again. No call changes a lesson's state yet.
 
 `connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
 
@@ -137,6 +184,7 @@ Every backend passes the same tests.
 22. `cancel_task` works on an open task, also one that is waiting, for someone or in a paused repo, and from the second a lease ends. A live claim, a claim with no lease, a wrong version and a task that is done, failed, cancelled or not there give false and nothing changes. Nothing that needs a claim or an open task works on a cancelled one, so the old holder cannot finish or write a fenced note. Its links stay. Of a cancellation, the holder's last calls, takeovers, assignments and claims at one moment, no two that exclude each other both succeed. After a `kill -9` a cancellation is there as a whole or not at all, and an acknowledged one is there.
 23. `reopen_task` works on a failed or cancelled task only; on any other, and with a wrong version, it gives false and nothing changes. The old holder can then neither renew, finish, release nor write a fenced note, and links and notes are as they were. Of two reopens at one version one wins. A reopen and its record are there together or not at all, also after a `kill -9`.
 24. `list_recent_notes` gives the newest notes first, those of one second in the byte order of their ids, and filters by `author` and `kind`. The limit is 20 when left out, and 0 to 200. A body is cut after 200 characters and its length is in bytes. U+0000 in a filter is `invalid`.
+25. A failure, event or lesson keeps every field through a snapshot and a restore, also from one database to the other. Sent again it is stored once. Each limit is stored at its size and refused one byte over, by the insert and by the restore. An upgrade from schema number 6 keeps every row.
 
 ## Turso backend
 Plain WAL by default. MVCC is opt-in, chosen when the database is created, never switched later. Retry only on `Busy` and `BusySnapshot`, bounded with backoff. Scheduled TRUNCATE checkpoint, with a test that the WAL stays small. No timeout around a write. See ADR 0002. A read that grows with the board runs on a thread of the store's own, so one such read holds up no other request. Only so many run at once: when many searches and backups run, further ones wait, and lists and counts wait only for other lists and counts; the list of the newest notes counts as a search here ([ADR 0089](adr/0089-long-reads-on-their-own-threads.md)).

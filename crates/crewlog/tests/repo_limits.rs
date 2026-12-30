@@ -49,11 +49,37 @@ async fn an_upgrade_from_alpha_2_keeps_every_row_and_adds_the_new_tables() {
         let s = place.store().await;
 
         let name = place.name();
-        assert_eq!(SCHEMA_NUMBER, 6);
+        assert_eq!(SCHEMA_NUMBER, 7);
         let mut after = columns(&place).await;
-        assert_eq!(after.len(), before.len() + 9, "{name}");
+        assert_eq!(after.len(), before.len() + 35, "{name}");
         after.retain(|c| !before.contains(c));
         let new = [
+            ("failure_events", "id", true),
+            ("failure_events", "failure", true),
+            ("failure_events", "ts", false),
+            ("failure_events", "what", true),
+            ("failure_events", "author", true),
+            ("failure_events", "result", true),
+            ("failures", "id", true),
+            ("failures", "task", true),
+            ("failures", "claim_version", false),
+            ("failures", "kind", true),
+            ("failures", "author", true),
+            ("failures", "ts", false),
+            ("failures", "start_commit", true),
+            ("failures", "fingerprint", true),
+            ("failures", "summary", true),
+            ("failures", "files", true),
+            ("failures", "parent", true),
+            ("lessons", "id", true),
+            ("lessons", "failure", true),
+            ("lessons", "repo", true),
+            ("lessons", "paths", true),
+            ("lessons", "text", true),
+            ("lessons", "state", true),
+            ("lessons", "times_shown", false),
+            ("lessons", "times_failed_after", false),
+            ("lessons", "test", true),
             ("repo_limits", "repo", true),
             ("repo_limits", "max_claims", false),
             ("task_blockers", "task", true),
