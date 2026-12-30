@@ -664,3 +664,19 @@ fn a_shallow_action_after_a_deep_one_does_not_hide_what_was_left_out() {
         ));
     }
 }
+
+/// The depth is written out, so that a change of it is seen here.
+#[test]
+fn multi_is_read_as_deep_as_stated_and_no_deeper() {
+    let meta = r#"{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}"#;
+    let four = r#"{"multi":{"actions":[{"multi":{"actions":[{"multi":{"actions":[{"multi":{"actions":[{}]}}]}}]}}]}}"#;
+    let five = format!(r#"{{"multi":{{"actions":[{four}]}}}}"#);
+    for (canonical, left_out) in [(four, false), (five.as_str(), true)] {
+        let text = format!(
+            "{meta}\n{{\"type\":\"event\",\"event\":{{\"action\":{{\"canonical\":{canonical}}}}}}}\n"
+        );
+        let read = entries(text.as_bytes()).unwrap();
+        assert_eq!(matches!(read[..], [_, Entry::TooDeep { .. }]), left_out);
+        assert_eq!(matches!(read[..], [_]), !left_out);
+    }
+}
