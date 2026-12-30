@@ -502,4 +502,158 @@ mod unix {
         folders.follower().look(&mut OsDisk, at(100)).unwrap_err();
         assert!(elsewhere.join("stream.jsonl").exists());
     }
+
+    /// Text of the main agent and of a subagent that has not ended when the run
+    /// does.
+    const SPEAKING: &str = concat!(
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Testing."}]}}"#,
+        "\n",
+        r#"{"type":"assistant","agent_id":"s1","parent_tool_use_id":"c1","message":{"content":[{"type":"text","text":"Looking."}]}}"#,
+        "\n",
+    );
+
+    /// Stops the writer of this run at every byte, and checks that the next one
+    /// comes to the same log.
+    fn stopped_anywhere(stream: &str, max: u64, ids: &[String], cut: u64) {
+        for stop in 0.. {
+            let folders = Folders::over(&format!("anywhere-{max}"), stream);
+            let mut follower = folders.follower().max_log(max);
+            if follower.look(&mut Full::after(stop), at(100)).is_ok() {
+                return;
+            }
+            let mut follower = folders.follower().max_log(max);
+            assert_eq!(look(&mut follower), Look::Ended, "{stop}");
+            assert_eq!(self::ids(&folders.log()), ids, "{stop}");
+            assert_eq!(own(&folders.log(), "cut"), cut, "{stop}");
+        }
+    }
+
+    #[test]
+    fn a_limit_at_the_end_of_a_subagent_is_counted_in_the_end() {
+        let folders = Folders::over("ends-whole", SPEAKING);
+        assert_eq!(look(&mut folders.follower()), Look::Ended);
+        let whole = ids(&folders.log());
+        let ends = whole.len() - 2;
+        assert_eq!(whole[ends..], ["run/s1 end", "run end"]);
+        let written = fs::read_to_string(folders.log()).unwrap();
+        // The meta line, and then one line for each event.
+        let through: usize = written
+            .split_inclusive('\n')
+            .take(ends + 2)
+            .map(str::len)
+            .sum();
+        let fits = through as u64 + KEPT;
+        for (name, max, cut) in [
+            ("end-at", fits, 0),
+            ("end-over", fits + 1, 0),
+            ("end-under", fits - 1, 1),
+        ] {
+            let folders = Folders::over(name, SPEAKING);
+            assert_eq!(look(&mut folders.follower().max_log(max)), Look::Ended);
+            let mut expected = whole.clone();
+            if cut == 1 {
+                expected[ends] = "run cut".to_owned();
+            }
+            assert_eq!(ids(&folders.log()), expected, "{name}");
+            assert_eq!(own(&folders.log(), "cut"), cut, "{name}");
+            stopped_anywhere(SPEAKING, max, &expected, cut);
+        }
+    }
+
+    #[test]
+    fn the_ends_of_two_subagents_are_told_apart() {
+        let stream = format!(
+            "{SPEAKING}{}\n",
+            r#"{"type":"assistant","agent_id":"s2","parent_tool_use_id":"c2","message":{"content":[{"type":"text","text":"Reading."}]}}"#
+        );
+        let folders = Folders::over("two-whole", &stream);
+        assert_eq!(look(&mut folders.follower()), Look::Ended);
+        let whole = ids(&folders.log());
+        assert_eq!(
+            whole[whole.len() - 3..],
+            ["run/s1 end", "run/s2 end", "run end"]
+        );
+        stopped_anywhere(&stream, 32 << 20, &whole, 0);
+    }
+
+    #[test]
+    fn a_log_that_was_left_alone_is_not_touched() {
+        let folders = Folders::new("untouched");
+        folders.print(STREAM.as_bytes());
+        assert_eq!(look(&mut folders.follower()), Look::Going);
+        let written = fs::read(folders.log()).unwrap();
+        let log = File::options().write(true).open(folders.log()).unwrap();
+        log.set_modified(at(1000)).unwrap();
+        folders.put("stream.jsonl", b"{\"type\":\"made-up\"}\n");
+        folders.end(Outcome::Completed, false);
+        assert_eq!(look(&mut folders.follower()), Look::LeftAlone);
+        assert_eq!(fs::read(folders.log()).unwrap(), written);
+        // `clean` counts its two days from this.
+        let changed = fs::metadata(folders.log()).unwrap().modified().unwrap();
+        assert_eq!(changed, at(1000));
+    }
+
+    #[test]
+    fn a_follower_that_left_a_log_alone_does_not_look_again() {
+        let folders = Folders::new("stays");
+        folders.print(STREAM.as_bytes());
+        assert_eq!(look(&mut folders.follower()), Look::Going);
+        folders.put("stream.jsonl", b"{\"type\":\"made-up\"}\n");
+        folders.end(Outcome::Completed, false);
+        let mut follower = folders.follower();
+        assert_eq!(look(&mut follower), Look::LeftAlone);
+        folders.put("stream.jsonl", STREAM.as_bytes());
+        assert_eq!(look(&mut follower), Look::LeftAlone);
+        assert!(folders.raw.join("stream.jsonl").exists());
+    }
+
+    #[test]
+    fn times_do_not_go_back_after_a_log_that_was_full() {
+        let folders = Folders::over("full-times", SPEAKING);
+        let mut follower = folders.follower().max_log(KEPT);
+        follower.look(&mut OsDisk, at(90)).unwrap();
+        let written = fs::read_to_string(folders.log()).unwrap();
+        let end = written.lines().last().unwrap();
+        // As after a kill between `cut` and `end`, by a clock that was set back.
+        let folders = Folders::over("full-times-again", SPEAKING);
+        fs::create_dir(folders.logs.join("run")).unwrap();
+        fs::set_permissions(folders.logs.join("run"), Permissions::from_mode(0o700)).unwrap();
+        fs::write(folders.log(), &written[..written.len() - end.len() - 1]).unwrap();
+        let mut follower = folders.follower().max_log(KEPT);
+        assert_eq!(follower.look(&mut OsDisk, at(40)).unwrap(), Look::Ended);
+        assert_eq!(ids(&folders.log()), ["run cut", "run end"]);
+        for (_, event) in events(&folders.log()) {
+            assert_eq!(event.timestamp.unwrap()[11..19], *"00:01:30");
+        }
+    }
+
+    /// Removes so many files and then fails.
+    struct Stuck(usize);
+
+    impl Disk for Stuck {
+        fn write(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+            OsDisk.write(file, bytes)
+        }
+
+        fn sync(&mut self, file: &File) -> io::Result<()> {
+            OsDisk.sync(file)
+        }
+
+        fn remove(&mut self, file: &Path) -> io::Result<()> {
+            self.0 = self.0.checked_sub(1).ok_or(ErrorKind::PermissionDenied)?;
+            OsDisk.remove(file)
+        }
+    }
+
+    #[test]
+    fn about_is_the_last_file_of_a_run_to_be_removed() {
+        for removals in 0..3 {
+            let folders = Folders::over("stuck", STREAM);
+            let error = folders.follower().look(&mut Stuck(removals), at(100));
+            assert_eq!(error.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert!(folders.raw.join("about.json").exists(), "{removals}");
+            assert_eq!(look(&mut folders.follower()), Look::Ended, "{removals}");
+            assert!(!folders.raw.exists(), "{removals}");
+        }
+    }
 }
