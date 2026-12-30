@@ -179,9 +179,16 @@ fn the_error_names_the_path_it_is_about() {
     let log = fresh("named.atif-e.jsonl");
     let missing = fresh("named-missing.jsonl");
     let (_, stream_error) = convert(&missing, &log);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (_, folder_error) = convert(folder, &log);
     fs::write(&log, "kept").unwrap();
     let (_, log_error) = convert(&sample(), &log);
-    for (error, name) in [(stream_error, "STREAM"), (log_error, "LOG")] {
+    let errors = [
+        (stream_error, "STREAM"),
+        (folder_error, "STREAM"),
+        (log_error, "LOG"),
+    ];
+    for (error, name) in errors {
         let start = format!("cannot convert: {name}: ");
         assert!(error.starts_with(&start), "{error}");
         assert_eq!(error.lines().count(), 1, "{error}");

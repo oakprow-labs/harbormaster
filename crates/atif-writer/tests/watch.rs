@@ -638,6 +638,81 @@ mod unix {
         assert!(!folders.log("other").exists());
     }
 
+    #[test]
+    fn the_log_of_a_broken_run_is_kept() {
+        let folders = Folders::new("broken-kept");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert_eq!(watch.look(&mut NoSpace, at(NOW - 3600)).len(), 1);
+        dated(&folders.log("a"), NOW - 20 * DAY);
+        assert!(watch.look(&mut NoSpace, at(NOW)).is_empty());
+        assert!(folders.log("a").exists());
+    }
+
+    #[test]
+    fn the_log_of_a_run_left_alone_is_kept() {
+        let folders = Folders::new("alone-kept");
+        folders.over("a");
+        private(&folders.logs.join("a"));
+        fs::write(folders.log("a"), "not a record\n").unwrap();
+        let mut watch = folders.watch();
+        assert_eq!(look(&mut watch, NOW - 3600).len(), 1);
+        dated(&folders.log("a"), NOW - 20 * DAY);
+        assert!(look(&mut watch, NOW).is_empty());
+        assert!(folders.log("a").exists());
+    }
+
+    #[test]
+    fn a_look_that_cannot_list_the_runs_does_not_clean() {
+        let folders = Folders::new("unlisted");
+        folders.start("a", 1);
+        assert!(look(&mut folders.watch(), NOW).is_empty());
+        dated(&folders.log("a"), NOW - 20 * DAY);
+        let mut watch = folders.watch_again();
+        // Its folders can be reached, but not listed.
+        mode(&folders.streams, 0o300);
+        let said = look(&mut watch, NOW);
+        let kept = folders.log("a").exists();
+        mode(&folders.streams, 0o700);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("cannot list the runs: "), "{said:?}");
+        assert!(kept);
+
+        private(&folders.logs.join("other"));
+        fs::write(folders.log("other"), "{}\n").unwrap();
+        dated(&folders.log("other"), NOW - 20 * DAY);
+        assert!(look(&mut watch, NOW + 1).is_empty());
+        assert!(!folders.log("other").exists(), "not cleaned");
+        assert!(folders.log("a").exists());
+    }
+
+    #[test]
+    fn a_removal_of_raw_files_that_stopped_is_finished_once_the_run_is_over() {
+        let folders = Folders::new("half");
+        folders.start("a", 1);
+        fs::remove_file(folders.streams.join("a/stream.jsonl")).unwrap();
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, LATEST_END + 299).is_empty());
+        assert!(folders.raw("a"));
+        let said = watch.look(&mut NoRemoval, at(LATEST_END + 300));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("\"a\""), "{said:?}");
+        assert!(folders.raw("a"));
+        assert!(look(&mut watch, LATEST_END + 310).is_empty());
+        assert!(!folders.raw("a"));
+    }
+
+    #[test]
+    fn a_run_with_a_log_and_no_stream_is_waited_for() {
+        let folders = Folders::new("half-logged");
+        folders.start("a", 1);
+        assert!(look(&mut folders.watch(), NOW).is_empty());
+        fs::remove_file(folders.streams.join("a/stream.jsonl")).unwrap();
+        let mut watch = folders.watch_again();
+        assert!(look(&mut watch, LATEST_END + 300).is_empty());
+        assert!(folders.streams.join("a/about.json").exists());
+    }
+
     /// Fails every write, each time with another message.
     #[derive(Default)]
     struct Faults(u32);
