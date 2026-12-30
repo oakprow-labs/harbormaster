@@ -11,7 +11,9 @@ use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use harbormaster_atif::{About, create_file, create_folder};
+use harbormaster_atif::{About, End, Outcome, create_file, create_folder};
+
+use crate::agent;
 
 /// The most that is kept of one stream.
 pub(crate) const MOST_STREAM: usize = 32 << 20;
@@ -24,8 +26,11 @@ const MOST_FOLDERS: usize = 100;
 
 const ABOUT: &str = "about.json";
 const STREAM: &str = "stream.jsonl";
+const END: &str = "end.json";
+/// `end.json` until it is whole.
+const END_NEW: &str = "end.json.new";
 /// The only names that are ever removed from a run folder.
-const NAMES: [&str; 3] = [ABOUT, STREAM, "end.json"];
+const NAMES: [&str; 4] = [ABOUT, STREAM, END, END_NEW];
 
 /// What a run that keeps its stream needs beyond any other.
 pub(crate) struct RunStream {
@@ -54,6 +59,37 @@ impl RunStream {
             errors,
             theirs,
         })
+    }
+}
+
+/// The name of the folder of the run of `session` that started at `started`.
+pub(crate) fn run_id(session: &str, started: i64) -> String {
+    format!("{}-{started}", agent::file_name(session))
+}
+
+/// Writes how the run of this folder ended, whole or not at all. A folder that is gone gets
+/// nothing. An end that nobody saw does not replace one that is there.
+pub(crate) fn write_end(folder: &Path, end: &End) -> io::Result<()> {
+    let to = folder.join(END);
+    if end.outcome == Outcome::Lost && fs::symlink_metadata(&to).is_ok() {
+        return Ok(());
+    }
+    let new = folder.join(END_NEW);
+    // What a waker left that died while it wrote.
+    let _ = fs::remove_file(&new);
+    let written = create_file(&new)
+        .and_then(|mut file| {
+            file.write_all(&end.to_json()?)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&new, to));
+    match written {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(new);
+            Err(e)
+        }
+        Ok(()) => Ok(()),
     }
 }
 

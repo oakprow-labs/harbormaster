@@ -139,12 +139,22 @@ impl Files {
 pub(crate) struct Run {
     child: Child,
     group: u32,
-    output: JoinHandle<()>,
+    /// Gives whether it left out a part of what was printed.
+    output: JoinHandle<bool>,
     /// Reads the errors of a run whose output is its stream alone.
     errors: Option<JoinHandle<()>>,
     /// Why the stream is not whole, if a write of it failed.
     failed: Arc<OnceLock<io::Error>>,
     files: Files,
+}
+
+/// A run that is over.
+pub(crate) struct Finished {
+    pub(crate) how: How,
+    /// Why the output is not whole, if a write of its stream failed.
+    pub(crate) not_whole: Option<String>,
+    /// Whether a part of the output was left out, or may have been.
+    pub(crate) cut: bool,
 }
 
 /// A run whose program has not begun. Dropping it ends it.
@@ -273,7 +283,7 @@ impl Run {
             .ok_or_else(|| io::Error::other("it has no process id"))?;
         let failed = Arc::new(OnceLock::new());
         let failure = Arc::clone(&failed);
-        let output = tokio::spawn(keep(from, kept, cap, move |e| {
+        let output = tokio::spawn(copy(from, kept, cap, move |e| {
             // The log is where a failed write to it would be said.
             if is_stream {
                 let _ = failure.set(e);
@@ -291,9 +301,8 @@ impl Run {
     }
 
     /// Waits for the end of the run, or ends it after `limit` or on `cut`. When this
-    /// returns, nothing of the run has its input open any more. The second value says why
-    /// the stream is not whole, if a write of it failed.
-    pub(crate) async fn finish(mut self, limit: Duration, mut cut: Cut) -> (How, Option<String>) {
+    /// returns, nothing of the run has its input open any more.
+    pub(crate) async fn finish(mut self, limit: Duration, mut cut: Cut) -> Finished {
         let how = tokio::select! {
             status = self.child.wait() => match status {
                 Ok(status) if status.success() => How::Well,
@@ -312,8 +321,9 @@ impl Run {
         end_group(self.group).await;
         let _ = self.child.wait().await;
         // Something that left the group may still have the output open.
+        let mut output_cut = None;
         let read = async {
-            let _ = (&mut self.output).await;
+            output_cut = Some((&mut self.output).await.unwrap_or(true));
             if let Some(errors) = &mut self.errors {
                 let _ = errors.await;
             }
@@ -324,8 +334,17 @@ impl Run {
                 errors.abort();
             }
         }
+        // A reading that was stopped is waited for, so that nothing is written after this.
+        let output_cut = match output_cut {
+            Some(output_cut) => output_cut,
+            None => (&mut self.output).await.unwrap_or(true),
+        };
         self.files.free().await;
-        (how, self.failed.get().map(ToString::to_string))
+        Finished {
+            how,
+            not_whole: self.failed.get().map(ToString::to_string),
+            cut: output_cut,
+        }
     }
 }
 
@@ -409,18 +428,29 @@ async fn is_cut(cut: &mut Cut) {
     let _ = cut.wait_for(|cut| *cut).await;
 }
 
+/// [`copy`] for an output of which nobody asks whether it is whole.
+async fn keep(from: impl AsyncRead + Unpin, to: File, cap: Cap, failed: impl FnMut(io::Error)) {
+    copy(from, to, cap, failed).await;
+}
+
 /// Copies the output of a run up to the limit, and reads the rest so that the run can go on.
-/// Returns when the output ends. A write that fails is told to `failed` at once, as the end
-/// may never be seen.
-async fn keep(
+/// Returns when the output ends, and whether a part of it was left out. A write that fails is
+/// told to `failed` at once, as the end may never be seen.
+async fn copy(
     mut from: impl AsyncRead + Unpin,
     mut to: File,
     cap: Cap,
     mut failed: impl FnMut(io::Error),
-) {
+) -> bool {
+    // None once something was left out.
     let mut left = Some(cap.most);
     let mut buffer = [0; 8 * 1024];
-    while let Ok(read @ 1..) = from.read(&mut buffer).await {
+    loop {
+        let read = match from.read(&mut buffer).await {
+            Ok(0) => return left.is_none(),
+            Ok(read) => read,
+            Err(_) => return true,
+        };
         let Some(room) = left else { continue };
         let kept = &buffer[..read.min(room)];
         let mut written = to.write_all(kept);
