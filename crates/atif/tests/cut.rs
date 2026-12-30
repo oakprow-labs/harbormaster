@@ -26,7 +26,7 @@ fn either_end_may_be_empty() {
         "abcdef"
     );
     // The two limits together are more than the largest number.
-    assert_eq!(mask_and_cut("abcdef", usize::MAX, 10).text, "abcdef");
+    assert_eq!(mask_and_cut("abcdef", usize::MAX, 1).text, "abcdef");
     assert_eq!(mask_and_cut("", 0, 0).mark, None);
 }
 
