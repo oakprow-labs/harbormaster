@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::fs::{self, OpenOptions, Permissions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -86,8 +86,21 @@ fn written(logs: &Path, run: &str) -> Vec<String> {
         .collect()
 }
 
+/// Opens `LOGS` once its lock is free. A program that another test is starting
+/// holds a copy of a lock for a moment.
 fn open(logs: &Path) -> Follow {
-    Follow::open(logs).unwrap()
+    let since = Instant::now();
+    loop {
+        match Follow::open(logs) {
+            Err(error)
+                if error.kind() == ErrorKind::WouldBlock
+                    && since.elapsed() < Duration::from_secs(5) =>
+            {
+                thread::sleep(Duration::from_millis(50));
+            }
+            opened => return opened.unwrap(),
+        }
+    }
 }
 
 struct Looked {
@@ -400,11 +413,7 @@ fn logs_that_others_can_write_to_or_another_follower_holds_are_refused() {
     let held = open(&logs);
     assert!(Follow::open(&logs).is_err());
     drop(held);
-    let again = Instant::now();
-    while Follow::open(&logs).is_err() {
-        assert!(again.elapsed() < Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(50));
-    }
+    open(&logs);
 }
 
 #[test]
