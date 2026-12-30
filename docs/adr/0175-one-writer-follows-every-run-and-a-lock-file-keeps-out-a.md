@@ -40,3 +40,5 @@ These alternatives are the author's own.
 - A folder that is removed and made again under the same name between two looks is not seen as new.
 - Revisit: if several STREAMS or LOGS setups on one machine become usual; a second lock in STREAMS would be added in `watch.rs`.
 - Revisit: raw output is wanted for a shorter or longer time than the log; give it an age of its own in `watch.rs`. Cheap to reverse.
+
+Edit (2026-12-30): since PR 177 the hourly clean of `follow` leaves out the logs of the runs it still follows, broken and left-alone runs included. So it no longer removes the log of a followed run, and the log of a broken run no longer goes by age. See ADR 0177.
