@@ -205,6 +205,19 @@ fn a_finished_run_is_marked_and_not_opened_again() {
 }
 
 #[test]
+fn a_log_that_has_gained_nothing_is_not_opened_again() {
+    let logs = logs("quiet");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..3)));
+    let mut follow = open(&logs);
+    take(&mut follow);
+    mode(&logs.join("a/log.atif-e.jsonl"), 0o000);
+
+    let messages = take(&mut follow).messages;
+
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
+#[test]
 fn a_hundred_logs_are_followed_at_once() {
     let logs = logs("hundred");
     for run in 0..100 {
@@ -760,6 +773,27 @@ fn an_event_id_of_the_writer_is_printed() {
         looked.flags,
         [r#"{"flag":"repeat-failure","run":"a","event_id":"b689#4","count":4}"#]
     );
+}
+
+#[test]
+fn an_event_id_may_have_as_many_as_the_limit_and_no_more() {
+    for (length, printed) in [(100, true), (101, false), (5000, false)] {
+        let logs = logs(&format!("event-id-{length}"));
+        let id = "k".repeat(length);
+        let results: String = (1..=4)
+            .map(|number| {
+                let line = failure("a", number);
+                line.replace(&format!(r#""b{number}""#), &format!(r#""{id}""#))
+            })
+            .collect();
+        put(&logs, "a", &format!("{META}{results}"));
+
+        let looked = take(&mut open(&logs));
+
+        let flag: Value = serde_json::from_str(&looked.flags[0]).unwrap();
+        let expected = printed.then_some(id.as_str());
+        assert_eq!(flag["event_id"].as_str(), expected, "{length}");
+    }
 }
 
 #[test]
