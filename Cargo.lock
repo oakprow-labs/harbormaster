@@ -1074,6 +1074,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "harbormaster-atif-writer"
+version = "0.2.0-alpha.2"
+dependencies = [
+ "harbormaster-atif",
+ "serde_json",
+]
+
+[[package]]
 name = "harbormaster-client"
 version = "0.2.0-alpha.2"
 dependencies = [
