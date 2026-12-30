@@ -666,6 +666,26 @@ fn a_secret_in_the_id_of_a_subagent_or_task_is_masked() {
     assert!(!fed.all().contains("hidden0123"));
 }
 
+#[test]
+fn a_notification_finds_a_call_whose_id_is_masked() {
+    let secret = ["ghp_", "hidden0123456789abcdef"].concat();
+    let mut fed = Fed::new();
+    let mut line = of(bash("call-2", "ls"), "agent-1", &secret);
+    line.as_object_mut().unwrap().remove("agent_id");
+    fed.line(line);
+    let helper = fed.events.last().unwrap().0.clone();
+    assert_ne!(helper, MAIN);
+    // The end of a task of the call ends the subagent that works for it.
+    fed.line(notification("task-1", &secret, "failed"));
+    assert_eq!(fed.patches(&helper, "status"), [json!("failed")]);
+    // The end of a task that a subagent's call started is in its trajectory.
+    let nested = ["ghp_", "hidden9876543210fedcba"].concat();
+    fed.line(of(bash(&nested, "ls"), "agent-2", "call-3"));
+    fed.line(notification("task-2", &nested, "failed"));
+    assert_eq!(fed.action("fix-1/agent-2", "task-2-end")["errored"], true);
+    assert!(!fed.all().contains("hidden"), "{}", fed.all());
+}
+
 /// A `Monitor` call always goes on after its result.
 #[test]
 fn a_monitor_of_a_subagent_is_not_a_success() {

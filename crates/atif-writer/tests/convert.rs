@@ -205,6 +205,29 @@ fn a_last_line_that_is_blank_or_too_full_is_not_cut() {
     let events = converted("full", full.as_bytes());
     let end = &events.last().unwrap().1;
     assert_eq!((count(end, "cut"), count(end, "unreadable")), (0, 1));
+
+    // Without its end it lacks a part, and is still too full to be parsed.
+    let part = full.strip_suffix("]}").unwrap();
+    let events = converted("full-part", part.as_bytes());
+    let end = &events.last().unwrap().1;
+    assert_eq!((count(end, "cut"), count(end, "unreadable")), (0, 1));
+}
+
+#[test]
+fn only_a_last_line_without_its_end_is_cut() {
+    for (stream, counts) in [
+        ("{bad\n{\"type\":\"res", (1, 1)),
+        ("{bad\n", (0, 1)),
+        ("{bad\r\n", (0, 1)),
+    ] {
+        let events = converted("broken", stream.as_bytes());
+        let end = &events.last().unwrap().1;
+        assert_eq!(
+            (count(end, "cut"), count(end, "unreadable")),
+            counts,
+            "{stream:?}"
+        );
+    }
 }
 
 #[test]
