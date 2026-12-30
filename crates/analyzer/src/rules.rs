@@ -1,7 +1,7 @@
 use std::hash::{BuildHasher, RandomState};
 
 use harbormaster_atif::{Action, Canonical, Entry, Event, NAMESPACE};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::seen::Seen;
@@ -11,7 +11,7 @@ const REPEAT_FAILURES: u64 = 4;
 const FIX_LOOP_FAILURES: u64 = 10;
 const UNREADABLE_LINES: u64 = 10;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum Kind {
@@ -98,6 +98,7 @@ pub struct Rules {
     reported_unreadable: u64,
     cut: u64,
     too_long: u64,
+    too_deep: u64,
     forgotten: u64,
 }
 
@@ -121,6 +122,10 @@ impl Rules {
                 self.too_long += 1;
                 self.incomplete("long-line", self.too_long, &nowhere);
             }
+            Entry::TooDeep { .. } => {
+                self.too_deep += 1;
+                self.incomplete("deep", self.too_deep, &nowhere);
+            }
             Entry::Event {
                 trajectory_id,
                 event,
@@ -138,7 +143,7 @@ impl Rules {
                 .unreadable
                 .max(self.reported_unreadable)
                 .saturating_add(self.cut)
-                .saturating_add(self.too_long + self.forgotten),
+                .saturating_add(self.too_long + self.too_deep + self.forgotten),
         }
     }
 

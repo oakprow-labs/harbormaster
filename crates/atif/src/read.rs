@@ -12,6 +12,9 @@ pub const MAX_LINE_BYTES: usize = 16 << 20;
 /// The most JSON values that are read from one line, so that a line of many
 /// small values cannot take far more memory than its own size.
 pub const MAX_LINE_VALUES: usize = 100_000;
+/// How many `multi` inside each other are read in an action's canonical form.
+/// Each level makes reading a line cost one more copy of what is inside it.
+pub const MAX_MULTI_DEPTH: usize = 4;
 /// The nesting at which `serde_json` gives up.
 const PARSER_DEPTH: u32 = 128;
 
@@ -25,6 +28,9 @@ pub enum Entry {
     Unreadable { at: u64 },
     /// A line with more bytes or values than are read.
     TooLong { at: u64 },
+    /// Follows an event of which a `multi` nested deeper than
+    /// [`MAX_MULTI_DEPTH`] was left out.
+    TooDeep { at: u64 },
 }
 
 #[derive(Debug)]
@@ -58,6 +64,8 @@ pub struct Reader<R> {
     lines: Lines<R>,
     meta: Option<Meta>,
     refused: Option<String>,
+    /// What is given before the next line is read.
+    queued: Option<Entry>,
 }
 
 impl<R: Read> Reader<R> {
@@ -66,7 +74,14 @@ impl<R: Read> Reader<R> {
             lines: Lines::new(input, MAX_LINE_BYTES),
             meta: None,
             refused: None,
+            queued: None,
         }
+    }
+
+    /// What is read from, so that more can be put into it. Once
+    /// [`Reader::next_entry`] has given `None`, nothing of it is held back.
+    pub fn get_mut(&mut self) -> &mut R {
+        self.lines.get_mut()
     }
 
     /// The first line of the log, once it has been read and accepted.
@@ -76,6 +91,9 @@ impl<R: Read> Reader<R> {
 
     /// `None` means that the log has no further whole line yet.
     pub fn next_entry(&mut self) -> Result<Option<Entry>, ReadError> {
+        if let Some(entry) = self.queued.take() {
+            return Ok(Some(entry));
+        }
         loop {
             if let Some(found) = &self.refused {
                 return Err(ReadError::NotAtif(found.clone()));
@@ -83,6 +101,7 @@ impl<R: Read> Reader<R> {
             let Some(line) = self.lines.next_line().map_err(ReadError::Io)? else {
                 return Ok(None);
             };
+            let (Line::Whole { at, .. } | Line::TooLong { at }) = line;
             let (mut record, bad) = match line {
                 Line::Whole { bytes, .. } if bytes.trim_ascii().is_empty() => continue,
                 Line::Whole { at, bytes } if too_many_values(bytes) => {
@@ -107,13 +126,16 @@ impl<R: Read> Reader<R> {
             } else if self.meta.is_none() {
                 self.refused = Some("line 1 is not a meta record".to_owned());
             } else if kind == Some("event") {
-                let Some(event) = record.remove("event").and_then(object_of) else {
+                let mut event = record.remove("event");
+                let too_deep = event.as_mut().is_some_and(cap_multi);
+                let Some(event) = event.and_then(object_of) else {
                     return Ok(Some(bad));
                 };
                 let trajectory_id = match record.remove("trajectory_id") {
                     Some(Value::String(id)) => Some(id),
                     _ => None,
                 };
+                self.queued = too_deep.then_some(Entry::TooDeep { at });
                 return Ok(Some(Entry::Event {
                     trajectory_id,
                     event: Box::new(event),
@@ -123,6 +145,42 @@ impl<R: Read> Reader<R> {
             }
         }
     }
+}
+
+/// Leaves out what is nested deeper than [`MAX_MULTI_DEPTH`], before the
+/// record is built; says whether there was any.
+fn cap_multi(event: &mut Value) -> bool {
+    let mut left_out = false;
+    if let Some(canonical) = event.pointer_mut("/action/canonical") {
+        left_out |= cap(canonical, MAX_MULTI_DEPTH);
+    }
+    let actions = event
+        .pointer_mut("/step/actions")
+        .and_then(Value::as_array_mut);
+    for action in actions.into_iter().flatten() {
+        if let Some(canonical) = action.get_mut("canonical") {
+            left_out |= cap(canonical, MAX_MULTI_DEPTH);
+        }
+    }
+    left_out
+}
+
+fn cap(canonical: &mut Value, levels: usize) -> bool {
+    let Value::Object(fields) = canonical else {
+        return false;
+    };
+    let Some(levels) = levels.checked_sub(1) else {
+        return fields.remove("multi").is_some();
+    };
+    let actions = fields
+        .get_mut("multi")
+        .and_then(|multi| multi.get_mut("actions"))
+        .and_then(Value::as_array_mut);
+    let mut left_out = false;
+    for action in actions.into_iter().flatten() {
+        left_out |= cap(action, levels);
+    }
+    left_out
 }
 
 pub(crate) fn too_many_values(line: &[u8]) -> bool {

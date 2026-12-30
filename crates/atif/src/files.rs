@@ -5,6 +5,31 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
+/// The events log in the folder of a run.
+pub const LOG_FILE: &str = "log.atif-e.jsonl";
+/// The flags raised for that log, beside it.
+pub const FLAGS_FILE: &str = "flags.jsonl";
+
+/// Refuses a link, anything that is no folder, and a folder that its group or
+/// everybody may write to. Whose it is cannot be asked without a new
+/// dependency.
+#[cfg(unix)]
+pub fn check_folder(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Put together anew: `link/` would be the folder that the link leads to.
+    let path: std::path::PathBuf = path.components().collect();
+    let found = fs::symlink_metadata(path)?;
+    let refused = |why| Err(io::Error::new(ErrorKind::InvalidInput, why));
+    if !found.is_dir() {
+        return refused("not a folder");
+    }
+    if found.permissions().mode() & 0o022 != 0 {
+        return refused("others can write to the folder");
+    }
+    Ok(())
+}
+
 /// Makes a folder that is not there yet, with mode 0700.
 pub fn create_folder(path: &Path) -> io::Result<()> {
     let builder = DirBuilder::new();
