@@ -1,7 +1,8 @@
 //! Removes old logs. A log that is not ended stays, and nothing is removed
 //! through a link.
 
-use std::ffi::OsStr;
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -42,17 +43,19 @@ struct Ended {
 /// to since it was looked at stays. A log that cannot be removed does not keep
 /// the others; the first such error is returned.
 pub fn clean(logs: &Path, now: SystemTime, max_age: Duration, max_bytes: u64) -> io::Result<()> {
-    clean_but(logs, now, max_age, max_bytes, |_| false)
+    clean_but(logs, now, max_age, max_bytes, |_| false, &BTreeSet::new())
 }
 
-/// [`clean`], which neither removes nor counts the log of a run that is
-/// `followed`.
+/// [`clean`], with two rules for the runs of a watch. The log of a run that is
+/// `followed` is neither removed nor counted. The log of a run in
+/// `kept_from_age` does not go by age, but is counted and can go by size.
 pub(crate) fn clean_but(
     logs: &Path,
     now: SystemTime,
     max_age: Duration,
     max_bytes: u64,
     followed: impl Fn(&OsStr) -> bool,
+    kept_from_age: &BTreeSet<OsString>,
 ) -> io::Result<()> {
     check_folder(logs)?;
     let mut ended = Vec::new();
@@ -73,8 +76,17 @@ pub(crate) fn clean_but(
     // Sparse files can report sizes whose sum does not fit in 64 bits.
     let mut total: u128 = ended.iter().map(|log| u128::from(log.bytes)).sum();
     for log in ended {
-        if log.age <= max_age && total <= u128::from(max_bytes) {
-            break;
+        if total <= u128::from(max_bytes) {
+            if log.age <= max_age {
+                break;
+            }
+            if log
+                .folder
+                .file_name()
+                .is_some_and(|run| kept_from_age.contains(run))
+            {
+                continue;
+            }
         }
         let gone = match remove(&log) {
             Ok(()) => log.bytes,
