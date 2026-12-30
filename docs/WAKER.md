@@ -92,7 +92,7 @@ arg = Look at your tasks and pings on the board.
 stream = claude
 ```
 
-`streams` goes above the first session and is a whole path. Make the folder yourself. It cannot be the waker's state folder or lie in it; the waker does not start then. Better put it on another file system, so that it cannot fill the disk that the state is on.
+`streams` goes above the first session and is a whole path. Make the folder yourself. It cannot be the waker's state folder or lie in it; the waker does not start then. Give each waker its own: a waker does not know the runs of another, and would remove their folders also while they go on. Better put it on another file system, so that it cannot fill the disk that the state is on.
 
 **The stream is kept as printed, with nothing masked.** It has whatever the agent printed, secrets included. Only your user can read it. It stays until newer runs push it out: nothing else removes it. Claude Code also keeps transcripts of its own, which harbormaster does not touch.
 
@@ -103,7 +103,7 @@ Each run gets a folder named for the session and the start time, with:
 
 Errors go to `output-….log` as before.
 
-All streams together have at most 256 MiB and 100 folders. Before a run, the oldest folders of runs that are over are removed until one more fits. A run that goes on counts as 32 MiB, so at most eight runs keep a stream at once. Removing deletes only `about.json`, `stream.jsonl` and `end.json`, and then the folder if it is empty. Links and other names are left alone.
+All streams together have at most 256 MiB and 100 folders, to which the small `about.json` files can add a little. Before a run, the oldest folders of runs that are over are removed until one more fits. A run that goes on counts as 32 MiB, so at most eight runs keep a stream at once. Removing deletes only `about.json`, `stream.jsonl` and `end.json`, and then the folder if it is empty. Links and other names are left alone.
 
 **A stream never holds up an agent.** If its folder cannot be made or there is no room, the run goes on without a stream: the log says so in one line, and the output goes to `output-….log` as always.
 
