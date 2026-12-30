@@ -16,7 +16,6 @@ Status: accepted, 2026-12-30.
 ## Rejected
 - Counting followed logs towards the size limit without removing them: quiet runs would push out other ended logs.
 - Printing the path: it can hold any bytes, and the usage words are enough to tell the two apart.
-
 - Cleaning when STREAMS cannot be listed but some runs are known: a run started since the last list would still lose its log.
 - Waiting for ever for the stream of such a run: its folder would stay until the waker needs the room.
 
