@@ -35,10 +35,10 @@ impl Fed {
         self.text(&line.to_string())
     }
 
-    fn keep(&mut self, events: Vec<Event>) -> Vec<Value> {
+    fn keep(&mut self, events: Vec<(String, Event)>) -> Vec<Value> {
         let events: Vec<Value> = events
             .iter()
-            .map(|event| serde_json::to_value(event).unwrap())
+            .map(|(_, event)| serde_json::to_value(event).unwrap())
             .collect();
         self.events.extend(events.clone());
         events
@@ -570,18 +570,11 @@ fn bookkeeping_is_silent_and_other_lines_are_counted() {
     fed.line(json!({"type": "something_new"}));
     fed.line(json!({"type": "system", "subtype": "something_new"}));
     fed.line(json!({}));
-    let mut helper = call(1, "call-2", "Bash", json!({"command": "hidden-command"}));
-    helper["parent_tool_use_id"] = json!("call-1");
-    assert!(fed.line(helper.clone()).is_empty());
-    helper["parent_tool_use_id"] = Value::Null;
-    helper["agent_id"] = json!("agent-1");
-    helper["type"] = json!("user");
-    assert!(fed.line(helper).is_empty());
     let mut replaced = call(2, "call-3", "Bash", json!({"command": "hidden-command"}));
     replaced["supersedes"] = json!(["earlier"]);
     assert!(fed.line(replaced).is_empty());
     let end = fed.finish();
-    assert_eq!(ours(&end)["unknown"], 5);
+    assert_eq!(ours(&end)["unknown"], 3);
     assert_eq!(ours(&end)["replaced"], 1);
     assert_eq!(ours(&end)["unreadable"], 0);
     assert!(!fed.all().contains("hidden-"));

@@ -15,3 +15,6 @@ workspace = true
 [dependencies]
 harbormaster-atif = { version = "=0.2.0-alpha.2", path = "../atif" }
 serde_json = "1.0.157"
+
+[dev-dependencies]
+harbormaster-analyzer = { path = "../analyzer" }
