@@ -240,7 +240,109 @@ fn each_kind_has_its_own_count() {
     );
 }
 
-/// A search that grows with the square of the length would run for hours here.
+#[test]
+fn colour_codes_and_percent_codes_do_not_hide_what_follows() {
+    let key = join(&["gh", "p_", &made_up(36)]);
+    let secret = made_up(14);
+    for before in [
+        "\u{1b}[32m",
+        "\u{1b}[1;32m",
+        "\u{1b}[m",
+        "\u{1b}[2K",
+        r"\u001b[32m",
+        r"\x1b[0;1m",
+        r"\033[32m",
+        "key%3D",
+        "q=%22",
+    ] {
+        assert_masks(before, &key, "\u{1b}[0m", "key_prefix");
+        assert_masks(before, &jwt(), r"\u001b[0m", "web_token");
+    }
+    assert_masks("\u{1b}[1mBearer ", &secret, "", "bearer_token");
+    assert_masks(r"a line\nBearer ", &secret, "", "bearer_token");
+    assert_masks("\u{1b}[1m--token ", &secret, "", "named_value");
+    assert_masks(r"a line\n--token ", &secret, "", "named_value");
+    assert_masks(r"a\token=", &secret, "", "named_value");
+}
+
+#[test]
+fn a_scheme_word_on_its_own_is_not_followed() {
+    for text in [
+        r#"{"token_type":"bearer","expires_in":3600}"#,
+        r#"{\"token_type\":\"Basic\",\"n\":1}"#,
+        "token_type: bearer",
+        "token_type: bearer\nexpires_in: 3600",
+    ] {
+        assert_keeps(text);
+    }
+    for word in ["token", "bearer"] {
+        assert_masks(
+            r#"{"password":""#,
+            word,
+            r#"","user":"bob"}"#,
+            "named_value",
+        );
+    }
+    assert_masks("API_TOKEN: token ", &made_up(14), "", "named_value");
+}
+
+#[test]
+fn a_secret_inside_another_is_masked_with_it() {
+    let block = key_block("PRIVATE KEY", true);
+    assert_masks("SECRET=\"", &block, "\"", "private_key");
+}
+
+#[test]
+fn secrets_of_different_kinds_are_masked_in_either_order() {
+    let key = join(&["gh", "p_", &made_up(36)]);
+    let pw = made_up(14);
+    let kept = masked(&format!("{key} then postgres://u:{pw}@h/x"));
+    assert_eq!(kept.text, format!("{GONE} then postgres://u:{GONE}@h/x"));
+    let kept = masked(&format!("postgres://u:{pw}@h/x then {key}"));
+    assert_eq!(kept.text, format!("postgres://u:{GONE}@h/x then {GONE}"));
+}
+
+#[test]
+fn limits_of_each_form() {
+    assert_masks("Bearer ", &made_up(8), "", "bearer_token");
+    assert_keeps(&format!("Bearer {}", made_up(7)));
+    assert_keeps(&join(&["AK", "IA", &made_up(16)]));
+    let unsigned = join(&["ey", "J", &made_up(12), ".", &made_up(20), "."]);
+    assert_masks("cookie ", &unsigned, "", "web_token");
+    assert_keeps(&join(&["ey", "J", &made_up(12), ".", &made_up(20)]));
+    for after in [";", ")", "}", "]", ","] {
+        assert_masks("PASSWORD=", &made_up(14), after, "named_value");
+    }
+    assert_masks("password: \"", &made_up(14), "\nnext", "named_value");
+}
+
+#[test]
+fn typed_declarations_and_strict_comparisons_hide_the_value() {
+    let secret = made_up(14);
+    for before in [
+        "const PASSWORD: &str = \"",
+        "const password: string = \"",
+        "token: String = \"",
+        "password: str = '",
+        "password === \"",
+    ] {
+        assert_masks(before, &secret, &before[before.len() - 1..], "named_value");
+    }
+    let kept = masked(&format!("token: {secret} = x"));
+    assert_eq!(kept.text, format!("token: {GONE} = x"));
+}
+
+#[test]
+fn a_flag_value_may_start_with_one_dash() {
+    let secret = format!("-{}", made_up(15));
+    assert_masks("run --token ", &secret, "", "named_value");
+    assert_masks("run --password ", &secret, " -v", "named_value");
+    assert_keeps(&format!("--token -{}", made_up(14)));
+    assert_keeps("--token --a-very-long-flag-name");
+}
+
+/// A search that grows with the square of the length would take 64 times as
+/// long for 8 times the text.
 #[test]
 fn hostile_text_takes_time_in_line_with_its_length() {
     let dashes = "-".repeat(5);
@@ -281,18 +383,27 @@ fn hostile_text_takes_time_in_line_with_its_length() {
         "-----END ",
         begin.as_str(),
     ];
-    let mut texts: Vec<String> = pieces
-        .iter()
-        .map(|piece| piece.repeat((8 << 20) / piece.len()))
-        .collect();
-    texts.push(format!("{begin}PRIVATE KEY{dashes}").repeat(200_000));
-    texts.push(format!("token{}", " ".repeat(8 << 20)));
-    texts.push(format!("token={}", "1".repeat(8 << 20)));
-    for text in texts {
+    let texts = |length: usize| {
+        let mut texts: Vec<String> = pieces
+            .iter()
+            .map(|piece| piece.repeat(length / piece.len()))
+            .collect();
+        let header = format!("{begin}PRIVATE KEY{dashes}");
+        texts.push(header.repeat(length / header.len()));
+        texts.push(format!("token{}", " ".repeat(length)));
+        texts.push(format!("token={}", "1".repeat(length)));
+        texts
+    };
+    let time = |text: &str| {
         let start = Instant::now();
-        mask_and_cut(&text, 1024, 3072);
-        let taken = start.elapsed();
-        let sample: String = text.chars().take(24).collect();
-        assert!(taken < Duration::from_secs(20), "{sample:?} took {taken:?}");
+        mask_and_cut(text, 1024, 3072);
+        start.elapsed()
+    };
+    for (short, long) in texts(1 << 20).iter().zip(&texts(8 << 20)) {
+        // Room for a busy machine.
+        let limit = time(short) * 24 + Duration::from_millis(500);
+        let taken = time(long);
+        let sample: String = long.chars().take(24).collect();
+        assert!(taken < limit, "{sample:?} took {taken:?}, over {limit:?}");
     }
 }
