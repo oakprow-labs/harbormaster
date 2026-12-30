@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use harbormaster_atif::{Entry, Event, Reader};
 use harbormaster_atif_writer::{Run, Translator};
@@ -300,6 +299,10 @@ fn a_log_that_cannot_be_written_whole_is_removed() {
 #[cfg(unix)]
 #[test]
 fn a_named_pipe_as_the_stream_is_refused_at_once() {
+    use std::process::Stdio;
+    use std::thread;
+    use std::time::Instant;
+
     let pipe = fresh("pipe.jsonl");
     assert!(
         Command::new("mkfifo")
