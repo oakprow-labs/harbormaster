@@ -352,6 +352,19 @@ fn closing(text: &str, from: usize, quote: u8, escapes: usize) -> usize {
     text.len()
 }
 
+/// Where a value in triple quotes ends: at the first of those quotes that no
+/// backslash escapes, or else at the end of the text.
+fn closing_triple(text: &str, from: usize, quotes: &str) -> usize {
+    let mut slashes = 0;
+    for (at, &byte) in text.as_bytes().iter().enumerate().skip(from) {
+        if slashes % 2 == 0 && text.as_bytes()[at..].starts_with(quotes.as_bytes()) {
+            return at;
+        }
+        slashes = if byte == b'\\' { slashes + 1 } else { 0 };
+    }
+    text.len()
+}
+
 /// A quoted value ends at its quote or line, one in triple quotes at those or
 /// at the end of the text, and any other at a blank or quote. The `f` of `f"…"`
 /// and the like is not part of it.
@@ -371,8 +384,7 @@ fn value_at(text: &str, from: usize) -> Range<usize> {
         .find(|quotes| escapes == 0 && text[open..].starts_with(quotes));
     if let Some(quotes) = triple {
         let inside = open + quotes.len();
-        let length = text[inside..].find(quotes);
-        return inside..length.map_or(text.len(), |length| inside + length);
+        return inside..closing_triple(text, inside, quotes);
     }
     match text.as_bytes().get(open) {
         Some(&quote @ (b'"' | b'\'')) => open + 1..closing(text, open + 1, quote, escapes),
