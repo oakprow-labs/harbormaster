@@ -89,6 +89,17 @@ mod unix {
             Watch::open(&self.streams, &self.logs).unwrap()
         }
 
+        /// After a writer is dropped: a program that another test is starting
+        /// holds its lock for a moment.
+        fn watch_again(&self) -> Watch {
+            let mut watch = None;
+            wait_for("the lock", || {
+                watch = Watch::open(&self.streams, &self.logs).ok();
+                watch.is_some()
+            });
+            watch.unwrap()
+        }
+
         fn refused(&self) -> String {
             match Watch::open(&self.streams, &self.logs) {
                 Ok(_) => panic!("not refused"),
@@ -348,7 +359,7 @@ mod unix {
         assert!(look(&mut folders.watch(), NOW).is_empty());
         dated(&folders.log("a"), NOW - 20 * DAY);
 
-        let mut watch = folders.watch();
+        let mut watch = folders.watch_again();
         assert!(look(&mut watch, NOW).is_empty());
         assert!(folders.log("a").exists(), "gone at the first clean");
 
@@ -373,7 +384,7 @@ mod unix {
         other.set_len(MAX_LOG_BYTES).unwrap();
         dated(&folders.log("other"), NOW - 3 * DAY);
 
-        let mut watch = folders.watch();
+        let mut watch = folders.watch_again();
         assert!(look(&mut watch, NOW).is_empty());
         assert!(folders.log("a").exists());
         assert!(folders.log("other").exists());
