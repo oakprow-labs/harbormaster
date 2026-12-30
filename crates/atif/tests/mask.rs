@@ -412,6 +412,8 @@ fn a_prefixed_string_is_masked_inside_its_quotes() {
         "password = u'",
         "password = rb'",
         "PASSWORD=$'",
+        "password = @\"",
+        "password = L\"",
     ] {
         assert_masks(before, &secret, &before[before.len() - 1..], "named_value");
     }
