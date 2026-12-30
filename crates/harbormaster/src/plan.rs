@@ -117,9 +117,15 @@ fn report(problems: &mut Vec<Problem>, line: usize, message: impl Into<String>) 
     problems.push(Problem { line, message });
 }
 
-/// Whether the line starts a list entry with a checkbox, however it is spaced.
+/// Whether the line starts a bulleted or numbered entry with a checkbox, however it is spaced.
 fn is_box(line: &str) -> bool {
-    line.strip_prefix(['-', '*', '+'])
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after_marker = if number.len() < line.len() {
+        number.strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    after_marker
         .and_then(|rest| rest.trim_start().strip_prefix('['))
         .and_then(|rest| rest.split_once(']'))
         .is_some_and(|(mark, rest)| mark.chars().count() <= 1 && !rest.starts_with('('))

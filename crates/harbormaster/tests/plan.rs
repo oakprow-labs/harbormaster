@@ -174,6 +174,8 @@ fn reports_a_box_that_is_not_an_item() {
         "- \t[x] **A-1. T.**",
         "-[ ] **A-1. T.**",
         "*  [] **A-1. T.**",
+        "1. [ ] **A-1. T.**",
+        "10) [x] A step.",
     ] {
         let plan = read(&format!("{line}\n  Text.\n"));
         assert_eq!(lines(&plan), [1], "{line}");
@@ -188,12 +190,13 @@ fn reports_an_indented_box_outside_an_item() {
         "\t- [x] **A-1. T.** Text.",
         "  *  [ ] **A-1. T.** Text.",
         " + [ ] A step.",
+        "  1. [ ] A step.",
     ] {
         let plan = read(&format!("# Plan\n\n{line}\n"));
         assert_eq!(lines(&plan), [3], "{line}");
         assert!(plan.items.is_empty(), "{line}");
     }
-    let plan = read("- Links\n  - [docs](x)\n  -[a](b)\n  - text [ ]\n");
+    let plan = read("- Links\n  - [docs](x)\n  -[a](b)\n  - text [ ]\n1. [docs](x)\n1.5 [x] up\n");
     assert!(plan.problems.is_empty(), "{:?}", plan.problems);
     let plan = after_b("  Text.\n  - [ ] **C-1. Text.**");
     assert!(plan.problems.is_empty(), "{:?}", plan.problems);
