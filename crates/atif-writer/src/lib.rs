@@ -4,6 +4,8 @@
 mod claude;
 #[cfg(unix)]
 mod clean;
+#[cfg(unix)]
+mod follow;
 mod keep_text;
 #[cfg(unix)]
 mod log_folder;
@@ -19,6 +21,8 @@ use harbormaster_atif::{Event, Line, Lines, Writer, create_file, time_from_milli
 pub use claude::{Run, Translator};
 #[cfg(unix)]
 pub use clean::{MAX_LOG_AGE, MAX_LOG_BYTES, clean};
+#[cfg(unix)]
+pub use follow::{Disk, Follower, Look, OsDisk};
 #[cfg(unix)]
 pub use log_folder::run_folder;
 

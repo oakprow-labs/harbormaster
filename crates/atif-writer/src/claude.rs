@@ -106,6 +106,8 @@ pub struct Translator {
     run: Run,
     /// Of the last event.
     time: Option<String>,
+    /// Whether the stream is read while it grows.
+    live: bool,
     begun: bool,
     /// Whether the agent has been written.
     described: bool,
@@ -128,6 +130,7 @@ impl Translator {
         Self {
             run,
             time: None,
+            live: false,
             begun: false,
             described: false,
             calls: Bounded::default(),
@@ -142,6 +145,28 @@ impl Translator {
             unknown: 0,
             replaced: 0,
         }
+    }
+
+    /// For a stream that is read while it grows: an event of a line without a
+    /// time takes `fallback`, the moment of reading. No event is earlier than
+    /// `not_before`, the time of the last event that is already in the log.
+    #[cfg(unix)]
+    pub(crate) fn follow(&mut self, not_before: Option<String>) {
+        self.live = true;
+        self.time = not_before;
+    }
+
+    /// The event that says that the log is full and lacks what would follow.
+    #[cfg(unix)]
+    pub(crate) fn limit(&mut self, fallback: &str) -> (String, Event) {
+        self.cut += 1;
+        let patch = Trajectory {
+            extensions: self.own(),
+            ..Trajectory::default()
+        };
+        let payload = Payload::Trajectory(Box::new(patch));
+        let event = self.event("cut".to_owned(), payload, None, fallback);
+        (self.run.id.clone(), event)
     }
 
     pub fn trajectory_id(&self) -> &str {
@@ -330,6 +355,7 @@ impl Translator {
         let time = match (&own, &self.time) {
             (Some(own), Some(last)) => own.max(last).clone(),
             (Some(own), None) => own.clone(),
+            (None, Some(last)) if self.live => fallback.max(last).to_owned(),
             (None, Some(last)) => last.clone(),
             (None, None) => fallback.to_owned(),
         };

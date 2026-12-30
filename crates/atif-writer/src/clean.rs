@@ -108,7 +108,7 @@ fn ended_log(folder: PathBuf, now: SystemTime) -> io::Result<Option<Ended>> {
 }
 
 /// What there is at `path`, if it is a plain file and not a link to one.
-fn plain(path: &Path) -> io::Result<Option<Metadata>> {
+pub(crate) fn plain(path: &Path) -> io::Result<Option<Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(found) => Ok(Some(found).filter(Metadata::is_file)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -162,7 +162,7 @@ fn remove(listed: &Ended) -> io::Result<()> {
 }
 
 /// A removal of what somebody else has removed already is done.
-fn unless_gone(removal: io::Result<()>) -> io::Result<()> {
+pub(crate) fn unless_gone(removal: io::Result<()>) -> io::Result<()> {
     match removal {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         other => other,
