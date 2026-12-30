@@ -413,6 +413,24 @@ fn a_value_in_triple_quotes_is_masked() {
 }
 
 #[test]
+fn escaped_quotes_do_not_end_a_value_in_triple_quotes() {
+    for quotes in ["\"\"\"", "'''"] {
+        let before = format!("password = {quotes}");
+        let secret = format!(r"{}\{quotes}{}", made_up(8), made_up(8));
+        assert_masks(&before, &secret, quotes, "named_value");
+        // A backslash that is itself escaped leaves the quotes as the end.
+        let secret = format!(r"{}\\", made_up(8));
+        assert_masks(&before, &secret, &format!("{quotes} x"), "named_value");
+    }
+}
+
+#[test]
+fn an_escaped_quote_before_two_more_is_not_a_triple_quote() {
+    let secret = format!(r#"""{}"#, made_up(8));
+    assert_masks(r#"password=\""#, &secret, r#"\" && ls"#, "named_value");
+}
+
+#[test]
 fn short_forms_at_their_limits() {
     assert_masks("ftp://u:", "x", "@host.example", "url_password");
     let key = join(&["gh", "p_", &made_up(36)]);
