@@ -407,6 +407,20 @@ fn logs_that_others_can_write_to_or_another_follower_holds_are_refused() {
     }
 }
 
+#[test]
+fn a_lock_that_is_held_for_a_moment_is_waited_for() {
+    let logs = logs("moment");
+    let held = open(&logs);
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+
+    open(&logs);
+
+    release.join().unwrap();
+}
+
 /// Killed when it goes out of scope.
 struct Running(Child);
 
