@@ -422,3 +422,137 @@ fn a_background_call_without_a_known_task_is_not_a_success() {
     fed.line(result("call-2", true, Value::Null));
     assert_eq!(fed.action(MAIN, "call-2")["errored"], true);
 }
+
+fn run_result(is_error: bool) -> Value {
+    json!({"type": "result", "subtype": "success", "is_error": is_error})
+}
+
+#[test]
+fn a_subagent_with_no_end_fails_or_is_lost_as_the_run_is() {
+    for (last, status) in [(Some(run_result(true)), "failed"), (None, "lost")] {
+        let mut fed = Fed::new();
+        fed.line(of(prompt(), "agent-1", "call-1"));
+        if let Some(last) = last {
+            fed.line(last);
+        }
+        fed.finish();
+        assert_eq!(fed.patches(HELPER, "status"), [json!(status)]);
+    }
+}
+
+#[test]
+fn a_foreground_subagent_inside_another_ends_in_the_outer_one() {
+    let mut fed = Fed::new();
+    fed.line(agent_call("call-1"));
+    fed.line(of(agent_call("call-2"), "agent-1", "call-1"));
+    fed.line(of(prompt(), "agent-2", "call-2"));
+    fed.line(notification("agent-2", "call-2", "completed"));
+    assert_eq!(fed.action(HELPER, "agent-2-end")["errored"], false);
+    assert_eq!(fed.action(MAIN, "agent-2-end"), json!({}));
+}
+
+#[test]
+fn a_task_sent_to_the_background_again_ends_a_second_time() {
+    let mut fed = Fed::new();
+    for (call, status) in [("call-1", "completed"), ("call-2", "failed")] {
+        fed.line(background(call, "cargo test"));
+        fed.line(result(call, false, json!({"backgroundTaskId": "task-1"})));
+        fed.line(notification("task-1", call, status));
+    }
+    assert_eq!(fed.action(MAIN, "task-1-end")["errored"], false);
+    assert_eq!(fed.action(MAIN, "task-1-end-2")["errored"], true);
+}
+
+#[test]
+fn a_resumed_subagent_with_no_end_gets_the_status_of_the_run() {
+    let mut fed = Fed::new();
+    fed.line(of(prompt(), "agent-1", "call-1"));
+    fed.line(notification("agent-1", "call-1", "completed"));
+    fed.line(of(bash("call-3", "ls"), "agent-1", "call-2"));
+    fed.line(run_result(true));
+    fed.finish();
+    assert_eq!(
+        fed.patches(HELPER, "status"),
+        [json!("completed"), json!("failed")]
+    );
+}
+
+#[test]
+fn a_notification_without_a_call_ends_the_subagent_of_its_task() {
+    let mut fed = Fed::new();
+    fed.line(of(prompt(), "agent-1", "call-1"));
+    let mut line = notification("agent-1", "call-1", "failed");
+    line.as_object_mut().unwrap().remove("tool_use_id");
+    fed.line(line);
+    assert_eq!(fed.patches(HELPER, "status"), [json!("failed")]);
+}
+
+#[test]
+fn a_notification_for_its_call_ends_a_subagent_without_agent_id() {
+    let mut fed = Fed::new();
+    let mut line = of(prompt(), "agent-1", "call-1");
+    line.as_object_mut().unwrap().remove("agent_id");
+    fed.line(line);
+    fed.line(notification("task-1", "call-1", "failed"));
+    assert_eq!(fed.patches("fix-1/call-1", "status"), [json!("failed")]);
+}
+
+#[test]
+fn background_results_that_share_a_structured_part_are_not_successes() {
+    let mut fed = Fed::new();
+    fed.line(background("call-1", "cargo test"));
+    fed.line(background("call-2", "cargo doc"));
+    let mut line = result("call-1", false, json!({"backgroundTaskId": "task-1"}));
+    let mut second = line["message"]["content"][0].clone();
+    second["tool_use_id"] = json!("call-2");
+    line["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    fed.line(line);
+    for call in ["call-1", "call-2"] {
+        let start = fed.action(MAIN, call);
+        assert_eq!(start["task_detached"], true);
+        assert_eq!(start.get("errored"), None);
+    }
+}
+
+#[test]
+fn a_null_structured_part_is_no_structured_part() {
+    let mut fed = Fed::new();
+    fed.line(background("call-1", "cargo test"));
+    let mut line = result("call-1", false, Value::Null);
+    line["tool_use_result"] = Value::Null;
+    fed.line(line);
+    assert_eq!(fed.action(MAIN, "call-1")["task_detached"], true);
+}
+
+#[test]
+fn a_background_call_whose_structured_result_finished_is_a_success() {
+    let mut fed = Fed::new();
+    fed.line(background("call-1", "cargo test"));
+    fed.line(result("call-1", false, json!({"stdout": "ok"})));
+    let start = fed.action(MAIN, "call-1");
+    assert_eq!(start["errored"], false);
+    assert_eq!(start.get("task_detached"), None);
+}
+
+#[test]
+fn a_task_started_in_the_background_without_asking_is_not_a_success() {
+    for backgrounded in [true, false] {
+        let mut fed = Fed::new();
+        fed.line(of(bash("call-1", "cargo test"), "agent-1", "call-0"));
+        fed.line(
+            json!({"type": "system", "subtype": "task_started", "task_id": "task-1",
+                "tool_use_id": "call-1", "is_backgrounded": backgrounded}),
+        );
+        fed.line(of(
+            result("call-1", false, Value::Null),
+            "agent-1",
+            "call-0",
+        ));
+        let start = fed.action(HELPER, "call-1");
+        assert_eq!(start["task_detached"] == true, backgrounded);
+        assert_eq!(start.get("errored").is_none(), backgrounded);
+    }
+}
