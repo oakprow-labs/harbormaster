@@ -65,9 +65,8 @@ fn write(mut file: File, stream: &Path, out: File) -> io::Result<()> {
     while let Some(line) = lines.next_line()? {
         let events = match line {
             Line::Whole { at, bytes } => {
-                // Only the last line can lack its end. If it is no JSON, a
-                // part of it is missing.
-                if !ended && at + bytes.len() as u64 >= length && !claude::is_object(bytes) {
+                // Only the last line can lack its end.
+                if !ended && at + bytes.len() as u64 >= length && claude::is_part(bytes) {
                     cut = true;
                     continue;
                 }

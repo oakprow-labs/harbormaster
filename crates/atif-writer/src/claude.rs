@@ -322,7 +322,8 @@ impl Translator {
                 self.unknown += 1;
                 return Vec::new();
             }
-            if given("supersedes") {
+            let replaces = |value: &Value| value.as_array().is_none_or(|ids| !ids.is_empty());
+            if given("supersedes") && replaces(&line["supersedes"]) {
                 self.replaced += 1;
                 return Vec::new();
             }
@@ -481,8 +482,10 @@ fn object(bytes: &[u8]) -> Option<Value> {
     serde_json::from_slice(bytes).ok().filter(Value::is_object)
 }
 
-pub(crate) fn is_object(bytes: &[u8]) -> bool {
-    object(bytes).is_some()
+/// Whether a line without its end lacks a part. A blank one says nothing, and
+/// one of too many values is not parsed, so it counts as unreadable.
+pub(crate) fn is_part(bytes: &[u8]) -> bool {
+    !bytes.trim_ascii().is_empty() && !has_more_values(bytes, MAX_VALUES) && object(bytes).is_none()
 }
 
 /// The time that a line gives itself.
@@ -555,6 +558,7 @@ fn arguments(
     let (mut others, mut more) = (0, 0);
     for (key, value) in input {
         let (safe, changed_key) = keep(key, ARGUMENT);
+        let safe = unused(&kept, safe);
         let field = format!("arguments.{safe}");
         let path = matches!(key.as_str(), "file_path" | "notebook_path" | "path");
         let (value, changed) = match value.as_str() {
@@ -599,6 +603,21 @@ fn arguments(
     }
     mark(marks, "arguments", (more > 0).then(|| left_out(more)));
     action.arguments = Some(kept);
+}
+
+/// The name, numbered if masking or cutting made it the same as one before.
+fn unused(kept: &Map<String, Value>, name: String) -> String {
+    if !kept.contains_key(&name) {
+        return name;
+    }
+    let mut number = 2_u64;
+    loop {
+        let numbered = format!("{name}#{number}");
+        if !kept.contains_key(&numbered) {
+            return numbered;
+        }
+        number += 1;
+    }
 }
 
 /// Whether a result only says that the work has started.
