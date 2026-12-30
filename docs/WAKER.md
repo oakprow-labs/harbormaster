@@ -113,7 +113,7 @@ Errors go to `output-….log` as before.
 | `cancelled` | was ended by the waker because the waker ended |
 | `lost` | was started by an earlier waker, so how it ended is not known |
 
-`cut` is true if the stream may lack a part of what was printed: it reached its limit, a write failed, or the waker stopped reading before the end. For `lost` it is always true. A waker that is killed writes nothing; the next one writes `lost` when it sees that the run is over. A run can be left with no `end.json`: the state or the disk failed, or a run did not end in the time that a waker has to end. An end that cannot be written is one line in the log, and nothing else changes.
+`cut` is true if the stream may lack a part of what was printed: it reached its limit, a write failed, or the waker stopped reading before the end. For `lost` it is always true. A waker that is killed writes nothing; the next one writes `lost` when it sees that the run is over. A run can be left with no `end.json`: the state or the disk failed, a run did not end in the time that a waker has to end, or `stop --now` or `forget-run` took the run of a killed waker out of the state. An end that cannot be written is one line in the log, and nothing else changes.
 
 All streams together have at most 256 MiB and 100 folders, to which the small `about.json` and `end.json` files can add a little. Before a run, the oldest folders of runs that are over are removed until one more fits. A run that goes on counts as 32 MiB, so at most eight runs keep a stream at once. Removing deletes only `about.json`, `stream.jsonl`, `end.json` and `end.json.new` (an end that was not finished), and then the folder if it is empty. Links and other names are left alone.
 

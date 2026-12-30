@@ -67,9 +67,15 @@ pub(crate) fn run_id(session: &str, started: i64) -> String {
     format!("{}-{started}", agent::file_name(session))
 }
 
-/// Writes how the run of this folder ended, whole or not at all. A folder that is gone gets
-/// nothing. An end that nobody saw does not replace one that is there.
+/// Writes how the run of this folder ended, whole or not at all. A folder that is gone, or
+/// that is a link or a file by now, gets nothing. An end that nobody saw does not replace
+/// one that is there.
 pub(crate) fn write_end(folder: &Path, end: &End) -> io::Result<()> {
+    match fs::symlink_metadata(folder) {
+        Ok(there) if !there.is_dir() => return Ok(()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let to = folder.join(END);
     if end.outcome == Outcome::Lost && fs::symlink_metadata(&to).is_ok() {
         return Ok(());
@@ -195,10 +201,11 @@ fn started(name: &str) -> Option<u64> {
     (is_hash && is_number).then(|| seconds.parse().ok())?
 }
 
-/// The bytes in the files of a run folder that could be removed.
+/// The bytes in the files of a run folder that could be removed. No file counts as more
+/// than all streams may have together, so that no sum of sizes can overflow.
 fn size(folder: &Path) -> u64 {
     let files = NAMES.iter().filter_map(|name| plain(&folder.join(name)));
-    files.map(|file| file.len()).sum()
+    files.map(|file| file.len().min(MOST_ALL)).sum()
 }
 
 /// What there is at `path`, if it is a plain file and not a link to one.
