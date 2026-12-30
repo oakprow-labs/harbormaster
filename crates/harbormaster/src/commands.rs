@@ -233,7 +233,15 @@ impl Building {
             let dir = dir.display();
             return Err(format!("{dir} is a link or a file; move it away first").into());
         }
-        let lock = File::create(dir.join("lock")).map_err(cannot)?;
+        let lock = dir.join("lock");
+        // Opening follows a link, and would make a file where it leads to none.
+        if lock.is_symlink() {
+            let lock = lock.display();
+            return Err(format!("{lock} is a link; move it away first").into());
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        let lock = options.open(lock).map_err(cannot)?;
         Self::with_lock(path, lock)
     }
 

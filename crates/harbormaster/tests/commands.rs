@@ -954,6 +954,37 @@ fn a_restoring_link_is_refused_before_anything_is_cleared() {
     }
 }
 
+/// Opening the lock must neither follow a link nor empty a file.
+#[cfg(unix)]
+#[test]
+fn a_link_named_lock_is_refused_and_no_file_is_emptied() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for kind in ["turso", "mvcc"] {
+        let db = Database::new(kind).unwrap();
+        let dir = db.dir.file("crew.db.restoring");
+        std::fs::create_dir(&dir).unwrap();
+        let lock = Path::new(&dir).join("lock");
+        let elsewhere = Dir::new("elsewhere");
+        let theirs = elsewhere.file("theirs");
+        std::fs::write(&theirs, "mine").unwrap();
+        for target in [theirs.clone(), elsewhere.file("nothing")] {
+            std::os::unix::fs::symlink(target, &lock).unwrap();
+            let error = fails(&["restore", &file, &db.url]);
+            assert!(error.contains("lock is a link"), "{kind}: {error}");
+            assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{kind}");
+            assert_eq!(elsewhere.names(), ["theirs"], "{kind}");
+            assert!(lock.is_symlink(), "{kind}");
+            assert!(!db.dir.0.join("crew.db").exists(), "{kind}");
+            std::fs::remove_file(&lock).unwrap();
+        }
+        std::fs::hard_link(&theirs, &lock).unwrap();
+        succeeds(&["restore", &file, &db.url]);
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{kind}");
+    }
+}
+
 /// A link to a database that is not there yet is a normal way to set one up (ADR 0084).
 #[cfg(unix)]
 #[test]
