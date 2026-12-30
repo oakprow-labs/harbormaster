@@ -1,4 +1,4 @@
-use harbormaster_analyzer::{Flag, Kind, Rules};
+use harbormaster_analyzer::{Flag, Kind, Rules, shown};
 use harbormaster_atif::Reader;
 use serde_json::{Value, json};
 
@@ -485,6 +485,14 @@ fn text_from_the_log_is_shown_escaped_and_cut() {
             text.starts_with(r"\u{1b}[2J\u{d}\u{a}\u{7f}\u{9b}\u{202e}"),
             "{text}"
         );
+    }
+}
+
+/// Up to two such texts are held for each of the actions a run remembers.
+#[test]
+fn shown_text_takes_no_more_room_than_it_may_be_long() {
+    for text in ["\u{10ffff}".repeat(100), "x".repeat(10_000)] {
+        assert!(shown(&text).capacity() <= 100);
     }
 }
 
