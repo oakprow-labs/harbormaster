@@ -24,7 +24,7 @@ pub use claude::{Run, Translator};
 #[cfg(unix)]
 pub use clean::{MAX_LOG_AGE, MAX_LOG_BYTES, clean};
 #[cfg(unix)]
-pub use follow::{Disk, Follower, Look, OsDisk};
+pub use follow::{Disk, Follower, Look, OsDisk, remove_run};
 #[cfg(unix)]
 pub use log_folder::run_folder;
 #[cfg(unix)]

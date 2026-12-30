@@ -21,3 +21,5 @@ These alternatives are the author's own.
 - A `clean` run beside `follow` can still remove the quiet log of a followed run.
 - If the streams folder cannot be listed at the first look, `follow` still cleans, and a run it has not listed yet is not protected. Its stream stays.
 - Revisit: if kept logs fill the disk; count them in `clean_but` and remove only the others. Cheap to change.
+
+Edit (2026-12-30): a run whose log has ended is not one the watch still follows, although it is remembered while its run folder is there. Its log goes by the rules of `clean`, except that it does not go by age while removing its raw output fails (ADR 0175). This also replaces what ADR 0175 says about the hourly clean and the log of a followed or broken run.

@@ -1,7 +1,9 @@
-//! Follows every run in `STREAMS` into `LOGS`, and once an hour removes old
-//! logs, but none of a run that it still follows. The caller calls [`Watch::look`] about once a second.
+//! Follows every run in `STREAMS` into `LOGS`. Once an hour it removes old
+//! logs, but none of a run that it still follows, and the raw files of ended
+//! runs whose log is old or gone. The caller calls [`Watch::look`] about once a
+//! second.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
@@ -11,8 +13,8 @@ use std::time::{Duration, SystemTime};
 use harbormaster_atif::{create_file, open_plain};
 
 use crate::clean::{MAX_LOG_AGE, MAX_LOG_BYTES, clean_but};
-use crate::follow::{ABOUT, Disk, Follower, Look};
-use crate::log_folder::check_folder;
+use crate::follow::{ABOUT, Disk, Follower, Look, remove_run};
+use crate::log_folder::{LOG, check_folder};
 
 /// The file in `LOGS` that the one writer holds locked.
 const LOCK: &str = "follow.lock";
@@ -37,6 +39,8 @@ pub struct Watch {
 struct Watched {
     follower: Follower,
     failed: Option<SystemTime>,
+    /// Its log is ended, and it is not looked at again.
+    ended: bool,
     left_alone: bool,
     said: Said,
 }
@@ -97,13 +101,50 @@ impl Watch {
         // After the runs: what has just ended is counted.
         if !within(self.cleaned, now, CLEAN_EVERY) {
             self.cleaned = Some(now);
-            let followed = |run: &OsStr| self.runs.contains_key(run);
-            let cleaned = clean_but(&self.logs, now, MAX_LOG_AGE, MAX_LOG_BYTES, followed);
-            if let Err(error) = cleaned {
-                self.said.once(format!("cannot clean: {error}"), &mut out);
-            }
+            self.clean(disk, now, &mut out);
         }
         out
+    }
+
+    /// The raw files of an old log go before the log does: a stop in between
+    /// then leaves no stream from which the log would be written again.
+    fn clean(&mut self, disk: &mut impl Disk, now: SystemTime, out: &mut Vec<String>) {
+        let old = |age: Option<Duration>| age.is_some_and(|age| age > MAX_LOG_AGE);
+        let held = self.remove_raw(disk, now, old, out);
+        let followed = |run: &OsStr| self.runs.get(run).is_some_and(|run| !run.ended);
+        let cleaned = clean_but(&self.logs, now, MAX_LOG_AGE, MAX_LOG_BYTES, followed, &held);
+        if let Err(error) = cleaned {
+            self.said.once(format!("cannot clean: {error}"), out);
+        }
+        self.remove_raw(disk, now, |age| age.is_none(), out);
+    }
+
+    /// Removes the raw files of each ended run whose log is `due` by its age,
+    /// which is `None` if the log is not there. Gives the runs where that
+    /// failed.
+    fn remove_raw(
+        &mut self,
+        disk: &mut impl Disk,
+        now: SystemTime,
+        due: impl Fn(Option<Duration>) -> bool,
+        out: &mut Vec<String>,
+    ) -> BTreeSet<OsString> {
+        let mut failed = BTreeSet::new();
+        for (name, run) in self.runs.iter_mut().filter(|(_, run)| run.ended) {
+            let removed = log_age(&self.logs.join(name).join(LOG), now).and_then(|age| {
+                if due(age) {
+                    remove_run(disk, &self.streams.join(name))
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = removed {
+                failed.insert(name.clone());
+                let message = format!("run {name:?}: cannot remove the raw output: {error}");
+                run.said.once(message, out);
+            }
+        }
+        failed
     }
 
     /// Adds the run folders that have an `about.json` and are not known.
@@ -122,6 +163,7 @@ impl Watch {
                 let run = Watched {
                     follower: Follower::new(&folder, &self.logs),
                     failed: None,
+                    ended: false,
                     left_alone: false,
                     said: Said::default(),
                 };
@@ -146,7 +188,7 @@ impl Watched {
             fs::symlink_metadata(streams.join(name))
                 .is_err_and(|error| error.kind() == ErrorKind::NotFound)
         };
-        if self.left_alone {
+        if self.ended || self.left_alone {
             return !gone();
         }
         // A folder that is gone is not waited for.
@@ -156,7 +198,11 @@ impl Watched {
         self.failed = None;
         match self.follower.look(disk, now) {
             Ok(Look::Going) => true,
-            Ok(Look::Ended | Look::Gone) => false,
+            Ok(Look::Ended) => {
+                self.ended = true;
+                true
+            }
+            Ok(Look::Gone) => false,
             Ok(Look::LeftAlone) => {
                 self.left_alone = true;
                 let message = format!(
@@ -174,6 +220,21 @@ impl Watched {
             }
         }
     }
+}
+
+/// How long ago the log last changed, or `None` if there is nothing at its
+/// path. A time after `now` counts as `now`, and so does what is no plain file.
+fn log_age(log: &Path, now: SystemTime) -> io::Result<Option<Duration>> {
+    let found = match fs::symlink_metadata(log) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        found => found?,
+    };
+    let changed = if found.is_file() {
+        found.modified()?
+    } else {
+        now
+    };
+    Ok(Some(now.duration_since(changed).unwrap_or_default()))
 }
 
 /// Whether `now` is less than `span` after `then`. A clock that went back is

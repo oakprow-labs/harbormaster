@@ -9,7 +9,7 @@ mod unix {
     use std::time::{Duration, Instant, SystemTime};
 
     use harbormaster_atif::{About, End, Entry, Outcome, Reader};
-    use harbormaster_atif_writer::{Disk, MAX_LOG_BYTES, OsDisk, Watch};
+    use harbormaster_atif_writer::{Disk, MAX_LOG_AGE, MAX_LOG_BYTES, OsDisk, Watch};
 
     const LATEST_END: u64 = 4_000_000_000;
     const LINE: &str = concat!(
@@ -85,6 +85,34 @@ mod unix {
             self.logs.join(run).join("log.atif-e.jsonl")
         }
 
+        /// Whether the log has its last line, the end of the run.
+        fn ended(&self, run: &str) -> bool {
+            fs::read_to_string(self.log(run))
+                .is_ok_and(|log| log.ends_with('\n') && log.contains(r#""event_id":"end""#))
+        }
+
+        /// Gives the log this file time.
+        fn changed(&self, run: &str, time: SystemTime) {
+            let file = File::options().write(true).open(self.log(run)).unwrap();
+            file.set_modified(time).unwrap();
+        }
+
+        fn log_time(&self, run: &str) -> SystemTime {
+            fs::metadata(self.log(run)).unwrap().modified().unwrap()
+        }
+
+        /// The writer that follows these folders after another one.
+        fn restart(&self, watch: Watch) -> Watch {
+            drop(watch);
+            let mut next = None;
+            // A program that another test is starting holds the lock for a moment.
+            wait_for("the lock", || {
+                next = Watch::open(&self.streams, &self.logs).ok();
+                next.is_some()
+            });
+            next.unwrap()
+        }
+
         fn watch(&self) -> Watch {
             Watch::open(&self.streams, &self.logs).unwrap()
         }
@@ -150,17 +178,19 @@ mod unix {
         assert!(said[0].contains("\"b\""), "{said:?}");
         for run in ["a", "c"] {
             assert_eq!(ids(&folders.log(run)), expected(1));
-            assert!(!folders.raw(run));
+            assert!(folders.raw(run));
         }
         assert!(folders.raw("b"));
+        assert!(!folders.log("b").exists());
         assert!(look(&mut watch, 110).is_empty());
 
         mode(&folders.logs.join("b"), 0o700);
         assert!(look(&mut watch, 119).is_empty());
-        assert!(folders.raw("b"), "tried again too soon");
+        assert!(folders.raw("b"));
+        assert!(!folders.log("b").exists(), "tried again too soon");
         assert!(look(&mut watch, 120).is_empty());
         assert_eq!(ids(&folders.log("b")), expected(1));
-        assert!(!folders.raw("b"));
+        assert!(folders.raw("b"));
     }
 
     #[test]
@@ -173,7 +203,8 @@ mod unix {
         assert_eq!(look(&mut watch, 100).len(), 1);
         mode(&folders.logs.join("a"), 0o700);
         look(&mut watch, 50);
-        assert!(!folders.raw("a"));
+        assert_eq!(ids(&folders.log("a")), expected(1));
+        assert!(folders.raw("a"));
     }
 
     struct NoSpace;
@@ -244,7 +275,8 @@ mod unix {
         // Not waited for: it is a run that was never seen.
         folders.over("a");
         look(&mut watch, 111);
-        assert!(!folders.raw("a"));
+        assert_eq!(ids(&folders.log("a")), expected(1));
+        assert!(folders.raw("a"));
     }
 
     #[test]
@@ -317,10 +349,12 @@ mod unix {
             assert_eq!(look(&mut watch, seconds).len(), 1);
             assert!(look(&mut watch, seconds + 1).is_empty());
             assert!(folders.raw("a"));
+            assert!(!folders.log("a").exists());
             mode(folder, 0o700);
         }
         assert!(look(&mut watch, 300).is_empty());
-        assert!(!folders.raw("a"));
+        assert_eq!(ids(&folders.log("a")), expected(1));
+        assert!(folders.raw("a"));
     }
 
     #[test]
@@ -344,8 +378,216 @@ mod unix {
         assert!(!folders.log("second").exists());
     }
 
+    #[test]
+    fn an_ended_run_is_not_read_again_while_its_folder_is_there() {
+        let folders = Folders::new("kept");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, 100).is_empty());
+        folders.changed("a", at(50));
+        // A look at the run would now fail on any of these.
+        fs::write(folders.streams.join("a/about.json"), "no run").unwrap();
+        fs::remove_file(folders.streams.join("a/stream.jsonl")).unwrap();
+        private(&folders.streams.join("a/stream.jsonl"));
+        mode(&folders.log("a"), 0o000);
+        for seconds in [101, 120] {
+            assert!(look(&mut watch, seconds).is_empty());
+        }
+        assert_eq!(folders.log_time("a"), at(50));
+    }
+
+    #[test]
+    fn a_removed_log_is_not_written_anew_and_its_raw_output_goes() {
+        let folders = Folders::new("removed");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, 100).is_empty());
+        fs::remove_file(folders.log("a")).unwrap();
+        assert!(look(&mut watch, 101).is_empty());
+        assert!(look(&mut watch, 3699).is_empty());
+        assert!(!folders.log("a").exists());
+        assert!(folders.raw("a"));
+        assert!(look(&mut watch, 3700).is_empty());
+        assert!(!folders.raw("a"));
+        assert!(!folders.log("a").exists());
+        // The name was forgotten with its folder.
+        assert!(look(&mut watch, 3701).is_empty());
+        folders.over("a");
+        assert!(look(&mut watch, 3702).is_empty());
+        assert_eq!(ids(&folders.log("a")), expected(1));
+    }
+
+    const NOW: u64 = 100 * 24 * 60 * 60;
+
+    #[test]
+    fn raw_output_goes_with_a_log_older_than_the_log_age() {
+        let folders = Folders::new("age");
+        let second = Duration::from_secs(1);
+        let changed = [
+            ("under", at(NOW) - (MAX_LOG_AGE - second)),
+            ("at", at(NOW) - MAX_LOG_AGE),
+            ("over", at(NOW) - (MAX_LOG_AGE + second)),
+            ("future", at(NOW) + MAX_LOG_AGE + MAX_LOG_AGE),
+        ];
+        for (run, _) in changed {
+            folders.over(run);
+        }
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, NOW - 3600).is_empty());
+        for (run, time) in changed {
+            folders.changed(run, time);
+        }
+        assert!(look(&mut watch, NOW).is_empty());
+        for (run, _) in changed {
+            let kept = run != "over";
+            assert_eq!(folders.raw(run), kept, "{run}");
+            assert_eq!(folders.log(run).exists(), kept, "{run}");
+        }
+    }
+
+    #[test]
+    fn after_a_restart_an_old_run_is_removed_and_its_log_not_made_anew() {
+        let folders = Folders::new("restart");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, 100).is_empty());
+        folders.changed("a", at(NOW) - MAX_LOG_AGE - MAX_LOG_AGE);
+        let mut watch = folders.restart(watch);
+        assert!(look(&mut watch, NOW).is_empty());
+        assert!(!folders.raw("a"));
+        assert!(!folders.log("a").exists());
+        assert!(look(&mut watch, NOW + 1).is_empty());
+        assert!(!folders.log("a").exists());
+    }
+
+    #[test]
+    fn raw_output_goes_at_once_with_a_log_removed_by_size() {
+        let folders = Folders::new("size");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, NOW - 3600).is_empty());
+        let log = File::options().write(true).open(folders.log("a")).unwrap();
+        log.set_len(2 << 30).unwrap();
+        // Quiet for long enough to count as ended without being read.
+        folders.changed("a", at(NOW - 3 * 24 * 60 * 60));
+        assert!(look(&mut watch, NOW).is_empty());
+        assert!(!folders.log("a").exists());
+        assert!(!folders.raw("a"));
+    }
+
+    /// Cannot remove the files of the run `a`, and sees that the log of a run is
+    /// still there while its files are removed by age.
+    struct Stuck<'a>(&'a Folders);
+
+    impl Disk for Stuck<'_> {
+        fn write(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+            OsDisk.write(file, bytes)
+        }
+
+        fn sync(&mut self, file: &File) -> io::Result<()> {
+            OsDisk.sync(file)
+        }
+
+        fn remove(&mut self, file: &Path) -> io::Result<()> {
+            let run = file.parent().and_then(Path::file_name).unwrap();
+            let run = run.to_str().unwrap();
+            assert!(self.0.log(run).exists(), "the log of {run} went first");
+            if run == "a" {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            OsDisk.remove(file)
+        }
+    }
+
+    #[test]
+    fn a_raw_removal_that_fails_keeps_the_log_and_is_said_once() {
+        let folders = Folders::new("stuck");
+        folders.over("a");
+        folders.over("b");
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, 100).is_empty());
+        for run in ["a", "b"] {
+            folders.changed(run, at(NOW) - MAX_LOG_AGE - MAX_LOG_AGE);
+        }
+        let said = watch.look(&mut Stuck(&folders), at(NOW));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("\"a\""), "{said:?}");
+        assert!(folders.raw("a") && folders.log("a").exists());
+        assert!(!folders.raw("b") && !folders.log("b").exists());
+
+        let said = watch.look(&mut Stuck(&folders), at(NOW + 3600));
+        assert!(said.is_empty(), "{said:?}");
+        assert!(folders.raw("a") && folders.log("a").exists());
+
+        assert!(look(&mut watch, NOW + 7200).is_empty());
+        assert!(!folders.raw("a") && !folders.log("a").exists());
+    }
+
+    struct NoRemoval;
+
+    impl Disk for NoRemoval {
+        fn write(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+            OsDisk.write(file, bytes)
+        }
+
+        fn sync(&mut self, file: &File) -> io::Result<()> {
+            OsDisk.sync(file)
+        }
+
+        fn remove(&mut self, _: &Path) -> io::Result<()> {
+            Err(ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    #[test]
+    fn a_log_kept_for_its_raw_output_still_goes_by_size() {
+        let folders = Folders::new("held");
+        folders.over("a");
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, 100).is_empty());
+        let log = File::options().write(true).open(folders.log("a")).unwrap();
+        log.set_len(2 << 30).unwrap();
+        folders.changed("a", at(NOW) - MAX_LOG_AGE - MAX_LOG_AGE);
+        assert_eq!(watch.look(&mut NoRemoval, at(NOW)).len(), 1);
+        assert!(!folders.log("a").exists());
+        assert!(folders.raw("a"));
+    }
+
+    #[test]
+    fn a_run_that_is_not_ended_keeps_its_raw_output() {
+        let folders = Folders::new("open");
+        folders.start("going", 1);
+        folders.over("alone");
+        private(&folders.logs.join("alone"));
+        fs::write(folders.log("alone"), "not a record\n").unwrap();
+        folders.over("broken");
+        private(&folders.logs.join("broken"));
+        fs::write(folders.log("broken"), "").unwrap();
+        mode(&folders.logs.join("broken"), 0o777);
+        let mut watch = folders.watch();
+        assert_eq!(look(&mut watch, NOW - 3600).len(), 2);
+        for run in ["going", "alone", "broken"] {
+            folders.changed(run, at(NOW) - MAX_LOG_AGE - MAX_LOG_AGE);
+        }
+        look(&mut watch, NOW);
+        for run in ["going", "alone"] {
+            assert!(folders.log(run).exists(), "{run}");
+            fs::remove_file(folders.log(run)).unwrap();
+        }
+        look(&mut watch, NOW + 3600);
+        for run in ["going", "alone", "broken"] {
+            assert!(
+                folders.streams.join(run).join("stream.jsonl").exists(),
+                "{run}"
+            );
+            assert!(
+                folders.streams.join(run).join("about.json").exists(),
+                "{run}"
+            );
+        }
+    }
+
     const DAY: u64 = 24 * 60 * 60;
-    const NOW: u64 = 100 * DAY;
 
     fn dated(path: &Path, seconds: u64) {
         let file = File::options().write(true).open(path).unwrap();
@@ -440,7 +682,8 @@ mod unix {
         assert!(look(&mut watch, 101).is_empty());
         folders.over("a");
         assert!(look(&mut watch, 102).is_empty());
-        assert!(!folders.raw("a"));
+        assert_eq!(ids(&folders.log("a")), expected(1));
+        assert!(folders.raw("a"));
     }
 
     // A run that is still followed keeps its log, so a clean shows which runs
@@ -472,7 +715,7 @@ mod unix {
 
     #[test]
     fn a_log_that_cannot_be_cleaned_is_said() {
-        let folders = Folders::new("stuck");
+        let folders = Folders::new("uncleanable");
         let stuck = folders.logs.join("a");
         private(&stuck);
         fs::write(folders.log("a"), "{}\n").unwrap();
@@ -522,7 +765,8 @@ mod unix {
         let _first = Running::start(&folders);
         wait_for("the lock", || folders.logs.join("follow.lock").exists());
         folders.over("a");
-        wait_for("the first", || !folders.raw("a"));
+        wait_for("the first", || folders.ended("a"));
+        assert!(folders.raw("a"));
         let mut second = Running::start(&folders);
         wait_for("the second", || second.0.try_wait().unwrap().is_some());
         assert_eq!(second.0.wait().unwrap().code(), Some(2));
@@ -552,7 +796,8 @@ mod unix {
         }
         folders.end("a");
         let _running = Running::start(&folders);
-        wait_for("the end", || !folders.raw("a"));
+        wait_for("the end", || folders.ended("a"));
+        assert!(folders.raw("a"));
         assert_eq!(ids(&folders.log("a")), expected(PART * PARTS));
     }
 }
