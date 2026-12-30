@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use harbormaster_waker::run::{End, RunError};
 use serde_json::Value;
@@ -519,4 +520,257 @@ async fn a_streams_folder_that_becomes_a_link_to_the_state_gets_nothing() {
     assert_eq!(said.matches("without a stream").count(), 1, "{said}");
     assert_eq!(fs::read_dir(&raw).unwrap().count(), 0);
     waker.quit().await.unwrap();
+}
+
+/// What `end.json` in this run folder says.
+fn end_of(folder: &Path) -> Value {
+    let text = fs::read_to_string(folder.join("end.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn end(outcome: &str, cut: bool) -> Value {
+    serde_json::json!({"format": 1, "outcome": outcome, "cut": cut})
+}
+
+fn names_in(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A script that says `here` and goes on until there is a file `go` in its folder.
+const WAITS: &str = "echo here; while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done";
+
+/// Waits until the run of `pc/{name}` has said `here`, and gives its folder.
+async fn going(streams: &Folder, name: &str) -> PathBuf {
+    let start = format!("pc_{name}-");
+    until("the stream of the run", || {
+        let names = streams.names(&start);
+        names.len() == 1 && streams.read(&format!("{}/stream.jsonl", names[0])) == "here\n"
+    })
+    .await;
+    run_folder(streams, &start)
+}
+
+#[tokio::test]
+async fn a_good_and_a_bad_end_are_written_beside_the_stream() {
+    for (script, outcome) in [("echo out", "completed"), ("echo out; exit 3", "failed")] {
+        let (server, mut client) = board().await;
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        let text = keeping(&streams.0, &streamed("pc/alice", &work, script));
+        let waker = Waker::start(server, config(&text), &state);
+        task(&mut client, "t1", "pc/alice").await;
+        waker.says("pc/alice: the run ").await;
+        let folder = run_folder(&streams, "pc_alice-");
+        assert_eq!(end_of(&folder), end(outcome, false));
+        assert_eq!(mode(&folder.join("end.json")), 0o600);
+        let names = names_in(&folder);
+        assert_eq!(names, ["about.json", "end.json", "stream.jsonl"]);
+        waker.quit().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_takes_too_long_has_failed() {
+    let (server, mut client) = board().await;
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let text = keeping(&streams.0, &streamed("pc/alice", &work, WAITS));
+    let mut config = config(&text);
+    config.sessions[0].limits.run_time = Duration::from_secs(3);
+    let waker = Waker::start(server, config, &state);
+    task(&mut client, "t1", "pc/alice").await;
+    waker.says("the run failed: it took too long").await;
+    let folder = run_folder(&streams, "pc_alice-");
+    assert_eq!(end_of(&folder), end("failed", false));
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_that_the_waker_ends_as_it_ends_is_cancelled() {
+    let (server, mut client) = board().await;
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let text = keeping(&streams.0, &streamed("pc/alice", &work, WAITS));
+    let waker = Waker::start(server, config(&text), &state);
+    task(&mut client, "t1", "pc/alice").await;
+    let folder = going(&streams, "alice").await;
+    assert!(!folder.join("end.json").exists());
+    assert!(matches!(waker.quit().await, Ok(End::Quit)));
+    assert_eq!(end_of(&folder), end("cancelled", false));
+}
+
+#[tokio::test]
+async fn an_end_says_that_the_stream_reached_its_limit() {
+    for (bytes, cut) in [(MOST_STREAM, false), (MOST_STREAM + 1, true)] {
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        let script = format!("head -c {bytes} /dev/zero");
+        one_run(&streams, &work, &state, &script).await;
+        let folder = run_folder(&streams, "pc_alice-");
+        assert_eq!(end_of(&folder), end("completed", cut), "{bytes}");
+    }
+}
+
+#[tokio::test]
+async fn an_end_says_that_a_write_of_the_stream_failed() {
+    let (server, mut client) = board().await;
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let script = "head -c 1000000 /dev/zero";
+    let text = keeping(&streams.0, &streamed("pc/alice", &work, script));
+    let _waker = with_small_files(server, &text, &state);
+    task(&mut client, "t1", "pc/alice").await;
+    until("the end of the run", || {
+        state.read("said").contains("pc/alice: the run is over")
+    })
+    .await;
+    let folder = run_folder(&streams, "pc_alice-");
+    assert_eq!(end_of(&folder), end("completed", true));
+}
+
+/// Something that left the group keeps the output open, and may write after the run.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_end_comes_after_the_last_byte_of_the_stream() {
+    let cases = [
+        // It writes soon after the run, while the output is still read.
+        (
+            "setsid sh -c 'sleep 0.8; echo late' </dev/null & sleep 0.5",
+            "late\n",
+            false,
+        ),
+        // It does not let go, so the reading is stopped.
+        (
+            "setsid sleep 30 </dev/null & echo $! > left; sleep 0.5",
+            "",
+            true,
+        ),
+    ];
+    for (script, said, cut) in cases {
+        let (server, mut client) = board().await;
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        let text = keeping(&streams.0, &streamed("pc/alice", &work, script));
+        let waker = Waker::start(server, config(&text), &state);
+        task(&mut client, "t1", "pc/alice").await;
+        until("the end of the run", || {
+            let names = streams.names("pc_alice-");
+            names.len() == 1 && streams.0.join(&names[0]).join("end.json").exists()
+        })
+        .await;
+        let folder = run_folder(&streams, "pc_alice-");
+        let stream = fs::read_to_string(folder.join("stream.jsonl")).unwrap();
+        let left = work.read("left");
+        if !left.is_empty() {
+            let sent = Command::new("kill").arg(left.trim()).status();
+            assert!(sent.unwrap().success());
+        }
+        assert_eq!(stream, said, "{script}");
+        assert_eq!(end_of(&folder), end("completed", cut), "{script}");
+        waker.quit().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_run_folder_that_vanished_does_not_matter() {
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let script = format!("rm -r {}/pc_alice-*", streams.0.display());
+    let said = one_run(&streams, &work, &state, &script).await;
+    assert!(!said.contains("not written"), "{said}");
+    assert!(streams.names("").is_empty());
+}
+
+#[tokio::test]
+async fn an_end_that_cannot_be_written_is_said_and_stops_nothing() {
+    let (server, mut client) = board().await;
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let script = format!("mkdir $(echo {}/pc_alice-*)/end.json", streams.0.display());
+    let text = keeping(&streams.0, &streamed("pc/alice", &work, &script));
+    let waker = Waker::start(server, config(&text), &state);
+    task(&mut client, "t1", "pc/alice").await;
+    waker.says("pc/alice: the run is over").await;
+    let said = waker.said();
+    let line = "pc/alice: the end of the run is not written: ";
+    assert_eq!(said.matches(line).count(), 1, "{said}");
+    let folder = run_folder(&streams, "pc_alice-");
+    let names = names_in(&folder);
+    assert_eq!(names, ["about.json", "end.json", "stream.jsonl"]);
+    assert!(matches!(waker.quit().await, Ok(End::Quit)));
+}
+
+/// The next waker did not see the end, whether the run ended before it started or after.
+#[tokio::test]
+async fn a_run_of_a_killed_waker_is_lost() {
+    for ends_first in [false, true] {
+        let (server, mut client) = board().await;
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        let text = keeping(&streams.0, &streamed("pc/alice", &work, WAITS));
+        let program = Program::start(server, &text, &state);
+        task(&mut client, "t1", "pc/alice").await;
+        let folder = going(&streams, "alice").await;
+        until("the group on disk", || {
+            state.read("state").contains("group")
+        })
+        .await;
+        program.kill();
+        // An older run of the session, whose end nobody wrote either.
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let (session, _) = name.rsplit_once('-').unwrap();
+        let older = format!("{session}-1");
+        plant(&streams, &older, 0);
+        // As a waker leaves it that dies while it writes.
+        fs::write(folder.join("end.json.new"), "{").unwrap();
+        if ends_first {
+            work.write("go", "");
+            // The lock goes with the last process of the run.
+            let lock = File::open(state.0.join(&state.names("run-")[0])).unwrap();
+            until("the end of the agent", || lock.try_lock().is_ok()).await;
+        }
+        let waker = Waker::start(server, config(&text), &state);
+        if !ends_first {
+            waker.says("a run from before is not over").await;
+            assert!(!folder.join("end.json").exists());
+            work.write("go", "");
+        }
+        waker.says("nobody saw how it ended").await;
+        assert_eq!(end_of(&folder), end("lost", true));
+        let names = names_in(&folder);
+        assert_eq!(names, ["about.json", "end.json", "stream.jsonl"]);
+        assert!(!streams.0.join(&older).join("end.json").exists());
+        waker.quit().await.unwrap();
+    }
+}
+
+/// A waker that dies after it wrote the end and before it wrote the state.
+#[tokio::test]
+async fn an_end_that_is_there_is_not_written_again_as_lost() {
+    let (server, mut client) = board().await;
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let text = keeping(&streams.0, &streamed("pc/alice", &work, WAITS));
+    let program = Program::start(server, &text, &state);
+    task(&mut client, "t1", "pc/alice").await;
+    let folder = going(&streams, "alice").await;
+    until("the group on disk", || {
+        state.read("state").contains("group")
+    })
+    .await;
+    program.kill();
+    let written = r#"{"format":1,"outcome":"completed","cut":false}"#;
+    fs::write(folder.join("end.json"), written).unwrap();
+    let waker = Waker::start(server, config(&text), &state);
+    work.write("go", "");
+    waker.says("nobody saw how it ended").await;
+    assert_eq!(end_of(&folder), end("completed", false));
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_is_left_of_a_half_written_end_is_removed_with_its_folder() {
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    for start in 1..=100 {
+        plant(&streams, &old("old", start), 0);
+    }
+    streams.write(&format!("{}/end.json.new", old("old", 1)), "{");
+    one_run(&streams, &work, &state, "echo out").await;
+    assert!(!streams.0.join(old("old", 1)).exists());
+    assert_eq!(streams.names("pc_alice-").len(), 1);
 }
