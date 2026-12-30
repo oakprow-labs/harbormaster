@@ -105,6 +105,38 @@ impl Note {
     }
 }
 
+/// Which notes [`Client::list_recent_notes`] gives. The default is the newest 20 of all.
+/// Only what is set is sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoteFilter {
+    /// Only notes of exactly this author. Case counts.
+    pub author: Option<String>,
+    /// Only notes of exactly this kind. Case counts.
+    pub kind: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
+}
+
+/// A note as [`Client::list_recent_notes`] gives it: with the start of its body only.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct NoteSummary {
+    pub id: String,
+    /// Unix seconds, by the writer's clock.
+    pub ts: i64,
+    pub author: String,
+    pub kind: String,
+    /// As [`Note::task`].
+    pub task: Option<String>,
+    /// As [`Note::received_at`].
+    pub received_at: Option<i64>,
+    /// The first 200 characters of the body, or all of a shorter one.
+    pub body_start: String,
+    /// The length of the whole body in bytes.
+    pub body_bytes: u64,
+}
+
 /// A task that one owner can claim.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[non_exhaustive]
@@ -403,6 +435,29 @@ impl Client {
     pub async fn list_notes(&mut self, task: &str) -> Result<Vec<Note>, Error> {
         self.field(json!({"op": "list_notes", "task": task}), "notes")
             .await
+    }
+
+    /// The newest notes first, each with the start of its body; [`Client::get_note`] has
+    /// the whole of it. The order goes by `ts`, the writers' clocks, then by id in the
+    /// order of its bytes, so a note with a `ts` far ahead stays in front, and one with a
+    /// `ts` far behind drops out. There is no way past the limit of the filter. A limit
+    /// under 0 or over 200, or U+0000 in a filter, is [`Error::Refused`] with the code
+    /// `invalid`. A server that is too old to know this request gives [`Error::Server`].
+    pub async fn list_recent_notes(
+        &mut self,
+        filter: &NoteFilter,
+    ) -> Result<Vec<NoteSummary>, Error> {
+        let mut request = json!({"op": "list_recent_notes"});
+        if let Some(author) = &filter.author {
+            request["author"] = author.as_str().into();
+        }
+        if let Some(kind) = &filter.kind {
+            request["kind"] = kind.as_str().into();
+        }
+        if let Some(limit) = filter.limit {
+            request["limit"] = limit.into();
+        }
+        self.field(request, "notes").await
     }
 
     pub async fn get_note(&mut self, id: &str) -> Result<Option<Note>, Error> {

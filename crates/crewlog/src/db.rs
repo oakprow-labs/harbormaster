@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{
-    CheckpointTask, Created, Error, NewTask, Note, PgStore, Repo, Snapshot, Store, Task, TursoStore,
+    CheckpointTask, Created, Error, NewTask, Note, NoteFilter, NoteSummary, PgStore, Repo,
+    Snapshot, Store, Task, TursoStore,
 };
 
 /// A store opened from a URL; see [`connect`].
@@ -312,6 +313,12 @@ impl Store for Db {
         match self {
             Db::Turso(s) => s.list_notes(task_id).await,
             Db::Postgres(s) => s.list_notes(task_id).await,
+        }
+    }
+    async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
+        match self {
+            Db::Turso(s) => s.list_recent_notes(filter).await,
+            Db::Postgres(s) => s.list_recent_notes(filter).await,
         }
     }
 }

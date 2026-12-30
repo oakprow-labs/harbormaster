@@ -88,6 +88,150 @@ async fn notes_can_be_inserted_fetched_counted_and_searched() {
 }
 
 #[tokio::test]
+async fn recent_notes_are_newest_first_with_filters_and_a_limit() {
+    let mut c = start().await;
+    for i in 1..=25 {
+        let author = if i % 2 == 0 { "ann" } else { "bob" };
+        let kind = if i % 3 == 0 {
+            "decision"
+        } else {
+            "observation"
+        };
+        let insert = json!({"op":"insert_note","id":format!("n{i:02}"),"ts":i,
+            "author":author,"kind":kind,"body":"x"});
+        assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    }
+    let ids = |r: &Value| -> Vec<String> {
+        r["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = c.ask(json!({"op":"list_recent_notes"})).await;
+    let got = ids(&all);
+    assert_eq!(got.len(), 20);
+    assert_eq!(got[0], "n25");
+    assert_eq!(got[19], "n06");
+
+    let r = c.ask(json!({"op":"list_recent_notes","limit":3})).await;
+    assert_eq!(ids(&r), ["n25", "n24", "n23"]);
+    let r = c
+        .ask(json!({"op":"list_recent_notes","author":"ann","limit":4}))
+        .await;
+    assert_eq!(ids(&r), ["n24", "n22", "n20", "n18"]);
+    let r = c
+        .ask(json!({"op":"list_recent_notes","kind":"decision","limit":4}))
+        .await;
+    assert_eq!(ids(&r), ["n24", "n21", "n18", "n15"]);
+    let r = c
+        .ask(json!({"op":"list_recent_notes","author":"ann","kind":"decision","limit":3}))
+        .await;
+    assert_eq!(ids(&r), ["n24", "n18", "n12"]);
+    let r = c
+        .ask(json!({"op":"list_recent_notes","author":"nobody"}))
+        .await;
+    assert_eq!(ids(&r), Vec::<String>::new());
+    let r = c
+        .ask(json!({"op":"list_recent_notes","kind":"other"}))
+        .await;
+    assert_eq!(ids(&r), Vec::<String>::new());
+    let r = c.ask(json!({"op":"list_recent_notes","limit":0})).await;
+    assert_eq!(ids(&r), Vec::<String>::new());
+    let r = c
+        .ask(json!({"op":"list_recent_notes","author":null,"kind":null,"limit":null}))
+        .await;
+    assert_eq!(ids(&r), got);
+    let r = c.ask(json!({"op":"list_recent_notes","limit":200})).await;
+    assert_eq!(ids(&r).len(), 25);
+
+    for limit in [-1, 201, i64::MAX] {
+        let r = c.ask(json!({"op":"list_recent_notes","limit":limit})).await;
+        assert_eq!(r["code"], "invalid", "{limit}: {r}");
+        assert!(r["error"].as_str().unwrap().contains("limit"), "{r}");
+    }
+    let before = c.ask(json!({"op":"count_notes"})).await;
+    for (request, says) in [
+        (
+            json!({"op":"list_recent_notes","limit":1.5}),
+            "invalid type",
+        ),
+        (json!({"op":"list_recent_notes","author":5}), "invalid type"),
+        (
+            json!({"op":"list_recent_notes","kind":null,"extra":true}),
+            "unknown field `extra`",
+        ),
+    ] {
+        let r = c.ask(request).await;
+        let text = r["error"].as_str().unwrap();
+        assert!(
+            text.starts_with("bad request: ") && text.contains(says),
+            "{r}"
+        );
+        assert_eq!(r.get("code"), None, "{r}");
+    }
+    assert_eq!(c.ask(json!({"op":"count_notes"})).await, before);
+}
+
+/// A note can be almost 1 MiB, so the list has only the start of each body.
+#[tokio::test]
+async fn recent_notes_have_the_start_of_each_body_and_its_length() {
+    let mut c = start().await;
+    let body = "z".repeat(900_000);
+    let insert =
+        json!({"op":"insert_note","id":"big","ts":7,"author":"ann","kind":"k","body":body});
+    assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    let mut r = c.ask(json!({"op":"list_recent_notes"})).await;
+    let arrived = r["notes"][0]["received_at"].take();
+    assert!(arrived.is_i64(), "{arrived}");
+    let wanted = json!({"notes":[{"id":"big","ts":7,"author":"ann","kind":"k","task":null,
+        "received_at":null,"body_start":"z".repeat(200),"body_bytes":900_000}]});
+    assert_eq!(r, wanted);
+
+    let task = json!({"op":"insert_task","id":"t1","title":"x"});
+    assert_eq!(c.ask(task).await, json!({"ok": true}));
+    let insert = json!({"op":"insert_note_on_task","id":"on-task","ts":8,"author":"ann",
+        "kind":"k","body":"x","task":"t1"});
+    assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    let r = c.ask(json!({"op":"list_recent_notes","limit":1})).await;
+    assert_eq!(r["notes"][0]["task"], "t1", "{r}");
+}
+
+#[tokio::test]
+async fn recent_notes_break_ties_by_id_and_keep_negative_times() {
+    let mut c = start().await;
+    for (id, ts, author, kind) in [
+        ("a", -5, "ann", "decision"),
+        ("b", 0, "ann", "decision"),
+        ("c", 0, "bob", "decision"),
+        ("d", -5, "bob", "handoff"),
+    ] {
+        let insert = json!({"op":"insert_note","id":id,"ts":ts,
+            "author":author,"kind":kind,"body":"x"});
+        assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    }
+    let ids = |r: &Value| -> Vec<String> {
+        r["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let r = c.ask(json!({"op":"list_recent_notes"})).await;
+    assert_eq!(ids(&r), ["c", "b", "d", "a"]);
+    let r = c
+        .ask(json!({"op":"list_recent_notes","author":"ann"}))
+        .await;
+    assert_eq!(ids(&r), ["b", "a"]);
+    let r = c
+        .ask(json!({"op":"list_recent_notes","kind":"decision"}))
+        .await;
+    assert_eq!(ids(&r), ["c", "b", "a"]);
+}
+
+#[tokio::test]
 async fn a_leased_claim_can_be_extended_by_its_owner_and_taken_over_once_it_expires() {
     let mut c = start().await;
     c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))

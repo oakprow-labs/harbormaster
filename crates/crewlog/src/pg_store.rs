@@ -10,8 +10,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, UNFINISHED_INDEX, links, numbered_placeholders,
+    Blocker, Claims, Created, Error, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter,
+    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -148,6 +149,19 @@ fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
         body: row.try_get(4)?,
         task: row.try_get(5)?,
         received_at: row.try_get(6)?,
+    })
+}
+
+fn summary(row: &PgRow) -> Result<NoteSummary, sqlx::Error> {
+    Ok(NoteSummary {
+        id: row.try_get(0)?,
+        ts: row.try_get(1)?,
+        author: row.try_get(2)?,
+        kind: row.try_get(3)?,
+        task: row.try_get(4)?,
+        received_at: row.try_get(5)?,
+        body_start: row.try_get(6)?,
+        body_bytes: row.try_get::<i64, _>(7)?.unsigned_abs(),
     })
 }
 
@@ -1293,5 +1307,20 @@ impl Store for PgStore {
         let sql = format!("SELECT {NOTE} FROM notes WHERE task = $1 ORDER BY ts, id");
         let query = sqlx::query(AssertSqlSafe(sql)).bind(task_id);
         read_all(query, &self.pool, note).await
+    }
+
+    async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
+        let (newest, texts, limit) = crate::recent_notes(filter, " COLLATE \"C\"")?;
+        // The bodies are cut outside, or Postgres cuts every note before it picks.
+        let sql = numbered_placeholders(&format!(
+            "SELECT id, ts, author, kind, task, received_at,
+             left(body, {NOTE_START_CHARS}), octet_length(body)::bigint
+             FROM (SELECT * FROM notes{newest}) n ORDER BY ts DESC, id COLLATE \"C\" DESC"
+        ));
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        for text in texts {
+            query = query.bind(text);
+        }
+        read_all(query.bind(limit), &self.pool, summary).await
     }
 }
