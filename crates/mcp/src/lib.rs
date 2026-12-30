@@ -268,9 +268,10 @@ fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
 }
 
 /// An id that may be on no task, a holder's name, or a name the caller made up, so it can
-/// be anything and as long as a request. It is shown as in the server's refusal `no_such_task`: cut if it is long, and
-/// written as a Rust string if it is empty or has a space or a character to escape. Unlike
-/// the server, it leaves blank characters such as U+2800 as they are.
+/// be anything and as long as a request. It is shown as in the server's refusal
+/// `no_such_task`: cut if it is long, and written as a Rust string if it is empty or has a
+/// space or a character to escape. Unlike the server, it leaves blank characters such as
+/// U+2800 as they are.
 fn shown_id(id: &str) -> String {
     let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
     let quoted = format!("{start:?}");
