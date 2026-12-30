@@ -93,6 +93,21 @@ fn is_blank(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'
 }
 
+/// Past blanks, and past the `\` that continues a line.
+fn past_blanks(text: &str, mut from: usize) -> usize {
+    loop {
+        from = run_end(text, from, is_blank);
+        let rest = &text[from..];
+        let Some(next) = ["\\\n", "\\\r\n"]
+            .iter()
+            .find(|end| rest.starts_with(**end))
+        else {
+            return from;
+        };
+        from += next.len();
+    }
+}
+
 /// A block that has no end line is masked to the end of the text.
 fn private_keys(text: &str, found: &mut Vec<Found>) {
     let dashes = "-".repeat(5);
@@ -264,15 +279,15 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     // As in `env["API_KEY"] = …`.
     at += usize::from(rest(at).starts_with(']'));
     at = run_end(text, at, is_blank);
-    let separator = [":=", "=>", "===", "==", "=", ":"]
+    let separator = [":=", "+=", "?=", "=>", "===", "==", "=", ":"]
         .into_iter()
         .find(|separator| rest(at).starts_with(separator) && !rest(at).starts_with("::"));
     let flag = separator.is_none()
         && text[start..end].starts_with("--")
         && text[end..].starts_with([' ', '\t']);
     let at = match separator {
-        Some(separator) => run_end(text, at + separator.len(), is_blank),
-        None if flag => run_end(text, end, is_blank),
+        Some(separator) => past_blanks(text, at + separator.len()),
+        None if flag => past_blanks(text, end),
         None => return None,
     };
     // The next flag or a redirection, not a value.
@@ -284,18 +299,18 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     }
     let mut value = value_at(text, at);
     let first = &text[value.clone()];
-    let unquoted = value.start == at;
     if ["bearer", "basic", "token"]
         .iter()
         .any(|scheme| first.eq_ignore_ascii_case(scheme))
     {
-        if unquoted && text[value.end..].starts_with([' ', '\t']) {
+        // A quoted value never ends before a blank.
+        if text[value.end..].starts_with([' ', '\t']) {
             value = value_at(text, run_end(text, value.end, is_blank));
         } else if !name.contains("PASSWORD") {
             // As in `"token_type": "bearer"`.
             return None;
         }
-    } else if separator == Some(":") && unquoted && TYPES.contains(&first) {
+    } else if separator == Some(":") && TYPES.contains(&first) {
         // As in `password: str = "…"`.
         let equals = run_end(text, value.end, is_blank);
         if text[equals..].starts_with('=') {
@@ -303,9 +318,12 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
         }
     }
     let secret = &text[value.clone()];
+    let empty = ["null", "true", "false", "None", "nil"];
     let harmless = secret.bytes().all(|byte| b"{}[]()|<>&".contains(&byte))
-        // A count such as `token_count = 12`.
-        || (!name.contains("PASSWORD") && secret.bytes().all(|byte| byte.is_ascii_digit()))
+        // A count such as `token_count = 12`, or JSON such as `"token": null`.
+        || (!name.contains("PASSWORD")
+            && (secret.bytes().all(|byte| byte.is_ascii_digit())
+                || (value.start == at && empty.contains(&secret))))
         || secret
             .strip_prefix(GONE.trim_end_matches(']'))
             .is_some_and(|left| left.bytes().all(|byte| b"],;)}".contains(&byte)));
@@ -332,10 +350,20 @@ fn closing(text: &str, from: usize, quote: u8, escapes: usize) -> usize {
 }
 
 /// A quoted value ends at its quote or line; any other at a blank or quote.
+/// The `f` of `f"…"` and the like is not part of it.
 fn value_at(text: &str, from: usize) -> Range<usize> {
-    let open = run_end(text, from, |byte| byte == b'\\');
+    let mut open = run_end(text, from, |byte| byte == b'\\');
+    let escapes = open - from;
+    let prefix = text.as_bytes()[open..]
+        .iter()
+        .take(3)
+        .take_while(|byte| b"bfruBFRU$#".contains(byte))
+        .count();
+    if matches!(text.as_bytes().get(open + prefix), Some(b'"' | b'\'')) {
+        open += prefix;
+    }
     match text.as_bytes().get(open) {
-        Some(&quote @ (b'"' | b'\'')) => open + 1..closing(text, open + 1, quote, open - from),
+        Some(&quote @ (b'"' | b'\'')) => open + 1..closing(text, open + 1, quote, escapes),
         _ => {
             let end = run_end(text, from, |byte| {
                 !byte.is_ascii_whitespace() && byte != b'"' && byte != b'\''
