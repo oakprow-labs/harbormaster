@@ -61,12 +61,7 @@ fn how_a_run_ended() {
 fn another_format_and_damaged_files_are_refused() {
     let end = r#""outcome":"failed","cut":false"#;
     assert!(End::from_json(format!(r#"{{"format":1,{end}}}"#).as_bytes()).is_ok());
-    for format in [
-        "",
-        r#""format":0,"#,
-        r#""format":2,"#,
-        r#""format":"1","#,
-    ] {
+    for format in ["", r#""format":0,"#, r#""format":2,"#, r#""format":"1","#] {
         let text = format!("{{{format}{end}}}");
         let error = End::from_json(text.as_bytes()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{text}");
@@ -80,8 +75,8 @@ fn another_format_and_damaged_files_are_refused() {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{name}-{}", std::process::id()));
+    let path =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     create_folder(&path).unwrap();
     path
 }
