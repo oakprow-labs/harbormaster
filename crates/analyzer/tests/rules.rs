@@ -361,8 +361,8 @@ fn incomplete(log: &Log) -> Vec<&'static str> {
 
 #[test]
 fn the_tenth_unreadable_line_makes_the_log_incomplete() {
-    let mut log = Log::default();
-    log.lines = vec!["not json".to_owned(); 9];
+    let lines = vec!["not json".to_owned(); 9];
+    let mut log = Log { lines, calls: 0 };
     assert_eq!(incomplete(&log), [""; 0]);
     log.lines.push("not json".to_owned());
     assert_eq!(incomplete(&log), ["unreadable"]);
@@ -397,8 +397,8 @@ fn the_counts_and_status_of_a_run_make_the_log_incomplete() {
 
 #[test]
 fn a_line_that_is_too_long_makes_the_log_incomplete() {
-    let mut log = Log::default();
-    log.lines = vec![" ".repeat(harbormaster_atif::MAX_LINE_BYTES + 1)];
+    let lines = vec![" ".repeat(harbormaster_atif::MAX_LINE_BYTES + 1)];
+    let log = Log { lines, calls: 0 };
     assert_eq!(incomplete(&log), ["long-line"]);
 }
 
