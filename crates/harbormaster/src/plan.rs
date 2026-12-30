@@ -93,6 +93,9 @@ pub fn read(text: &str) -> Plan {
         if !at_margin {
             if let Some((.., end)) = found.last_mut().filter(|_| inside) {
                 *end = line;
+            } else if is_box(trimmed) {
+                // `near` stays: a dependency line below may still be the last item's.
+                report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
             }
         } else if let Some((item, words)) = header(raw, line) {
             found.push((item, words, line));
@@ -100,8 +103,10 @@ pub fn read(text: &str) -> Plan {
         } else {
             inside = false;
             let starts = ["- [", "* [", "+ ["];
-            if starts.iter().any(|start| raw.starts_with(start)) {
-                near = false;
+            let broken = starts.iter().any(|start| raw.starts_with(start));
+            if broken || is_box(raw) {
+                // A box of another shape may be a step, as in the indented case.
+                near &= !broken;
                 report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
             }
         }
@@ -112,6 +117,25 @@ pub fn read(text: &str) -> Plan {
 fn report(problems: &mut Vec<Problem>, line: usize, message: impl Into<String>) {
     let message = message.into();
     problems.push(Problem { line, message });
+}
+
+/// Whether the line starts a bulleted or numbered entry with a checkbox, however it is spaced.
+/// A digit between the brackets makes a reference, not a checkbox.
+fn is_box(line: &str) -> bool {
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after_marker = if number.len() < line.len() {
+        number.strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    after_marker
+        .and_then(|rest| rest.trim_start().strip_prefix('['))
+        .and_then(|rest| rest.split_once(']'))
+        .is_some_and(|(mark, rest)| {
+            mark.chars().count() <= 1
+                && !mark.starts_with(|c: char| c.is_ascii_digit())
+                && !rest.starts_with('(')
+        })
 }
 
 /// The item whose first line is `raw`, and the words after its title.

@@ -12,7 +12,8 @@ use crate::place::{
     Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, server, task, until,
 };
 use crate::restart::{
-    Program, Scene, WAITS, leaves_a_run_without_a_group, leaves_its_number_to_another_program,
+    Program, Scene, WAITS, dies_before_the_start, leaves_a_run_without_a_group,
+    leaves_its_number_to_another_program,
 };
 use crate::scripted;
 
@@ -344,6 +345,16 @@ async fn stop_now_leaves_another_program_alone_and_says_so() {
     assert_eq!(other.try_wait().unwrap(), None);
     drop(other.stdin.take());
     assert!(other.wait().unwrap().success());
+}
+
+/// A run that was over before `stop --now` is noted as over, not left marked as running.
+#[tokio::test]
+async fn stop_now_notes_a_run_that_is_already_over_as_over() {
+    let mut scene = Scene::new().await;
+    dies_before_the_start(&mut scene).await;
+    well(&["stop", "--now", &scene.addr(), scene.folder()]).await;
+    let status = scene.status().await;
+    assert!(!status.contains("a run was about to begin"), "{status}");
 }
 
 /// Something has the input of the run, so a second agent could be started beside it.

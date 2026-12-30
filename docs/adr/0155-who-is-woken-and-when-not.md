@@ -72,3 +72,5 @@ All of these are the author's own.
 Tests: `crates/waker/tests`, with a file of format 1 that has to stay readable. That a write survives a power failure is not tested.
 
 Revisit: a request that lists only the notes from a given moment on should replace the search; the change is in `ping.rs` and the polling loop. The limits are defaults in `config.rs` and cheap to change. A change to the state file needs a new number, and an older file is then refused unless it is converted.
+
+Edit (2026-12-30): of copies of one ping, the first with a time of arrival stands for all. Until now a copy without one, from before the server kept that time, came first, and then the later copy started nobody.

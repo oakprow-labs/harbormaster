@@ -170,10 +170,57 @@ fn reports_a_box_that_is_not_an_item() {
         "- [ ] **. T.**",
         "- [ ] **A-1. T**.",
         "- [ ] **A-1. T.",
+        "-  [ ] **A-1. T.**",
+        "- \t[x] **A-1. T.**",
+        "-[ ] **A-1. T.**",
+        "*  [] **A-1. T.**",
+        "1. [ ] **A-1. T.**",
+        "10) [x] A step.",
     ] {
         let plan = read(&format!("{line}\n  Text.\n"));
         assert_eq!(lines(&plan), [1], "{line}");
         assert!(plan.items.is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn reports_an_indented_box_outside_an_item() {
+    for line in [
+        "  - [ ] **A-1. T.** Text.",
+        "\t- [x] **A-1. T.** Text.",
+        "  *  [ ] **A-1. T.** Text.",
+        " + [ ] A step.",
+        "  1. [ ] A step.",
+    ] {
+        let plan = read(&format!("# Plan\n\n{line}\n"));
+        assert_eq!(lines(&plan), [3], "{line}");
+        assert!(plan.items.is_empty(), "{line}");
+    }
+    let plan = read("- Links\n  - [docs](x)\n  -[a](b)\n  - text [ ]\n1. [docs](x)\n1.5 [x] up\n");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    let plan =
+        read("Notes\n  - [1] a footnote\n1. [1] a source\n  - [docs] text\n1. [docs] text\n");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    let plan = after_b("  Text.\n  - [ ] **C-1. Text.**");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    assert_eq!(item(&plan, "A-1").text, "Do.\nText.\n- [ ] **C-1. Text.**");
+}
+
+/// The text went on at the margin, so the dependency line may be the item's.
+#[test]
+fn an_indented_box_does_not_hide_that_an_item_lost_its_dependencies() {
+    let plan = after_b("  Text,\nwrapped.\n  - [ ] A step.\n  _Depends on: B-1._");
+    assert_eq!(lines(&plan), [5, 6]);
+    assert!(!item(&plan, "A-1").importable);
+}
+
+/// The dependency line below such a box may be the item's.
+#[test]
+fn a_box_at_the_margin_does_not_hide_that_an_item_lost_its_dependencies() {
+    for line in ["1. [ ] step", "10) [x] step", "-  [ ] step", "-[ ] step"] {
+        let plan = after_b(&format!("  Text.\n{line}\n  _Depends on: B-1._"));
+        assert_eq!(lines(&plan), [4, 5], "{line}");
+        assert!(!item(&plan, "A-1").importable, "{line}");
     }
 }
 
