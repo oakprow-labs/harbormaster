@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use harbormaster_atif::{Entry, Event, Reader};
 
@@ -161,4 +163,85 @@ fn a_line_over_the_limit_is_unreadable_and_the_rest_is_read() {
     let events = converted("long", stream.as_bytes());
     let end = &events.last().unwrap().1;
     assert_eq!((count(end, "unreadable"), count(end, "unknown")), (1, 2));
+}
+
+#[test]
+fn a_last_line_that_is_blank_or_too_full_is_not_cut() {
+    let blank = converted("blank", b"{\"type\":\"result\",\"is_error\":false}\n  \t");
+    let end = &blank.last().unwrap().1;
+    assert_eq!((count(end, "cut"), count(end, "unreadable")), (0, 0));
+
+    let full = format!("{{\"type\":\"odd\",\"a\":[{}1]}}", "1,".repeat(500_000));
+    let events = converted("full", full.as_bytes());
+    let end = &events.last().unwrap().1;
+    assert_eq!((count(end, "cut"), count(end, "unreadable")), (0, 1));
+}
+
+#[test]
+fn a_stream_without_times_takes_the_date_of_the_file() {
+    let from = fresh("dated.jsonl");
+    fs::write(&from, "{\"type\":\"result\",\"is_error\":false}\n").unwrap();
+    let date = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&from)
+        .unwrap()
+        .set_modified(date)
+        .unwrap();
+    let log = fresh("dated.atif-e.jsonl");
+    assert_eq!(convert(&from, &log), (0, String::new()));
+    for (_, event) in events(&log) {
+        assert_eq!(event.timestamp.as_deref(), Some("2023-11-14T22:13:20.000Z"));
+    }
+}
+
+/// A file size limit of nothing makes every write fail, as a full disk does.
+#[cfg(unix)]
+#[test]
+fn a_log_that_cannot_be_written_whole_is_removed() {
+    let log = fresh("full-disk.atif-e.jsonl");
+    let output = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_harbormaster-atif-writer"))
+        .args(["convert", "claude"])
+        .args([&sample(), &log])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!log.exists());
+}
+
+/// Opening a pipe that nobody writes to waits for ever.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_as_the_stream_is_refused_at_once() {
+    let pipe = fresh("pipe.jsonl");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let log = fresh("pipe.atif-e.jsonl");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster-atif-writer"))
+        .args(["convert", "claude"])
+        .args([&pipe, &log])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the pipe was opened");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(2));
+    assert!(!log.exists());
 }

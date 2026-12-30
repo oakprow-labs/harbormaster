@@ -1,4 +1,4 @@
-use harbormaster_atif::{Event, NAMESPACE, Outcome};
+use harbormaster_atif::{Event, NAMESPACE, Outcome, has_more_values};
 use harbormaster_atif_writer::{Run, Translator};
 use serde_json::{Value, json};
 
@@ -630,4 +630,242 @@ fn the_same_input_gives_the_same_events() {
         fed.all()
     };
     assert_eq!(run(), run());
+}
+
+/// A text whose start and end differ, `over` bytes longer than the limit, and
+/// what is kept of it.
+fn long_text(head: usize, tail: usize, over: usize) -> (String, String) {
+    let (start, end) = ("h".repeat(head), "t".repeat(tail));
+    (
+        format!("{start}{}{end}", "m".repeat(over)),
+        format!("{start}{end}"),
+    )
+}
+
+#[test]
+fn the_agents_text_keeps_its_limit_at_the_start_and_at_the_end() {
+    for over in [0, 1] {
+        let (said, kept) = long_text(1024, 1024, over);
+        let mut fed = Fed::new();
+        let events = fed.line(assistant(1, json!([{"type": "text", "text": said}])));
+        let content = &events.last().unwrap()["step"]["content"][0];
+        assert_eq!(content["text"], kept, "{over}");
+        assert_eq!(content.get("modified_fields").is_some(), over > 0);
+    }
+}
+
+#[test]
+fn a_command_and_its_output_keep_their_own_limits_at_each_end() {
+    for over in [0, 1] {
+        let (command, kept_command) = long_text(3072, 1024, over);
+        let (output, kept_output) = long_text(1024, 3072, over);
+        let mut fed = Fed::new();
+        fed.line(call(1, "call-1", "Bash", json!({"command": command})));
+        fed.line(result(2, "call-1", json!(output), None, json!({})));
+        let action = fed.action("call-1");
+        assert_eq!(action["arguments"]["command"], kept_command, "{over}");
+        assert_eq!(action["output"][0]["text"], kept_output, "{over}");
+        assert_eq!(
+            action["modified_fields"].get("arguments.command").is_some(),
+            over > 0
+        );
+        assert_eq!(
+            action["output"][0].get("modified_fields").is_some(),
+            over > 0
+        );
+    }
+}
+
+#[test]
+fn a_path_and_another_argument_keep_their_limits_at_each_end() {
+    for over in [0, 1] {
+        let (path, kept_path) = long_text(32 << 10, 32 << 10, over);
+        let (other, kept_other) = long_text(100, 100, over);
+        let mut fed = Fed::new();
+        fed.line(call(
+            1,
+            "call-1",
+            "Read",
+            json!({"file_path": path, "description": other}),
+        ));
+        let action = fed.action("call-1");
+        assert_eq!(action["arguments"]["file_path"], kept_path, "{over}");
+        assert_eq!(action["arguments"]["description"], kept_other, "{over}");
+        assert_eq!(action.get("modified_fields").is_some(), over > 0);
+    }
+}
+
+#[test]
+fn a_thousand_calls_without_a_result_are_remembered_and_no_more() {
+    for (open, remembered) in [(1000, true), (1001, false)] {
+        let mut fed = Fed::new();
+        for number in 0..open {
+            let id = format!("call-{number}");
+            fed.line(call(1, &id, "Bash", json!({"command": "ls"})));
+        }
+        // The name of the tool says that the output is kept.
+        fed.line(result(2, "call-0", json!("text"), None, json!({})));
+        fed.line(result(2, "call-1", json!("text"), None, json!({})));
+        let text = |id| fed.action(id)["output"][0]["text"].clone();
+        assert_eq!(
+            text("call-0"),
+            if remembered { "text" } else { "" },
+            "{open}"
+        );
+        assert_eq!(text("call-1"), "text", "{open}");
+    }
+}
+
+#[test]
+fn a_structured_result_of_several_blocks_belongs_to_none_of_them() {
+    let mut fed = Fed::new();
+    let block = |id| json!({"type": "tool_result", "tool_use_id": id, "content": "ok"});
+    fed.line(json!({"type": "user",
+        "message": {"content": [block("call-1"), block("call-2")]},
+        "tool_use_result": {"backgroundTaskId": "bg-1"}}));
+    for id in ["call-1", "call-2"] {
+        let action = fed.action(id);
+        assert_eq!(action["errored"], false, "{id}");
+        assert_eq!(action.get("task_detached"), None, "{id}");
+        assert_eq!(action.get("task_id"), None, "{id}");
+    }
+}
+
+#[test]
+fn a_replayed_message_gives_nothing() {
+    let mut fed = Fed::new();
+    fed.line(init());
+    let mut replayed = result(1, "call-1", json!("ok"), None, json!({}));
+    replayed["isReplay"] = json!(true);
+    assert!(fed.line(replayed).is_empty());
+    assert_eq!(ours(&fed.finish())["unknown"], 0);
+}
+
+#[test]
+fn an_init_after_the_first_event_still_describes_the_agent_once() {
+    let mut fed = Fed::new();
+    fed.line(assistant(1, json!([{"type": "text", "text": "ok"}])));
+    let late = fed.line(init());
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0]["trajectory"]["agent"]["name"], "claude-code");
+    assert_eq!(late[0]["trajectory"]["environments"][0]["cwd"], "/work/app");
+    assert!(fed.line(init()).is_empty());
+}
+
+#[test]
+fn a_powershell_command_is_a_shell_command() {
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "PowerShell", json!({"command": "dir"})));
+    fed.line(result(2, "call-1", json!("a.rs"), None, json!({})));
+    let action = fed.action("call-1");
+    assert_eq!(
+        action["canonical"],
+        json!({"shell_command": {"command": "dir"}})
+    );
+    assert_eq!(action["output"][0]["text"], "a.rs");
+}
+
+#[test]
+fn the_command_of_a_monitor_is_kept_as_a_command_is() {
+    let command = "c".repeat(300);
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Monitor", json!({"command": command})));
+    let action = fed.action("call-1");
+    assert_eq!(action["arguments"]["command"], command);
+    assert_eq!(action.get("canonical"), None);
+}
+
+#[test]
+fn a_call_without_an_id_is_unknown_and_hidden_thinking_is_not() {
+    let mut fed = Fed::new();
+    fed.line(init());
+    let blocks = json!([{"type": "redacted_thinking", "data": "hidden-data"},
+        {"type": "tool_use", "name": "Bash", "input": {"command": "hidden-command"}}]);
+    assert!(fed.line(assistant(1, blocks)).is_empty());
+    assert_eq!(ours(&fed.finish())["unknown"], 1);
+}
+
+#[test]
+fn an_image_in_output_that_is_not_kept_counts_in_its_size() {
+    let image = json!({"type": "image", "source": {"data": "hidden-image"}});
+    let bytes = image.to_string().len() + 3;
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Read", json!({"file_path": "/work/a"})));
+    let content = json!([{"type": "text", "text": "abc"}, image]);
+    fed.line(result(2, "call-1", content, None, json!({})));
+    let part = &fed.action("call-1")["output"][0];
+    assert_eq!(
+        part["modified_fields"]["text"]["extensions"][NAMESPACE]["bytes"],
+        bytes
+    );
+}
+
+#[test]
+fn a_masked_argument_name_and_written_path_are_marked() {
+    let secret = ["ghp_", "hidden0123456789abcdef"].concat();
+    let mut input = json!({"file_path": format!("/tmp/{secret}")});
+    input[secret.as_str()] = json!("plain");
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Write", input));
+    let action = fed.action("call-1");
+    for field in ["arguments.[REDACTED]", "canonical.file_write.path"] {
+        assert_eq!(
+            action["modified_fields"][field]["redactions"][0]["strategy"], "masked",
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn a_number_under_a_secret_name_is_masked_only_for_a_password() {
+    let mut fed = Fed::new();
+    let input = json!({"max_tokens": 5, "api_token": 7, "password": 123});
+    fed.line(call(1, "call-1", "Tool", input));
+    assert_eq!(
+        fed.action("call-1")["arguments"],
+        json!({"api_token": 7, "max_tokens": 5, "password": "[REDACTED]"})
+    );
+}
+
+#[test]
+fn a_line_of_500_000_values_is_read_and_one_more_is_not() {
+    let line = |ones: usize| format!("{{\"type\":\"odd\",\"a\":[{}1]}}", "1,".repeat(ones));
+    let over = |ones| has_more_values(line(ones).as_bytes(), 500_000);
+    let most = (499_000..501_000).find(|&ones| over(ones + 1)).unwrap();
+    assert!(!over(most));
+    let mut fed = Fed::new();
+    assert!(fed.text(&line(most)).is_empty());
+    assert_eq!(ours(&fed.text(&line(most + 1))[1])["unreadable"], 1);
+}
+
+#[test]
+fn an_empty_list_of_replaced_messages_replaces_nothing() {
+    let mut fed = Fed::new();
+    fed.line(init());
+    let mut line = call(1, "call-1", "Bash", json!({"command": "ls"}));
+    line["supersedes"] = json!([]);
+    assert_eq!(fed.line(line).len(), 1);
+    assert_eq!(ours(&fed.finish())["replaced"], 0);
+}
+
+#[test]
+fn argument_names_that_are_masked_to_the_same_keep_both_values() {
+    let first = ["ghp_", "hidden0123456789abcdef"].concat();
+    let second = ["ghp_", "hidden9876543210fedcba"].concat();
+    let mut input = json!({});
+    input[first.as_str()] = json!("one");
+    input[second.as_str()] = json!("two");
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Tool", input));
+    let action = fed.action("call-1");
+    assert_eq!(
+        action["arguments"],
+        json!({"[REDACTED]": "one", "[REDACTED]#2": "two"})
+    );
+    for field in ["arguments.[REDACTED]", "arguments.[REDACTED]#2"] {
+        assert_eq!(
+            action["modified_fields"][field]["redactions"][0]["strategy"], "masked",
+            "{field}"
+        );
+    }
 }
