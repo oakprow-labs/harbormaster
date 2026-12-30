@@ -24,5 +24,8 @@ Each task on the page should show its last note. The server has no request for t
 - The reply does not grow with the board, but the server still goes through every note for it (ADR 0163). With 20,000 notes of 4 KB on Turso, a first read and its page took 1.0 s in a debug build.
 - The server cuts bodies, authors and kinds to 200 characters (ADR 0163), so long ones do not make the reply too large.
 - A server that hangs on the notes makes each read take up to 2 seconds longer. A board whose notes take longer than that to read has "not known" in the column.
+- The server works on after the page has given up on the notes, and holds a thread of the searches for it. In a debug build on Turso with 20,000 notes of 4 KB, a read of the notes after 40 that were given up took 8 s instead of 0.8 s. Pages ask at most every 5 seconds, so this builds up only on a board so large that one such read takes many seconds.
 
 Revisit: if tasks miss their notes in use, or the read is too slow; add a request for the last note of each task, with an index for it. Only `Board::read` changes in the page.
+
+Revisit: if searches wait while somebody looks at the page; after notes that took too long, ask for them again only a minute later. Only `Board` changes.
