@@ -591,6 +591,7 @@ async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
         (leased, r#"{"claimed":true,"lease_until":-1}"#),
         (leased, r#"{"claimed":true,"lease_until":1766275500}"#),
         (leased, r#"{"claimed":false,"lease_until":1766275500}"#),
+        (leased, r#"{"claimed":true,"lease_until":0}"#),
     ])
     .await;
     for case in 0..3 {
@@ -608,6 +609,8 @@ async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
     );
     let refused = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
     assert_eq!((refused.granted, refused.lease_until), (false, None));
+    let zero = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
+    assert_eq!((zero.granted, zero.lease_until), (true, Some(0)));
     finish(c, server);
 }
 

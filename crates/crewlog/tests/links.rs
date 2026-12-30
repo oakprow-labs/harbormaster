@@ -829,6 +829,28 @@ async fn two_tasks_never_wait_for_each_other() {
     }
 }
 
+/// Rust's `Debug` leaves these literal, and a reader sees nothing where they are. U+2801,
+/// next to the first of them, has dots to see.
+#[tokio::test]
+async fn a_refusal_escapes_a_blank_character_of_an_id() {
+    let blank = [0x2800, 0x303f, 0x13441, 0x13442, 0x1d159, 0x1da7f, 0x1da80];
+    for (place, s) in boards("blank").await {
+        for code in blank {
+            let id = format!("a{}b", char::from_u32(code).unwrap());
+            let refused = s.create_task(&new_task("t", &[&id]), 10).await;
+            let says = format!("there is no task \"a\\u{{{code:x}}}b\"");
+            assert_refused(refused, "no_such_task", &says);
+        }
+        let refused = s.create_task(&new_task("t", &["a\u{2801}b"]), 10).await;
+        assert_refused(refused, "no_such_task", "there is no task a\u{2801}b");
+        assert!(
+            s.snapshot().await.unwrap().links.is_empty(),
+            "{}",
+            place.name()
+        );
+    }
+}
+
 /// Up to 100 blockers, and each of them once.
 #[tokio::test]
 async fn the_number_of_blockers_has_an_exact_limit() {
