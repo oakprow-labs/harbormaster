@@ -178,6 +178,23 @@ fn values_after_secret_names_are_masked() {
 }
 
 #[test]
+fn a_quoted_value_goes_on_past_escaped_quotes_and_brackets() {
+    let secret = made_up(14);
+    let inner = format!(r#"{secret}\"{secret}"#);
+    assert_masks("password: \"", &inner, "\" next", "named_value");
+    let twice = format!(r#"{secret}\\\"{secret}"#);
+    assert_masks(r#"{\"password\": \""#, &twice, r#"\"}"#, "named_value");
+    assert_masks(
+        "password: \"",
+        &format!(r"{secret}\\"),
+        "\" next",
+        "named_value",
+    );
+    assert_masks("env[\"API_KEY\"] = \"", &secret, "\"", "named_value");
+    assert_masks("ENV['API_KEY']='", &secret, "'", "named_value");
+}
+
+#[test]
 fn near_misses_stay() {
     for text in [
         "token_count = 12",
@@ -229,6 +246,10 @@ fn hostile_text_takes_time_in_line_with_its_length() {
     let dashes = "-".repeat(5);
     let begin = format!("{dashes}BEGIN ");
     let pieces = [
+        "bearer=",
+        "token\\\"",
+        "token=\\",
+        "password=\"\\",
         "a",
         " ",
         "-",
