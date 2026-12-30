@@ -1,13 +1,16 @@
 //! Keeping the stream of a run, within limits.
 
 use std::fs::{self, File};
+use std::net::SocketAddr;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use harbormaster_waker::run::{End, RunError};
 use serde_json::Value;
 
 use crate::place::{Folder, Waker, board, config, shell, task, until};
+use crate::restart::Program;
 
 const MIB: u64 = 1 << 20;
 
@@ -257,7 +260,6 @@ async fn one_more_run_has_to_fit_in_the_total() {
     }
 }
 
-/// A run that goes on may still grow to the limit of one stream.
 #[tokio::test]
 async fn a_run_that_goes_on_is_never_removed() {
     let (server, mut client) = board().await;
@@ -366,4 +368,155 @@ async fn streams_in_the_folder_of_the_state_are_refused() {
     let text = keeping(&beside, &session);
     let waker = Waker::start(server, config(&text), &state);
     assert!(matches!(waker.quit().await, Ok(End::Quit)));
+}
+
+/// It may still grow to the limit of one stream, however little it has printed so far.
+#[tokio::test]
+async fn a_run_that_goes_on_counts_as_a_full_stream() {
+    for (more, removed) in [(0, false), (1, true)] {
+        let (server, mut client) = board().await;
+        let (streams, state) = (Folder::new(), Folder::new());
+        let (long, work) = (Folder::new(), Folder::new());
+        let waits = "echo here; while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done";
+        let sessions = streamed("pc/long", &long, waits) + &streamed("pc/alice", &work, "echo out");
+        let waker = Waker::start(server, config(&keeping(&streams.0, &sessions)), &state);
+        task(&mut client, "t1", "pc/long").await;
+        until("the stream of the long run", || {
+            let names = streams.names("pc_long-");
+            names.len() == 1 && streams.read(&format!("{}/stream.jsonl", names[0])) == "here\n"
+        })
+        .await;
+        for start in 1..=5 {
+            plant(&streams, &old("old", start), MOST_STREAM);
+        }
+        plant(&streams, &old("old", 6), MOST_STREAM + more);
+        task(&mut client, "t2", "pc/alice").await;
+        waker.says("pc/alice: the run is over").await;
+        assert_eq!(!streams.0.join(old("old", 1)).exists(), removed);
+        assert_eq!(streams.names("pc_old-").len(), 6 - usize::from(removed));
+        long.write("go", "");
+        waker.says("pc/long: the run is over").await;
+        waker.quit().await.unwrap();
+    }
+}
+
+/// A waker that cannot write a file beyond a few KiB, as on a disk that is full.
+fn with_small_files(server: SocketAddr, text: &str, folder: &Folder) -> Program {
+    folder.write("config", &format!("poll-seconds = 2\n{text}"));
+    let said = File::create(folder.0.join("said")).unwrap();
+    let child = Command::new("/bin/sh")
+        .args(["-c", r#"trap '' XFSZ; ulimit -f 64; exec "$@""#, "sh"])
+        .arg(env!("CARGO_BIN_EXE_harbormaster-waker"))
+        .args(["run", &server.to_string()])
+        .args([folder.0.join("config"), folder.0.clone()])
+        .stdin(Stdio::null())
+        .stderr(said)
+        .spawn()
+        .unwrap();
+    Program(child)
+}
+
+#[tokio::test]
+async fn a_stream_that_could_not_be_written_whole_is_said() {
+    // Something that left the group keeps the output open, so its end is never seen.
+    let leaves = "; setsid sleep 30 </dev/null & echo $! > left; sleep 0.5";
+    let mut cases = vec![""];
+    if cfg!(target_os = "linux") {
+        cases.push(leaves);
+    }
+    for after in cases {
+        let (server, mut client) = board().await;
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        let script = format!("head -c 1000000 /dev/zero{after}");
+        let text = keeping(&streams.0, &streamed("pc/alice", &work, &script));
+        let _waker = with_small_files(server, &text, &state);
+        task(&mut client, "t1", "pc/alice").await;
+        until("the end of the run", || {
+            state.read("said").contains("pc/alice: the run is over")
+        })
+        .await;
+        if !after.is_empty() {
+            let left = work.read("left");
+            let sent = Command::new("kill").arg(left.trim()).status();
+            assert!(sent.unwrap().success());
+        }
+        let said = state.read("said");
+        let line = "pc/alice: the stream is not whole: ";
+        assert_eq!(said.matches(line).count(), 1, "{after:?}: {said}");
+    }
+}
+
+/// Its session is not in the config of the next waker, which still sees it going on.
+#[tokio::test]
+async fn a_run_of_a_waker_that_was_killed_is_not_removed() {
+    let (server, mut client) = board().await;
+    let (streams, state) = (Folder::new(), Folder::new());
+    let (long, work) = (Folder::new(), Folder::new());
+    let waits = "while [ -e $PWD ] && [ ! -e go ]; do sleep 0.1; done";
+    let text = keeping(&streams.0, &streamed("pc/long", &long, waits));
+    let program = Program::start(server, &text, &state);
+    task(&mut client, "t1", "pc/long").await;
+    until("the group on disk", || {
+        state.read("state").contains("group")
+    })
+    .await;
+    program.kill();
+    let kept = run_folder(&streams, "pc_long-");
+    // All newer than the run that goes on.
+    for start in 0..7 {
+        plant(&streams, &old("old", 9_000_000_000 + start), MOST_STREAM);
+    }
+    let text = keeping(&streams.0, &streamed("pc/alice", &work, "echo out"));
+    let waker = Waker::start(server, config(&text), &state);
+    task(&mut client, "t2", "pc/alice").await;
+    waker.says("pc/alice: the run is over").await;
+    assert!(kept.join("stream.jsonl").exists());
+    assert_eq!(streams.names("pc_old-").len(), 6);
+    long.write("go", "");
+    waker.says("nobody saw how it ended").await;
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_dry_run_refuses_streams_in_the_folder_of_the_state() {
+    let (state, work) = (Folder::new(), Folder::new());
+    let session = streamed("pc/alice", &work, "touch started");
+    state.write("config", &keeping(&state.0.join("raw"), &session));
+    let folder = state.0.clone();
+    let run = move || {
+        Command::new(env!("CARGO_BIN_EXE_harbormaster-waker"))
+            .args(["run", "--dry-run", "127.0.0.1:9"])
+            .args([folder.join("config"), folder])
+            .output()
+            .unwrap()
+    };
+    let output = tokio::task::spawn_blocking(run).await.unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(said.contains("`streams` cannot be"), "{said}");
+}
+
+#[tokio::test]
+async fn a_streams_folder_that_becomes_a_link_to_the_state_gets_nothing() {
+    let (server, mut client) = board().await;
+    let (state, other) = (Folder::new(), Folder::new());
+    let (first, work) = (Folder::new(), Folder::new());
+    let (streams, raw) = (other.0.join("streams"), state.0.join("raw"));
+    fs::create_dir(&streams).unwrap();
+    fs::create_dir(&raw).unwrap();
+    let sessions = shell("pc/bob", &first, "echo run")
+        + "starts-per-task = 1\n"
+        + &streamed("pc/alice", &work, "echo out");
+    let waker = Waker::start(server, config(&keeping(&streams, &sessions)), &state);
+    // The waker has looked at the folder by now.
+    task(&mut client, "t1", "pc/bob").await;
+    waker.says("pc/bob: the run is over").await;
+    fs::remove_dir(&streams).unwrap();
+    symlink(&raw, &streams).unwrap();
+    task(&mut client, "t2", "pc/alice").await;
+    waker.says("pc/alice: the run is over").await;
+    let said = waker.said();
+    assert_eq!(said.matches("without a stream").count(), 1, "{said}");
+    assert_eq!(fs::read_dir(&raw).unwrap().count(), 0);
+    waker.quit().await.unwrap();
 }
