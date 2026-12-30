@@ -1,6 +1,6 @@
 use std::hash::{BuildHasher, RandomState};
 
-use harbormaster_atif::{Action, Canonical, Entry, Event};
+use harbormaster_atif::{Action, Canonical, Entry, Event, NAMESPACE};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -10,7 +10,6 @@ use crate::shown;
 const REPEAT_FAILURES: u64 = 4;
 const FIX_LOOP_FAILURES: u64 = 10;
 const UNREADABLE_LINES: u64 = 10;
-const OUR_FIELDS: &str = "dev.oakprow.harbormaster";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -149,7 +148,7 @@ impl Rules {
             event_id: event.event_id.as_deref(),
         };
         let patch = event.trajectory.as_ref();
-        let ours = patch.and_then(|patch| patch.extensions.get(OUR_FIELDS));
+        let ours = patch.and_then(|patch| patch.extensions.get(NAMESPACE));
         if self.run.is_none() {
             let id = ours.and_then(|ours| ours.get("run_id")?.as_str());
             self.run = id.or(trajectory).map(shown);
