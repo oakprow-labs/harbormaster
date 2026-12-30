@@ -1,6 +1,6 @@
 # 174. A followed run is translated again from its start after a stop
 
-Status: proposed, 2026-12-30.
+Status: proposed, 2026-12-30. Updates ADR 0162.
 
 ## Context
 
@@ -12,7 +12,7 @@ The writer may be killed at any moment and can run out of space. It must not dou
 - A write or sync error drops everything held in memory. The next look takes the same path as a restart.
 - While the replay leads to that pair, a line without its own time takes the time of the last event in the log. No later event is earlier than it.
 - If the stream does not lead to the pair, nothing is appended. Only an unfinished last line is cut off the log, and a log without one is not written to, so its file time stays.
-- Following a run removes nothing. The raw folder stays complete beside the ended log. The waker removes old run folders past 256 MiB or 100 folders, oldest first (ADR 0167); in the next part the writer also removes raw files once they are 14 days old, like the logs.
+- Following a run removes nothing. The raw folder stays complete beside the ended log. The waker removes old run folders past 256 MiB or 100 folders, oldest first (ADR 0167); in the next part the writer also removes raw files once they are 14 days old, like the logs. ADR 0162 had the raw output deleted once the log is finished and synced; that no longer holds.
 - A run is reported as ended once its log and the two folders are synced. A log found already ended is synced and not written, so its file time stays. After a failed sync in the same process it is first written over itself with the same bytes, because a later sync can succeed although the bytes never reached the disk.
 - The removal of the files of a run is a function of its own, `remove_run`. It takes four known names, the stream first and `about.json` last, so a removal that stopped half way can be taken up again, and then the folder if it is empty.
 - A log reaches its limit 8 KiB before 32 MiB. One event with id `cut` counts it, and only the end of the main trajectory follows. That `end` carries the counts of the moment it is written.
