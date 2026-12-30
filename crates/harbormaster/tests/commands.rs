@@ -881,6 +881,31 @@ fn a_new_turso_file_beside_an_old_log_is_refused() {
     }
 }
 
+/// The directory is somebody's own: without a path, `.restoring` is no name of a restore.
+#[test]
+fn a_database_url_without_a_path_is_refused_before_anything_is_cleared() {
+    let dir = Dir::new("no-path");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let theirs = dir.0.join(".restoring/board.db");
+    std::fs::create_dir(dir.0.join(".restoring")).unwrap();
+    std::fs::write(&theirs, "mine").unwrap();
+    for url in ["turso://", "sqlite://", "turso://?mvcc"] {
+        let out = Command::new(PROGRAM)
+            .current_dir(&dir.0)
+            .args(["restore", &file, url])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{url}: {}", said(&out));
+        assert!(
+            said(&out).contains("has no database path"),
+            "{url}: {}",
+            said(&out)
+        );
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{url}");
+    }
+}
+
 /// A link to a database that is not there yet is a normal way to set one up (ADR 0084).
 #[cfg(unix)]
 #[test]

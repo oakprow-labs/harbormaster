@@ -110,6 +110,9 @@ async fn restore_to_turso_file(
     url: &str,
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
+    if target.path.is_empty() {
+        return Err(format!("{url:?} has no database path").into());
+    }
     let link = Path::new(target.path);
     let database = &behind_links(link);
     let Ok(there) = fs::metadata(database) else {
