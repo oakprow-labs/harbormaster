@@ -100,7 +100,7 @@ pub fn read(text: &str) -> Plan {
         } else {
             inside = false;
             let starts = ["- [", "* [", "+ ["];
-            if starts.iter().any(|start| raw.starts_with(start)) {
+            if starts.iter().any(|start| raw.starts_with(start)) || is_box(raw) {
                 near = false;
                 report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
             }
@@ -112,6 +112,14 @@ pub fn read(text: &str) -> Plan {
 fn report(problems: &mut Vec<Problem>, line: usize, message: impl Into<String>) {
     let message = message.into();
     problems.push(Problem { line, message });
+}
+
+/// Whether the line starts a list entry with a checkbox, however it is spaced.
+fn is_box(line: &str) -> bool {
+    line.strip_prefix(['-', '*', '+'])
+        .and_then(|rest| rest.trim_start().strip_prefix('['))
+        .and_then(|rest| rest.split_once(']'))
+        .is_some_and(|(mark, _)| mark.chars().count() <= 1)
 }
 
 /// The item whose first line is `raw`, and the words after its title.

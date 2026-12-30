@@ -170,6 +170,10 @@ fn reports_a_box_that_is_not_an_item() {
         "- [ ] **. T.**",
         "- [ ] **A-1. T**.",
         "- [ ] **A-1. T.",
+        "-  [ ] **A-1. T.**",
+        "- \t[x] **A-1. T.**",
+        "-[ ] **A-1. T.**",
+        "*  [] **A-1. T.**",
     ] {
         let plan = read(&format!("{line}\n  Text.\n"));
         assert_eq!(lines(&plan), [1], "{line}");
