@@ -88,7 +88,7 @@ enum Payload {
 #[derive(Default)]
 struct Call {
     name: String,
-    /// Whether it asked to be run in the background.
+    /// Whether it asked to be run in the background, or was started there.
     background: bool,
     /// The background task that was started for it.
     task: Option<String>,
@@ -447,6 +447,7 @@ impl Translator {
         let call = text(line, "tool_use_id").map(short);
         if let Some(call) = call.and_then(|call| self.calls.get_mut(&call)) {
             call.task = text(line, "task_id").map(short);
+            call.background |= line["is_backgrounded"] == true;
         }
     }
 
@@ -572,8 +573,8 @@ impl Translator {
             let failed = block["is_error"] == true;
             let started = structured.filter(|result| !failed && detached(&call.name, result));
             // A subagent's lines carry no structured result: there only the
-            // call says that its work goes on.
-            let unsaid = !failed && line.get("tool_use_result").is_none() && call.background;
+            // call and `task_started` say that its work goes on.
+            let unsaid = !failed && structured.is_none_or(Value::is_null) && call.background;
             let mut action = Action {
                 action_id: Some(id.clone()),
                 ..Action::default()
