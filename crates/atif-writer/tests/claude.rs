@@ -35,10 +35,10 @@ impl Fed {
         self.text(&line.to_string())
     }
 
-    fn keep(&mut self, events: Vec<Event>) -> Vec<Value> {
+    fn keep(&mut self, events: Vec<(String, Event)>) -> Vec<Value> {
         let events: Vec<Value> = events
             .iter()
-            .map(|event| serde_json::to_value(event).unwrap())
+            .map(|(_, event)| serde_json::to_value(event).unwrap())
             .collect();
         self.events.extend(events.clone());
         events
@@ -570,18 +570,11 @@ fn bookkeeping_is_silent_and_other_lines_are_counted() {
     fed.line(json!({"type": "something_new"}));
     fed.line(json!({"type": "system", "subtype": "something_new"}));
     fed.line(json!({}));
-    let mut helper = call(1, "call-2", "Bash", json!({"command": "hidden-command"}));
-    helper["parent_tool_use_id"] = json!("call-1");
-    assert!(fed.line(helper.clone()).is_empty());
-    helper["parent_tool_use_id"] = Value::Null;
-    helper["agent_id"] = json!("agent-1");
-    helper["type"] = json!("user");
-    assert!(fed.line(helper).is_empty());
     let mut replaced = call(2, "call-3", "Bash", json!({"command": "hidden-command"}));
     replaced["supersedes"] = json!(["earlier"]);
     assert!(fed.line(replaced).is_empty());
     let end = fed.finish();
-    assert_eq!(ours(&end)["unknown"], 5);
+    assert_eq!(ours(&end)["unknown"], 3);
     assert_eq!(ours(&end)["replaced"], 1);
     assert_eq!(ours(&end)["unreadable"], 0);
     assert!(!fed.all().contains("hidden-"));
@@ -867,5 +860,140 @@ fn argument_names_that_are_masked_to_the_same_keep_both_values() {
             action["modified_fields"][field]["redactions"][0]["strategy"], "masked",
             "{field}"
         );
+    }
+}
+
+fn status(results: &[(&str, bool)]) -> Value {
+    let mut fed = Fed::new();
+    for &(subtype, is_error) in results {
+        let mut line = turn_end(0.25, is_error);
+        line["subtype"] = json!(subtype);
+        fed.line(line);
+    }
+    fed.finish()["trajectory"]["status"].clone()
+}
+
+#[test]
+fn a_result_fails_by_its_error_mark_or_by_an_error_subtype() {
+    for subtype in [
+        "error_max_turns",
+        "error_max_budget_usd",
+        "error_during_execution",
+        "error_max_structured_output_retries",
+    ] {
+        assert_eq!(status(&[(subtype, false)]), "failed", "{subtype}");
+    }
+    assert_eq!(status(&[("success", true)]), "failed");
+    assert_eq!(status(&[("success", false)]), "completed");
+}
+
+#[test]
+fn the_last_result_says_how_the_run_ended() {
+    let failed = ("error_during_execution", true);
+    let good = ("success", false);
+    assert_eq!(status(&[failed, good]), "completed");
+    assert_eq!(status(&[good, failed]), "failed");
+}
+
+#[test]
+fn a_line_of_8_mib_is_read_and_one_byte_more_is_not() {
+    let line = |length: usize| {
+        let frame = r#"{"type":"odd","a":""}"#.len();
+        format!(r#"{{"type":"odd","a":"{}"}}"#, "a".repeat(length - frame))
+    };
+    let mut fed = Fed::new();
+    assert!(fed.text(&line(8 << 20)).is_empty());
+    let events = fed.text(&line((8 << 20) + 1));
+    assert_eq!(ours(&events[1])["unreadable"], 1);
+}
+
+#[test]
+fn a_value_under_a_secret_name_is_masked_at_any_depth() {
+    let input = json!({
+        "env": {"password": {"value": "hidden-one"}},
+        "list": [{"PASSWORDS": ["hidden-two"]}],
+        "options": {"api_token": 7, "secret": null, "password": 12345},
+        "plain": {"name": "kept"},
+    });
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Tool", input));
+    assert!(!fed.all().contains("hidden-"), "{}", fed.all());
+    assert!(!fed.all().contains("12345"), "{}", fed.all());
+    let action = fed.action("call-1");
+    assert_eq!(
+        action["arguments"],
+        json!({
+            "env": {"password": "[REDACTED]"},
+            "list": [{"PASSWORDS": "[REDACTED]"}],
+            "options": {"api_token": 7, "secret": null, "password": "[REDACTED]"},
+            "plain": {"name": "kept"},
+        })
+    );
+    for field in ["arguments.env", "arguments.list", "arguments.options"] {
+        assert_eq!(
+            action["modified_fields"][field]["redactions"][0]["code"], "named_value",
+            "{field}"
+        );
+    }
+    assert_eq!(action["modified_fields"].get("arguments.plain"), None);
+}
+
+#[test]
+fn a_nested_secret_is_masked_in_an_argument_that_is_also_cut() {
+    let input = json!({"env": {"password": ["hidden-one"], "note": "a ".repeat(200)}});
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Tool", input));
+    assert!(!fed.all().contains("hidden-"), "{}", fed.all());
+    let mark = &fed.action("call-1")["modified_fields"]["arguments.env"];
+    assert_eq!(mark["redactions"][0]["code"], "named_value");
+    assert_eq!(mark["truncation"]["strategy"], "head_tail");
+}
+
+#[test]
+fn a_null_under_a_secret_name_is_no_secret() {
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Tool", json!({"password": null})));
+    let action = fed.action("call-1");
+    assert_eq!(action["arguments"], json!({"password": null}));
+    assert_eq!(action.get("modified_fields"), None);
+}
+
+#[test]
+fn an_empty_text_block_gives_no_step() {
+    let mut fed = Fed::new();
+    fed.line(init());
+    let blocks = json!([{"type": "text", "text": ""}]);
+    assert!(fed.line(assistant(1, blocks)).is_empty());
+}
+
+#[test]
+fn the_output_of_a_monitor_is_left_out() {
+    let mut fed = Fed::new();
+    fed.line(call(
+        1,
+        "call-1",
+        "Monitor",
+        json!({"command": "tail -f log"}),
+    ));
+    fed.line(result(2, "call-1", json!("hidden-output"), None, json!({})));
+    let part = &fed.action("call-1")["output"][0];
+    assert_eq!(part["text"], "");
+    assert!(!fed.all().contains("hidden-"));
+}
+
+#[test]
+fn the_size_of_left_out_text_is_in_bytes() {
+    let mut fed = Fed::new();
+    let input = json!({"file_path": "/work/a", "content": "éé"});
+    fed.line(call(1, "call-1", "Write", input));
+    fed.line(call(1, "call-2", "Read", json!({"file_path": "/work/a"})));
+    fed.line(result(2, "call-2", json!("ééé"), None, json!({})));
+    let write = fed.action("call-1");
+    let read = fed.action("call-2");
+    for (mark, bytes) in [
+        (&write["modified_fields"]["arguments.content"], 4),
+        (&read["output"][0]["modified_fields"]["text"], 6),
+    ] {
+        assert_eq!(mark["extensions"][NAMESPACE]["bytes"], bytes);
     }
 }

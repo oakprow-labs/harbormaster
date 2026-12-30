@@ -1077,6 +1077,7 @@ dependencies = [
 name = "harbormaster-atif-writer"
 version = "0.2.0-alpha.2"
 dependencies = [
+ "harbormaster-analyzer",
  "harbormaster-atif",
  "serde_json",
 ]

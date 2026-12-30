@@ -5,6 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use harbormaster_atif::{Entry, Event, Reader};
+use harbormaster_atif_writer::{Run, Translator};
 
 fn run(args: &[&str]) -> (i32, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_harbormaster-atif-writer"))
@@ -90,6 +91,35 @@ fn a_saved_stream_becomes_a_log() {
         let mode = fs::metadata(&log).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+}
+
+#[test]
+fn a_subagents_events_are_written_under_its_own_trajectory() {
+    let stream = concat!(
+        r#"{"type":"assistant","parent_tool_use_id":"call-1","message":{"id":"msg-1","content":[{"type":"text","text":"Looking."}]}}"#,
+        "\n",
+    );
+    let events = converted("subagent", stream.as_bytes());
+    let mut translator = Translator::new(Run {
+        id: "subagent".to_owned(),
+        session: String::new(),
+        task: None,
+    });
+    let fallback = events[0].1.timestamp.clone().unwrap();
+    let mut expected = translator.line(stream.trim_end().as_bytes(), 0, &fallback);
+    expected.extend(translator.finish(None, false, &fallback));
+    assert!(
+        expected
+            .iter()
+            .any(|(trajectory, _)| trajectory != "subagent")
+    );
+    let ids = |events: &[(String, Event)]| {
+        events
+            .iter()
+            .map(|(trajectory, event)| (trajectory.clone(), event.event_id.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&events), ids(&expected));
 }
 
 #[test]

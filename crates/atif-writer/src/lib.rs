@@ -2,6 +2,7 @@
 
 mod claude;
 mod keep_text;
+mod subagents;
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
@@ -57,9 +58,11 @@ fn write(mut file: File, stream: &Path, out: File) -> io::Result<()> {
         task: None,
     });
     let mut writer = Writer::new(out, &text_time(SystemTime::now()))?;
-    let mut put =
-        |id: &str, events: Vec<Event>| events.iter().try_for_each(|event| writer.event(id, event));
-    let id = translator.trajectory_id().to_owned();
+    let mut put = |events: Vec<(String, Event)>| {
+        events
+            .iter()
+            .try_for_each(|(trajectory, event)| writer.event(trajectory, event))
+    };
     let mut cut = false;
     let mut lines = lines(&mut file, length)?;
     while let Some(line) = lines.next_line()? {
@@ -74,9 +77,9 @@ fn write(mut file: File, stream: &Path, out: File) -> io::Result<()> {
             }
             Line::TooLong { at } => translator.too_long(at, &fallback),
         };
-        put(&id, events)?;
+        put(events)?;
     }
-    put(&id, translator.finish(None, cut, &fallback))
+    put(translator.finish(None, cut, &fallback))
 }
 
 /// The lines of the first `length` bytes, the last one also if it has no end.
