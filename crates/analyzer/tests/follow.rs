@@ -1,13 +1,13 @@
 #![cfg(unix)]
 
 use std::fs::{self, OpenOptions, Permissions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use harbormaster_analyzer::Follow;
 use serde_json::{Value, json};
@@ -444,6 +444,36 @@ fn the_program_flags_within_3_seconds_while_the_log_grows() {
 }
 
 #[test]
+fn a_flag_is_not_in_the_file_before_it_is_printed() {
+    let logs = logs("order");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
+    // A full pipe that nobody reads, so that printing does not return.
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut filler = writer.try_clone().unwrap();
+    let filling = thread::spawn(move || {
+        let _ = filler.write_all(&[b'.'; 4 << 20]);
+    });
+    thread::sleep(Duration::from_millis(500));
+    let running = Running(
+        Command::new(ANALYZER)
+            .arg("follow")
+            .arg(&logs)
+            .stdout(writer)
+            .spawn()
+            .unwrap(),
+    );
+    thread::sleep(Duration::from_secs(3));
+
+    assert!(written(&logs, "a").is_empty());
+
+    drop(running);
+    assert_eq!(look(&mut open(&logs)), ["a repeat-failure"]);
+    let mut left = Vec::new();
+    reader.read_to_end(&mut left).unwrap();
+    filling.join().unwrap();
+}
+
+#[test]
 fn the_program_ends_with_2_if_it_cannot_follow() {
     let output = Command::new(ANALYZER)
         .args(["follow", "no-such-folder"])
@@ -477,4 +507,204 @@ fn an_unfinished_line_of_the_flags_is_cut_off_at_the_start() {
 
     let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
     assert_eq!(text, "{\"format\":1}\n");
+}
+
+#[test]
+fn small_lines_after_a_long_one_wait_for_the_next_turn() {
+    let logs = logs("after-long");
+    let long = filler((4 << 20) + 100);
+    let small = filler(1 << 20).repeat(6);
+    let text = format!("{META}{long}{small}{}", failures("a", 0..4));
+    put(&logs, "a", &text);
+    let mut follow = open(&logs);
+
+    // The meta record, the long line, then 4 MiB of the small ones.
+    for _ in 0..3 {
+        assert!(look(&mut follow).is_empty());
+    }
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_nesting_too_deep_in_the_end_of_the_run_is_flagged() {
+    let logs = logs("deep-end");
+    let mut canonical = json!({});
+    for _ in 0..6 {
+        canonical = json!({"multi": {"actions": [canonical]}});
+    }
+    let patch = json!({"trajectory": {"status": "completed"},
+        "action": {"action_id": "c", "canonical": canonical}});
+    put(&logs, "a", &format!("{META}{}", event("a", "end", patch)));
+    let mut follow = open(&logs);
+
+    assert_eq!(look(&mut follow), ["a log-incomplete"]);
+    assert_eq!(written(&logs, "a"), ["format 1", "log-incomplete", "done"]);
+}
+
+#[test]
+fn an_unfinished_line_rewritten_at_the_same_length_is_read() {
+    let logs = logs("same-length");
+    let begun = format!("{META}{}", failures("a", 0..3));
+    let last = failure("a", 3);
+    put(&logs, "a", &format!("{begun}{}", "x".repeat(last.len())));
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+    assert!(look(&mut follow).is_empty());
+
+    let log = logs.join("a/log.atif-e.jsonl");
+    fs::write(&log, format!("{begun}{last}")).unwrap();
+    let file = OpenOptions::new().write(true).open(&log).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(2);
+    file.set_modified(later).unwrap();
+
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_file_without_a_line_end_that_is_not_ours_is_left_as_it_is() {
+    let logs = logs("foreign-unfinished");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
+    fs::write(flags_path(&logs, "a"), "my notes").unwrap();
+
+    let looked = open(&logs).look();
+
+    assert!(looked.flags.is_empty());
+    assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
+    let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
+    assert_eq!(text, "my notes");
+}
+
+#[test]
+fn an_unfinished_first_line_of_the_flags_is_written_again() {
+    let logs = logs("unfinished-first");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
+    fs::write(flags_path(&logs, "a"), "{\"format\":1}").unwrap();
+
+    assert_eq!(look(&mut open(&logs)), ["a repeat-failure"]);
+    assert_eq!(written(&logs, "a"), ["format 1", "repeat-failure"]);
+}
+
+#[test]
+fn a_run_folder_that_others_can_write_to_is_refused() {
+    let logs = logs("open-run");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
+    mode(&logs.join("a"), 0o722);
+    let mut follow = open(&logs);
+
+    let looked = follow.look();
+
+    assert!(looked.flags.is_empty());
+    assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
+    assert!(!flags_path(&logs, "a").exists());
+}
+
+#[test]
+fn logs_that_others_can_write_to_later_are_not_followed() {
+    let logs = logs("open-later");
+    let mut follow = open(&logs);
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
+    mode(&logs, 0o722);
+
+    let looked = follow.look();
+
+    assert!(looked.flags.is_empty());
+    assert_eq!(looked.messages, ["cannot use LOGS"]);
+    mode(&logs, 0o700);
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_run_id_may_have_as_many_as_the_limit_and_no_more() {
+    let logs = logs("id-length");
+    let (most, over) = ("a".repeat(100), "b".repeat(101));
+    for run in [&most, &over] {
+        put(&logs, run, &format!("{META}{}", failures(run, 0..4)));
+    }
+
+    let looked = open(&logs).look();
+
+    assert_eq!(looked.flags.len(), 1, "{:?}", looked.flags);
+    assert!(looked.flags[0].contains(&most));
+    assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
+}
+
+#[test]
+fn a_log_cut_back_by_one_byte_is_read_again() {
+    let logs = logs("one-byte");
+    let text = format!("{META}{}", failures("a", 0..4));
+    let longer = format!("{META}{}", filler(text.len() - META.len() + 1));
+    put(&logs, "a", &longer);
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+
+    fs::write(logs.join("a/log.atif-e.jsonl"), text).unwrap();
+
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_foreign_file_that_appears_later_is_left_as_it_is() {
+    let logs = logs("foreign-later");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..3)));
+    let mut follow = open(&logs);
+    follow.look();
+    fs::write(flags_path(&logs, "a"), "{\"format\":2}\n").unwrap();
+    put(&logs, "a", &failure("a", 3));
+
+    let looked = follow.look();
+
+    assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
+    let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
+    assert_eq!(text, "{\"format\":2}\n");
+}
+
+#[test]
+fn what_is_in_a_file_that_could_not_be_read_at_first_is_not_added_again() {
+    let logs = logs("read-later");
+    let text = format!("{META}{}{}", failures("a", 0..4), end("a"));
+    put(&logs, "a", &text);
+    fs::create_dir(flags_path(&logs, "a")).unwrap();
+    let mut follow = open(&logs);
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+
+    fs::remove_dir(flags_path(&logs, "a")).unwrap();
+    let there = "{\"format\":1}\n{\"flag\":\"repeat-failure\"}\n{\"done\":true}\n";
+    fs::write(flags_path(&logs, "a"), there).unwrap();
+    follow.look();
+
+    let records = ["format 1", "repeat-failure", "done"];
+    assert_eq!(written(&logs, "a"), records);
+}
+
+#[test]
+fn a_flags_file_is_read_up_to_64_kib() {
+    let logs = logs("flags-size");
+    let header = "{\"format\":1}\n";
+    for (run, size) in [("most", 64 << 10), ("over", (64 << 10) + 1)] {
+        put(&logs, run, &format!("{META}{}", failures(run, 0..4)));
+        let pad = "y".repeat(size - header.len() - r#"{"pad":""}"#.len() - 1);
+        let text = format!("{header}{{\"pad\":\"{pad}\"}}\n");
+        assert_eq!(text.len(), size);
+        fs::write(flags_path(&logs, run), text).unwrap();
+    }
+
+    let looked = open(&logs).look();
+
+    assert_eq!(looked.flags.len(), 1, "{:?}", looked.flags);
+    assert!(looked.flags[0].contains("most"));
+    assert_eq!(looked.messages.len(), 1, "{:?}", looked.messages);
+}
+
+#[test]
+fn the_file_names_the_run_by_its_folder() {
+    let logs = logs("folder-name");
+    let patch = json!({"extensions": {"dev.oakprow.harbormaster": {"run_id": "other"}}});
+    let first = event("a", "s", json!({ "trajectory": patch }));
+    put(&logs, "a", &format!("{META}{first}{}", failures("a", 0..4)));
+
+    open(&logs).look();
+
+    let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
+    assert!(text.contains(r#""run":"a""#), "{text}");
+    assert!(!text.contains("other"), "{text}");
 }

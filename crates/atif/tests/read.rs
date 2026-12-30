@@ -635,3 +635,32 @@ fn multi_is_followed_to_its_depth_limit_and_what_is_dropped_is_said() {
         }
     }
 }
+
+#[test]
+fn a_shallow_action_after_a_deep_one_does_not_hide_what_was_left_out() {
+    let limit = harbormaster_atif::MAX_MULTI_DEPTH;
+    let mut deep = String::from("{}");
+    for _ in 0..=limit {
+        deep = format!(r#"{{"multi":{{"actions":[{deep}]}}}}"#);
+    }
+    let meta = r#"{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}"#;
+    let mut inner = String::from("{}");
+    for _ in 0..limit {
+        inner = format!(r#"{{"multi":{{"actions":[{inner}]}}}}"#);
+    }
+    for payload in [
+        format!(r#""action":{{"canonical":{{"multi":{{"actions":[{inner},{{}}]}}}}}}"#),
+        format!(r#""step":{{"actions":[{{"canonical":{deep}}},{{"canonical":{{}}}}]}}"#),
+    ] {
+        let text = format!("{meta}\n{{\"type\":\"event\",\"event\":{{{payload}}}}}\n");
+        let mut reader = Reader::new(text.as_bytes());
+        assert!(matches!(
+            reader.next_entry().unwrap(),
+            Some(Entry::Event { .. })
+        ));
+        assert!(matches!(
+            reader.next_entry().unwrap(),
+            Some(Entry::TooDeep { .. })
+        ));
+    }
+}
