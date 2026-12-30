@@ -133,6 +133,9 @@ The writer and the analyzer check that a file is a plain one before they open it
 | Stream of one run | 32 MiB | the rest is not kept; the agent goes on |
 | All streams | 256 MiB and 100 folders | the oldest of runs that are over are removed; if none can be, the new run has no stream. At most eight runs keep one at once |
 | Line of a stream | 8 MiB and 500,000 JSON values | counted as unreadable |
+| Subagents of one run that get a log of their own | 256 | lines of further ones are counted as unknown |
+| What the writer remembers of a run | 1,000 open calls, 1,000 calls of subagents, 1,000 background tasks | the oldest are forgotten |
+| A file path or a name | 64 KiB | the middle is left out |
 | Line of a log, when the analyzer reads it | 16 MiB and 100,000 JSON values | skipped, `log-incomplete` |
 | Log of one run (not with `convert`) | 32 MiB | the rest is left out |
 | Ended logs and their flags | 14 days, and 1 GiB together | the oldest are removed |
