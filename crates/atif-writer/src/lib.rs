@@ -5,7 +5,7 @@ mod keep_text;
 mod subagents;
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{self, ErrorKind, Read, Seek};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,8 @@ use harbormaster_atif::{Event, Line, Lines, Writer, create_file, time_from_milli
 pub use claude::{Run, Translator};
 
 /// Writes the log of one saved Claude Code stream. `log` must not exist yet,
-/// and is removed again if the stream cannot be translated whole.
+/// and is removed again if the stream cannot be translated whole, unless the
+/// program is killed.
 pub fn convert(stream: &Path, log: &Path) -> io::Result<()> {
     // Asked before the file is opened: a named pipe would make that wait.
     if !fs::metadata(stream)?.is_file() {
@@ -36,12 +37,6 @@ pub fn convert(stream: &Path, log: &Path) -> io::Result<()> {
 fn write(mut file: File, stream: &Path, out: File) -> io::Result<()> {
     let about = file.metadata()?;
     let length = about.len();
-    let ended = length == 0 || {
-        file.seek(SeekFrom::End(-1))?;
-        let mut last = [0];
-        file.read_exact(&mut last)?;
-        last == *b"\n"
-    };
     // Lines before the first time of the stream's own are given that time,
     // for no time in a log may be earlier than the one before it.
     let fallback = match first_time(&mut file, length)? {
@@ -65,8 +60,8 @@ fn write(mut file: File, stream: &Path, out: File) -> io::Result<()> {
     while let Some(line) = lines.next_line()? {
         let events = match line {
             Line::Whole { at, bytes } => {
-                // Only the last line can lack its end.
-                if !ended && at + bytes.len() as u64 >= length && claude::is_part(bytes) {
+                // Only a last line without its end reaches the length.
+                if at + bytes.len() as u64 >= length && claude::is_part(bytes) {
                     cut = true;
                     continue;
                 }
