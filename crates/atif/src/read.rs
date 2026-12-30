@@ -127,7 +127,7 @@ impl<R: Read> Reader<R> {
 
 /// Counts what can start a value in JSON, outside strings, and the line itself.
 /// The parser refuses deep nesting by itself, so the count ends there.
-fn too_many_values(line: &[u8]) -> bool {
+pub(crate) fn too_many_values(line: &[u8]) -> bool {
     let (mut values, mut depth, mut text, mut escaped) = (1, 0_u32, false, false);
     for &byte in line {
         if escaped {

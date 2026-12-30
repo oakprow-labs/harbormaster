@@ -1,0 +1,37 @@
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+/// The name under which harbormaster keeps its own fields in `extensions`.
+pub const NAMESPACE: &str = "dev.oakprow.harbormaster";
+
+/// What a reported cost includes.
+pub const COST_COVERS: &str = "with subagents, and with earlier spend if the session was resumed";
+
+/// Our own fields of a trajectory. A consolidated log keeps only the last
+/// such object, so it is always written whole.
+#[derive(Debug, Default, Serialize)]
+pub struct OwnFields {
+    pub run_id: String,
+    pub session: String,
+    /// The task that woke the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The reported cost, which is written with [`COST_COVERS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    pub cut: u64,
+    pub unreadable: u64,
+    pub unknown: u64,
+    pub replaced: u64,
+}
+
+impl OwnFields {
+    /// The `extensions` of a trajectory, with these fields in it.
+    pub fn extensions(&self) -> Map<String, Value> {
+        let mut fields = json!(self);
+        if self.cost_usd.is_some() {
+            fields["cost_covers"] = json!(COST_COVERS);
+        }
+        Map::from_iter([(NAMESPACE.to_owned(), fields)])
+    }
+}
