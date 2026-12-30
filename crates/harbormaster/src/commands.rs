@@ -100,11 +100,11 @@ async fn restore_to_turso_file(
     url: &str,
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
-    let named = Path::new(target.path);
-    let path = &behind_links(named);
-    let Ok(there) = fs::metadata(path) else {
-        check_no_old_log(named, path)?;
-        let building = Building::start(path)?;
+    let link = Path::new(target.path);
+    let database = &behind_links(link);
+    let Ok(there) = fs::metadata(database) else {
+        check_no_old_log(link, database)?;
+        let building = Building::start(database)?;
         let built = building.file();
         let db = fill(backup, &target.url_of(&built)).await?;
         let Db::Turso(store) = &db else {
@@ -113,17 +113,17 @@ async fn restore_to_turso_file(
         store.checkpoint().await?;
         drop(db);
         finish(&built)?;
-        return publish(&built, path);
+        return publish(&built, database);
     };
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",
-            named.display()
+            link.display()
         )
         .into());
     }
-    if building_dir(path).exists() {
-        drop(Building::start(path)?);
+    if building_dir(database).exists() {
+        drop(Building::start(database)?);
     }
     if let Db::Turso(store) = fill(backup, url).await?
         && let Err(e) = store.checkpoint().await
@@ -449,8 +449,8 @@ fn logs(path: &Path) -> [PathBuf; 2] {
 /// A new Turso file must not lie beside the log of an old one: Turso could take in the
 /// old one's changes. A link to a missing database puts its log beside the database it
 /// leads to, but its WAL beside the link (ADR 0084).
-fn check_no_old_log(path: &Path, database: &Path) -> Result<(), Failure> {
-    let beside_link = with_ending(path, "-wal");
+fn check_no_old_log(link: &Path, database: &Path) -> Result<(), Failure> {
+    let beside_link = with_ending(link, "-wal");
     for old in logs(database).into_iter().chain([beside_link]) {
         if old.exists() {
             return Err(format!(

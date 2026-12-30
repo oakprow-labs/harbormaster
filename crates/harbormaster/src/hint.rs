@@ -28,10 +28,8 @@ pub fn about(repo: &str, lacks: &str, there: &[&str]) -> Option<String> {
 pub fn word(name: &str) -> String {
     let mut quoted = String::new();
     for c in format!("{name:?}").chars() {
-        if c == ' ' {
-            quoted.push_str("\\u{20}");
-        } else if blank(c) {
-            quoted.push_str(&format!("\\u{{{:x}}}", c as u32));
+        if c == ' ' || blank(c) {
+            quoted.extend(c.escape_unicode());
         } else {
             quoted.push(c);
         }
