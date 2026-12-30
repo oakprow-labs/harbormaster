@@ -77,7 +77,7 @@ Where `/bin/sh` is dash, as on Debian and Ubuntu, environment variables whose na
 It reads everything else from the board itself. It must work under the name in `HARBORMASTER_WAKER_SESSION`: a task for `pc/alice` cannot be claimed by `pc/alice-7f3c`. Its standard input is empty. What it prints goes to a file `output-….log` in the waker's folder, which holds the last run only, and at most its first 1 MiB. A session can [keep its standard output apart](#keep-what-an-agent-prints).
 
 ## Keep what an agent prints
-The waker can keep the standard output of each run in a folder of its own, for other programs to read. It is meant for Claude Code, which prints one line of JSON for each step. **No program in harbormaster reads these folders yet.** It is off unless you ask for it with two keys:
+The waker can keep the standard output of each run in a folder of its own, for other programs to read. It is meant for Claude Code, which prints one line of JSON for each step, and [ATIF.md](ATIF.md) says how to make a log of each run from it and flag loops. It is off unless you ask for it with two keys:
 
 ```ini
 streams = /home/me/.local/state/harbormaster-streams
@@ -94,7 +94,7 @@ stream = claude
 
 `streams` goes above the first session and is a whole path. Make the folder yourself. It cannot be the waker's state folder or lie in it; the waker does not start then. Give each waker its own: a waker does not know the runs of another, and would remove their folders also while they go on. Better put it on another file system, so that it cannot fill the disk that the state is on.
 
-**The stream is kept as printed, with nothing masked.** It has whatever the agent printed, secrets included. Only your user can read it. It stays until newer runs push it out: nothing else removes it. Claude Code also keeps transcripts of its own, which harbormaster does not touch.
+**The stream is kept as printed, with nothing masked.** It has whatever the agent printed, secrets included. Only your user can read it. It stays until the [ATIF writer](ATIF.md) has made its log, or else until newer runs push it out. Claude Code also keeps transcripts of its own, which harbormaster does not touch.
 
 Each run gets a folder named for the session and the start time, with:
 
