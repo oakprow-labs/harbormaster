@@ -47,3 +47,5 @@ Revisit:
 - If the server's error text is missed, show it through `Html::text`, which makes it safe. `Trouble::Refused` would carry it.
 - If 1.4 GiB for a wrong answer matters, the client could read a reply straight into tasks, without a general JSON value in between.
 - When a read needs more than one request, they must share the 16 MiB. The client does not say how long a reply was, so it would have to.
+
+Edit (2026-12-30): a read is now two requests, `list_tasks` and then `list_recent_notes` for the newest 200 notes ([ADR 0165](0165-the-dashboard-takes-last-notes-from-the-newest-200.md)). They share the 10 seconds, but each reply may be 16 MiB. `Reads` sends these two and no other.
