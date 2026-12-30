@@ -20,10 +20,13 @@ const WAIT: Duration = Duration::from_secs(20);
 const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ExampleClient","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
 
 /// Answers one connection's requests with `replies`, in order, and returns the
-/// requests it read once the connection closes.
-fn fake_backend(replies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<Value>>) {
+/// requests it read once the connection closes. The listener is also returned so
+/// its port stays reserved until the test finishes: otherwise another test could
+/// take the port between the backend closing it and `finish` waking it.
+fn fake_backend(replies: Vec<String>) -> (SocketAddr, TcpListener, JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let held = listener.try_clone().unwrap();
     let seen = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         socket.set_read_timeout(Some(WAIT)).unwrap();
@@ -38,7 +41,7 @@ fn fake_backend(replies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<Value>>) {
         }
         seen
     });
-    (addr, seen)
+    (addr, held, seen)
 }
 
 struct Mcp {
@@ -46,12 +49,14 @@ struct Mcp {
     stdin: ChildStdin,
     stdout: Receiver<String>,
     addr: SocketAddr,
+    _listener: TcpListener,
     backend: JoinHandle<Vec<Value>>,
 }
 
 impl Mcp {
     fn start(replies: &[&str]) -> Self {
-        let (addr, backend) = fake_backend(replies.iter().map(ToString::to_string).collect());
+        let (addr, _listener, backend) =
+            fake_backend(replies.iter().map(ToString::to_string).collect());
         let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
             .arg(addr.to_string())
             .stdin(Stdio::piped())
@@ -71,6 +76,7 @@ impl Mcp {
             stdin,
             stdout,
             addr,
+            _listener,
             backend,
         }
     }

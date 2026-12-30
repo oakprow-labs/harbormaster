@@ -1199,6 +1199,10 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["set-repo-limit", "127.0.0.1:1", "web", "1", "more"],
         &["list-repos"],
         &["list-repos", "127.0.0.1:1", "more"],
+        &["import-plan"],
+        &["import-plan", "127.0.0.1:1", "more"],
+        &["import"],
+        &["import", "127.0.0.1:1", "more"],
         &["turso://:memory:"],
         &["turso://:memory:", "not-an-address", "more"],
     ] {
@@ -1209,6 +1213,7 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
             "harbormaster restore <",
             "harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>\n",
             "harbormaster list-repos <127.0.0.1:port>\n",
+            "harbormaster import-plan <127.0.0.1:port>\n",
         ] {
             assert!(said(&out).contains(line), "{}", said(&out));
         }
@@ -1864,4 +1869,663 @@ fn a_list_that_cannot_be_written_is_an_error() {
     drop(unread.stdout.take());
     let out = unread.wait_with_output().unwrap();
     assert!(out.status.success(), "as with `| head`: {}", said(&out));
+}
+
+fn import_plan(addr: &str, plan: &str) -> Output {
+    let mut child = Command::new(PROGRAM)
+        .args(["import-plan", addr])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(plan.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn imports_a_plan_twice_and_only_ready_tasks_can_be_claimed() {
+    for db in Database::all() {
+        imports_twice(&db);
+    }
+}
+
+fn imports_twice(db: &Database) {
+    let server = Server::start(&db.url);
+    let plan = "\
+- [ ] **A-1. First.** Do A.
+- [ ] **B-1. Second.** Do B.
+  _Depends on: A-1._
+- [x] **C-1. Done.** Already done.
+- [ ] **D-1. Fourth.** Do D.
+  _Depends on: C-1._
+";
+    for _ in 0..2 {
+        let out = import_plan(&server.addr, plan);
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    let mut c = Conn::open(&server.addr);
+    let tasks = c.ask(&json!({"op": "list_tasks"}));
+    let tasks = tasks["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 3, "{tasks:?}");
+    let by_id = |id: &str| tasks.iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(by_id("A-1")["state"], "open");
+    assert_eq!(by_id("B-1")["state"], "waiting");
+    assert_eq!(by_id("D-1")["state"], "open");
+    assert_eq!(by_id("B-1")["blocked_by"][0]["id"], "A-1");
+
+    for ready in ["A-1", "D-1"] {
+        let reply = c.ask(&json!({"op":"claim_task","id":ready,"owner":"ann",
+            "expected_version":0,"shows_brief":true}));
+        assert_eq!(reply["claimed"], true, "{ready}: {reply}");
+    }
+    let blocked = c.ask(&json!({"op":"claim_task","id":"B-1","owner":"ann",
+        "expected_version":0,"shows_brief":true}));
+    assert_eq!(blocked["code"], "waiting", "{blocked}");
+
+    // Changed text is one note, even when the same changed plan is imported again.
+    let changed = plan.replace("Do B.", "Do B differently.");
+    for _ in 0..2 {
+        let out = import_plan(&server.addr, &changed);
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    let notes = c.ask(&json!({"op":"list_notes","task":"B-1"}));
+    let notes = notes["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Do B differently."),
+        "{notes:?}"
+    );
+
+    // A new dependency is reported and its item left unchanged; the rest is imported.
+    let new_dep = changed
+        .replace("Do B differently.", "Do B again.")
+        .replace("  _Depends on: A-1._", "  _Depends on: A-1, D-1._")
+        + "- [ ] **G-1. New.** Do G.\n";
+    let out = import_plan(&server.addr, &new_dep);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("B-1"), "{}", said(&out));
+    let task = c.ask(&json!({"op":"get_task","id":"B-1"}));
+    assert_eq!(task["task"]["blocked_by"].as_array().unwrap().len(), 1);
+    let notes = c.ask(&json!({"op":"list_notes","task":"B-1"}));
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes:?}");
+    assert_eq!(
+        c.ask(&json!({"op":"get_task","id":"G-1"}))["task"]["id"],
+        "G-1"
+    );
+
+    // Ticking an item whose task is open is reported and leaves that task as it was.
+    let ticked = changed
+        .replace("- [ ] **A-1.", "- [x] **A-1.")
+        .replace("Do B differently.", "Do B once more.")
+        + "- [ ] **H-1. New.** Do H.\n";
+    let out = import_plan(&server.addr, &ticked);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("A-1"), "{}", said(&out));
+    let task = c.ask(&json!({"op":"get_task","id":"A-1"}));
+    assert_ne!(task["task"]["state"], "done");
+    let notes = c.ask(&json!({"op":"list_notes","task":"B-1"}));
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 2, "{notes:?}");
+    assert_eq!(
+        c.ask(&json!({"op":"get_task","id":"H-1"}))["task"]["id"],
+        "H-1"
+    );
+
+    // An item the reader marks not importable is not made.
+    let broken = "\
+- [ ] **E-1. Good.** Good.
+- [ ] **F-1. Bad.** Bad.
+  _Depends on: NOPE-1._
+";
+    let said = reports(&server.addr, broken);
+    assert!(said.contains("plan line 3: unknown ID NOPE-1"), "{said}");
+    assert!(c.ask(&json!({"op":"get_task","id":"E-1"}))["task"]["id"] == "E-1");
+    assert!(c.ask(&json!({"op":"get_task","id":"F-1"}))["task"].is_null());
+
+    // A malformed ticked item whose task is open does not block an importable one.
+    let malformed_ticked = "\
+- [x] **A-1. Broken.**\n  _Depends on: NOPE-1._
+- [ ] **I-1. Fine.** Do I.
+";
+    reports(&server.addr, malformed_ticked);
+    assert!(c.ask(&json!({"op":"get_task","id":"I-1"}))["task"]["id"] == "I-1");
+}
+
+fn imported(addr: &str, plan: &str) -> String {
+    let out = import_plan(addr, plan);
+    assert!(out.status.success(), "{plan}: {}", said(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Imports a plan of which something is reported: the command exits 1.
+fn reports(addr: &str, plan: &str) -> String {
+    let out = import_plan(addr, plan);
+    assert_eq!(out.status.code(), Some(1), "{plan}: {}", said(&out));
+    said(&out)
+}
+
+fn task(c: &mut Conn, id: &str) -> Value {
+    c.ask(&json!({"op":"get_task","id":id}))["task"].clone()
+}
+
+fn absent(c: &mut Conn, ids: &[&str]) {
+    for id in ids {
+        assert!(task(c, id).is_null(), "{id} was made");
+    }
+}
+
+fn links(c: &mut Conn, id: &str) -> Vec<String> {
+    let task = task(c, id);
+    let links = task["blocked_by"].as_array();
+    let links = links.unwrap_or_else(|| panic!("there is no task {id}"));
+    let mut ids: Vec<String> = links
+        .iter()
+        .map(|link| link["id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn notes(c: &mut Conn, id: &str) -> Vec<String> {
+    let reply = c.ask(&json!({"op":"list_notes","task":id}));
+    let notes = reply["notes"].as_array().unwrap();
+    notes
+        .iter()
+        .map(|note| note["body"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn create(c: &mut Conn, id: &str, by: &str, blocked_by: &[&str]) {
+    let reply = c.ask(
+        &json!({"op":"create_task","id":id,"title":"T","created_by":by,
+        "brief":"Do it.","blocked_by":blocked_by}),
+    );
+    assert_eq!(reply["created"], true, "{reply}");
+}
+
+fn finish(c: &mut Conn, id: &str) {
+    let claim = c.ask(&json!({"op":"claim_task","id":id,"owner":"ann",
+        "expected_version":0,"shows_brief":true}));
+    assert_eq!(claim["claimed"], true, "{claim}");
+    let finished = c.ask(&json!({"op":"finish_task","id":id,"owner":"ann",
+        "version":1,"outcome":"done"}));
+    assert_eq!(finished["finished"], true, "{finished}");
+}
+
+/// What the proxy does with a request.
+enum Pass {
+    On,
+    Cut,
+    Answer(&'static str),
+}
+
+/// Stands between the command and the server at `to`, so that a test can act between two
+/// requests, cut the connection or answer in the server's place. It takes one connection.
+fn proxy(to: &str, mut hook: impl FnMut(&Value) -> Pass + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut server = Conn::open(to);
+    std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let mut client = BufReader::new(socket);
+        let mut line = String::new();
+        while client.read_line(&mut line).unwrap() > 0 {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let reply = match hook(&request) {
+                Pass::On => server.ask(&request).to_string(),
+                Pass::Cut => return,
+                Pass::Answer(reply) => reply.to_owned(),
+            };
+            let reply = format!("{reply}\n");
+            client.get_mut().write_all(reply.as_bytes()).unwrap();
+            line.clear();
+        }
+    });
+    addr
+}
+
+const PAIR: &str = "\
+- [ ] **A-1. T.** Do it.
+- [ ] **B-1. T.** Do it.
+  _Depends on: A-1._
+";
+
+#[test]
+fn an_import_never_removes_a_link_when_a_ticked_item_cannot_be_read() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, PAIR);
+        let broken = PAIR.replace(
+            "- [ ] **A-1. T.** Do it.",
+            "- [x] **A-1. T.** Do it.\n  _Depends on: NOPE-1._",
+        );
+        reports(&server.addr, &broken);
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        assert_eq!(task(&mut c, "B-1")["state"], "waiting");
+    }
+}
+
+#[test]
+fn a_task_that_somebody_else_made_is_reported_and_not_touched() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let mut c = Conn::open(&server.addr);
+        create(&mut c, "GATE", "bob", &[]);
+        create(&mut c, "A-1", "bob", &["GATE"]);
+        let plan = "\
+- [ ] **A-1. Other.** Something else.
+- [ ] **B-1. T.** Do it.
+  _Depends on: A-1._
+- [ ] **C-1. T.** Do it.
+  _Depends on: B-1._
+- [ ] **D-1. T.** Do it.
+";
+        let said = reports(&server.addr, plan);
+        for id in ["A-1", "B-1", "C-1"] {
+            assert!(said.contains(id), "{id}: {said}");
+        }
+        assert_eq!(links(&mut c, "A-1"), ["GATE"], "{}", db.kind);
+        assert!(notes(&mut c, "A-1").is_empty());
+        absent(&mut c, &["B-1", "C-1"]);
+        assert_eq!(task(&mut c, "D-1")["state"], "open");
+    }
+}
+
+#[test]
+fn an_older_copy_of_the_plan_is_accepted_after_a_blocker_is_done() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, PAIR);
+        let mut c = Conn::open(&server.addr);
+        finish(&mut c, "A-1");
+        let ticked = PAIR.replace("- [ ] **A-1.", "- [x] **A-1.");
+        imported(&server.addr, &ticked);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        imported(&server.addr, PAIR);
+        // B-2 is made while A-1 is ticked, so it has no link, and needs none later.
+        let more = "- [ ] **B-2. T.** Do it.\n  _Depends on: A-1._\n";
+        imported(&server.addr, &format!("{ticked}{more}"));
+        assert!(links(&mut c, "B-2").is_empty());
+        imported(&server.addr, &format!("{PAIR}{more}"));
+    }
+}
+
+#[test]
+fn a_dependency_that_the_plan_no_longer_names_is_reported_and_kept() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, PAIR);
+        let dropped = "- [ ] **A-1. T.** Do it.\n- [ ] **B-1. T.** Do it now.\n";
+        let said = reports(&server.addr, dropped);
+        assert!(said.contains("B-1") && said.contains("A-1"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        assert!(notes(&mut c, "B-1").is_empty());
+        // A finished blocker holds nothing up, so there is nothing to report.
+        finish(&mut c, "A-1");
+        imported(
+            &server.addr,
+            &dropped.replace("- [ ] **A-1.", "- [x] **A-1."),
+        );
+        assert_eq!(notes(&mut c, "B-1"), ["Do it now."]);
+    }
+}
+
+#[test]
+fn a_reported_item_does_not_keep_the_others_out() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let plan = "- [ ] **B-1. T.** Do it.\n- [ ] **C-1. T.** Do it.\n";
+        imported(&server.addr, plan);
+        let new_link = format!("{plan}  _Depends on: B-1._\n- [ ] **N-1. T.** Do it.\n");
+        let said = reports(&server.addr, &new_link);
+        assert!(said.contains("C-1"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        assert!(links(&mut c, "C-1").is_empty(), "{}", db.kind);
+        assert_eq!(task(&mut c, "N-1")["state"], "open");
+
+        let unreadable = "\
+- [ ] **U-1. Bad.** Bad.
+  _Depends on: NOPE-1._
+- [ ] **D-1. T.** Do it.
+  _Depends on: U-1._
+- [ ] **E-1. T.** Do it.
+  _Depends on: D-1._
+- [ ] **G-2. T.** Do it.
+";
+        let said = reports(&server.addr, unreadable);
+        assert!(said.contains("D-1") && said.contains("E-1"), "{said}");
+        absent(&mut c, &["U-1", "D-1", "E-1"]);
+        assert_eq!(task(&mut c, "G-2")["state"], "open");
+    }
+}
+
+#[test]
+fn a_cancelled_task_of_a_ticked_item_is_no_problem() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let mut c = Conn::open(&server.addr);
+        let reply = c.ask(&json!({"op":"cancel_task","id":"A-1","expected_version":0}));
+        assert_eq!(reply["cancelled"], true, "{reply}");
+        imported(&server.addr, &PAIR.replace("- [ ] **A-1.", "- [x] **A-1."));
+        assert_eq!(task(&mut c, "B-1")["state"], "open", "{}", db.kind);
+    }
+}
+
+#[test]
+fn a_task_that_still_waits_for_a_cancelled_task_of_a_ticked_item_is_reported() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, PAIR);
+        let mut c = Conn::open(&server.addr);
+        let reply = c.ask(&json!({"op":"cancel_task","id":"A-1","expected_version":0}));
+        assert_eq!(reply["cancelled"], true, "{reply}");
+        let ticked = PAIR.replace("- [ ] **A-1.", "- [x] **A-1.");
+        let said = reports(&server.addr, &ticked);
+        assert!(said.contains("B-1") && said.contains("A-1"), "{said}");
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        let reply = c.ask(&json!({"op":"remove_blocker","id":"B-1","blocker":"A-1"}));
+        assert_eq!(reply["removed"], true, "{reply}");
+        imported(&server.addr, &ticked);
+    }
+}
+
+#[test]
+fn a_new_task_waits_for_a_ticked_item_whose_task_is_still_open() {
+    let ticked = PAIR.replace("- [ ] **A-1.", "- [x] **A-1.");
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let said = reports(&server.addr, &ticked);
+        assert!(said.contains("A-1"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        assert_eq!(task(&mut c, "B-1")["state"], "waiting");
+    }
+}
+
+#[test]
+fn a_done_task_gets_no_note() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let mut c = Conn::open(&server.addr);
+        finish(&mut c, "A-1");
+        imported(&server.addr, "- [ ] **A-1. T.** Do it now.\n");
+        assert!(notes(&mut c, "A-1").is_empty(), "{}", db.kind);
+    }
+}
+
+#[test]
+fn only_the_notes_of_an_import_say_what_the_plan_said() {
+    let changed = "- [ ] **A-1. T.** Do it now.\n";
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        imported(&server.addr, changed);
+        let mut c = Conn::open(&server.addr);
+        for (id, author) in [("plan-by-bob", "bob"), ("by-hand", "harbormaster")] {
+            let reply = c.ask(&json!({"op":"insert_note_on_task","id":id,"ts":now() + 60,
+                "author":author,"kind":"observation","body":"Something else.","task":"A-1"}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            imported(&server.addr, changed);
+            let notes = notes(&mut c, "A-1");
+            assert_eq!(notes.last().unwrap(), "Something else.", "{}", db.kind);
+        }
+        assert_eq!(notes(&mut c, "A-1").len(), 3);
+    }
+}
+
+#[test]
+fn a_note_that_the_server_does_not_confirm_is_an_error() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let addr = proxy(&server.addr, |request| {
+            if request["op"] == "insert_note_on_task" {
+                Pass::Answer("{}")
+            } else {
+                Pass::On
+            }
+        });
+        let said = reports(&addr, "- [ ] **A-1. T.** Do it now.\n");
+        assert!(said.contains("did not say ok"), "{}: {said}", db.kind);
+    }
+}
+
+#[test]
+fn notes_that_differ_only_in_the_title_have_their_own_ids() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        imported(&server.addr, "- [ ] **A-1. T.** Do it.\n");
+        let ids = ["One", "Two"].map(|title| {
+            let (sent, id) = std::sync::mpsc::channel();
+            let addr = proxy(&server.addr, move |request| {
+                if request["op"] != "insert_note_on_task" {
+                    return Pass::On;
+                }
+                sent.send(request["id"].clone()).unwrap();
+                Pass::Answer(r#"{"ok":true}"#)
+            });
+            imported(&addr, &format!("- [ ] **A-1. {title}.** Do it.\n"));
+            id.try_recv().unwrap()
+        });
+        assert_ne!(ids[0], ids[1], "{}", db.kind);
+    }
+}
+
+#[test]
+fn a_plan_of_which_nothing_can_be_read_makes_nothing() {
+    let plan = "```\n- [ ] **A-1. T.** Do it.\n```\n";
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let said = reports(&server.addr, plan);
+        assert!(said.contains("plan line 1: "), "{said}");
+        assert!(said.contains("nothing was imported"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        absent(&mut c, &["A-1"]);
+    }
+}
+
+#[test]
+fn an_id_used_twice_never_counts_as_finished() {
+    let open = "- [ ] **D-1. T.** Do it.\n";
+    let ticked = "- [x] **D-1. T.** Do it.\n";
+    let rest = "- [ ] **E-1. T.** Do it.\n  _Depends on: D-1._\n";
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let mut c = Conn::open(&server.addr);
+        for plan in [
+            format!("{open}{ticked}{rest}"),
+            format!("{ticked}{open}{rest}"),
+        ] {
+            let said = reports(&server.addr, &plan);
+            assert!(said.contains("E-1 waits for D-1"), "{}: {said}", db.kind);
+            absent(&mut c, &["D-1", "E-1"]);
+        }
+    }
+}
+
+#[test]
+fn a_task_made_while_the_import_ran_is_compared_with_the_item() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let mut other = Conn::open(&server.addr);
+        let addr = proxy(&server.addr, move |request| {
+            if request["op"] == "create_task" && request["id"] == "B-1" {
+                create(&mut other, "B-1", "harbormaster", &[]);
+            }
+            Pass::On
+        });
+        let plan = format!("{PAIR}- [ ] **C-1. T.** Do it.\n");
+        let said = reports(&addr, &plan);
+        assert!(said.contains("B-1") && said.contains("A-1"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        assert!(links(&mut c, "B-1").is_empty(), "{}", db.kind);
+        assert_eq!(task(&mut c, "C-1")["state"], "open");
+    }
+}
+
+#[test]
+fn an_interrupted_import_is_finished_by_the_next() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let addr = proxy(&server.addr, |request| {
+            if request["id"] == "B-1" {
+                Pass::Cut
+            } else {
+                Pass::On
+            }
+        });
+        reports(&addr, PAIR);
+        let mut c = Conn::open(&server.addr);
+        absent(&mut c, &["B-1"]);
+        imported(&server.addr, PAIR);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+    }
+}
+
+#[test]
+fn what_an_item_waits_for_is_made_before_it_and_a_circle_is_left_out() {
+    let plan = "\
+- [ ] **C-1. T.** Do it.
+  _Depends on: B-1._
+- [ ] **B-1. T.** Do it.
+  _Depends on: A-1._
+- [ ] **A-1. T.** Do it.
+- [ ] **X-1. T.** Do it.
+  _Depends on: Y-1._
+- [ ] **Y-1. T.** Do it.
+  _Depends on: X-1._
+- [ ] **Z-1. T.** Do it.
+  _Depends on: X-1._
+";
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let said = reports(&server.addr, plan);
+        assert!(said.contains("Z-1 waits for X-1"), "{said}");
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(links(&mut c, "C-1"), ["B-1"], "{}", db.kind);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"]);
+        absent(&mut c, &["X-1", "Y-1", "Z-1"]);
+    }
+}
+
+#[test]
+fn the_newest_note_has_the_text_of_the_plan_also_when_it_goes_back() {
+    let v = |title: &str, text: &str| format!("- [ ] **A-1. {title}.** {text}\n");
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let mut c = Conn::open(&server.addr);
+        imported(&server.addr, &v("T", "one"));
+        let mut written = 0;
+        for text in ["two", "one", "two", "three", "two"] {
+            for _ in 0..2 {
+                imported(&server.addr, &v("T", text));
+            }
+            written += 1;
+            let notes = notes(&mut c, "A-1");
+            assert_eq!(notes.len(), written, "{}: {notes:?}", db.kind);
+            assert_eq!(notes.last().unwrap(), text, "{notes:?}");
+        }
+        for (title, says) in [("New", "New"), ("T", "T")] {
+            for _ in 0..2 {
+                imported(&server.addr, &v(title, "two"));
+            }
+            written += 1;
+            let notes = notes(&mut c, "A-1");
+            assert_eq!(notes.len(), written, "{}: {notes:?}", db.kind);
+            let body = format!("The plan changed the title to: {says}\n\ntwo");
+            assert_eq!(notes.last().unwrap(), &body);
+        }
+    }
+}
+
+#[test]
+fn a_refusal_names_the_item_and_the_others_are_imported() {
+    let long = "L".repeat(1025);
+    let plan = format!(
+        "- [ ] **N-1. T.** Do\0it.\n- [ ] **D-1. T.** Do it.\n  _Depends on: N-1._\n\
+         - [ ] **{long}. T.** Do it.\n- [ ] **G-1. T.** Do it.\n"
+    );
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let said = reports(&server.addr, &plan);
+        assert!(
+            said.contains("N-1: the server refused"),
+            "{}: {said}",
+            db.kind
+        );
+        assert!(said.contains("D-1 waits for N-1"), "{said}");
+        assert!(
+            said.contains(&format!("{long}: the server refused")),
+            "{said}"
+        );
+        let mut c = Conn::open(&server.addr);
+        absent(&mut c, &["N-1", "D-1"]);
+        assert_eq!(task(&mut c, "G-1")["state"], "open");
+    }
+}
+
+#[test]
+fn a_server_without_links_is_told_apart_before_anything_is_made() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        // What 0.2.0-alpha.2 answers to a request it does not know.
+        let addr = proxy(&server.addr, |request| {
+            if request["op"] == "list_repos" {
+                Pass::Answer(r#"{"error":"bad request: unknown variant `list_repos`"}"#)
+            } else {
+                Pass::On
+            }
+        });
+        let said = reports(&addr, PAIR);
+        assert!(said.contains("too old"), "{}: {said}", db.kind);
+        absent(&mut Conn::open(&server.addr), &["A-1", "B-1"]);
+    }
+}
+
+#[test]
+fn an_import_says_what_it_did() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let summary = |made, noted, unchanged| {
+            format!(
+                "tasks made: {made}, notes written: {noted}, items left unchanged: {unchanged}\n"
+            )
+        };
+        assert_eq!(imported(&server.addr, ""), summary(0, 0, 0), "{}", db.kind);
+        assert_eq!(imported(&server.addr, PAIR), summary(2, 0, 0));
+        assert_eq!(imported(&server.addr, PAIR), summary(0, 0, 2));
+        let changed = PAIR.replacen("Do it.", "Do it well.", 1);
+        assert_eq!(imported(&server.addr, &changed), summary(0, 1, 1));
+    }
+}
+
+#[test]
+fn imports_at_the_same_moment_all_succeed_and_write_one_note() {
+    let changed = PAIR.replace("Do it.", "Do it well.");
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        for plan in [PAIR, &changed] {
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| imported(&server.addr, plan));
+                }
+            });
+        }
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
+        assert_eq!(notes(&mut c, "B-1"), ["Do it well."]);
+    }
 }

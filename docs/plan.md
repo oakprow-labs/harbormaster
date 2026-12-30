@@ -131,7 +131,7 @@ The release 0.2.0-alpha.3 does not wait for it. The reader can be built before t
   Done when tests read good and broken files, and it reads this file without a problem.
   _Depends on: nothing._
 
-- [ ] **IMPORT-2. Put a plan on the board.**
+- [x] **IMPORT-2. Put a plan on the board.**
   A client command that reads a plan from standard input and makes a task for each open item, with links
   to the items it depends on that are not ticked. On a second run, changed text becomes one note on the task.
   A new dependency, and an item that is ticked while its task is open, are reported and change nothing.

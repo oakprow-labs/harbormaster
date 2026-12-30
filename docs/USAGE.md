@@ -159,6 +159,28 @@ web limit 2 claimed 1
 
 Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is missing, or a request has a field that the server does not know, it is a bad request and nothing changes. `0.2.0-alpha.2` and older do not have the two requests: they answer `unknown variant`. In Rust, `crewlog` has both; the client library has neither.
 
+### Importing a plan
+```
+harbormaster import-plan 127.0.0.1:7878 < docs/plan.md
+```
+The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 0162](adr/0162-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
+```
+tasks made: 3, notes written: 0, items left unchanged: 12
+```
+
+- Running it again leaves a task as it was, except that a changed title or text becomes one note on it. The newest such note has what the plan says now, also when a text goes back to an earlier one. A task that is `done` gets none.
+- No link is ever removed.
+- These are reported, and the item's task is left as it was, or not made. The other items are imported, and the command exits 1:
+  - an item that depends on something its task does not wait for, or whose task still waits for something the item no longer names, or for a `cancelled` task of a ticked item;
+  - a ticked item whose task is `open`, `waiting`, `claimed` or `failed`. A `cancelled` one is no problem by itself;
+  - an unticked item whose ID belongs to a task that somebody else made;
+  - an item that depends on one that has no task to link to, and so everything behind it;
+  - an item that the server refuses, for example for more than 100 dependencies.
+- To settle a link that differs, send [`remove_blocker`](#a-task-that-waits-for-others) or change the plan. No request adds a link to a task that exists.
+- Problems from the reader go to stderr and make the command exit 1. An item the reader does not accept is skipped and the others are imported; if it accepts none, nothing is imported.
+- An import that was cut off is completed by running it again.
+- A server of `0.2.0-alpha.2` or older cannot link tasks. The command notices this first, says that the server is too old and makes nothing.
+
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
