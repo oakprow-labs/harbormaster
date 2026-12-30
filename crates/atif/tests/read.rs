@@ -113,6 +113,22 @@ fn a_good_run() {
     );
 }
 
+/// A run id ends with the run's start in Unix seconds: 2026-12-30T09:00:00Z.
+#[test]
+fn a_sample_run_id_holds_the_start_time_of_its_run() {
+    for log in SAMPLES {
+        assert!(log.contains(r#""create_time":"2026-12-30T09:00:00.000Z""#));
+        for (trajectory_id, _) in events(log) {
+            let run = trajectory_id.split('/').next().unwrap();
+            assert_eq!(run, "fix-1798621200");
+        }
+        assert_eq!(
+            log.matches(r#""run_id":"fix-"#).count(),
+            log.matches(r#""run_id":"fix-1798621200""#).count()
+        );
+    }
+}
+
 #[test]
 fn failures() {
     let actions = actions(FAILURES);
@@ -321,6 +337,41 @@ fn whole_numbers_may_be_text() {
 }
 
 #[test]
+fn an_action_keeps_our_own_fields() {
+    let action = one_action(r#""extensions":{"dev.oakprow.harbormaster":{"bytes":7}}"#);
+    assert_eq!(action.extensions["dev.oakprow.harbormaster"]["bytes"], 7);
+}
+
+#[test]
+fn a_trajectory_may_name_the_parent_event() {
+    let log = format!(
+        "{META}\n{}\n",
+        r#"{"type":"event","event":{"trajectory":{"parent_event_id":"b7"}}}"#
+    );
+    let trajectory = events(&log).remove(0).1.trajectory.unwrap();
+    assert_eq!(trajectory.parent_event_id.as_deref(), Some("b7"));
+}
+
+#[test]
+fn token_totals_may_be_text() {
+    let log = format!(
+        "{META}\n{}\n",
+        r#"{"type":"event","event":{"trajectory":{"final_metrics":{"total_input_tokens":"1","total_output_tokens":"2","total_cache_read_tokens":"3","total_cache_write_tokens":"4"}}}}"#
+    );
+    let trajectory = events(&log).remove(0).1.trajectory.unwrap();
+    let totals = trajectory.final_metrics.unwrap();
+    assert_eq!(
+        [
+            totals.total_input_tokens,
+            totals.total_output_tokens,
+            totals.total_cache_read_tokens,
+            totals.total_cache_write_tokens,
+        ],
+        [Some(1), Some(2), Some(3), Some(4)]
+    );
+}
+
+#[test]
 fn a_log_cut_at_any_byte_gives_only_whole_records() {
     for log in SAMPLES {
         let full = entries(log.as_bytes()).unwrap();
@@ -408,6 +459,31 @@ fn a_very_long_line_is_skipped() {
         lines(io::repeat(b'a').take(100), 10).is_empty(),
         "not ended yet"
     );
+}
+
+/// Is interrupted before each read that gives bytes.
+struct Interrupted<'a> {
+    left: &'a [u8],
+    now: bool,
+}
+
+impl Read for Interrupted<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.now = !self.now;
+        if self.now {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.left.read(into)
+    }
+}
+
+#[test]
+fn an_interrupted_read_is_tried_again() {
+    let input = Interrupted {
+        left: b"a\n",
+        now: false,
+    };
+    assert_eq!(lines(input, 4), [(0, Some(b"a".to_vec()))]);
 }
 
 #[test]

@@ -69,3 +69,17 @@ impl<R: Read> Lines<R> {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_over_the_limit_is_not_held() {
+        for input in [&[b'a'; 100_000][..], b"aaaaaaaaaaaaaaaaaaaa\n"] {
+            let mut lines = Lines::new(input, 10);
+            let _ = lines.next_line().unwrap();
+            assert_eq!(lines.line.capacity(), 0);
+        }
+    }
+}
