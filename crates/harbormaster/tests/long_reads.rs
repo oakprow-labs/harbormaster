@@ -178,8 +178,8 @@ fn a_slow_reader_of_a_long_list_does_not_hold_up_others() {
     let (_folder, addr) = serve("slow-list", "", &board);
     let mut slow = Client::new(addr);
     slow.send(&json!({"op":"list_notes","task":"t"}));
-    // Give the server time to fill this reader's socket, if it can.
-    std::thread::sleep(Duration::from_millis(100));
+    // The server has begun to write the list once its first bytes are here.
+    slow.0.fill_buf().unwrap();
 
     let mut other = Client::new(addr);
     for i in 0..20 {
