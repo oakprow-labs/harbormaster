@@ -90,11 +90,20 @@ fn once(said: &mut Vec<&'static str>, what: &'static str, of: &str, out: &mut Ve
 
 /// Whether a text of a log or a folder name is safe to print as it is: it
 /// cannot hold a path, a command or a sentence.
-fn is_id(text: &str) -> bool {
+fn is_plain(text: &str, marks: &[u8]) -> bool {
     (1..=MAX_ID).contains(&text.len())
         && text
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || marks.contains(&byte))
+}
+
+fn is_run_id(text: &str) -> bool {
+    is_plain(text, b"._:-")
+}
+
+/// The writer numbers the events of one line with `#`.
+fn is_event_id(text: &str) -> bool {
+    is_plain(text, b"._:-#")
 }
 
 impl Follow {
@@ -142,7 +151,7 @@ impl Follow {
                 continue;
             }
             let name = entry.file_name();
-            if !name.to_str().is_some_and(is_id) {
+            if !name.to_str().is_some_and(is_run_id) {
                 let what = "a folder with a name that is no run id is skipped";
                 once(&mut self.said, what, "", messages);
                 continue;
@@ -167,9 +176,12 @@ impl Run {
             return;
         }
         let of = format!("run {name}: ");
-        if check_folder(folder).is_err() {
-            let what = "others can write to its folder";
-            once(&mut self.said, what, &of, messages);
+        if let Err(error) = check_folder(folder) {
+            // One that is gone is forgotten at the next look.
+            if error.kind() != ErrorKind::NotFound {
+                let what = "others can write to its folder";
+                once(&mut self.said, what, &of, messages);
+            }
             return;
         }
         let flags = folder.join(FLAGS_FILE);
@@ -248,7 +260,7 @@ impl Run {
         let line = Line {
             flag: flag.flag,
             run: name,
-            event_id: flag.event_id.as_deref().filter(|id| is_id(id)),
+            event_id: flag.event_id.as_deref().filter(|id| is_event_id(id)),
             count: flag.count,
         };
         // Text and numbers only, so this cannot fail.
