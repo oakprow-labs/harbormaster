@@ -28,3 +28,5 @@ These alternatives are the author's own.
 - An error that goes away and comes back is not said again.
 - A run whose files cannot be removed after its log has ended is settled again every 10 seconds, which writes the log over itself and so puts off its removal by age.
 - Revisit: if several STREAMS or LOGS setups on one machine become usual; a second lock in STREAMS would be added in `watch.rs`.
+
+Edit (2026-12-30): following a run removes nothing (ADR 0174). So a second writer on one STREAMS cannot remove a stream that the first still reads, and no run is settled again because its files cannot be removed.
