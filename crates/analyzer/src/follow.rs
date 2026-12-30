@@ -399,6 +399,21 @@ fn lock(path: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
 
+    /// A listing that fails part way cannot be made from outside.
+    #[test]
+    fn a_listing_that_fails_part_way_changes_no_run() {
+        let mut runs = BTreeMap::from([(OsString::from("a"), 1), (OsString::from("b"), 2)]);
+        let before = runs.clone();
+        let names = [
+            Ok(OsString::from("a")),
+            Err(io::Error::other("the listing fails")),
+        ];
+
+        assert!(renew(&mut runs, names.into_iter()).is_err());
+
+        assert_eq!(runs, before);
+    }
+
     /// Which parts are taken cannot be seen from outside: a part that is left
     /// is only read again.
     #[test]
