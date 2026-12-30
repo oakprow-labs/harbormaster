@@ -143,25 +143,40 @@ impl Follow {
 
     /// Adds the new run folders and forgets those that are gone.
     fn find(&mut self, messages: &mut Vec<String>) -> io::Result<()> {
-        let mut there = BTreeMap::new();
-        for entry in fs::read_dir(&self.logs)? {
-            let entry = entry?;
+        let names = fs::read_dir(&self.logs)?.filter_map(|entry| {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(error)),
+            };
             // Not a link to a folder.
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
+                return None;
             }
             let name = entry.file_name();
             if !name.to_str().is_some_and(is_run_id) {
                 let what = "a folder with a name that is no run id is skipped";
                 once(&mut self.said, what, "", messages);
-                continue;
+                return None;
             }
-            let run = self.runs.remove(&name).unwrap_or_default();
-            there.insert(name, run);
-        }
-        self.runs = there;
-        Ok(())
+            Some(Ok(name))
+        });
+        renew(&mut self.runs, names)
     }
+}
+
+/// Makes `runs` hold the runs of these names.
+fn renew<T: Default>(
+    runs: &mut BTreeMap<OsString, T>,
+    names: impl Iterator<Item = io::Result<OsString>>,
+) -> io::Result<()> {
+    let mut there = BTreeMap::new();
+    for name in names {
+        let name = name?;
+        let run = runs.remove(&name).unwrap_or_default();
+        there.insert(name, run);
+    }
+    *runs = there;
+    Ok(())
 }
 
 impl Run {
