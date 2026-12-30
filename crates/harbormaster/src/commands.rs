@@ -229,6 +229,10 @@ impl Building {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(cannot(e).into()),
             _ => {}
         }
+        if !fs::symlink_metadata(&dir).map_err(cannot)?.is_dir() {
+            let dir = dir.display();
+            return Err(format!("{dir} is a link or a file; move it away first").into());
+        }
         let lock = File::create(dir.join("lock")).map_err(cannot)?;
         Self::with_lock(path, lock)
     }

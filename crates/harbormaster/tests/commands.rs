@@ -931,6 +931,29 @@ fn a_database_url_that_names_a_directory_is_refused_before_anything_is_cleared()
     }
 }
 
+/// A restore clears its directory, so it must not follow a link to another one.
+#[cfg(unix)]
+#[test]
+fn a_restoring_link_is_refused_before_anything_is_cleared() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for kind in ["turso", "mvcc"] {
+        let db = Database::new(kind).unwrap();
+        let elsewhere = Dir::new("elsewhere");
+        let theirs = elsewhere.file("board.db");
+        std::fs::write(&theirs, "mine").unwrap();
+        let link = db.dir.file("crew.db.restoring");
+        std::os::unix::fs::symlink(&elsewhere.0, &link).unwrap();
+        let error = fails(&["restore", &file, &db.url]);
+        assert!(error.contains("is a link or a file"), "{kind}: {error}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{kind}");
+        assert_eq!(elsewhere.names(), ["board.db"], "{kind}");
+        assert!(Path::new(&link).is_symlink(), "{kind}");
+        assert!(!db.dir.0.join("crew.db").exists(), "{kind}");
+    }
+}
+
 /// A link to a database that is not there yet is a normal way to set one up (ADR 0084).
 #[cfg(unix)]
 #[test]
