@@ -4,7 +4,7 @@
 //! Between two looks no log is open and no line of one is held, only what the
 //! rules remember.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
@@ -164,18 +164,17 @@ impl Follow {
     }
 }
 
-/// Makes `runs` hold the runs of these names.
+/// Makes `runs` hold the runs of these names. It changes nothing if the
+/// names cannot all be listed.
 fn renew<T: Default>(
     runs: &mut BTreeMap<OsString, T>,
     names: impl Iterator<Item = io::Result<OsString>>,
 ) -> io::Result<()> {
-    let mut there = BTreeMap::new();
+    let names = names.collect::<io::Result<BTreeSet<_>>>()?;
+    runs.retain(|name, _| names.contains(name));
     for name in names {
-        let name = name?;
-        let run = runs.remove(&name).unwrap_or_default();
-        there.insert(name, run);
+        runs.entry(name).or_default();
     }
-    *runs = there;
     Ok(())
 }
 
