@@ -27,7 +27,7 @@ const LOST_AFTER: u64 = 5 * 60;
 /// Far over what `about.json` or `end.json` holds.
 const MAX_RUN_FILE: u64 = 64 << 10;
 
-const ABOUT: &str = "about.json";
+pub(crate) const ABOUT: &str = "about.json";
 const STREAM: &str = "stream.jsonl";
 const END: &str = "end.json";
 /// What is removed from a run folder. `about.json` goes last: a folder that

@@ -10,6 +10,8 @@ mod keep_text;
 #[cfg(unix)]
 mod log_folder;
 mod subagents;
+#[cfg(unix)]
+mod watch;
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek};
@@ -25,6 +27,8 @@ pub use clean::{MAX_LOG_AGE, MAX_LOG_BYTES, clean};
 pub use follow::{Disk, Follower, Look, OsDisk};
 #[cfg(unix)]
 pub use log_folder::run_folder;
+#[cfg(unix)]
+pub use watch::Watch;
 
 /// Writes the log of one saved Claude Code stream. `log` must not exist yet,
 /// and is removed again if the stream cannot be translated whole, unless the

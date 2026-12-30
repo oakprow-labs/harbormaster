@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 const USAGE: &str = "usage: harbormaster-atif-writer convert claude STREAM LOG
+       harbormaster-atif-writer follow STREAMS LOGS
        harbormaster-atif-writer clean LOGS";
 
 fn main() -> ExitCode {
@@ -14,6 +15,10 @@ fn main() -> ExitCode {
         [command, kind, stream, log] if command == "convert" && kind == "claude" => {
             harbormaster_atif_writer::convert(Path::new(stream), Path::new(log))
                 .map_err(|error| format!("cannot convert: {error}"))
+        }
+        #[cfg(unix)]
+        [command, streams, logs] if command == "follow" => {
+            follow(Path::new(streams), Path::new(logs))
         }
         #[cfg(unix)]
         [command, logs] if command == "clean" => clean(Path::new(logs)),
@@ -40,4 +45,20 @@ fn clean(logs: &Path) -> Result<(), String> {
 
     harbormaster_atif_writer::clean(logs, SystemTime::now(), MAX_LOG_AGE, MAX_LOG_BYTES)
         .map_err(|error| format!("cannot clean: {error}"))
+}
+
+/// Returns only if it cannot start. It can be killed at any moment.
+#[cfg(unix)]
+fn follow(streams: &Path, logs: &Path) -> Result<(), String> {
+    use harbormaster_atif_writer::{OsDisk, Watch};
+
+    let mut watch =
+        Watch::open(streams, logs).map_err(|error| format!("cannot follow: {error}"))?;
+    loop {
+        for message in watch.look(&mut OsDisk, SystemTime::now()) {
+            // Following goes on if standard error is gone.
+            let _ = writeln!(io::stderr(), "{message}");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
