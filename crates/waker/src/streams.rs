@@ -223,3 +223,37 @@ pub(crate) fn remove(folder: &Path) -> bool {
         Err(e) => e.kind() == io::ErrorKind::NotFound,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use super::*;
+
+    /// No run of the waker can be made to fail there, so the folder is opened from here.
+    #[tokio::test]
+    async fn an_error_after_the_run_folder_was_made_leaves_no_folder() {
+        let name = format!("harbormaster-waker-streams-{}", std::process::id());
+        let root = env::temp_dir().join(name);
+        let (streams, state) = (root.join("streams"), root.join("state"));
+        fs::create_dir_all(&streams).unwrap();
+        let about = About {
+            run_id: "run".to_owned(),
+            session: "pc/alice".to_owned(),
+            stream: "claude".to_owned(),
+            // `about.json` cannot hold a name that is not UTF-8.
+            work_folder: PathBuf::from(OsStr::from_bytes(b"\xff")),
+            started: 0,
+            latest_end: 0,
+            task: None,
+            note: None,
+        };
+        let error = open(&streams, &state, &about, &BTreeSet::new()).err();
+        let left = fs::read_dir(&streams).unwrap().count();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(error.is_some_and(|e| e.to_string().contains("UTF-8")));
+        assert_eq!(left, 0);
+    }
+}

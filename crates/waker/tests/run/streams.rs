@@ -780,3 +780,93 @@ async fn what_is_left_of_a_half_written_end_is_removed_with_its_folder() {
     assert!(!streams.0.join(old("old", 1)).exists());
     assert_eq!(streams.names("pc_alice-").len(), 1);
 }
+
+#[tokio::test]
+async fn a_folder_that_could_not_be_removed_still_counts() {
+    for (more, kept) in [(0, 1), (1, 0)] {
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        plant(&streams, &old("old", 1), 7 * MOST_STREAM + more);
+        let stuck = streams.0.join(old("old", 1));
+        fs::set_permissions(&stuck, PermissionsExt::from_mode(0o500)).unwrap();
+        one_run(&streams, &work, &state, "echo out").await;
+        fs::set_permissions(&stuck, PermissionsExt::from_mode(0o700)).unwrap();
+        assert!(stuck.join("stream.jsonl").exists());
+        assert_eq!(streams.names("pc_alice-").len(), kept, "{more}");
+    }
+}
+
+/// Only a file system such as tmpfs takes files this long.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sizes_too_large_to_add_up_are_still_too_large() {
+    for (stuck, kept) in [(false, 1), (true, 0)] {
+        let name = format!(
+            "/dev/shm/harbormaster-waker-run-{}-{stuck}",
+            std::process::id()
+        );
+        fs::create_dir(&name).unwrap();
+        let (streams, work, state) = (Folder(name.into()), Folder::new(), Folder::new());
+        let huge = i64::MAX.unsigned_abs();
+        for start in 1..=1 + u64::from(stuck) {
+            plant(&streams, &old("old", start), huge);
+            for name in ["end.json", "end.json.new"] {
+                let file = File::create(streams.0.join(old("old", start)).join(name));
+                file.unwrap().set_len(huge).unwrap();
+            }
+        }
+        // The newer one stays, so there is no room once the older one is gone.
+        let newer = streams.0.join(old("old", 2));
+        if stuck {
+            fs::set_permissions(&newer, PermissionsExt::from_mode(0o500)).unwrap();
+        }
+        one_run(&streams, &work, &state, "echo out").await;
+        if stuck {
+            fs::set_permissions(&newer, PermissionsExt::from_mode(0o700)).unwrap();
+        }
+        assert!(!streams.0.join(old("old", 1)).exists());
+        assert_eq!(streams.names("pc_alice-").len(), kept, "{stuck}");
+    }
+}
+
+#[tokio::test]
+async fn an_end_is_not_written_through_a_run_folder_that_became_a_link() {
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let other = Folder::new();
+    other.write("end.json", "theirs");
+    other.write("end.json.new", "theirs too");
+    let script = format!(
+        "d=$(echo {}/pc_alice-*); rm -r $d; ln -s {} $d",
+        streams.0.display(),
+        other.0.display()
+    );
+    let said = one_run(&streams, &work, &state, &script).await;
+    assert!(!said.contains("not written"), "{said}");
+    let folder = run_folder(&streams, "pc_alice-");
+    assert!(fs::symlink_metadata(folder).unwrap().is_symlink());
+    assert_eq!(other.read("end.json"), "theirs");
+    assert_eq!(other.read("end.json.new"), "theirs too");
+}
+
+#[tokio::test]
+async fn a_lost_run_gets_its_end_whatever_the_config_now_says_of_its_session() {
+    for gone in [false, true] {
+        let (server, mut client) = board().await;
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        let text = keeping(&streams.0, &streamed("pc/alice", &work, WAITS));
+        let program = Program::start(server, &text, &state);
+        task(&mut client, "t1", "pc/alice").await;
+        let folder = going(&streams, "alice").await;
+        until("the group on disk", || {
+            state.read("state").contains("group")
+        })
+        .await;
+        program.kill();
+        let name = if gone { "pc/bob" } else { "pc/alice" };
+        let session = shell(name, &work, WAITS) + "starts-per-task = 1\n";
+        let waker = Waker::start(server, config(&keeping(&streams.0, &session)), &state);
+        work.write("go", "");
+        waker.says("nobody saw how it ended").await;
+        assert_eq!(end_of(&folder), end("lost", true), "{gone}");
+        waker.quit().await.unwrap();
+    }
+}
