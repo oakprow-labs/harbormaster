@@ -39,6 +39,9 @@ const MIN_BEARER: usize = 8;
 
 const NAMES: [&str; 5] = ["TOKEN", "SECRET", "PASSWORD", "API_KEY", "APIKEY"];
 
+/// The types that may stand between a name and its value.
+const TYPES: [&str; 4] = ["&str", "str", "string", "String"];
+
 struct Found {
     at: Range<usize>,
     code: &'static str,
@@ -157,8 +160,11 @@ fn words(text: &str, found: &mut Vec<Found>) {
         }
         let end = run_end(text, start, is_word);
         if start >= done {
-            let secret = key(text, start, end)
-                .or_else(|| bearer(text, start, end))
+            let word = after_escape(text, start, end);
+            let secret = key(text, word, end)
+                .or_else(|| bearer(text, word, end))
+                .or_else(|| named(text, word, end))
+                // `\token` is a whole name, not a tab and `oken`.
                 .or_else(|| named(text, start, end));
             if let Some(secret) = secret {
                 done = secret.at.end;
@@ -169,12 +175,27 @@ fn words(text: &str, found: &mut Vec<Found>) {
     }
 }
 
+/// Where a word starts without the end of an escape before it: the `n` of
+/// `\n`, the `32m` of a colour code or the two digits of `%3D`.
+fn after_escape(text: &str, start: usize, end: usize) -> usize {
+    let word = &text.as_bytes()[start..end];
+    let skip = match text.as_bytes()[..start].last() {
+        Some(b'\\') if b"nrt".contains(&word[0]) => 1,
+        Some(b'[' | b';') => {
+            let digits = word.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            match word.get(digits) {
+                Some(b'm' | b'K') => digits + 1,
+                _ => 0,
+            }
+        }
+        Some(b'%') if word.len() > 2 && word[..2].iter().all(u8::is_ascii_hexdigit) => 2,
+        _ => 0,
+    };
+    start + skip
+}
+
 /// A key with a known prefix, or a web token.
 fn key(text: &str, start: usize, end: usize) -> Option<Found> {
-    let bytes = text.as_bytes();
-    // In `\nghp_…` the `n` belongs to an escaped line end.
-    let escaped = start > 0 && bytes[start - 1] == b'\\' && b"nrt".contains(&bytes[start]);
-    let start = start + usize::from(escaped);
     let word = &text[start..end];
     let code = if PREFIXES.iter().any(|&(prefix, dashed)| {
         word.strip_prefix(prefix).is_some_and(|rest| {
@@ -243,7 +264,7 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     // As in `env["API_KEY"] = …`.
     at += usize::from(rest(at).starts_with(']'));
     at = run_end(text, at, is_blank);
-    let separator = [":=", "=>", "==", "=", ":"]
+    let separator = [":=", "=>", "===", "==", "=", ":"]
         .into_iter()
         .find(|separator| rest(at).starts_with(separator) && !rest(at).starts_with("::"));
     let flag = separator.is_none()
@@ -255,16 +276,31 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
         None => return None,
     };
     // The next flag or a redirection, not a value.
-    if flag && rest(at).starts_with(['-', '<', '|', '>', '&']) {
+    // A long value may start with one dash.
+    let option = rest(at).starts_with('-')
+        && (rest(at).starts_with("--") || value_at(text, at).len() < MIN_KEY);
+    if flag && (option || rest(at).starts_with(['<', '|', '>', '&'])) {
         return None;
     }
     let mut value = value_at(text, at);
-    let scheme = &text[value.clone()];
+    let first = &text[value.clone()];
+    let unquoted = value.start == at;
     if ["bearer", "basic", "token"]
         .iter()
-        .any(|known| scheme.eq_ignore_ascii_case(known))
+        .any(|scheme| first.eq_ignore_ascii_case(scheme))
     {
-        value = value_at(text, run_end(text, value.end, is_blank));
+        if unquoted && text[value.end..].starts_with([' ', '\t']) {
+            value = value_at(text, run_end(text, value.end, is_blank));
+        } else if !name.contains("PASSWORD") {
+            // As in `"token_type": "bearer"`.
+            return None;
+        }
+    } else if separator == Some(":") && unquoted && TYPES.contains(&first) {
+        // As in `password: str = "…"`.
+        let equals = run_end(text, value.end, is_blank);
+        if text[equals..].starts_with('=') {
+            value = value_at(text, run_end(text, equals + 1, is_blank));
+        }
     }
     let secret = &text[value.clone()];
     let harmless = secret.bytes().all(|byte| b"{}[]()|<>&".contains(&byte))
