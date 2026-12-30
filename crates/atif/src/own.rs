@@ -17,7 +17,8 @@ pub struct OwnFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// The reported cost, which is written with [`COST_COVERS`].
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// NaN and infinity are no cost.
+    #[serde(skip_serializing_if = "not_finite")]
     pub cost_usd: Option<f64>,
     pub cut: u64,
     pub unreadable: u64,
@@ -29,9 +30,13 @@ impl OwnFields {
     /// The `extensions` of a trajectory, with these fields in it.
     pub fn extensions(&self) -> Map<String, Value> {
         let mut fields = json!(self);
-        if self.cost_usd.is_some() {
+        if !not_finite(&self.cost_usd) {
             fields["cost_covers"] = json!(COST_COVERS);
         }
         Map::from_iter([(NAMESPACE.to_owned(), fields)])
     }
+}
+
+fn not_finite(cost: &Option<f64>) -> bool {
+    !cost.is_some_and(f64::is_finite)
 }

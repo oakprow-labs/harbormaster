@@ -125,10 +125,21 @@ impl<R: Read> Reader<R> {
     }
 }
 
-/// Counts what can start a value in JSON, outside strings, and the line itself.
-/// The parser refuses deep nesting by itself, so the count ends there.
 pub(crate) fn too_many_values(line: &[u8]) -> bool {
+    values_and_depth(line).0 > MAX_LINE_VALUES
+}
+
+/// Whether the parser would give up on the nesting of this line.
+pub(crate) fn too_deep(line: &[u8]) -> bool {
+    values_and_depth(line).1 >= PARSER_DEPTH
+}
+
+/// Counts what can start a value in JSON, outside strings, and the line itself,
+/// and the deepest nesting. The parser refuses deep nesting by itself, so the
+/// count ends there.
+fn values_and_depth(line: &[u8]) -> (usize, u32) {
     let (mut values, mut depth, mut text, mut escaped) = (1, 0_u32, false, false);
+    let mut deepest = 0;
     for &byte in line {
         if escaped {
             escaped = false;
@@ -143,12 +154,13 @@ pub(crate) fn too_many_values(line: &[u8]) -> bool {
                 b',' => values += 1,
                 _ => {}
             }
+            deepest = deepest.max(depth);
             if values > MAX_LINE_VALUES || depth > PARSER_DEPTH {
                 break;
             }
         }
     }
-    values > MAX_LINE_VALUES
+    (values, deepest)
 }
 
 fn refusal(meta: &Meta) -> Option<String> {

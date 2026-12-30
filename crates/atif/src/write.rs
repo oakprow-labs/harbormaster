@@ -2,7 +2,7 @@ use std::io::{self, ErrorKind, Write};
 
 use serde_json::{Value, json};
 
-use crate::read::too_many_values;
+use crate::read::{too_deep, too_many_values};
 use crate::{Event, MAX_LINE_BYTES};
 
 /// Writes an events log: the `meta` line first, then one event on each line.
@@ -23,7 +23,11 @@ impl<W: Write> Writer<W> {
     }
 
     /// Refuses an event without a trajectory, an id or a time, and one whose
-    /// line the reader would skip. Nothing is written then.
+    /// line the reader would skip. Nothing is written then. The form of the
+    /// time, and that an action has an id, are for the caller to see to.
+    ///
+    /// Arguments and extensions that the caller built thousands of levels deep
+    /// can overflow the stack before they are refused.
     pub fn event(&mut self, trajectory_id: &str, event: &Event) -> io::Result<()> {
         let known = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
         if trajectory_id.is_empty() || !known(&event.event_id) || !known(&event.timestamp) {
@@ -37,6 +41,9 @@ impl<W: Write> Writer<W> {
         let mut line = serde_json::to_vec(&record)?;
         if line.len() > MAX_LINE_BYTES || too_many_values(&line) {
             return Err(refused("the line is too long to be read"));
+        }
+        if too_deep(&line) {
+            return Err(refused("the line is nested too deep to be read"));
         }
         line.push(b'\n');
         self.out.write_all(&line)
