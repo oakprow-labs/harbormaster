@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{Config, Session};
 use crate::state_file::StateError;
@@ -25,6 +25,8 @@ pub enum RunError {
     /// This machine has no process groups, or no `kill` program that ends one. A run could
     /// not be ended with everything it started.
     NoGroups,
+    /// The `streams` folder of the config is the state folder or lies in it.
+    Streams(PathBuf),
 }
 
 impl fmt::Display for RunError {
@@ -38,6 +40,10 @@ impl fmt::Display for RunError {
                 f,
                 "agents are not started on this system: a run could not be ended with \
                  everything it started"
+            ),
+            Self::Streams(folder) => write!(
+                f,
+                "`streams` cannot be the state folder or lie in it: {folder:?}"
             ),
         }
     }
