@@ -11,5 +11,7 @@ pub fn shown(text: &str) -> String {
         }
     }
     safe.truncate(MAX_SHOWN);
+    // Many of these are held, and the escapes make far more than is kept.
+    safe.shrink_to_fit();
     safe
 }
