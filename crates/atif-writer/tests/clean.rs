@@ -223,6 +223,19 @@ mod unix {
     }
 
     #[test]
+    fn of_logs_changed_after_now_the_first_by_name_goes_first() {
+        let logs = fresh("ahead-order");
+        let first = ended(&logs, "run-a", Duration::ZERO);
+        let second = ended(&logs, "run-b", Duration::ZERO);
+        for (folder, ahead) in [(&first, 2 * DAY), (&second, DAY)] {
+            let file = File::options().write(true).open(folder.join(LOG)).unwrap();
+            file.set_modified(now() + ahead).unwrap();
+        }
+        by_size(&logs, size(&second)).unwrap();
+        assert!(!first.exists() && second.exists());
+    }
+
+    #[test]
     fn only_the_end_of_the_main_trajectory_as_last_whole_line_ends_a_log() {
         let logs = fresh("last-line");
         let whole = text(&[("run", "begin"), ("run", "end")]);
@@ -348,6 +361,25 @@ mod unix {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert!(stuck.join(LOG).exists());
         assert!(!other.exists());
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_removed_still_counts_towards_the_size() {
+        for (short, newest_stays) in [(0, true), (1, false)] {
+            let logs = fresh(&format!("counted-{short}"));
+            let stuck = ended(&logs, "run-a", 3 * DAY);
+            fs::write(stuck.join(FLAGS), "12345").unwrap();
+            let middle = ended(&logs, "run-b", 2 * DAY);
+            let newest = ended(&logs, "run-c", DAY);
+            let fits = size(&stuck) + 5 + size(&newest);
+            mode(&stuck, 0o500);
+            let result = by_size(&logs, fits - short);
+            mode(&stuck, 0o700);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert!(stuck.join(LOG).exists() && stuck.join(FLAGS).exists());
+            assert!(!middle.exists(), "{short}");
+            assert_eq!(newest.exists(), newest_stays, "{short}");
+        }
     }
 
     #[test]
