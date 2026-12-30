@@ -443,19 +443,20 @@ mod unix {
         assert!(!folders.raw("a"));
     }
 
-    // A run that is still followed keeps its log, so the hourly clean shows
-    // which runs are.
+    // A run that is still followed keeps its log, so a clean shows which runs
+    // are. The one in the look that ends a run is the only one that can.
     #[test]
     fn a_run_that_ended_is_followed_no_more() {
         let folders = Folders::new("ended");
         folders.over("a");
-        let mut watch = folders.watch();
-        assert!(look(&mut watch, NOW).is_empty());
-        dated(&folders.log("a"), NOW - 20 * DAY);
-        assert!(look(&mut watch, NOW + 3600).is_empty());
+        // Long after the log is written, by the clock that the clean is given.
+        assert!(look(&mut folders.watch(), 3_000_000_000).is_empty());
+        assert!(!folders.raw("a"));
         assert!(!folders.log("a").exists());
     }
 
+    // A run that is still followed keeps its log, so the hourly clean shows
+    // which runs are.
     #[test]
     fn a_run_that_is_gone_is_followed_no_more() {
         let folders = Folders::new("gone");
