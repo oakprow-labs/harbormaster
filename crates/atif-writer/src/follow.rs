@@ -39,6 +39,10 @@ pub trait Disk {
     fn write(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
     /// Returns once a file or a folder is on the disk.
     fn sync(&mut self, file: &File) -> io::Result<()>;
+    /// Removes a file of a run whose log is synced.
+    fn remove(&mut self, file: &Path) -> io::Result<()> {
+        fs::remove_file(file)
+    }
 }
 
 /// The file system.
@@ -146,7 +150,7 @@ impl Follower {
             Look::Ended => {
                 let folder = run_folder(&self.logs, open.translator.trajectory_id())?;
                 settle(disk, &folder, &self.logs, false)?;
-                remove(&self.raw)?;
+                remove(disk, &self.raw)?;
             }
             Look::LeftAlone => self.left_alone = true,
             Look::Gone => {}
@@ -194,7 +198,7 @@ impl Follower {
             .is_some_and(|last| last.trajectory == about.run_id && last.id == "end");
         if ended {
             settle(disk, &folder, &self.logs, true)?;
-            remove(&self.raw)?;
+            remove(disk, &self.raw)?;
             return Ok(Started::Look(Look::Ended));
         }
         let stream = self.raw.join(STREAM);
@@ -204,7 +208,10 @@ impl Follower {
         let stream = open_plain(&stream, OpenOptions::new().read(true))?;
         let file = if there {
             let file = open_plain(&path, OpenOptions::new().append(true))?;
-            file.set_len(found.whole)?;
+            // Also without a change of length this would renew the file time.
+            if file.metadata()?.len() > found.whole {
+                file.set_len(found.whole)?;
+            }
             file
         } else {
             create_file(&path)?
@@ -322,7 +329,7 @@ impl Log {
         fallback: &str,
         events: Vec<(String, Event)>,
     ) -> io::Result<()> {
-        for (trajectory, event) in events {
+        for (trajectory, mut event) in events {
             if let Some(last) = &self.after {
                 if last.trajectory == trajectory && event.event_id.as_ref() == Some(&last.id) {
                     self.after = None;
@@ -333,6 +340,9 @@ impl Log {
                 && event.event_id.as_deref() == Some("end");
             if self.full && !end {
                 continue;
+            }
+            if end {
+                translator.recount(&mut event);
             }
             let line = self.line(&trajectory, &event)?;
             let room = self.max.saturating_sub(KEPT);
@@ -378,7 +388,7 @@ fn settle(disk: &mut impl Disk, folder: &Path, logs: &Path, again: bool) -> io::
 }
 
 /// Removes the files of a run, and then its folder if that left it empty.
-fn remove(raw: &Path) -> io::Result<()> {
+fn remove(disk: &mut impl Disk, raw: &Path) -> io::Result<()> {
     match check_folder(raw) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         checked => checked?,
@@ -386,7 +396,7 @@ fn remove(raw: &Path) -> io::Result<()> {
     for name in RUN_FILES {
         let file = raw.join(name);
         if plain(&file)?.is_some() {
-            unless_gone(fs::remove_file(file))?;
+            unless_gone(disk.remove(&file))?;
         }
     }
     match unless_gone(fs::remove_dir(raw)) {

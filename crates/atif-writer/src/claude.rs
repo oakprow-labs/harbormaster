@@ -169,6 +169,15 @@ impl Translator {
         (self.run.id.clone(), event)
     }
 
+    /// Gives an `end` that was built before the log was full the counts of
+    /// now.
+    #[cfg(unix)]
+    pub(crate) fn recount(&self, end: &mut Event) {
+        if let Some(patch) = &mut end.trajectory {
+            patch.extensions = self.own();
+        }
+    }
+
     pub fn trajectory_id(&self) -> &str {
         &self.run.id
     }
