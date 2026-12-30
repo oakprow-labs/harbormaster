@@ -182,6 +182,33 @@ fn reports_a_box_that_is_not_an_item() {
 }
 
 #[test]
+fn reports_an_indented_box_outside_an_item() {
+    for line in [
+        "  - [ ] **A-1. T.** Text.",
+        "\t- [x] **A-1. T.** Text.",
+        "  *  [ ] **A-1. T.** Text.",
+        " + [ ] A step.",
+    ] {
+        let plan = read(&format!("# Plan\n\n{line}\n"));
+        assert_eq!(lines(&plan), [3], "{line}");
+        assert!(plan.items.is_empty(), "{line}");
+    }
+    let plan = read("- Links\n  - [docs](x)\n  -[a](b)\n  - text [ ]\n");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    let plan = after_b("  Text.\n  - [ ] **C-1. Text.**");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    assert_eq!(item(&plan, "A-1").text, "Do.\nText.\n- [ ] **C-1. Text.**");
+}
+
+/// The text went on at the margin, so the dependency line may be the item's.
+#[test]
+fn an_indented_box_does_not_hide_that_an_item_lost_its_dependencies() {
+    let plan = after_b("  Text,\nwrapped.\n  - [ ] A step.\n  _Depends on: B-1._");
+    assert_eq!(lines(&plan), [5, 6]);
+    assert!(!item(&plan, "A-1").importable);
+}
+
+#[test]
 fn reports_an_empty_title_or_text() {
     for text in [
         "- [ ] **A-1. .** Text.\n",

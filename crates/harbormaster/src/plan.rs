@@ -93,6 +93,9 @@ pub fn read(text: &str) -> Plan {
         if !at_margin {
             if let Some((.., end)) = found.last_mut().filter(|_| inside) {
                 *end = line;
+            } else if is_box(trimmed) {
+                // `near` stays: a dependency line below may still be the last item's.
+                report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
             }
         } else if let Some((item, words)) = header(raw, line) {
             found.push((item, words, line));
