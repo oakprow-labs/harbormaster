@@ -175,6 +175,7 @@ fn a_finished_run_is_marked_and_not_opened_again() {
     let log = logs.join("a/log.atif-e.jsonl");
     fs::write(&log, format!("{META}{}", failures("a", 0..4))).unwrap();
     assert!(look(&mut follow).is_empty());
+    drop(follow);
     assert!(look(&mut open(&logs)).is_empty());
     mode(&log, 0o000);
     assert!(open(&logs).look().messages.is_empty());
@@ -463,4 +464,17 @@ fn a_file_that_is_empty_so_far_is_waited_for() {
     put(&logs, "a", &format!("{META}{}", failures("a", 0..4)));
 
     assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn an_unfinished_line_of_the_flags_is_cut_off_at_the_start() {
+    let logs = logs("cut-at-start");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..3)));
+    let there = "{\"format\":1}\n{\"flag\":\"rep";
+    fs::write(flags_path(&logs, "a"), there).unwrap();
+
+    open(&logs).look();
+
+    let text = fs::read_to_string(flags_path(&logs, "a")).unwrap();
+    assert_eq!(text, "{\"format\":1}\n");
 }
