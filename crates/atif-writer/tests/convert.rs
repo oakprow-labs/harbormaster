@@ -275,3 +275,52 @@ fn a_named_pipe_as_the_stream_is_refused_at_once() {
     assert_eq!(status.code(), Some(2));
     assert!(!log.exists());
 }
+
+#[test]
+fn a_stream_with_a_subagent_gives_one_log_with_both_trajectories() {
+    let lines = [
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call-1","name":"Agent","input":{"prompt":"hidden-prompt"}}]}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":"call-1","agent_id":"agent-1","message":{"content":[{"type":"tool_use","id":"call-2","name":"Bash","input":{"command":"ls"}}]}}"#,
+        r#"{"type":"user","parent_tool_use_id":"call-1","agent_id":"agent-1","message":{"content":[{"type":"tool_result","tool_use_id":"call-2","content":"a.txt"}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","content":"hidden-answer"}]}}"#,
+        r#"{"type":"result","is_error":false}"#,
+    ];
+    let events = converted("both", (lines.join("\n") + "\n").as_bytes());
+    let actions = |of: &str| {
+        events
+            .iter()
+            .filter(|(trajectory, _)| trajectory == of)
+            .filter_map(|(_, event)| event.action.as_ref()?.action_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(actions("both"), ["call-1", "call-1"]);
+    assert_eq!(actions("both/agent-1"), ["call-2", "call-2"]);
+    assert!(
+        events
+            .iter()
+            .all(|(trajectory, _)| ["both", "both/agent-1"].contains(&trajectory.as_str()))
+    );
+    let patch = |of: &str, pick: fn(&harbormaster_atif::Trajectory) -> Option<String>| {
+        events
+            .iter()
+            .filter(|(trajectory, _)| trajectory == of)
+            .find_map(|(_, event)| pick(event.trajectory.as_ref()?))
+    };
+    assert_eq!(
+        patch("both/agent-1", |patch| patch.parent_trajectory_id.clone()).as_deref(),
+        Some("both")
+    );
+    for of in ["both", "both/agent-1"] {
+        let status = patch(of, |patch| patch.status.clone());
+        assert_eq!(status.as_deref(), Some("completed"), "{of}");
+    }
+    let log = fs::read_to_string(Path::new(env!("CARGO_TARGET_TMPDIR")).join("both.atif-e.jsonl"));
+    assert!(!log.unwrap().contains("hidden-"));
+}
+
+#[test]
+fn an_unfinished_last_line_that_is_json_but_no_object_is_unreadable() {
+    let events = converted("list", b"[1]");
+    let end = &events.last().unwrap().1;
+    assert_eq!((count(end, "cut"), count(end, "unreadable")), (0, 1));
+}

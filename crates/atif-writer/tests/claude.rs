@@ -997,3 +997,159 @@ fn the_size_of_left_out_text_is_in_bytes() {
         assert_eq!(mark["extensions"][NAMESPACE]["bytes"], bytes);
     }
 }
+
+#[test]
+fn a_prompt_argument_of_any_tool_is_left_out() {
+    let mut fed = Fed::new();
+    fed.line(call(
+        1,
+        "call-1",
+        "WebFetch",
+        json!({"url": "https://example.com", "prompt": "hidden-prompt"}),
+    ));
+    let action = fed.action("call-1");
+    assert_eq!(action["arguments"]["prompt"], "");
+    assert_eq!(
+        action["modified_fields"]["arguments.prompt"]["extensions"][NAMESPACE]["bytes"],
+        13
+    );
+    assert!(!fed.all().contains("hidden-"), "{}", fed.all());
+}
+
+fn secret() -> String {
+    ["ghp_", "hidden0123456789abcdef"].concat()
+}
+
+#[test]
+fn a_secret_in_a_tool_name_is_masked() {
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", &secret(), json!({})));
+    assert_eq!(fed.action("call-1")["name"], "[REDACTED]");
+    assert!(!fed.all().contains("hidden"), "{}", fed.all());
+}
+
+#[test]
+fn a_secret_in_the_name_of_an_mcp_server_or_tool_is_masked() {
+    let secret = secret();
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", &format!("mcp__a__{secret}"), json!({})));
+    fed.line(call(1, "call-2", &format!("mcp__{secret}__b"), json!({})));
+    assert_eq!(
+        fed.action("call-1")["canonical"]["mcp"]["tool_name"],
+        "[REDACTED]"
+    );
+    assert_eq!(
+        fed.action("call-2")["canonical"]["mcp"]["server_name"],
+        "[REDACTED]"
+    );
+    assert!(!fed.all().contains("hidden"), "{}", fed.all());
+}
+
+#[test]
+fn a_secret_in_the_id_of_a_call_is_masked_and_its_records_still_join() {
+    let id = format!("call {}", secret());
+    let mut fed = Fed::new();
+    fed.line(call(1, &id, "Bash", json!({"command": "ls"})));
+    fed.line(result(2, &id, json!("text"), None, json!({})));
+    let action = fed.action("call [REDACTED]");
+    assert_eq!(action["name"], "Bash");
+    assert_eq!(action["errored"], false);
+    assert_eq!(action["output"][0]["text"], "text");
+    assert!(!fed.all().contains("hidden"), "{}", fed.all());
+}
+
+#[test]
+fn a_secret_in_the_id_of_a_background_task_is_masked() {
+    let id = format!("call {}", secret());
+    let task = format!("task {}", secret());
+    let input = json!({"command": "ls", "run_in_background": true});
+    let started = json!({"type": "system", "subtype": "task_started",
+        "task_id": task, "tool_use_id": id});
+    // The task is named by the result, or else only by `task_started`.
+    for structured in [json!({"backgroundTaskId": task}), Value::Null] {
+        let mut fed = Fed::new();
+        fed.line(call(1, &id, "Bash", input.clone()));
+        fed.line(started.clone());
+        fed.line(result(2, &id, json!("text"), None, structured));
+        assert_eq!(fed.action("call [REDACTED]")["task_id"], "task [REDACTED]");
+        assert!(!fed.all().contains("hidden"), "{}", fed.all());
+    }
+}
+
+#[test]
+fn the_size_of_arguments_beyond_the_first_20_is_noted() {
+    let mut input = serde_json::Map::new();
+    for number in 10..30 {
+        input.insert(format!("field{number}"), json!(number));
+    }
+    input.insert("field30".to_owned(), json!("abc"));
+    input.insert("field31".to_owned(), json!([1, 2]));
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Odd", Value::Object(input)));
+    // As JSON: "abc" is 5 bytes and [1,2] is 5.
+    assert_eq!(
+        fed.action("call-1")["modified_fields"]["arguments"]["extensions"][NAMESPACE]["bytes"],
+        10
+    );
+}
+
+#[test]
+fn a_finished_call_takes_no_place_among_the_remembered_ones() {
+    let mut fed = Fed::new();
+    fed.line(call(1, "open", "Bash", json!({"command": "ls"})));
+    for number in 0..1000 {
+        let id = format!("call-{number}");
+        fed.line(call(1, &id, "Bash", json!({"command": "ls"})));
+        fed.line(result(2, &id, json!("text"), None, json!({})));
+    }
+    // The name of the tool says that the output is kept.
+    fed.line(result(3, "open", json!("late"), None, json!({})));
+    assert_eq!(fed.action("open")["output"][0]["text"], "late");
+}
+
+#[test]
+fn a_task_is_named_by_the_first_of_the_ids_of_its_result() {
+    for (structured, named) in [
+        (
+            json!({"backgroundTaskId": "first", "taskId": "second", "agentId": "third"}),
+            "first",
+        ),
+        (
+            json!({"status": "async_launched", "taskId": "second", "agentId": "third"}),
+            "second",
+        ),
+    ] {
+        let mut fed = Fed::new();
+        fed.line(call(1, "call-1", "Bash", json!({"command": "ls"})));
+        fed.line(result(2, "call-1", json!("text"), None, structured));
+        assert_eq!(fed.action("call-1")["task_id"], named);
+    }
+}
+
+#[test]
+fn the_events_of_the_main_conversation_carry_the_run_id() {
+    let mut translator = Translator::new(Run {
+        id: "fix-1".to_owned(),
+        session: String::new(),
+        task: None,
+    });
+    let lines = [
+        init(),
+        assistant(1, json!([{"type": "text", "text": "Looking."}])),
+        call(2, "call-1", "Bash", json!({"command": "ls"})),
+        result(3, "call-1", json!("text"), None, json!({})),
+        json!({"type": "system", "subtype": "task_notification", "task_id": "task-1",
+            "status": "completed"}),
+        turn_end(0.25, false),
+    ];
+    let mut events = Vec::new();
+    for (at, line) in (0..).zip(lines) {
+        events.extend(translator.line(line.to_string().as_bytes(), at, FALLBACK));
+    }
+    events.extend(translator.line(b"no JSON", 100, FALLBACK));
+    events.extend(translator.finish(None, false, FALLBACK));
+    assert_eq!(events.len(), 7);
+    for (trajectory, event) in events {
+        assert_eq!(trajectory, "fix-1", "{event:?}");
+    }
+}
