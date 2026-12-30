@@ -193,3 +193,17 @@ fn a_line_nested_deeper_than_the_reader_takes_is_refused() {
     let error = nested(124).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
 }
+
+#[test]
+fn what_is_written_can_be_taken_out_line_by_line() {
+    let mut writer = Writer::new(Vec::new(), TIME).unwrap();
+    let meta = std::mem::take(writer.get_mut());
+    assert_eq!(lines(&meta)[0]["type"], "meta");
+    let event = Event {
+        event_id: Some("a".to_owned()),
+        timestamp: Some(TIME.to_owned()),
+        ..Event::default()
+    };
+    writer.event("run", &event).unwrap();
+    assert_eq!(lines(writer.get_mut())[0]["event"]["event_id"], "a");
+}

@@ -573,3 +573,23 @@ fn text_in_a_string_is_not_counted_as_values() {
         [Entry::Event { .. }]
     ));
 }
+
+#[test]
+fn the_line_that_has_not_ended_can_be_asked_for() {
+    let mut lines = Lines::new(&b"ab\ncd"[..], 2);
+    assert!(lines.unfinished().is_none());
+    assert!(lines.next_line().unwrap().is_some());
+    assert!(lines.unfinished().is_none());
+    assert!(lines.next_line().unwrap().is_none());
+    assert!(matches!(
+        lines.unfinished(),
+        Some(Line::Whole {
+            at: 3,
+            bytes: b"cd"
+        })
+    ));
+
+    let mut lines = Lines::new(&b"abc"[..], 2);
+    assert!(lines.next_line().unwrap().is_none());
+    assert!(matches!(lines.unfinished(), Some(Line::TooLong { at: 0 })));
+}
