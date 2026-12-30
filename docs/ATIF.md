@@ -22,7 +22,7 @@ Neither stands between the agent and anything it needs: an agent goes on whether
 | Other output (files read, web pages), contents of writes and edits, prompts given to a subagent | only the size |
 | The prompt of the run, the agent's reasoning, system text, images | not their text |
 
-What was masked, cut or left out is marked in the log. A file's text can still get in: through a shell command or its output, an error message, or the agent's own words. Which forms of secret are missed is listed in [ADR 0165](adr/0165-secrets-are-masked-before-text-is-cut.md).
+Much of what was masked, cut or left out is marked in the log, but not all of it. The work folder, the model, the agent version, names and ids are masked without a mark, and the prompt of the run, the reasoning and system text are left out without one. So **no mark does not mean that nothing is missing**. A file's text can still get in: through a shell command or its output, an error message, or the agent's own words. Which forms of secret are missed is listed in [ADR 0165](adr/0165-secrets-are-masked-before-text-is-cut.md).
 
 **The raw stream is not masked.** To write the log, the waker keeps everything that the agent printed, secrets and subagent prompts included. Only your user can read it. The writer deletes it once the log is finished and on the disk. While no writer runs, it stays until newer runs push it out. Claude Code also keeps transcripts of its own, which harbormaster does not touch.
 
@@ -75,7 +75,11 @@ You need a waker that works, as [WAKER.md](WAKER.md) says, on Linux or macOS. **
    harbormaster-analyzer follow ~/.local/state/harbormaster-logs
    ```
 
-Both look once a second and run until you end them. You may end either at any time, with Ctrl-C or `kill`, and start it again: it carries on from what is on the disk. Only one of each can follow a folder.
+Both look once a second and run until you end them. You may end either at any time, with Ctrl-C or `kill`, and start it again: it carries on from what is on the disk.
+
+**Run only one of each.** A second one with the same logs folder is refused, but nothing stops a second writer on the same streams folder with another logs folder.
+
+If you pipe what the analyzer prints into another program, that program has to keep reading: once the pipe to it is full, the analyzer waits and follows no log.
 
 ## See the flags
 The analyzer prints one line for each new flag, with the run, the event and a count, and with no command, path or text:
@@ -113,7 +117,7 @@ An action **failed** if Claude Code marked its result as an error, and **succeed
 |---|---|---|
 | `repeat-failure` | the same action failed 4 times, with no success of it and no file written or edited by a file tool in between | Fixes made through shell commands are not seen as file changes. Asking again for a service that is still starting. Commands that end with an error on purpose. |
 | `fix-loop` | the same action failed 10 times with no success of it; file changes do not reset this | A long list of errors fixed one by one. |
-| `log-incomplete` | the stream or the log was cut, the end of the run was not seen, 10 or more lines could not be read, one line was too long or nested too deep, or the analyzer went over one of its own limits. Other flags may have missed something. | A run with very large outputs that went well. A waker that was killed while its agent finished normally. |
+| `log-incomplete` | the stream or the log was cut, the end of the run was not seen, 10 or more lines of the stream or of the log could not be read, one line of the log was too long or nested too deep, or the analyzer went over one of its own limits. Other flags may have missed something. | A run with very large outputs that went well. A waker that was killed while its agent finished normally. |
 
 A failure hidden by `|| true` or by a pipe, such as `cargo test | tail`, counts as a success. A command worded a little differently each time counts as a different one.
 
