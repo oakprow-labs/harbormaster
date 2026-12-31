@@ -34,6 +34,7 @@ fn a_short_poll_keeps_doubling_past_five_failures() {
     let poll = Duration::from_secs(2);
     assert_eq!(next_look(poll, MS, 6), Duration::from_secs(128));
     assert_eq!(next_look(poll, MS, 7), Duration::from_secs(256));
+    assert_eq!(next_look(poll, MS, 8), LONGEST_RETRY);
 }
 
 #[test]

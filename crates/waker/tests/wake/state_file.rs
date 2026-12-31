@@ -240,7 +240,7 @@ fn a_link_is_refused_and_a_new_file_is_private() {
     assert_eq!(mode & 0o077, 0, "{mode:o}");
 }
 
-/// A group is only noted while the session is running, so an old one never sticks.
+/// A run can be over before its group is noted.
 #[test]
 fn the_group_of_a_session_that_is_not_running_is_not_kept() {
     let folder = Folder::new("group-not-running");
