@@ -1144,7 +1144,12 @@ async fn events_are_listed_only_for_the_exact_id_of_their_failure() {
         s.insert_failure(&failure).await.unwrap();
         let e = FailureEvent::new("e", "B", 2, "rerun", "ann", "ok");
         s.insert_failure_event(&e).await.unwrap();
-        assert_eq_events(&s, "B", 1, &place).await;
+        assert_eq!(
+            s.list_failure_events("B").await.unwrap(),
+            [e],
+            "{}",
+            place.name()
+        );
         for other in ["b", "B%", "B_"] {
             assert_eq!(
                 s.list_failure_events(other).await.unwrap(),
@@ -1154,15 +1159,6 @@ async fn events_are_listed_only_for_the_exact_id_of_their_failure() {
             );
         }
     }
-}
-
-async fn assert_eq_events(s: &impl Store, id: &str, count: usize, place: &Place) {
-    assert_eq!(
-        s.list_failure_events(id).await.unwrap().len(),
-        count,
-        "{}: {id:?}",
-        place.name()
-    );
 }
 
 #[tokio::test]

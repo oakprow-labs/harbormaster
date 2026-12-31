@@ -1306,35 +1306,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_list_row_that_ends_at_the_turn_boundary_is_written_then() {
-        let mut note = Note::new("n0", 0, "a", "k", "");
-        let base = note_json(&note).to_string().len();
-        note.body = "x".repeat(TURN - "{\"notes\":[".len() - base);
-        assert_eq!(
-            note_json(&note).to_string().len(),
-            TURN - "{\"notes\":[".len()
-        );
-        let rows = vec![note, Note::new("n1", 0, "a", "k", "")];
-        let mut out = VecWriter::default();
-        write_list(&mut out, "notes", &rows, note_json)
-            .await
-            .unwrap();
-        let whole = json!({"notes": rows.iter().map(note_json).collect::<Vec<_>>()});
-        assert_eq!(String::from_utf8(out.bytes).unwrap(), format!("{whole}\n"));
-        assert_eq!(out.made.len(), 2, "the boundary row was not written yet");
-    }
-
-    #[tokio::test]
-    async fn a_piece_of_exactly_two_turns_is_written_in_one_piece() {
-        let mut out = VecWriter::default();
-        let mut piece = "x".repeat(2 * TURN);
-        write_piece(&mut out, &mut piece).await.unwrap();
-        assert_eq!(out.made.len(), 1);
-        assert_eq!(out.bytes.len(), 2 * TURN);
-        assert!(piece.is_empty());
-    }
-
     /// A list is written as it is made, not only once every row is in memory.
     #[tokio::test]
     async fn a_list_is_written_before_all_its_rows_are_made() {

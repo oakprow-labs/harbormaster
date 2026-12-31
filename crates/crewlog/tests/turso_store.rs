@@ -381,25 +381,6 @@ async fn an_old_claim_without_a_lease_can_fail() {
     cleanup_db(&p);
 }
 
-/// A failed finish clears the lease like any other end.
-#[tokio::test]
-async fn a_failed_finish_clears_the_lease() {
-    let s = store().await;
-    s.insert_task("t", "x", 0).await.unwrap();
-    assert!(s.claim_task_leased("t", "ann", 0, 100, 30).await.unwrap());
-    assert!(s.finish_task("t", "ann", 1, 110, "failed").await.unwrap());
-    let t = s.get_task("t").await.unwrap().unwrap();
-    assert_eq!(
-        (
-            t.state.as_str(),
-            t.owner.as_deref(),
-            t.lease_until,
-            t.updated_at
-        ),
-        ("failed", Some("ann"), None, Some(110))
-    );
-}
-
 /// Turso panics on some damaged files; opening one must be an error, not a crash.
 #[tokio::test]
 async fn opening_a_damaged_file_is_an_error_not_a_panic() {

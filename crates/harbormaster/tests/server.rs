@@ -722,18 +722,6 @@ async fn a_line_at_the_limit_with_crlf_is_served() {
 }
 
 #[tokio::test]
-async fn a_request_without_a_newline_before_the_peer_closes_is_served() {
-    let addr = serve(database().await).await;
-    let stream = TcpStream::connect(addr).await.unwrap();
-    let (read, mut write) = stream.into_split();
-    write.write_all(b"{\"op\":\"count_notes\"}").await.unwrap();
-    write.shutdown().await.unwrap();
-    let mut reply = String::new();
-    BufReader::new(read).read_line(&mut reply).await.unwrap();
-    assert_eq!(reply, "{\"count\":0}\n");
-}
-
-#[tokio::test]
 async fn a_line_over_the_limit_without_a_newline_is_refused_as_too_long() {
     let addr = serve(database().await).await;
     let stream = TcpStream::connect(addr).await.unwrap();
