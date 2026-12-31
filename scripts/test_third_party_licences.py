@@ -122,6 +122,10 @@ class Collect(unittest.TestCase):
             self.assertIn(part, text)
         self.assertNotIn("not a licence", text)
 
+    def test_a_named_licence_file_in_a_folder_is_taken(self):
+        self.write("a/legal/terms.txt", "terms of a")
+        self.assertIn("terms of a", self.collect(package("a", self.root, license_file="legal/terms.txt")))
+
     def test_leaves_out_a_gpl_text_that_is_only_the_other_choice(self):
         self.write("a/LICENSE", "bsd text")
         self.write("a/c/COPYING", "                    GNU GENERAL PUBLIC LICENSE\n")

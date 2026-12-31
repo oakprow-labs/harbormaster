@@ -105,7 +105,7 @@ def licence_files(folder, license_file=None):
         if not path.is_file() or path.suffix.lower() in SOURCE_SUFFIXES:
             continue
         inside = path.relative_to(folder)
-        named = str(inside) == license_file
+        named = inside.as_posix() == license_file
         licence = named or bool(LICENCE_FILE.match(path.name)) or any(
             part.lower() in LICENCE_FOLDERS for part in inside.parts[:-1]
         )
