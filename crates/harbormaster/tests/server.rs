@@ -2665,3 +2665,162 @@ async fn failure_requests_refuse_a_missing_and_an_unknown_field() {
         assert_eq!(r.get("code"), None, "{r}");
     }
 }
+
+#[tokio::test]
+async fn failure_events_and_lessons_are_added_and_listed_by_repo_and_paths() {
+    let mut c = start().await;
+    assert_eq!(
+        c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+            .await,
+        json!({"ok": true})
+    );
+    let report = json!({
+        "op":"report_failure","id":"f1","task":"t1","claim_version":1,
+        "kind":"test","author":"ann","start_commit":"",
+        "fingerprint":"","summary":"broke","files":[],"parent":null
+    });
+    assert_eq!(c.ask(report).await, json!({"ok": true}));
+
+    let event = json!({
+        "op":"add_failure_event","id":"e1","failure":"f1","ts":2,
+        "what":"replayed","author":"ann","result":"same again"
+    });
+    assert_eq!(c.ask(event.clone()).await, json!({"ok": true}));
+    assert_eq!(c.ask(event.clone()).await, json!({"ok": true}));
+    let mut other_event = event;
+    other_event["result"] = json!("different");
+    let r = c.ask(other_event).await;
+    assert_eq!(r["code"], "already_exists", "{r}");
+    assert!(r["error"].as_str().unwrap().contains("result"), "{r}");
+    let missing_event = json!({
+        "op":"add_failure_event","id":"e2","failure":"missing","ts":2,
+        "what":"solved","author":"ann","result":""
+    });
+    let r = c.ask(missing_event).await;
+    assert_eq!(r["code"], "no_such_failure", "{r}");
+    let bad_event = json!({
+        "op":"add_failure_event","id":"e3","failure":"f1","ts":2,
+        "what":"done","author":"ann","result":""
+    });
+    let r = c.ask(bad_event).await;
+    assert_eq!(r["code"], "invalid", "{r}");
+
+    let lesson = json!({
+        "op":"propose_lesson","id":"l1","failure":"f1","repo":"web",
+        "paths":["src/a.rs"],"text":"check the login test","test":"t_login"
+    });
+    assert_eq!(c.ask(lesson.clone()).await, json!({"ok": true}));
+    assert_eq!(c.ask(lesson.clone()).await, json!({"ok": true}));
+    let mut other_lesson = lesson;
+    other_lesson["text"] = json!("something else");
+    let r = c.ask(other_lesson).await;
+    assert_eq!(r["code"], "already_exists", "{r}");
+    assert!(r["error"].as_str().unwrap().contains("text"), "{r}");
+
+    for (id, repo, paths) in [
+        ("l2", "web", vec!["src/b.rs"]),
+        ("l3", "api", vec!["src/a.rs"]),
+        ("l4", "web", vec![]),
+        ("l5", "web", vec!["src/a.rs"]),
+    ] {
+        let r = c
+            .ask(json!({
+                "op":"propose_lesson","id":id,"failure":"f1","repo":repo,
+                "paths":paths,"text":"a lesson","test":null
+            }))
+            .await;
+        assert_eq!(r, json!({"ok": true}));
+    }
+    let missing_lesson = json!({
+        "op":"propose_lesson","id":"l9","failure":"missing","repo":"web",
+        "paths":[],"text":"x"
+    });
+    let r = c.ask(missing_lesson).await;
+    assert_eq!(r["code"], "no_such_failure", "{r}");
+    let bad_lesson = json!({
+        "op":"propose_lesson","id":"l9","failure":"f1","repo":"web",
+        "paths":[],"text":"a\nb\nc\nd\ne\nf"
+    });
+    let r = c.ask(bad_lesson).await;
+    assert_eq!(r["code"], "invalid", "{r}");
+
+    let ids = |r: &Value| -> Vec<String> {
+        r["lessons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let r = c
+        .ask(json!({"op":"list_lessons","repo":"web","paths":["src/a.rs"]}))
+        .await;
+    assert_eq!(ids(&r), ["l1", "l4", "l5"]);
+    assert_eq!(
+        r["lessons"][0],
+        json!({
+            "id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],
+            "text":"check the login test","test":"t_login","state":"new",
+            "times_shown":0,"times_failed_after":0
+        })
+    );
+    let r = c
+        .ask(json!({"op":"list_lessons","repo":"web","paths":[]}))
+        .await;
+    assert_eq!(ids(&r), ["l1", "l2", "l4", "l5"]);
+    let r = c.ask(json!({"op":"list_lessons","repo":"web"})).await;
+    assert_eq!(ids(&r), ["l1", "l2", "l4", "l5"]);
+    let r = c
+        .ask(json!({"op":"list_lessons","repo":"api","paths":["src/a.rs"]}))
+        .await;
+    assert_eq!(ids(&r), ["l3"]);
+    let r = c
+        .ask(json!({"op":"list_lessons","repo":"web","paths":["src/c.rs"]}))
+        .await;
+    assert_eq!(ids(&r), ["l4"]);
+    let r = c
+        .ask(json!({"op":"list_lessons","repo":"none","paths":["src/a.rs"]}))
+        .await;
+    assert_eq!(ids(&r), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn event_and_lesson_requests_refuse_missing_and_unknown_fields() {
+    let mut c = start().await;
+    let event = json!({
+        "op":"add_failure_event","id":"e1","failure":"f1","ts":1,
+        "what":"rerun","author":"ann","result":""
+    });
+    let lesson = json!({
+        "op":"propose_lesson","id":"l1","failure":"f1","repo":"web",
+        "paths":[],"text":"x"
+    });
+    let list = json!({"op":"list_lessons","repo":"web","paths":[]});
+    let mut bad = Vec::new();
+    for (mut request, field) in [
+        (event.clone(), "failure"),
+        (event.clone(), "what"),
+        (event.clone(), "result"),
+        (lesson.clone(), "failure"),
+        (lesson.clone(), "repo"),
+        (lesson.clone(), "paths"),
+        (lesson.clone(), "text"),
+        (list.clone(), "repo"),
+    ] {
+        request.as_object_mut().unwrap().remove(field);
+        bad.push((request, format!("missing field `{field}`")));
+    }
+    for mut request in [event, lesson, list] {
+        request["extra"] = 1.into();
+        bad.push((request, "unknown field `extra`".into()));
+    }
+    for (request, says) in bad {
+        let r = c.ask(request).await;
+        let text = r["error"].as_str().unwrap_or_default();
+        assert!(
+            text.starts_with("bad request: ") && text.contains(&says),
+            "{says}: {r}"
+        );
+        assert_eq!(r.get("code"), None, "{r}");
+    }
+}

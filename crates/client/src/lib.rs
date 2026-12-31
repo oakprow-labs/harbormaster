@@ -219,6 +219,90 @@ pub struct FailureFilter {
     pub limit: Option<i64>,
 }
 
+/// Something that happened to a failure after it was recorded. Events are only added.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct FailureEvent {
+    /// Chosen by the writer, so that sending the event again stores it once.
+    pub id: String,
+    pub failure: String,
+    /// Unix seconds, by the writer's clock.
+    pub ts: i64,
+    /// One of `replayed`, `rerun`, `solved`, `proof` or `parked`.
+    pub what: String,
+    pub author: String,
+    #[serde(default)]
+    pub result: String,
+}
+
+impl FailureEvent {
+    pub fn new(
+        id: impl Into<String>,
+        failure: impl Into<String>,
+        ts: i64,
+        what: impl Into<String>,
+        author: impl Into<String>,
+        result: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            failure: failure.into(),
+            ts,
+            what: what.into(),
+            author: author.into(),
+            result: result.into(),
+        }
+    }
+}
+
+/// A lesson learned from a failure, and how it has done since.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Lesson {
+    pub id: String,
+    pub failure: String,
+    pub repo: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    pub text: String,
+    /// The test that the lesson promises, by name, if it names one.
+    #[serde(default)]
+    pub test: Option<String>,
+    /// `new`, `active` or `parked`. A proposed lesson starts as `new`.
+    #[serde(default = "new_lesson_state")]
+    pub state: String,
+    #[serde(default)]
+    pub times_shown: i64,
+    #[serde(default)]
+    pub times_failed_after: i64,
+}
+
+fn new_lesson_state() -> String {
+    "new".into()
+}
+
+impl Lesson {
+    pub fn new(
+        id: impl Into<String>,
+        failure: impl Into<String>,
+        repo: impl Into<String>,
+        paths: Vec<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            failure: failure.into(),
+            repo: repo.into(),
+            paths,
+            text: text.into(),
+            test: None,
+            state: "new".into(),
+            times_shown: 0,
+            times_failed_after: 0,
+        }
+    }
+}
+
 /// A task that one owner can claim.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[non_exhaustive]
@@ -613,6 +697,64 @@ impl Client {
             request["limit"] = limit.into();
         }
         self.field(request, "failures").await
+    }
+
+    /// Appends an event to a failure. Sending the same event again is safe and changes
+    /// nothing. The event's `id` is chosen by the writer.
+    ///
+    /// [`Error::Refused`] with the code `already_exists`, `no_such_failure` or `invalid`
+    /// are the refusals.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn add_failure_event(&mut self, event: &FailureEvent) -> Result<(), Error> {
+        self.ok(json!({
+            "op": "add_failure_event",
+            "id": event.id,
+            "failure": event.failure,
+            "ts": event.ts,
+            "what": event.what,
+            "author": event.author,
+            "result": event.result,
+        }))
+        .await
+    }
+
+    /// Proposes a lesson from a failure. A lesson always starts as `new` with both counts
+    /// at zero; sending the same lesson again is safe and changes nothing.
+    ///
+    /// [`Error::Refused`] with the code `already_exists`, `no_such_failure` or `invalid`
+    /// are the refusals.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn propose_lesson(&mut self, lesson: &Lesson) -> Result<(), Error> {
+        self.ok(json!({
+            "op": "propose_lesson",
+            "id": lesson.id,
+            "failure": lesson.failure,
+            "repo": lesson.repo,
+            "paths": lesson.paths,
+            "text": lesson.text,
+            "test": lesson.test,
+        }))
+        .await
+    }
+
+    /// Lessons of `repo` that apply to any of `paths`, in id order. No paths, or a lesson
+    /// with no paths, means the whole repo. Each lesson comes with its state.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn list_lessons(
+        &mut self,
+        repo: &str,
+        paths: &[String],
+    ) -> Result<Vec<Lesson>, Error> {
+        self.field(
+            json!({"op": "list_lessons", "repo": repo, "paths": paths}),
+            "lessons",
+        )
+        .await
     }
 
     /// Makes an open task, with its brief if it has one.

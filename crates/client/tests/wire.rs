@@ -1044,3 +1044,86 @@ async fn a_server_that_is_too_old_for_failures_is_an_error_and_the_connection_st
     assert!(c.is_usable());
     finish(c, server);
 }
+
+#[tokio::test]
+async fn events_and_lessons_are_sent_and_read_and_an_old_server_is_refused() {
+    use harbormaster_client::{FailureEvent, Lesson};
+    let event = FailureEvent::new("e1", "f1", 10, "solved", "ann", "fixed");
+    let lesson = Lesson::new("l1", "f1", "web", vec!["src/a.rs".into()], "check it");
+    let mut lesson = lesson;
+    lesson.test = Some("t_login".into());
+    let record = r#"{"id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login","state":"new","times_shown":0,"times_failed_after":0}"#;
+    let list_reply = format!(r#"{{"lessons":[{record}]}}"#);
+    let list_reply: &'static str = Box::leak(list_reply.into_boxed_str());
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"add_failure_event","id":"e1","failure":"f1","ts":10,"what":"solved","author":"ann","result":"fixed"}"#,
+            r#"{"ok":true}"#,
+        ),
+        (
+            r#"{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login"}"#,
+            r#"{"ok":true}"#,
+        ),
+        (
+            r#"{"op":"list_lessons","repo":"web","paths":["src/a.rs"]}"#,
+            list_reply,
+        ),
+    ])
+    .await;
+    c.add_failure_event(&event).await.unwrap();
+    c.propose_lesson(&lesson).await.unwrap();
+    let got = c
+        .list_lessons("web", &["src/a.rs".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(got, [lesson]);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_client_against_an_old_server_reports_the_unknown_variant_for_events_and_lessons() {
+    use harbormaster_client::{FailureEvent, Lesson};
+    let old = |op: &str| -> &'static str {
+        Box::leak(
+            format!(
+                r#"{{"error":"bad request: unknown variant `{op}`, expected one of `insert_note`, `insert_task` at line 1 column 1"}}"#
+            )
+            .into_boxed_str(),
+        )
+    };
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"add_failure_event","id":"e1","failure":"f1","ts":1,"what":"rerun","author":"ann","result":""}"#,
+            old("add_failure_event"),
+        ),
+        (
+            r#"{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":[],"text":"x","test":null}"#,
+            old("propose_lesson"),
+        ),
+        (
+            r#"{"op":"list_lessons","repo":"web","paths":["src/a.rs"]}"#,
+            old("list_lessons"),
+        ),
+    ])
+    .await;
+    let event = FailureEvent::new("e1", "f1", 1, "rerun", "ann", "");
+    let lesson = Lesson::new("l1", "f1", "web", vec![], "x");
+    for (result, op) in [
+        (c.add_failure_event(&event).await, "add_failure_event"),
+        (c.propose_lesson(&lesson).await, "propose_lesson"),
+        (
+            c.list_lessons("web", &["src/a.rs".to_string()])
+                .await
+                .map(|_| ()),
+            "list_lessons",
+        ),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, Error::Server(m) if m.contains(&format!("unknown variant `{op}`"))),
+            "{op}: {err:?}"
+        );
+    }
+    assert!(c.is_usable());
+    finish(c, server);
+}

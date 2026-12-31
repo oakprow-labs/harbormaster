@@ -485,6 +485,12 @@ fn every_tool() -> Vec<(&'static str, Value, bool)> {
         ),
         ("failure_list", json!({}), false),
         ("failure_get", json!({"id": "f1"}), false),
+        (
+            "lesson_propose",
+            json!({"id": "l1", "failure": "f1", "repo": "web", "paths": [],
+                "text": "check it"}),
+            true,
+        ),
     ]
 }
 
@@ -725,7 +731,7 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
 
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
     let tools: Value = serde_json::from_str(&ask(list).await).unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 21);
 
     let create = request("task_create", &json!({"title": "x", "created_by": "pc/a"}));
     let said = outcome(&ask(create.clone()).await).unwrap_err();

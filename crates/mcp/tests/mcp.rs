@@ -112,6 +112,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "failure_get",
             "failure_list",
             "failure_report",
+            "lesson_propose",
             "note_add",
             "note_get",
             "note_list",
@@ -160,7 +161,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 21);
 }
 
 #[tokio::test]
@@ -1538,4 +1539,69 @@ async fn failures_are_reported_read_and_listed_and_the_task_stays_as_it_is() {
 
     let after = text(&call(&mut m, tool("task_get", json!({"id":"t1"}))).await);
     assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn lesson_propose_adds_a_new_lesson_and_never_changes_the_failure_or_task() {
+    let mut m = mcp().await;
+    let task = call(
+        &mut m,
+        tool(
+            "task_create",
+            json!({"id":"t1","title":"x","created_by":"pc/lead"}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&task), "{task}");
+    let report = json!({
+        "id":"f1","task":"t1","claim_version":1,"kind":"test",
+        "author":"pc/ann","summary":"broke"
+    });
+    assert!(!is_error(
+        &call(&mut m, tool("failure_report", report)).await
+    ));
+    let before_failure = text(&call(&mut m, tool("failure_get", json!({"id":"f1"}))).await);
+    let before_task = text(&call(&mut m, tool("task_get", json!({"id":"t1"}))).await);
+
+    let args = json!({
+        "id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],
+        "text":"check the login test","test":"t_login"
+    });
+    let made = call(&mut m, tool("lesson_propose", args.clone())).await;
+    assert!(!is_error(&made), "{made}");
+    assert_eq!(text(&made), json!({"id":"l1"}));
+    let again = call(&mut m, tool("lesson_propose", args)).await;
+    assert!(!is_error(&again), "{again}");
+    assert_eq!(text(&again), json!({"id":"l1"}));
+
+    let made = call(
+        &mut m,
+        tool(
+            "lesson_propose",
+            json!({"failure":"f1","repo":"web","text":"whole repo"}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&made), "{made}");
+    let generated = text(&made)["id"].as_str().unwrap().to_owned();
+    assert!(generated.starts_with("l-"), "{generated}");
+
+    let refused = call(
+        &mut m,
+        tool(
+            "lesson_propose",
+            json!({"id":"l2","failure":"nope","repo":"web","text":"x"}),
+        ),
+    )
+    .await;
+    assert!(is_error(&refused), "{refused}");
+    assert!(
+        text(&refused).as_str().unwrap().contains("no failure nope"),
+        "{refused}"
+    );
+
+    let after_failure = text(&call(&mut m, tool("failure_get", json!({"id":"f1"}))).await);
+    let after_task = text(&call(&mut m, tool("task_get", json!({"id":"t1"}))).await);
+    assert_eq!(before_failure, after_failure);
+    assert_eq!(before_task, after_task);
 }

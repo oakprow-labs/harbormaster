@@ -7,7 +7,7 @@ use harbormaster_mcp::McpServer;
 use serde_json::{Value, json};
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
-const TOOLS: [&str; 20] = [
+const TOOLS: [&str; 21] = [
     "note_add",
     "note_get",
     "note_search",
@@ -28,6 +28,7 @@ const TOOLS: [&str; 20] = [
     "failure_report",
     "failure_list",
     "failure_get",
+    "lesson_propose",
 ];
 
 fn frontmatter(text: &str) -> &str {

@@ -399,6 +399,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ),
         ("failure_list", "limit:integer task:string", json!([])),
         ("failure_get", "id:string", json!(["id"])),
+        (
+            "lesson_propose",
+            "failure:string id:string paths:array repo:string test:[string,null] text:string",
+            json!(["failure", "repo", "text"]),
+        ),
     ]
     .map(|(name, args, required)| (name, args.to_owned(), required));
     assert_eq!(schemas, expected);
@@ -1700,7 +1705,7 @@ fn task_unblock_removes_one_link_and_says_if_there_was_one() {
 }
 
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 20] = {
+const CALLS: [(&str, &str, &[&str]); 21] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
@@ -1763,6 +1768,11 @@ const CALLS: [(&str, &str, &[&str]); 20] = {
         ),
         ("failure_list", "{}", &[r#"{"failures":[]}"#]),
         ("failure_get", r#"{"id":"f1"}"#, &[FAILED]),
+        (
+            "lesson_propose",
+            r#"{"id":"l1","failure":"f1","repo":"web","paths":[],"text":"check it"}"#,
+            &[r#"{"ok":true}"#],
+        ),
     ]
 };
 
@@ -1777,8 +1787,13 @@ fn sent(tool: &str, arguments: &Value, replies: &[&str]) -> Vec<Value> {
     let mut seen = mcp.finish();
     assert_eq!(seen.len(), replies.len(), "{call}: {seen:?}");
     for request in &mut seen {
-        if ["insert_note", "create_task", "report_failure"]
-            .contains(&request["op"].as_str().unwrap())
+        if [
+            "insert_note",
+            "create_task",
+            "report_failure",
+            "propose_lesson",
+        ]
+        .contains(&request["op"].as_str().unwrap())
         {
             request["id"] = json!("made up");
             request["ts"] = json!("made up");
@@ -1927,6 +1942,7 @@ fn only_that_name_is_let_through() {
         ),
         ("failure_list", "task, limit"),
         ("failure_get", "id"),
+        ("lesson_propose", "id, failure, repo, paths, text, test"),
     ] {
         for (arguments, unknown) in [
             (r#"{"wait_for_previous":true,"breif":"x"}"#, "breif"),
@@ -1956,6 +1972,7 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         "failure_report",
         "failure_list",
         "failure_get",
+        "lesson_propose",
     ] {
         let mut mcp = Mcp::start(&[]);
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -2139,4 +2156,37 @@ fn a_failure_is_shown_whole_up_to_64_kib_and_then_cut() {
         &json!({"failure": failure}),
     );
     assert_eq!(got, failure);
+}
+
+#[test]
+fn lesson_propose_sends_the_documented_line_and_refuses_an_old_server() {
+    let args = r#"{"id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login"}"#;
+    let sent = format!(r#"{{"op":"propose_lesson",{}}}"#, &args[1..args.len() - 1]);
+    check_call(
+        "lesson_propose",
+        args,
+        &[(&sent, r#"{"ok":true}"#)],
+        &Says::Json(r#"{"id":"l1"}"#),
+    );
+    let old = r#"{"error":"bad request: unknown variant `propose_lesson`, expected one of `insert_note`, `insert_task` at line 1 column 1"}"#;
+    check_call(
+        "lesson_propose",
+        args,
+        &[(&sent, old)],
+        &Says::Error(
+            "no lesson was proposed: the harbormaster server is too old for lesson_propose; upgrade the server",
+        ),
+    );
+    for (arguments, says) in [
+        (
+            r#"{"failure":"f1","repo":"web","paths":"src/a.rs","text":"x"}"#,
+            "`paths` must be a list of path strings",
+        ),
+        (
+            r#"{"failure":"f1","repo":"web","text":"x","test":1}"#,
+            "`test` must be a string or null",
+        ),
+    ] {
+        check_call("lesson_propose", arguments, &[], &Says::Error(says));
+    }
 }

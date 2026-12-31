@@ -4,8 +4,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crewlog::{
-    DEFAULT_LEASE_SECS, Error, Failure, FailureFile, FailureFilter, NewTask, Note, NoteFilter,
-    NoteSummary, OWN_FAILURE_PREFIX, Repo, Snapshot, Store, Task,
+    DEFAULT_LEASE_SECS, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, NewTask,
+    Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo, Snapshot, Store, Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -107,6 +107,9 @@ enum Request {
     ReportFailure(ReportFailure),
     ListFailures(ListFailures),
     GetFailure(GetFailure),
+    AddFailureEvent(AddFailureEvent),
+    ProposeLesson(ProposeLesson),
+    ListLessons(ListLessons),
     Backup,
 }
 
@@ -277,6 +280,54 @@ struct GetFailure {
     id: String,
 }
 
+/// An event sent by a writer. Its id is chosen by the writer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddFailureEvent {
+    id: String,
+    failure: String,
+    ts: i64,
+    what: String,
+    author: String,
+    result: String,
+}
+
+impl From<AddFailureEvent> for FailureEvent {
+    fn from(e: AddFailureEvent) -> Self {
+        FailureEvent::new(e.id, e.failure, e.ts, e.what, e.author, e.result)
+    }
+}
+
+/// A lesson sent by a writer. It always starts as `new` with both counts at zero.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposeLesson {
+    id: String,
+    failure: String,
+    repo: String,
+    paths: Vec<String>,
+    text: String,
+    #[serde(default)]
+    test: Option<String>,
+}
+
+impl From<ProposeLesson> for Lesson {
+    fn from(l: ProposeLesson) -> Self {
+        let mut lesson = Lesson::new(l.id, l.failure, l.repo, l.paths, l.text);
+        lesson.test = l.test;
+        lesson
+    }
+}
+
+/// Lessons of one repo, optionally only those that apply to any of `paths`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListLessons {
+    repo: String,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -371,6 +422,24 @@ fn failure_json(f: &Failure) -> Value {
         "files": files.collect::<Vec<_>>(), "parent": f.parent})
 }
 
+fn lesson_json(l: &Lesson) -> Value {
+    json!({"id": l.id, "failure": l.failure, "repo": l.repo, "paths": l.paths,
+        "text": l.text, "test": l.test, "state": l.state,
+        "times_shown": l.times_shown, "times_failed_after": l.times_failed_after})
+}
+
+/// Whether a lesson is for `repo` and any of `paths`. A lesson without paths applies to
+/// the whole repo; no paths given means every path.
+fn lesson_matches(l: &Lesson, repo: &str, paths: Option<&[String]>) -> bool {
+    if l.repo != repo {
+        return false;
+    }
+    match paths {
+        None | Some([]) => true,
+        Some(paths) => l.paths.is_empty() || l.paths.iter().any(|p| paths.contains(p)),
+    }
+}
+
 /// How much of a list is written, in bytes, before other tasks get a turn.
 const TURN: usize = 64 * 1024;
 
@@ -436,6 +505,7 @@ enum Reply {
     ListTasks(Vec<Task>),
     ListRepos(Vec<Repo>),
     ListFailures(Vec<Failure>),
+    ListLessons(Vec<Lesson>),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
     Board(Snapshot, i64),
@@ -605,6 +675,25 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::GetFailure(GetFailure { id }) => {
             json!({"failure": q.store().get_failure(&id).await?.as_ref().map(failure_json)})
         }
+        Request::AddFailureEvent(e) => {
+            let event: FailureEvent = e.into();
+            q.insert_failure_event(&event).await?;
+            json!({"ok": true})
+        }
+        Request::ProposeLesson(l) => {
+            let lesson: Lesson = l.into();
+            q.insert_lesson(&lesson).await?;
+            json!({"ok": true})
+        }
+        Request::ListLessons(l) => {
+            let lessons = q.store().list_lessons().await?;
+            let paths = l.paths.as_deref();
+            let lessons = lessons
+                .into_iter()
+                .filter(|lesson| lesson_matches(lesson, &l.repo, paths))
+                .collect();
+            return Ok(Reply::ListLessons(lessons));
+        }
         Request::Backup => {
             let taken_at = now();
             return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
@@ -620,6 +709,7 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
         Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
         Reply::ListFailures(rows) => write_list(write, "failures", &rows, failure_json).await,
+        Reply::ListLessons(rows) => write_list(write, "lessons", &rows, lesson_json).await,
         Reply::Board(board, taken_at) => {
             let mut write = BufWriter::new(write);
             for line in backup::lines(&board, taken_at) {

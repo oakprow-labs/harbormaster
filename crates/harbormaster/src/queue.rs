@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use crewlog::{Created, Db, Error, Failure, NewTask, Note, Store};
+use crewlog::{Created, Db, Error, Failure, FailureEvent, Lesson, NewTask, Note, Store};
 use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -23,6 +23,8 @@ enum Job {
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
     Failure(Failure, Reply<()>),
+    FailureEvent(FailureEvent, Reply<()>),
+    Lesson(Lesson, Reply<()>),
     #[cfg(test)]
     Crash(oneshot::Receiver<()>),
 }
@@ -123,6 +125,8 @@ impl WriterQueue {
                         answer(r, worker.insert_note_on_task(&n, &task, now)).await
                     }
                     Job::Failure(f, r) => answer(r, insert_failure(&worker, f)).await,
+                    Job::FailureEvent(e, r) => answer(r, worker.insert_failure_event(&e)).await,
+                    Job::Lesson(l, r) => answer(r, worker.insert_lesson(&l)).await,
                     #[cfg(test)]
                     Job::Crash(when) => {
                         let _ = when.await;
@@ -349,5 +353,13 @@ impl WriterQueue {
     /// Records a failure. One that is there already keeps its `ts`, whatever `ts` this has.
     pub async fn insert_failure(&self, failure: &Failure) -> Result<(), Error> {
         self.submit(|r| Job::Failure(failure.clone(), r)).await
+    }
+
+    pub async fn insert_failure_event(&self, event: &FailureEvent) -> Result<(), Error> {
+        self.submit(|r| Job::FailureEvent(event.clone(), r)).await
+    }
+
+    pub async fn insert_lesson(&self, lesson: &Lesson) -> Result<(), Error> {
+        self.submit(|r| Job::Lesson(lesson.clone(), r)).await
     }
 }
