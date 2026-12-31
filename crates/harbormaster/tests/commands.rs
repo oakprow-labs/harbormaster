@@ -1346,6 +1346,11 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["import-plan", "127.0.0.1:1", "more"],
         &["import"],
         &["import", "127.0.0.1:1", "more"],
+        &["reject-result"],
+        &["reject-result", "127.0.0.1:1", "t1"],
+        &["reject-result", "127.0.0.1:1", "t1", "bad", "more"],
+        &["reject"],
+        &["reject", "127.0.0.1:1", "t1", "bad", "more"],
         &["turso://:memory:"],
         &["turso://:memory:", "not-an-address", "more"],
     ] {
@@ -1358,6 +1363,7 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
             "harbormaster list-repos <127.0.0.1:port>\n",
             "harbormaster approve-lesson <127.0.0.1:port> <lesson-id>\n",
             "harbormaster import-plan <127.0.0.1:port>\n",
+            "harbormaster reject-result <127.0.0.1:port> <task> <summary>\n",
         ] {
             assert!(said(&out).contains(line), "{}", said(&out));
         }
@@ -1419,6 +1425,12 @@ fn a_non_utf8_command_line_is_refused_with_usage() {
             OsStr::new("backup"),
             OsStr::from_bytes(b"127.0.0.1:\xff"),
             OsStr::new("never-written"),
+        ],
+        vec![
+            OsStr::new("reject-result"),
+            OsStr::new("127.0.0.1:1"),
+            OsStr::new("t1"),
+            OsStr::from_bytes(b"bad\xff"),
         ],
     ] {
         let out = Command::new(PROGRAM)
@@ -1759,6 +1771,95 @@ fn a_name_that_no_task_can_have_is_refused() {
     assert_eq!(error, says);
     let (told, _) = tells(&["list-repos", &server.addr]);
     assert_eq!(told, format!("{longest} limit 1 claimed 0\n"));
+}
+
+#[test]
+fn the_owner_can_reject_a_result_and_it_is_recorded_as_a_failure() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let mut c = Conn::open(&server.addr);
+        assert_eq!(
+            c.ask(&json!({"op":"insert_task","id":"t1","title":"x"})),
+            json!({"ok": true})
+        );
+        let before = c.ask(&json!({"op":"get_task","id":"t1"}));
+        let before_ts = now();
+        let (told, warned) = tells(&["reject-result", &server.addr, "t1", "the result is wrong"]);
+        assert_eq!(warned, "", "{}", db.kind);
+        let id = told
+            .trim()
+            .strip_prefix("rejected t1: failure ")
+            .unwrap_or_else(|| panic!("{}: {told:?}", db.kind))
+            .to_owned();
+        assert!(!id.is_empty());
+        let after_ts = now();
+
+        let list = c.ask(&json!({"op":"list_failures"}));
+        let failures = list["failures"].as_array().unwrap();
+        assert_eq!(failures.len(), 1, "{}: {list}", db.kind);
+        let failure = &failures[0];
+        assert_eq!(failure["id"], id, "{}", db.kind);
+        assert_eq!(failure["task"], "t1", "{}", db.kind);
+        assert_eq!(failure["claim_version"], 0, "{}", db.kind);
+        assert_eq!(failure["kind"], "rejected", "{}", db.kind);
+        assert_eq!(failure["author"], "owner", "{}", db.kind);
+        let ts = failure["ts"].as_i64().unwrap();
+        assert!(
+            (before_ts..=after_ts).contains(&ts),
+            "{}: {failure}",
+            db.kind
+        );
+        assert_eq!(failure["start_commit"], "", "{}", db.kind);
+        assert_eq!(failure["fingerprint"], "", "{}", db.kind);
+        assert_eq!(failure["summary"], "the result is wrong", "{}", db.kind);
+        assert_eq!(failure["files"], json!([]), "{}", db.kind);
+        assert_eq!(failure["parent"], Value::Null, "{}", db.kind);
+        assert_eq!(
+            c.ask(&json!({"op":"get_task","id":"t1"})),
+            before,
+            "{}: a failure changes no task",
+            db.kind
+        );
+    }
+}
+
+#[test]
+fn rejecting_a_result_of_an_unknown_task_records_nothing() {
+    let server = Server::start("turso://:memory:");
+    let error = fails(&["reject-result", &server.addr, "missing", "bad result"]);
+    assert!(
+        error.contains("the server refused: there is no task missing"),
+        "{error}"
+    );
+    let mut c = Conn::open(&server.addr);
+    assert_eq!(c.ask(&json!({"op":"list_failures"}))["failures"], json!([]));
+}
+
+#[test]
+fn rejecting_a_result_on_a_server_too_old_says_to_upgrade_and_records_nothing() {
+    const TOO_OLD: &str = "{\"error\":\"bad request: unknown variant `report_failure`, expected \
+                           one of `insert_note`\"}\n";
+    let addr = scripted_server(&[TOO_OLD]);
+    let error = fails(&["reject-result", &addr, "t1", "bad result"]);
+    assert_eq!(
+        error,
+        "harbormaster: the server is too old for this; upgrade it\n"
+    );
+}
+
+#[test]
+fn a_rejection_without_an_ok_reply_or_after_a_reset_says_it_may_be_recorded() {
+    const NOT_OK: &str = "{\"ok\":false}\n";
+    const WRONG_REPLY: &str = "{\"count\":1}\n";
+    let may_be = "the failure may have been recorded; list_failures shows it";
+    for replies in [&[NOT_OK][..], &[WRONG_REPLY][..]] {
+        let addr = scripted_server(replies);
+        let error = fails(&["reject-result", &addr, "t1", "bad result"]);
+        assert!(error.contains(may_be), "{replies:?}: {error}");
+    }
+    let addr = resetting_server(&[]);
+    let error = fails(&["reject-result", &addr, "t1", "bad result"]);
+    assert!(error.contains(may_be), "{error}");
 }
 
 /// A backup file that was changed by hand can hold a name that `create_task` refuses.

@@ -192,6 +192,19 @@ tasks made: 3, notes written: 0, items left unchanged: 12
 - An import that was cut off is completed by running it again.
 - A server of `0.2.0-alpha.2` or older cannot link tasks. The command notices this first, says that the server is too old and makes nothing.
 
+### Rejecting a result
+```
+harbormaster reject-result 127.0.0.1:7878 t1 "the tests do not cover the fix"
+```
+The command records a failure of kind `rejected` for the task, with the summary, on the running server ([ADR 0195](adr/0195-reject-a-result-from-the-command-line.md)). It sends the existing `report_failure` request; the author is `owner`, `claim_version` is 0, and the other fields are empty. It changes no task. On success it writes one line with the new failure's id:
+```
+rejected t1: failure rejected-18f...-1a-0
+```
+- `reject` is accepted as another name for the command.
+- If the task does not exist, the server refuses it as `no_such_task` and nothing is recorded.
+- If the server is too old to know `report_failure`, it says that the server is too old and records nothing.
+- If the connection breaks after the request was sent, the message says that the failure may have been recorded; `list_failures` shows whether it was. The id is new on each run, so running it again records another failure.
+
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 

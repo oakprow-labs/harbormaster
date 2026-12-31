@@ -3,6 +3,7 @@ mod commands;
 mod hint;
 mod import;
 mod lesson;
+mod reject;
 mod repos;
 #[cfg(unix)]
 mod signal_mask;
@@ -24,7 +25,8 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
        harbormaster list-repos <127.0.0.1:port>
        harbormaster approve-lesson <127.0.0.1:port> <lesson-id>
-       harbormaster import-plan <127.0.0.1:port>";
+       harbormaster import-plan <127.0.0.1:port>
+       harbormaster reject-result <127.0.0.1:port> <task> <summary>";
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -48,9 +50,12 @@ fn main() {
         ["list-repos", _] => block_on(repos::list(text(1))),
         ["approve-lesson", _, _] => block_on(lesson::approve(text(1), text(2))),
         ["import-plan", _] => block_on(import::run(text(1))),
+        ["reject-result" | "reject", _, _, _] => {
+            block_on(reject::result(text(1), text(2), text(3)))
+        }
         [
             "backup" | "restore" | "set-repo-limit" | "list-repos" | "approve-lesson"
-            | "import-plan",
+            | "import-plan" | "reject-result" | "reject",
             ..,
         ]
         | []
