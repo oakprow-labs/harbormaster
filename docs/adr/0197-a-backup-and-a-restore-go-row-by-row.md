@@ -32,7 +32,7 @@ Two things must stay: a backup is one moment of the board while others write, so
 - That, with a limit on how long a client may take: a slow link could then never get a large backup.
 - Reading the board in parts with a transaction for each: no longer one moment.
 - Comparing a sum over the rows of a restore instead of the rows, which any order of the file would allow: it is weaker, and needs its own list of every column.
-- Joining the tasks with their links in one query: the database then reads and sorts a brief once for each blocker. With 600 tasks of 100 blockers and a 32 KB brief each, a backup on Turso took 6.7 s.
+- Joining the tasks with their links in one query: the database then reads and sorts a brief once for each blocker. With 600 tasks of 100 blockers and a 32 KB brief each, a backup on Turso took 6.7 s in a debug build, and 0.6 s now.
 - `spawn_blocking` for the writing: it panics if the system gives no thread.
 - Reading each row back straight after its insert: twice the statements, and it does not see what a later row does to it.
 - A temporary file beside the database: with Postgres there is no such place.
