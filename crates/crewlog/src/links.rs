@@ -2,6 +2,8 @@
 //! use the same SQL (ADR 0067).
 
 use std::collections::HashSet;
+use std::iter::{Peekable, from_fn};
+use std::vec::IntoIter;
 
 use crate::{Blocker, Error, Link, NewTask, Task, check_text, invalid, shown};
 
@@ -155,6 +157,15 @@ pub(crate) fn gather(rows: Vec<(Task, Option<Blocker>)>) -> Vec<Task> {
         task.blocked_by.sort_by(|a, b| a.id.cmp(&b.id));
     }
     tasks
+}
+
+/// The blockers of the task `id`, taken from `links`, which are in the order of a board. A
+/// board is read task by task in that order, so links before `id` have no task.
+pub(crate) fn blockers_of(links: &mut Peekable<IntoIter<Link>>, id: &str) -> Vec<String> {
+    while links.next_if(|l| l.task.as_str() < id).is_some() {}
+    from_fn(|| links.next_if(|l| l.task == id))
+        .map(|l| l.blocker)
+        .collect()
 }
 
 /// A row of a list that reads the tasks and the links apart.

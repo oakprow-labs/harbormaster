@@ -1202,6 +1202,9 @@ async fn check_empty(conn: &Connection) -> Result<Result<(), Error>, turso::Erro
     ]))
 }
 
+/// What reads the links, in the order of a board.
+const LINKS: &str = "SELECT task, blocker FROM task_blockers ORDER BY task, blocker";
+
 /// What reads every table but `tasks` and `task_blockers`, in the order of a board.
 fn other_rows() -> [String; 6] {
     [
@@ -1219,13 +1222,12 @@ fn other_rows() -> [String; 6] {
 
 async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
     let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
-    let links = "SELECT task, blocker FROM task_blockers ORDER BY task, blocker";
     let [notes, limits, ends, failures, events, lessons] = other_rows();
     Ok(Snapshot {
         tasks: fetch(conn, &tasks, vec![], stored_task).await?,
         notes: fetch(conn, &notes, vec![], note).await?,
         repo_limits: fetch(conn, &limits, vec![], repo_limit).await?,
-        links: fetch(conn, links, vec![], link).await?,
+        links: fetch(conn, LINKS, vec![], link).await?,
         task_ends: fetch(conn, &ends, vec![], task_end).await?,
         failures: fetch(conn, &failures, vec![], failure).await?,
         failure_events: fetch(conn, &events, vec![], failure_event).await?,
@@ -1239,26 +1241,19 @@ type ReadRow = fn(&Row) -> Result<SnapshotRow, turso::Error>;
 
 /// Gives `take` each row of the board in turn, until it gives an error.
 async fn each_row(conn: &Connection, take: Take<'_>) -> Work<()> {
-    let sql = format!(
-        "SELECT {TASK}, brief, k.blocker FROM tasks
-         LEFT JOIN task_blockers k ON k.task = tasks.id ORDER BY id, k.blocker"
-    );
+    // Apart from the tasks: a join would read and sort a brief once for each blocker.
+    let mut links = fetch(conn, LINKS, vec![], link)
+        .await?
+        .into_iter()
+        .peekable();
+    let sql = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
     let mut rows = conn.query(&sql, ()).await?;
-    let mut last: Option<(Task, Vec<String>)> = None;
     while let Some(row) = rows.next().await? {
-        let (task, blocker) = (stored_task(&row)?, nullable(row.get_value(12)?, text)?);
-        if let Some((_, blocked_by)) = last.as_mut().filter(|(t, _)| t.id == task.id) {
-            blocked_by.extend(blocker);
-        } else if let Some((task, blocked_by)) = last.replace((task, Vec::from_iter(blocker)))
-            && let Err(e) = take(SnapshotRow::Task { task, blocked_by })
-        {
+        let task = stored_task(&row)?;
+        let blocked_by = links::blockers_of(&mut links, &task.id);
+        if let Err(e) = take(SnapshotRow::Task { task, blocked_by }) {
             return Ok(Err(e));
         }
-    }
-    if let Some((task, blocked_by)) = last
-        && let Err(e) = take(SnapshotRow::Task { task, blocked_by })
-    {
-        return Ok(Err(e));
     }
     let read: [ReadRow; 6] = [
         |r| note(r).map(SnapshotRow::Note),

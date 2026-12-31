@@ -884,6 +884,10 @@ async fn restore_in(tx: &mut PgConnection, board: &Snapshot) -> Result<(), Error
     Ok(())
 }
 
+/// What reads the links, in the order of a board.
+const LINKS: &str = "SELECT task, blocker FROM task_blockers
+    ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
+
 /// What reads every table but `tasks` and `task_blockers`, in the order of a board.
 /// "C" is the order of the bytes, as on Turso, whatever the database's locale is.
 fn other_rows() -> [String; 6] {
@@ -908,13 +912,11 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
     let tasks = read_all(sqlx::query(AssertSqlSafe(tasks)), &mut *conn, stored_task).await?;
     let [notes, limits, ends, failures, events, lessons] =
         other_rows().map(|sql| sqlx::query(AssertSqlSafe(sql)));
-    let links = "SELECT task, blocker FROM task_blockers
-         ORDER BY task COLLATE \"C\", blocker COLLATE \"C\"";
     Ok(Snapshot {
         tasks,
         notes: read_all(notes, &mut *conn, note).await?,
         repo_limits: read_all(limits, &mut *conn, repo_limit).await?,
-        links: read_all(sqlx::query(links), &mut *conn, link).await?,
+        links: read_all(sqlx::query(LINKS), &mut *conn, link).await?,
         task_ends: read_all(ends, &mut *conn, task_end).await?,
         failures: read_all(failures, &mut *conn, failure).await?,
         failure_events: read_all(events, &mut *conn, failure_event).await?,
@@ -968,29 +970,21 @@ type ReadRow = fn(&PgRow) -> Result<SnapshotRow, sqlx::Error>;
 /// Gives `out` every row of the board in turn, until it gives an error.
 async fn each_row(conn: &mut PgConnection, out: &mut impl Take) -> Result<(), Error> {
     let mut some = Vec::with_capacity(GIVEN);
-    let sql = format!(
-        "SELECT {TASK}, brief, k.blocker FROM tasks
-         LEFT JOIN task_blockers k ON k.task = tasks.id
-         ORDER BY id COLLATE \"C\", k.blocker COLLATE \"C\""
-    );
+    // Apart from the tasks: a join would read and sort a brief once for each blocker.
+    let links = read_all(sqlx::query(LINKS), &mut *conn, link).await?;
+    let mut links = links.into_iter().peekable();
+    let sql = format!("SELECT {TASK}, brief FROM tasks ORDER BY id COLLATE \"C\"");
     let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&mut *conn);
-    let mut last: Option<(Task, Vec<String>)> = None;
     while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
-        let row = row.map_err(backend)?;
-        let task = stored_task(&row).map_err(backend)?;
-        let blocker: Option<String> = row.try_get(12).map_err(backend)?;
-        if let Some((_, blocked_by)) = last.as_mut().filter(|(t, _)| t.id == task.id) {
-            blocked_by.extend(blocker);
-        } else if let Some((task, blocked_by)) = last.replace((task, Vec::from_iter(blocker))) {
-            some.push(SnapshotRow::Task { task, blocked_by });
-            if some.len() == GIVEN {
-                out.take(std::mem::take(&mut some)).await?;
-                yield_now().await;
-            }
+        let task = stored_task(&row.map_err(backend)?).map_err(backend)?;
+        let blocked_by = links::blockers_of(&mut links, &task.id);
+        some.push(SnapshotRow::Task { task, blocked_by });
+        if some.len() == GIVEN {
+            out.take(std::mem::take(&mut some)).await?;
+            yield_now().await;
         }
     }
     drop(rows);
-    some.extend(last.map(|(task, blocked_by)| SnapshotRow::Task { task, blocked_by }));
     let read: [ReadRow; 6] = [
         |r| note(r).map(SnapshotRow::Note),
         |r| repo_limit(r).map(SnapshotRow::RepoLimit),

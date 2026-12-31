@@ -367,3 +367,29 @@ async fn a_database_from_another_version_gives_no_rows() {
         );
     }
 }
+
+/// A task deleted by hand can leave links behind. They belong to no row, wherever their ids
+/// sort, and every other task keeps its own.
+#[tokio::test]
+async fn a_link_without_a_task_goes_with_no_row() {
+    for place in Place::all("loose") {
+        let s = place.store().await;
+        let mut expected = board();
+        expected
+            .tasks
+            .iter_mut()
+            .for_each(|t| t.version = NOW * 1000);
+        let mut with_loose = board();
+        for task in ["", "t00a", "t03 ", "zz"] {
+            with_loose.links.push(Link::new(task, "t00"));
+        }
+        s.restore(&with_loose, NOW).await.unwrap();
+        let mut rows = read_rows(&s).await;
+        for row in &mut rows {
+            if let SnapshotRow::Task { task, .. } = row {
+                task.version = NOW * 1000;
+            }
+        }
+        assert_eq!(rows, rows_of(&expected), "{}", place.name());
+    }
+}
