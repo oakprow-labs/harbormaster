@@ -236,7 +236,15 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - It refuses a field it does not know. A server without it answers `unknown variant`.
 - In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. For an MCP session it is `note_list`.
 
-`list_last_notes` gives the last note of each task that has one, newest first, with the same fields as `list_recent_notes` ([ADR 0199](adr/0199-the-last-note-of-each-task.md)). It takes no fields, refuses a field it does not know, and leaves out notes without a task. A server without it answers `unknown variant`. In Rust it is `list_last_notes`, in the client and in `crewlog`.
+### The last note of each task
+`list_last_notes` gives one note for each task that has one ([ADR 0199](adr/0199-the-last-note-of-each-task.md)).
+
+- Each has the same fields as in [the newest notes](#the-newest-notes), cut in the same way.
+- The last note of a task is the one with the latest `ts`, the writers' clocks, and of those of one second the one with the highest id by its bytes. The list is in the same order, the newest first.
+- A note without a task is not in it.
+- There is no limit and no filter. Like `list_tasks`, the reply grows with the tasks.
+- It refuses a field it does not know. A server without it answers `unknown variant`.
+- In Rust it is `list_last_notes`, in the client and in `crewlog`. The MCP server has no tool for it.
 
 ### Failures
 The server records by itself that a claim was finished as `failed`, or ran out and was taken from its owner ([ADR 0190](adr/0190-the-server-writes-failure-records.md)). Whoever knows why it failed can add that with `report_failure` ([ADR 0191](adr/0191-report-and-read-failures-over-the-wire.md)).

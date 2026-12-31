@@ -29,3 +29,5 @@ Each task on the page should show its last note. The server has no request for t
 Revisit: if tasks miss their notes in use, or the read is too slow; add a request for the last note of each task, with an index for it. Only `Board::read` changes in the page.
 
 Revisit: if searches wait while somebody looks at the page; after notes that took too long, ask for them again only a minute later. Only `Board` changes.
+
+Edit (2026-12-31): the page now asks for the last note of each task ([ADR 0199](0199-the-last-note-of-each-task.md)). What this record says still holds for a server that does not know that request.

@@ -1,34 +1,44 @@
 # 199. The last note of each task
 
-Status: proposed, 2026-12-31. Updates [ADR 0165](0165-the-dashboard-takes-last-notes-from-the-newest-200.md) and adds to [ADR 0163](0163-list-the-newest-notes-without-their-bodies.md) and [ADR 0151](0151-index-the-unfinished-tasks-by-repo.md).
+Status: proposed, 2026-12-31. Updates [ADR 0165](0165-the-dashboard-takes-last-notes-from-the-newest-200.md), and adds to [ADR 0151](0151-index-the-unfinished-tasks-by-repo.md) and [ADR 0163](0163-list-the-newest-notes-without-their-bodies.md).
 
 ## Context
-The dashboard took each task's last note from the newest 200 notes of the board. Older tasks missed theirs, and the read went through every note. The server had no request for the last note of each task.
+The dashboard took the last note of each task from the newest 200 notes of the board. On a board with more notes, older tasks did not show theirs, and on Turso the server went through every note for each read. No request gave the last note of each task.
 
 ## Decision
-- **Request:** `list_last_notes` takes no fields and refuses a field it does not know. It answers `{"notes":[...]}` with one `NoteSummary` for each task that has a note, in the same form as `list_recent_notes`: the first 200 characters of the body, author and kind, and the body's length in bytes.
-- **Which note:** the last note of a task is the first one for its task by `ts` descending, then by id in the order of its bytes, as in `list_recent_notes`. The list of tasks is newest first by `ts`, then id. A task without notes is left out, and so is a note without a task.
-- **Index:** `migrate` makes `notes_last_by_task` on `notes (task, ts DESC, id DESC) WHERE task IS NOT NULL` on Turso, and with `id COLLATE "C" DESC` on Postgres. It is made like the indexes of ADR 0151, not as a schema step, so the schema number stays 7 and an older build still opens the database. An index whose table is missing is left alone.
-- **Read:** the query starts from `tasks`, and for each task a subquery seeks the first row of its index with `LIMIT 1`. The time is in the number of tasks and the height of the index, not the number of notes; memory is one summary per task. On Turso it runs on the list threads, on Postgres it gives way every 128 rows.
-- **Wire and Rust:** the client has `list_last_notes()`, and `crewlog` has `Store::list_last_notes()`. No existing request, reply or field changes, so older clients and servers keep working.
-- **Dashboard:** a read sends `list_last_notes`. If an older server answers `bad request: unknown variant `list_last_notes``, it sends `list_recent_notes` with limit 200 as before, within the same 2 seconds. Against a server that knows the new request, the notes are all of them, so a task without one says `none`; the older `none in the newest 200 notes` remains only for the fallback.
+- **Request:** `list_last_notes` takes no fields and refuses one it does not know. It answers `{"notes":[...]}` with one `NoteSummary` for each task that has a note, as `list_recent_notes` gives them: the first 200 characters of the body, the author and the kind, and the length of the body in bytes.
+- **Which note:** the one with the latest `ts`, and of those of one second the one with the highest id in the order of its bytes. The list is in the same order, the newest first. A task without a note is not in it, and neither is a note without a task.
+- **No limit:** the reply has at most one short note for each task. It grows with the tasks, as the reply of `list_tasks` does, which has no limit either and which whoever shows these notes reads as well. A limit would leave tasks out again, which is what this request is there to end.
+- **Index:** `migrate` makes `notes_last_by_task`, on `notes (task, ts DESC, id DESC) WHERE task IS NOT NULL`, as it makes the one of ADR 0151. It is no schema step: the schema number stays the same, and an older build with that number still opens the database. An index whose table is missing is not made.
+- **On Postgres the index has the first 256 characters of `task` and `id`.** One entry of an index has room for 2,704 bytes. Two new ids of 1,024 bytes fit, but a database from before [ADR 0060](0060-refusal-codes-and-portable-text.md) can have longer ones, and `migrate` would then fail and the server not start. The query orders by the start of the id and then by the whole id, which is the same order.
+- **Read:** for each task, the index gives its last note. Turso reads the whole body of that note, to cut it and to count its bytes, so the read runs on the threads of the searches (ADR 0089), and the store sorts the short forms itself: an `ORDER BY` would hold every whole body until the end. Postgres cuts before it sorts, and gives way every 128 rows.
+- **Dashboard:** a read asks for `list_last_notes`. If the server answers that it does not know the request, it asks for the newest 200 notes as before, within the same 2 seconds. Only then can a cell say "none in the newest 200 notes".
+- **No tool in the MCP server:** a session that works on a task reads the notes of that task (`task_notes`).
 
 ## Breaks
-- A Rust implementation of `Store` outside this repository must add `list_last_notes`.
-- The first start after the upgrade builds the index, and each new note on a task writes one index entry. A note without a task is not in it.
-- The changelog of the next release has to name the new request and the new `Store` method.
+- Whoever has their own `Store` in Rust must add `list_last_notes`.
+- No request, reply or table that was there changes. The changelog of the next release has to name the request, the method and the index.
 
 ## Rejected
-- Keeping `list_recent_notes` with a larger limit: the time and the reply would still grow with the notes, and older tasks would still miss theirs.
-- One `list_notes` per task: one request per task, each returning every body of that task.
-- A window function or `GROUP BY` over `notes`: it reads every note of the board to find the last one of each task.
-- Making the index a numbered schema step: an older build would refuse the database for an index it does not need to know.
-- Storing the last note of a task in the task row: writes from an older build would leave it wrong, and every note write would change the task.
+- A larger limit for `list_recent_notes`: the server still goes through every note, and older tasks still miss theirs.
+- `list_notes` for each task: one request per task, each with every body on it.
+- `GROUP BY` or a window over `notes`: it reads every note of the board.
+- The last note in the row of its task: an older build that writes would leave it wrong, and every note would change its task.
+- A numbered schema step for the index: older builds would refuse the database for an index that does them no harm.
+- A hash of `task` in the index on Postgres: it would do as well, but whoever reads the index cannot see what it is by.
 
 ## Consequences
-- On a board with many notes and few tasks, the dashboard no longer loses older tasks' notes and the read does not grow with the notes. Against an older server the fallback still behaves as ADR 0165 describes.
-- Notes with `task IS NULL` are not indexed by `notes_last_by_task`, so the index does not grow with plain notes. The request does not return them.
-- The migration builds the index once, and writes of notes on tasks do a little more work.
-- Tests: the `Store` contract on Turso, MVCC and Postgres (`last_notes_are_one_per_task_newest_first`), the server request in `harbormaster/tests/server.rs`, the client in `client/tests/client.rs` and `client/tests/wire.rs`, the dashboard fallback and new reply in `dashboard/tests/board.rs`, the real server in `dashboard/tests/page.rs`, and timing on a small and a big board in `crewlog/tests/big_board.rs`. On Turso a debug build read the last notes of 10 tasks in about 2.6 ms with 10 notes and 4.6 ms with 5,000 notes of 2 KiB; MVCC took about 2.9 ms and 5.4 ms. Postgres was not available for that timing run here.
+- Every task shows its last note, however many notes there are. A note with a `ts` far ahead stays the last one of its task for good, and no longer hides those of other tasks.
+- The first start after an upgrade builds the index, and writes wait meanwhile. On Postgres the role that runs `migrate` must own `notes` that one time. Each new note on a task writes one entry more.
+- `list_notes` uses the index on Turso too, and no longer reads every note of the board.
+- On Turso the time grows with the length of the last notes. In a debug build, 1,000 tasks whose last notes had 1 MB each took about 2.8 s (2.7 s with MVCC), so the page then says "not known". With 100,000 notes of 4 KB on 100 tasks it took about 10 ms, and `list_recent_notes` about 2 s. With 5,000 tasks and 100,000 notes it took about 0.45 s (1.15 s with MVCC). Postgres took about 10 ms, 3 ms and 0.2 s.
+- Memory grows with the tasks, by at most three times 200 characters and two ids each. A server holds the whole list until a slow reader has taken it, as with `list_tasks`.
+- The dashboard reads at most 16 MiB of notes. With short ids and ASCII text of 200 characters that is about 45,000 tasks with notes. On a larger board the whole column says "not known", where it had the newest 200 before.
 
-Revisit: if tasks grow to many thousands and the read is too slow; the outer query sorts the last notes of all tasks, which could be avoided if the order by task id is enough.
+Tests: the contract of the stores on Turso, MVCC and Postgres (`last_notes_are_one_per_task_newest_first`); `crewlog/tests/big_board.rs` for a database without the index, for old long ids and for two callers while notes are written; the plan of the query in `turso_store.rs` and `pg_store.rs`; the request in `harbormaster/tests/server.rs`; the client in `client/tests/client.rs` and `client/tests/wire.rs`; the page with a new, an older and a real server in `dashboard/tests/board.rs` and `dashboard/tests/page.rs`.
+
+Sources: [PostgreSQL, B-tree indexes](https://www.postgresql.org/docs/18/btree.html), for the longest entry; [indexes on expressions](https://www.postgresql.org/docs/18/indexes-expressional.html).
+
+Revisit: if a board has so many tasks that the column says "not known"; add an optional `limit` to the request and ask for as many as fit. No field that is there changes.
+
+Revisit: if long last notes make the read slow on Turso; keep the length of a body in a column, which is a schema step.
