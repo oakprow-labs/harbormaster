@@ -114,6 +114,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "failure_report",
             "note_add",
             "note_get",
+            "note_list",
             "note_search",
             "task_assign",
             "task_cancel",
@@ -159,7 +160,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 20);
 }
 
 #[tokio::test]
@@ -194,6 +195,87 @@ async fn notes_are_added_fetched_and_searched() {
     assert_eq!(text(&hits).as_array().unwrap().len(), 1);
     let none = call(&mut m, tool("note_get", json!({"id":"nope"}))).await;
     assert!(is_error(&none));
+}
+
+#[tokio::test]
+async fn note_list_lists_the_newest_notes_with_filters_and_short_bodies() {
+    let mut m = mcp().await;
+    let body = "z".repeat(500);
+    let added = call(
+        &mut m,
+        tool(
+            "note_add",
+            json!({"author":"ann","kind":"decision","body":body}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&added), "{added}");
+    let other = call(
+        &mut m,
+        tool(
+            "note_add",
+            json!({"author":"bob","kind":"observation","body":"short"}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&other), "{other}");
+
+    let all = call(&mut m, tool("note_list", json!({}))).await;
+    assert!(!is_error(&all), "{all}");
+    assert_eq!(text(&all).as_array().unwrap().len(), 2);
+
+    let one = call(
+        &mut m,
+        tool(
+            "note_list",
+            json!({"author":"ann","kind":"decision","limit":5}),
+        ),
+    )
+    .await;
+    let rows = text(&one);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["author"], "ann");
+    assert_eq!(rows[0]["kind"], "decision");
+    assert_eq!(rows[0]["body_start"], "z".repeat(200));
+    assert_eq!(rows[0]["body_bytes"], 500);
+    assert_eq!(rows[0]["cut"], true);
+
+    for args in [
+        json!({"limit":0}),
+        json!({"author":"nobody"}),
+        json!({"kind":"other"}),
+    ] {
+        let r = call(&mut m, tool("note_list", args)).await;
+        assert_eq!(text(&r), json!([]), "{r}");
+    }
+    let bad = call(&mut m, tool("note_list", json!({"limit":201}))).await;
+    assert!(is_error(&bad), "{bad}");
+}
+
+#[tokio::test]
+async fn note_list_says_when_the_server_cut_a_long_author_or_kind() {
+    let mut m = mcp().await;
+    let long = "a".repeat(500);
+    let added = call(
+        &mut m,
+        tool(
+            "note_add",
+            json!({"author": long, "kind": long, "body": "short"}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&added), "{added}");
+
+    let listed = call(&mut m, tool("note_list", json!({}))).await;
+    assert!(!is_error(&listed), "{listed}");
+    let rows = text(&listed);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["author"], "a".repeat(200));
+    assert_eq!(rows[0]["kind"], "a".repeat(200));
+    assert_eq!(rows[0]["body_start"], "short");
+    assert_eq!(rows[0]["cut"], true);
 }
 
 #[tokio::test]

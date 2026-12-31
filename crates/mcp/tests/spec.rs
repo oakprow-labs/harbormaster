@@ -347,6 +347,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ("note_get", "id:string", json!(["id"])),
         ("note_search", "keyword:string", json!(["keyword"])),
         (
+            "note_list",
+            "author:string kind:string limit:integer",
+            json!([]),
+        ),
+        (
             "task_create",
             "assignee:string blocked_by:array brief:string created_by:string id:string repo:string title:string",
             json!(["title", "created_by"]),
@@ -587,6 +592,83 @@ fn a_note_about_a_task_is_put_on_it_without_a_claim() {
     ] {
         check_call("note_add", args, &[(line, reply)], &says);
     }
+}
+
+#[test]
+fn note_list_sends_filters_and_says_when_the_server_is_too_old() {
+    const SUMMARY: &str = r#"{"id":"n1","ts":1766275200,"author":"ann","kind":"decision","task":"t1","received_at":1766275201,"body_start":"use plain WAL","body_bytes":13}"#;
+    check_call(
+        "note_list",
+        r#"{}"#,
+        &[(
+            r#"{"op":"list_recent_notes"}"#,
+            &format!(r#"{{"notes":[{SUMMARY}]}}"#),
+        )],
+        &Says::Json(&format!("[{SUMMARY}]")),
+    );
+    check_call(
+        "note_list",
+        r#"{"author":"ann","kind":"decision","limit":5}"#,
+        &[(
+            r#"{"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}"#,
+            r#"{"notes":[]}"#,
+        )],
+        &Says::Json(r#"[]"#),
+    );
+    check_call(
+        "note_list",
+        r#"{"author":null,"kind":null,"limit":null}"#,
+        &[(r#"{"op":"list_recent_notes"}"#, r#"{"notes":[]}"#)],
+        &Says::Json(r#"[]"#),
+    );
+    check_call(
+        "note_list",
+        r#"{"author":"ann"}"#,
+        &[(
+            r#"{"op":"list_recent_notes","author":"ann"}"#,
+            r#"{"error":"bad request: unknown variant `list_recent_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
+        )],
+        &Says::Error("the harbormaster server is too old for note_list; upgrade the server"),
+    );
+    check_call(
+        "note_list",
+        r#"{"limit":1}"#,
+        &[(
+            r#"{"op":"list_recent_notes","limit":1}"#,
+            r#"{"error":"disk full"}"#,
+        )],
+        &Says::Error("disk full"),
+    );
+}
+
+#[test]
+fn note_list_bounds_each_entry_and_the_whole_reply_and_says_what_was_cut() {
+    let long = "x".repeat(5000);
+    let row = json!({"id": long, "ts": 1, "author": long, "kind": long, "task": long,
+        "received_at": null, "body_start": long, "body_bytes": 5000});
+    let reply = json!({"notes": vec![row; 100]}).to_string();
+    let mut mcp = Mcp::start(&[&reply]);
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"note_list","arguments":{}}});
+    let answer = mcp.ask(&call.to_string());
+    mcp.finish();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 64 * 1024, "reply is {} bytes", text.len());
+    let rows = serde_json::from_str::<Value>(text).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() < 100, "{} rows", rows.len());
+    for row in rows {
+        assert_eq!(row["cut"], true, "{row}");
+        for field in ["id", "author", "kind", "task", "body_start"] {
+            assert!(
+                row[field].as_str().unwrap().chars().count() <= 200,
+                "{field} is not cut: {row}"
+            );
+        }
+    }
+    let last = rows.last().unwrap();
+    assert!(last["omitted"].as_u64().unwrap() > 0, "{last}");
+    assert!(text.contains("omitted") && text.contains("cut"));
 }
 
 #[test]
@@ -1358,6 +1440,12 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
             r#"{"task":"t","claim_version":1,"kind":"k","author":"a","summary":"s","files":[{"name":"a","hash":"h","size":1,"text":"x"}]}"#,
             "files",
         ),
+        ("note_list", r#"{"limit":201}"#, "limit"),
+        ("note_list", r#"{"limit":"5"}"#, "limit"),
+        ("note_list", r#"{"author":5}"#, "author"),
+        ("note_list", r#"{"author":""}"#, "author"),
+        ("note_list", r#"{"kind":""}"#, "kind"),
+        ("note_list", r#"{"author":"a","extra":1}"#, "extra"),
         (
             "task_claim",
             r#"{"id":"t1","owner":"pc/a","ttl_seconds":-1}"#,
@@ -1589,7 +1677,7 @@ fn task_unblock_removes_one_link_and_says_if_there_was_one() {
 }
 
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 19] = {
+const CALLS: [(&str, &str, &[&str]); 20] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
@@ -1603,6 +1691,7 @@ const CALLS: [(&str, &str, &[&str]); 19] = {
         ),
         ("note_get", r#"{"id":"n1"}"#, &[NOTE]),
         ("note_search", r#"{"keyword":"b"}"#, &[NOTES]),
+        ("note_list", "{}", &[r#"{"notes":[]}"#]),
         (
             "task_create",
             r#"{"title":"x","created_by":"pc/a"}"#,
@@ -1699,7 +1788,7 @@ fn null_for_an_optional_argument_is_the_same_as_leaving_it_out() {
 
 #[test]
 fn a_null_ttl_is_the_default_for_a_claim_and_missing_for_a_renewal() {
-    let (_, _, replies) = CALLS[4];
+    let (_, _, replies) = CALLS[5];
     for (ttl, asked) in [("null", 900), ("0", 0), ("1", 1)] {
         let arguments = format!(r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#);
         let arguments = serde_json::from_str(&arguments).unwrap();
@@ -1723,7 +1812,7 @@ fn a_null_ttl_is_the_default_for_a_claim_and_missing_for_a_renewal() {
 
 #[test]
 fn a_whole_float_is_an_integer_up_to_the_largest_u32() {
-    let (_, _, claim_replies) = CALLS[4];
+    let (_, _, claim_replies) = CALLS[5];
     for (ttl, asked) in [
         ("1.0", 1),
         ("1e3", 1000),
@@ -1803,6 +1892,7 @@ fn only_that_name_is_let_through() {
             "title, created_by, brief, repo, assignee, blocked_by, id",
         ),
         ("task_list", "state, repo, for"),
+        ("note_list", "author, kind, limit"),
         ("task_notes", "id"),
         ("task_assign", "id, assignee, expected_version"),
         ("task_unblock", "id, blocker"),
@@ -1834,6 +1924,7 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         "note_add",
         "task_create",
         "task_list",
+        "note_list",
         "task_notes",
         "task_assign",
         "task_unblock",
