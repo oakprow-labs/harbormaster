@@ -35,3 +35,8 @@ fn a_short_poll_keeps_doubling_past_five_failures() {
     assert_eq!(next_look(poll, MS, 6), Duration::from_secs(128));
     assert_eq!(next_look(poll, MS, 7), Duration::from_secs(256));
 }
+
+#[test]
+fn a_failure_does_not_overflow_a_long_poll() {
+    assert_eq!(next_look(Duration::MAX, MS, 1), Duration::MAX);
+}

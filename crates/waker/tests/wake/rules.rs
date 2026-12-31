@@ -801,3 +801,107 @@ fn only_so_many_starts_are_remembered() {
     let kept = format!("{:?}", waker.state);
     assert_eq!(kept.matches("StartedAt").count(), 100);
 }
+
+#[test]
+fn an_id_limit_is_counted_in_bytes_not_characters() {
+    let fits = "é".repeat(512);
+    let too_long = "é".repeat(513);
+    let mut waker = Waker::new(alice());
+    assert!(
+        waker
+            .look(&tasks(&[(fits.as_str(), "pc/alice", 0)]), 1000)
+            .is_some()
+    );
+    let waker = Waker::new(alice());
+    let decision = waker.decide(&tasks(&[(too_long.as_str(), "pc/alice", 0)]), 1000);
+    assert_eq!(decision.start, None);
+    assert_eq!(
+        Vec::from_iter(decision.held.into_iter().map(|held| held.cause)),
+        [Cause::OddId { id: too_long }]
+    );
+}
+
+#[test]
+fn the_failure_limit_is_named_before_the_wait_after_a_failure() {
+    let mut waker = Waker::new(loose("failures = 5"));
+    let seen = tasks(&[("t1", "pc/alice", 0)]);
+    let mut now = 1_000_000;
+    for wait in [60, 120, 240, 480] {
+        assert!(waker.look(&seen, now).is_some(), "{wait}");
+        waker.state.run_ended("pc/alice", false, now);
+        now += wait + 1;
+    }
+    assert!(waker.look(&seen, now).is_some());
+    waker.state.run_ended("pc/alice", false, now);
+    assert_eq!(waker.causes(&seen, now + 1), [Cause::Failures]);
+}
+
+#[test]
+fn tasks_to_count_collects_tasks_for_every_listed_session() {
+    let waker = Waker::new(config("", &[("pc/alice", ""), ("pc/bob", "")]));
+    let notes = vec![
+        note("n1", "x", "t1", 90, "@pc/alice look"),
+        note("n2", "x", "t2", 91, "@pc/bob look"),
+    ];
+    assert_eq!(
+        Vec::from_iter(tasks_to_count(&waker.config, &waker.state, &notes)),
+        ["t1", "t2"]
+    );
+}
+
+#[test]
+fn a_taskless_ping_with_an_odd_note_id_is_held() {
+    let bad = "bad\nid";
+    let seen = pings(vec![note(bad, "x", "", 9, "@pc/alice look")]);
+    let decision = Waker::new(alice()).decide(&seen, 1000);
+    assert_eq!(decision.start, None);
+    assert_eq!(
+        Vec::from_iter(decision.held.into_iter().map(|held| held.cause)),
+        [Cause::OddId { id: bad.to_owned() }]
+    );
+}
+
+#[test]
+fn the_pings_per_task_setting_is_used() {
+    let on_task = |count: usize| {
+        let notes = (1..=count).map(|n| {
+            note(
+                &format!("n{n}"),
+                "pc/eve",
+                "t1",
+                90 + n as i64,
+                &format!("@pc/alice {n}"),
+            )
+        });
+        pings(notes.collect())
+    };
+    let mut waker = Waker::new(loose("pings-per-task = 2"));
+    let start = waker.look(&on_task(2), 1000).unwrap();
+    assert_eq!(start.pings, 2);
+    let waker = Waker::new(loose("pings-per-task = 2"));
+    let decision = waker.decide(&on_task(3), 1000);
+    assert_eq!(decision.start, None);
+    assert_eq!(
+        Vec::from_iter(decision.held.into_iter().map(|held| held.cause)),
+        [Cause::PingsOnTask {
+            task: "t1".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn the_taskless_ping_run_limit_setting_is_used() {
+    let mut waker = Waker::new(loose("taskless-ping-runs-per-hour = 1"));
+    let taskless = |n: i64| {
+        pings(vec![note(
+            &format!("n{n}"),
+            "x",
+            "",
+            n,
+            &format!("@pc/alice {n}"),
+        )])
+    };
+    assert!(waker.runs(&taskless(1), 1000));
+    assert!(!waker.runs(&taskless(2), 1001));
+    assert_eq!(waker.causes(&taskless(2), 1001), [Cause::TasklessPingRuns]);
+}
