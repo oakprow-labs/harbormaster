@@ -66,7 +66,8 @@ def ask_mcp(program, address, timeout):
     ]
     text = "".join(json.dumps(r) + "\n" for r in requests)
     try:
-        done = subprocess.run([program, address], input=text, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run([program, address], input=text, capture_output=True, encoding="utf-8",
+                              timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Failed("harbormaster-mcp did not answer in time") from None
     replies = {r.get("id"): r for r in map(json.loads, done.stdout.splitlines())}
@@ -86,7 +87,7 @@ def smoke(bin_dir, timeout=60):
         database = pathlib.Path(tmp) / "smoke.db"
         command = [server_program, f"turso://{database}", "127.0.0.1:0"]
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0
-        with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, creationflags=flags) as server:
+        with subprocess.Popen(command, stderr=subprocess.PIPE, encoding="utf-8", creationflags=flags) as server:
             try:
                 address = listening_address(server, timeout)
                 ask_mcp(mcp_program, address, timeout)

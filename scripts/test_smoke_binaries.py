@@ -1,4 +1,6 @@
+import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -59,6 +61,19 @@ class Smoke(unittest.TestCase):
     def test_fails_when_the_mcp_server_does_not_answer(self):
         with self.assertRaisesRegex(sb.Failed, "answer"):
             self.run_fakes(mcp="import sys; sys.stdin.read()")
+
+    def test_reads_utf_8_whatever_the_system_uses(self):
+        odd = "sys.stdout.buffer.write('{}\\n'.format(json.dumps({'id': 9, 'note': '\u00eb'}, ensure_ascii=False)).encode())"
+        with tempfile.TemporaryDirectory() as tmp:
+            mcp = pathlib.Path(tmp) / "mcp"
+            mcp.write_text(f"#!{sys.executable}\n{MCP.replace('FOUND', 'body')}\nsys.stdout.flush()\n{odd}\n",
+                           encoding="utf-8")
+            mcp.chmod(0o755)
+            ascii_only = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+            code = "import pathlib, sys, smoke_binaries as sb; sb.ask_mcp(pathlib.Path(sys.argv[1]), '-', 5)"
+            done = subprocess.run([sys.executable, "-c", code, mcp], cwd=pathlib.Path(sb.__file__).parent,
+                                  env=ascii_only, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_windows_programs_end_in_exe(self):
         folder = pathlib.Path("/x")
