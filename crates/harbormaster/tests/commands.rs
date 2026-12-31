@@ -517,6 +517,15 @@ fn finish_then_note(addr: &str, stop: &AtomicBool) {
     }
 }
 
+/// Ends the writer when it is dropped, so that a check that fails does not wait for ever.
+struct Stops<'a>(&'a AtomicBool);
+
+impl Drop for Stops<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// `crewlog/tests/snapshot.rs` explains why these counts show one moment.
 #[test]
 fn backups_taken_while_the_server_writes_show_one_moment() {
@@ -535,6 +544,7 @@ fn backups_taken_while_the_server_writes_show_one_moment() {
         let stop = AtomicBool::new(false);
         std::thread::scope(|threads| {
             let writer = threads.spawn(|| finish_then_note(&server.addr, &stop));
+            let stops = Stops(&stop);
             for i in 0..8 {
                 let file = files.file(&format!("{}-{i}", db.kind));
                 succeeds(&["backup", &server.addr, &file]);
@@ -547,7 +557,7 @@ fn backups_taken_while_the_server_writes_show_one_moment() {
                 assert!(notes.is_subset(&done), "{}", db.kind);
                 assert!(done.len() - notes.len() <= 1, "{}", db.kind);
             }
-            stop.store(true, Ordering::Relaxed);
+            drop(stops);
             writer.join().unwrap();
         });
     }

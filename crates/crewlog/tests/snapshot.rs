@@ -4,9 +4,12 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use crewlog::{Db, Error, Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task, TaskEnd};
+use crewlog::{
+    Db, Error, Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, SnapshotRow, Store, Task, TaskEnd,
+};
 
 mod place;
 
@@ -179,11 +182,29 @@ async fn finish_then_note(s: Arc<Db>, stop: Arc<AtomicBool>) {
     }
 }
 
+/// The tasks and notes that `snapshot_rows` gives.
+async fn tasks_and_notes(s: &Db) -> Snapshot {
+    let (given, taken) = channel();
+    let take = move |row| {
+        given.send(row).unwrap();
+        Ok(())
+    };
+    s.snapshot_rows(take).await.unwrap();
+    let mut board = Snapshot::default();
+    for row in taken {
+        match row {
+            SnapshotRow::Task { task, .. } => board.tasks.push(task),
+            SnapshotRow::Note(note) => board.notes.push(note),
+            other => panic!("{other:?}"),
+        }
+    }
+    board
+}
+
 /// At any one moment every note's task is finished, and at most the newest finished task
 /// has no note yet. Tables read at two moments break one or the other, whichever is read
 /// first. The long titles make reading take longer than several writes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_snapshot_taken_during_writes_shows_one_moment() {
+async fn shows_one_moment(by_row: bool) {
     const DIFFERENT: usize = 50;
     for place in Place::all("moment") {
         let s = Arc::new(place.store().await);
@@ -197,7 +218,11 @@ async fn a_snapshot_taken_during_writes_shows_one_moment() {
             let mut seen = HashSet::new();
             while seen.len() < DIFFERENT {
                 assert!(!writer.is_finished(), "{}: the writer failed", place.name());
-                let snapshot = s.snapshot().await.unwrap();
+                let snapshot = if by_row {
+                    tasks_and_notes(&s).await
+                } else {
+                    s.snapshot().await.unwrap()
+                };
                 let finished: HashSet<_> = snapshot
                     .tasks
                     .iter()
@@ -228,6 +253,16 @@ async fn a_snapshot_taken_during_writes_shows_one_moment() {
         stop.store(true, Ordering::Relaxed);
         writer.await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_taken_during_writes_shows_one_moment() {
+    shows_one_moment(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_taken_during_writes_show_one_moment() {
+    shows_one_moment(true).await;
 }
 
 /// The transaction is over once the rows are in memory, so whoever sends them slowly
