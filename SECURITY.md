@@ -43,6 +43,8 @@ loopback, or over a private network by the peers you list. We care most about:
   message.
 - A backup file made by `harbormaster backup` that other users can read (Linux
   and macOS).
+- A lesson shown with a claim that no line in the file of approved lessons has, or a
+  request that changes that file.
 - Breaking the board's own promises with requests, for example two live claims
   on one task, or an acknowledged write that is lost.
 - `harbormaster-mcp` doing something that the tool call did not ask for.
@@ -73,7 +75,9 @@ These are how harbormaster works today. They are not vulnerabilities to report:
   `harbormaster restore` puts no size limit on a backup file, which it reads into memory.
   Running out of memory only because one of these is very large is not a report.
 - Board text is not filtered. Whoever can write to the board can put text in
-  front of the agents that read it, including text that tries to instruct them.
+  front of the agents that read it, including text that tries to instruct them. Lessons
+  shown with a claim are the exception: a person has to approve each one, but whoever can
+  write the file of approved lessons, such as an agent that runs as the same user, can too.
 - The database URL is on the server's command line, where local users can read
   it with `ps`. Keep passwords out of it, as
   [docs/RUNBOOK.md](docs/RUNBOOK.md) says.

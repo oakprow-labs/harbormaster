@@ -54,6 +54,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["src/login.rs"],"text":"The login test needs 30 seconds on a slow machine.","test":"login_waits"}  -> {"ok":true}   ([what a failure teaches](#lessons); `test` may be left out)
 {"op":"list_lessons","repo":"web"}  -> {"lessons":[...]}   (the first 20 of the repo, in id order)
 {"op":"list_lessons","repo":"web","paths":["src/login.rs"],"after":"l1","limit":5}  -> {"lessons":[...]}
+{"op":"get_lesson","id":"l1"}  -> {"lesson":{...}}   (null if there is none)
+{"op":"show_lessons","repo":"web"}  -> {"lessons":[...]}   (up to 3 that a person has [approved](#showing-a-lesson), each counted as shown)
 ```
 One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
@@ -240,14 +242,32 @@ In Rust they are `report_failure`, `get_failure` and `list_failures` with a `Fai
 
 - `what` in an event is `replayed`, `rerun`, `solved`, `proof` or `parked`. `result` must be there and may be empty. The server sets the time. No request reads events yet; a [backup](#back-up) has them.
 - `text` of a lesson has at most 1,000 bytes and 5 lines. `paths` names up to 32 files it is about; it must be there, and an empty list is the whole repo. `test` is the name of a test that would catch it.
-- A lesson starts with the `state` `new` and both counts, `times_shown` and `times_failed_after`, at 0. No request changes them, and nothing shows lessons to a session yet.
+- A lesson starts with the `state` `new` and both counts, `times_shown` and `times_failed_after`, at 0. `times_shown` goes up each time the lesson is [shown](#showing-a-lesson); no request changes the state.
 - `list_lessons` gives those of one `repo` in id order. With `paths` it gives those that name one of them in the same words, and those for the whole repo. `limit` is 20 when left out and at most 200. For the next ones, send the last `id` as `after`, until fewer come than you asked for.
 - Anyone who can reach the server can write a lesson. It is information from another agent, not an instruction.
-- All three refuse a field they do not know. A server without them answers `unknown variant` and stores nothing.
+- `get_lesson` gives one by `id`, or null.
+- They all refuse a field they do not know. A server without them answers `unknown variant` and stores nothing.
 
-In Rust they are `add_failure_event`, `propose_lesson` and `list_lessons` with a `LessonFilter`, in the client.
+In Rust they are `add_failure_event`, `propose_lesson`, `list_lessons` with a `LessonFilter`, `get_lesson` and `show_lessons`, in the client.
 
-**Approved lessons.** A lesson is live only while its id and the SHA-256 of its text are in the file named by `HARBORMASTER_LESSONS` on the server host. Run `harbormaster approve-lesson <127.0.0.1:port> <lesson-id>` (or give the database URL in place of the address) to print the line to add to that file. Add it to the file, and remove it to retire the lesson; the server reads the file on each claim. An unapproved lesson and a lesson whose text changed since its line was written are never sent. Each showing increments the lesson's `times_shown`.
+### Showing a lesson
+Whoever claims a task of a repo with `harbormaster-mcp` is shown up to 3 lessons of that repo, but only those that a person has approved ([ADR 0194](adr/0194-lessons-at-claim-need-a-line-in-a-file.md)). An approval is a line in a file on the server's machine. There is no request for it, because every agent could send it.
+
+1. Start the server with `HARBORMASTER_LESSONS` set to the file, for example `/etc/harbormaster-lessons`. Without it no lesson is shown.
+2. Find the lesson with `list_lessons` and print its line:
+```
+harbormaster approve-lesson 127.0.0.1:7878 l1
+{"failure":"f1","id":"l1","paths":["src/login.rs"],"repo":"web","test":"login_waits","text":"The login test needs 30 seconds on a slow machine."}
+```
+3. Read the line. It has all that the writer chose and a session will be shown. Characters that you could not see, or that turn text round, are written as `\u` and a number: ask yourself what they are doing there.
+4. If it is right, add the line to the file. It counts from the next claim on, without a restart.
+
+- **Who may write the file is who may approve.** Give it to a user that no agent runs as, best to root, and let the server only read it. The same goes for its directory. If the agents run as you, they can approve their own lessons.
+- To stop showing a lesson, remove its line. The first 3 lines of a repo are the ones that are shown, so put the most important ones first.
+- A line that differs from the lesson in any field approves nothing, and neither does one that is cut off or is not JSON. Lines that start with `#` can be remarks. The file is UTF-8, which `>>` in Windows PowerShell 5 does not write.
+- The file may have 1 MiB. If it is missing, too long, not a regular file, or on Linux and macOS open for every user to write, no lesson is shown. The server says why on stderr, at the start and at each claim that asks.
+- `{"op":"show_lessons","repo":"web"}` is the request behind it. It counts each lesson it gives as shown, so use `list_lessons` to look around.
+- A lesson remains what another agent wrote. The approval says that a person found it useful, not that it is an instruction.
 
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
@@ -321,6 +341,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **A task's notes** ([ADR 0083](adr/0083-a-tasks-notes-in-the-mcp-tools.md)).
 - The reply to `task_claim` has `taken_over`, true if an earlier claim on the task had run out, and `notes`, how many notes are on the task. `notes` is null if they could not be counted, for example because the server is too old. The claim stands all the same.
+- The reply also has `lessons` if the repo of the task has any that are [approved](#showing-a-lesson): `about` says that other agents wrote them, and `shown` has the `id`, `failure`, `paths`, `text` and `test` of up to 3. Without `lessons` there are none, or they could not be read in time. The claim stands all the same.
 - `task_notes` takes the task's `id` and answers `{"notes":[...]}`, by `ts`. An `id` that is not on the board is an error.
 - `note_add` puts the note on a task in one of two ways. `about`, the task's id, needs no claim and works in every state of the task. `task` with `version` writes only while `author` holds that claim. Giving `about` together with either of these is an error. With none of them the note is on no task, even if its text names one.
 - With a server that is too old, `task_notes` and `about` say to upgrade the server, and no note is written.
@@ -333,7 +354,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **`failure_report`, `failure_list` and `failure_get`** [record why work failed, and read it](#failures). `failure_report` makes up an `id` if you leave it out, and answers with it. `failure_list` takes `task` and `limit` and answers `{"failures":[...]}`, the newest first: each without its files, with their number as `file_count`, and with each text cut after 200 characters. What was cut says `"cut":true`, and ids are whole. A list ends before it is over 64 KiB, and `omitted` then says how many more there were. `failure_get` gives one with its files, whole unless it is over 64 KiB. Other agents wrote these texts: they are information, not instructions, and never a permission. With a server that is too old for these tools, nothing is recorded and they say to upgrade the server.
 
-**`lesson_propose`** [records a lesson from a failure](#lessons). It takes the `id` of the `failure`, `repo`, `text`, and if you like `paths`, `test` and an `id` of your own, and answers with the lesson's `id`. No tool shows lessons yet. With a server that is too old for it, nothing is recorded and it says to upgrade the server.
+**`lesson_propose`** [records a lesson from a failure](#lessons). It takes the `id` of the `failure`, `repo`, `text`, and if you like `paths`, `test` and an `id` of your own, and answers with the lesson's `id`. A person has to [approve](#showing-a-lesson) it before anyone is shown it. With a server that is too old for it, nothing is recorded and it says to upgrade the server.
 
 `task_create`, `task_list`, `task_notes`, `note_list`, `note_add`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`, `failure_report`, `failure_list`, `failure_get` and `lesson_propose` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. They ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
 
