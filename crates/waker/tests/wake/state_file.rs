@@ -239,3 +239,50 @@ fn a_link_is_refused_and_a_new_file_is_private() {
     let mode = fs::metadata(folder.state()).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
 }
+
+/// A run can be over before its group is noted.
+#[test]
+fn the_group_of_a_session_that_is_not_running_is_not_kept() {
+    let folder = Folder::new("group-not-running");
+    let file = StateFile::open(&folder.state()).unwrap();
+    let (mut waker, _) = full();
+    waker.state.run_in_group("pc/alice", 4321);
+    file.save(&waker.state).unwrap();
+    let written = fs::read_to_string(folder.state()).unwrap();
+    assert!(!written.contains("group"), "{written}");
+}
+
+/// A link to a state that is there is not read: only a plain file is the state.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_state_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let folder = Folder::new("link-to-state");
+    let file = StateFile::open(&folder.state()).unwrap();
+    file.save(&full().0.state).unwrap();
+    let real = folder.0.join("real");
+    fs::rename(folder.state(), &real).unwrap();
+    symlink(&real, folder.state()).unwrap();
+    assert!(matches!(file.load(), Err(StateError::Io(_))));
+}
+
+/// A changed body is damaged, not a state from another version.
+#[test]
+fn a_changed_body_is_damaged() {
+    let folder = Folder::new("changed-body");
+    let file = StateFile::open(&folder.state()).unwrap();
+    file.save(&full().0.state).unwrap();
+    let text = fs::read_to_string(folder.state()).unwrap();
+    let changed = text.replacen("\"failed_at\":1001", "\"failed_at\":1002", 1);
+    assert_ne!(changed, text);
+    fs::write(folder.state(), changed).unwrap();
+    assert!(matches!(file.load(), Err(StateError::Damaged)));
+}
+
+#[test]
+fn a_file_that_is_not_a_state_file_is_damaged() {
+    let folder = Folder::new("not-state");
+    fs::write(folder.state(), "not a state file\nbody\n").unwrap();
+    assert!(matches!(load(&folder.state()), Err(StateError::Damaged)));
+}

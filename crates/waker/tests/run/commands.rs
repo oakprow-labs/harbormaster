@@ -44,13 +44,13 @@ async fn command_once(args: &[&str]) -> (bool, String) {
     (output.status.success(), String::from_utf8(said).unwrap())
 }
 
-async fn well(args: &[&str]) -> String {
+pub async fn well(args: &[&str]) -> String {
     let (well, said) = command(args).await;
     assert!(well, "{args:?}: {said}");
     said
 }
 
-async fn refused(args: &[&str]) -> String {
+pub async fn refused(args: &[&str]) -> String {
     let (well, said) = command(args).await;
     assert!(!well, "{args:?}: {said}");
     said
