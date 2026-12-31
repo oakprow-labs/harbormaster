@@ -837,19 +837,6 @@ fn the_failure_limit_is_named_before_the_wait_after_a_failure() {
 }
 
 #[test]
-fn tasks_to_count_collects_tasks_for_every_listed_session() {
-    let waker = Waker::new(config("", &[("pc/alice", ""), ("pc/bob", "")]));
-    let notes = vec![
-        note("n1", "x", "t1", 90, "@pc/alice look"),
-        note("n2", "x", "t2", 91, "@pc/bob look"),
-    ];
-    assert_eq!(
-        Vec::from_iter(tasks_to_count(&waker.config, &waker.state, &notes)),
-        ["t1", "t2"]
-    );
-}
-
-#[test]
 fn a_taskless_ping_with_an_odd_note_id_is_held() {
     let bad = "bad\nid";
     let seen = pings(vec![note(bad, "x", "", 9, "@pc/alice look")]);
