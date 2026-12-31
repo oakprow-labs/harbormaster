@@ -1,7 +1,7 @@
 //! Failure records on Postgres (ADR 0190): the transaction locks the task row, after the
 //! limit of its repo in a takeover, gives up after 5 seconds behind a lock, and leaves the
 //! held connection idle and holding its lock when it fails. Each test asks Postgres itself
-//! who waits for whom, so nothing here rests on how fast the machine is.
+//! who waits for whom. The five seconds are the only time that is measured, and only from below.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
