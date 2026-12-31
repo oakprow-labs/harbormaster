@@ -465,7 +465,7 @@ mod last_notes {
     /// An older server answers the new request with an error and gives the newest 200.
     /// At that limit there may be older notes that did not come.
     #[tokio::test(start_paused = true)]
-    async fn a_reply_of_200_notes_may_not_be_all_on_an_older_server() {
+    async fn a_reply_of_200_notes_may_not_be_all() {
         let old = line(
             r#"{"error":"bad request: unknown variant `list_last_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
         );
@@ -516,6 +516,7 @@ mod last_notes {
     #[tokio::test(start_paused = true)]
     async fn an_error_instead_of_notes_leaves_the_tasks_and_the_connection() {
         for reply in [
+            r#"{"error":"bad request: unknown variant `list_recent_notes`"}"#,
             r#"{"error":"bad request: unknown variant `list_last_notes`"}"#,
             r#"{"error":"no","code":"invalid"}"#,
             "{}",
