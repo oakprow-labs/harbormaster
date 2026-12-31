@@ -8,7 +8,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
-[MCP clients](docs/CLIENTS.md) · [Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.2.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Releasing](docs/RELEASING.md) · [Decisions (ADRs)](docs/adr/)
+[MCP clients](docs/CLIENTS.md) · [Spec](docs/SPEC.md) · [Release notes](docs/release-0.2.0-alpha.3.md) · [Roadmap](docs/roadmap.md) · [Progress](docs/PROGRESS.md) · [Releasing](docs/RELEASING.md) · [Decisions (ADRs)](docs/adr/)
 
 </div>
 
@@ -19,7 +19,7 @@ A local coordination board for agent swarms: agents on one machine share notes a
 
 Built on turso 0.9.x (pre-release `0.9.0-pre.10` today). The line is kept current whenever the pin moves; harbormaster and crewlog keep their own version numbers, not turso's ([ADR 0017](docs/adr/0017-turso-0-9-policy.md)).
 
-- **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Three tables hold the board: append-only `notes`, `tasks` that one owner claims by version, and `repo_limits`, how many tasks of a repo may be claimed at once. A fourth, `schema_version`, holds one number. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
+- **`crewlog`** (library): for framework builders who embed shared notes and safe task claims in their own Rust code. A `Store` trait with two backends, `TursoStore` (embedded Turso) and `PgStore` (Postgres, through `sqlx`). Five tables hold the board: append-only `notes`, `tasks` that one owner claims by version, `repo_limits` (how many tasks of a repo may be claimed at once), `task_blockers` (which tasks a task waits for) and `task_ends` (how a task had ended before it was reopened). A sixth, `schema_version`, holds one number. SQL is written once with `?` markers and rewritten to `$n` for Postgres.
 - **`harbormaster`** (binary): the ready-to-run daemon; any agent, in any language, can talk to it. A minimal server that sends every write through one writer queue and answers newline-delimited JSON on a loopback TCP port.
 
 ## Install
@@ -38,13 +38,13 @@ The checksum finds a damaged download. To check that the archive was built by th
 **With Rust**, 1.95 or newer. Pre-release versions are only picked when you name them, so give the version:
 
 ```
-cargo install harbormaster --version 0.2.0-alpha.2       # the server (binary: harbormaster)
-cargo install harbormaster-mcp --version 0.2.0-alpha.2   # the MCP server for agents (binary: harbormaster-mcp)
-cargo add crewlog@0.2.0-alpha.2                          # the storage library, in your own Rust code
-cargo add harbormaster-client@0.2.0-alpha.2              # a small async client for the server
+cargo install harbormaster --version 0.2.0-alpha.3       # the server (binary: harbormaster)
+cargo install harbormaster-mcp --version 0.2.0-alpha.3   # the MCP server for agents (binary: harbormaster-mcp)
+cargo add crewlog@0.2.0-alpha.3                          # the storage library, in your own Rust code
+cargo add harbormaster-client@0.2.0-alpha.3              # a small async client for the server
 ```
 
-Coming from `0.2.0-alpha.1` or `0.1.0-alpha.1`, read the [release notes](docs/release-0.2.0-alpha.2.md) first: things break, every program that uses a database must be upgraded together, and no older version may open the database afterwards.
+**Upgrading a database is one way.** From `0.2.0-alpha.2` it goes from schema number 2 to 6. Back up first, and stop every older server. Read the [release notes](docs/release-0.2.0-alpha.3.md) before you start: things break, every program that uses a database must be upgraded together, and no older version may open the database afterwards.
 
 Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`:
 
@@ -57,13 +57,13 @@ The second line is configuration, not a shell command. Any MCP client that can s
 
 ## Status
 
-Early alpha (`0.2.0-alpha.2`, [release notes](docs/release-0.2.0-alpha.2.md)). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). Next is `0.2.0-alpha.3`, with no date yet: a limit on workers per repository, an addressee on a task, and links between tasks ([ADR 0054](docs/adr/0054-release-order.md)). How to run harbormaster is in [docs/USAGE.md](docs/USAGE.md), which says at the top which version it describes.
+Early alpha (`0.2.0-alpha.3`, [release notes](docs/release-0.2.0-alpha.3.md)). Turso is pinned to the pre-release `0.9.0-pre.10`, because 0.8.4 does not build on current stable Rust ([ADR 0003](docs/adr/0003-turso-version-pin.md)). This release added a limit on claims per repository, tasks kept for their addressee, links between tasks, cancel and reopen, and three optional programs. Next is `0.3.0`, with no date yet: one server for several machines ([ADR 0054](docs/adr/0054-release-order.md)). How to run harbormaster is in [docs/USAGE.md](docs/USAGE.md), which says at the top which version it describes.
 
 <p align="center">
   <a href="docs/PROGRESS.md"><img src="https://raw.githubusercontent.com/oakprow-labs/harbormaster/main/docs/progress/score.svg" alt="Progress score, from docs/PROGRESS.md"></a>
 </p>
 
-**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it. The 0.2.0 milestone covers all of its alphas; its missing tiles are the features of `0.2.0-alpha.3`.
+**Next release**, as declared on `docs/PROGRESS.md`: only the rows tagged with it. The 0.2.0 milestone, with all of its alphas, is done but for the rows that the whole map shows as partial.
 
 <p align="center">
   <a href="docs/PROGRESS.md">
@@ -85,7 +85,7 @@ Early alpha (`0.2.0-alpha.2`, [release notes](docs/release-0.2.0-alpha.2.md)). T
   </a>
 </p>
 
-States, as in rcad-kernel: verified (a test checks it against a reference independent of the code: a closed-form value, exact arithmetic, or values worked by hand), unchecked (the code exists, but its tests only check it against itself), partial, broken, missing. Each row of [docs/PROGRESS.md](docs/PROGRESS.md) cites its tests, and the map and the score are generated from it by `scripts/progress_map.py`.
+States: verified (a test checks it against a reference independent of the code: a closed-form value, exact arithmetic, or values worked by hand), unchecked (the code exists, but its tests only check it against itself), partial, broken, missing. Each row of [docs/PROGRESS.md](docs/PROGRESS.md) cites its tests, and the map and the score are generated from it by `scripts/progress_map.py`.
 
 ## Roadmap
 
@@ -94,14 +94,14 @@ The order is `0.2.0-alpha.1`, `0.2.0-alpha.2`, `0.2.0-alpha.3`, `0.3.0` (before 
 ```mermaid
 flowchart LR
     subgraph crewlog["crewlog (storage library)"]
-        c1["0.2.0 (alphas)<br/>Store, Turso, Postgres, MVCC, claim leases with a default end ✅<br/>alpha.1 and alpha.2 releases ✅<br/>alpha.2: snapshot and restore, notes on a task, schema number ✅"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
+        c1["0.2.0 (alphas)<br/>Store, Turso, Postgres, MVCC, claim leases with a default end ✅<br/>alpha.1, alpha.2 and alpha.3 releases ✅<br/>alpha.2: snapshot and restore, notes on a task, schema number ✅<br/>alpha.3: claim limits, links, cancel and reopen ✅"] --> c5["0.5.0 (tentative)<br/>indexes 🔜"]
         c5 --> c6["0.6.0 (tentative)<br/>vectors 🔜"]
         c6 --> c7["0.7.0 (tentative)<br/>C ABI, bindings 🔜"]
         c7 --> c9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
         c9 --> c10["1.0.0 🔜"]
     end
     subgraph harbormaster["harbormaster (server)"]
-        h1["0.2.0 (alphas)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1 and alpha.2 releases ✅<br/>alpha.2: backup command, task briefs, notes on a task, Windows check ✅<br/>alpha.3: worker limit, task addressees, task links 🔜"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
+        h1["0.2.0 (alphas)<br/>writer queue, JSON lines, checkpoints, lease operations, client library, MCP server, Claude Code skill ✅<br/>alpha.1, alpha.2 and alpha.3 releases ✅<br/>alpha.2: backup command, task briefs, notes on a task, Windows check ✅<br/>alpha.3: claim limit, task addressees, task links, cancel and reopen, waker, run logs ✅"] --> h3["0.3.0<br/>one server, a second machine, a token per machine 🔜"]
         h3 --> h4["0.4.0<br/>rest of authentication 🔜"]
         h4 --> h8["0.8.0 (tentative)<br/>public-network listening 🔜"]
         h8 --> h9["0.9.0 (tentative)<br/>API freeze, release candidate 🔜"]
@@ -112,7 +112,7 @@ flowchart LR
     class c1,h1 current
 ```
 
-What each alpha adds is in its release notes: [`0.2.0-alpha.2`](docs/release-0.2.0-alpha.2.md), [`0.2.0-alpha.1`](docs/release-0.2.0-alpha.1.md). The milestones marked tentative are guesses. The 0.2.0 boxes are highlighted.
+What each alpha adds is in its release notes: [`0.2.0-alpha.3`](docs/release-0.2.0-alpha.3.md), [`0.2.0-alpha.2`](docs/release-0.2.0-alpha.2.md), [`0.2.0-alpha.1`](docs/release-0.2.0-alpha.1.md). The milestones marked tentative are guesses. The 0.2.0 boxes are highlighted.
 
 ## Working on it
 
