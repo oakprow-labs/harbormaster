@@ -1144,6 +1144,181 @@ async fn insert_linked(conn: &Connection, new: &NewTask, now: i64) -> Work<Optio
     Ok(Ok(made))
 }
 
+/// Writes a failure inside the transaction that changed its task. A key that is already
+/// there, from a task row deleted and made again, gets the next suffix.
+async fn write_failure(conn: &Connection, f: &Failure) -> Work<()> {
+    let mut f = f.clone();
+    let base = f.id.clone();
+    let mut n = 1u64;
+    loop {
+        f.id = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        if let Err(e) = failures::check_new_failure(&f) {
+            return Ok(Err(e));
+        }
+        let found = fetch(
+            conn,
+            "SELECT 1 FROM failures WHERE id = ?1",
+            vec![s(&f.id)],
+            |_| Ok(()),
+        )
+        .await?;
+        if found.is_empty() {
+            break;
+        }
+        n += 1;
+    }
+    let sql = format!(
+        "INSERT INTO failures ({FAILURE})
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+    );
+    conn.execute(&sql, failure_row(&f)).await?;
+    Ok(Ok(()))
+}
+
+/// The state and owner of a task, locked by the transaction that reads them.
+async fn task_state_and_owner(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<(String, Option<String>)>, turso::Error> {
+    let sql = "SELECT state, owner FROM tasks WHERE id = ?1";
+    let rows = fetch(conn, sql, vec![s(id)], |r| {
+        Ok((text(r.get_value(0)?)?, nullable(r.get_value(1)?, text)?))
+    })
+    .await?;
+    Ok(rows.into_iter().next())
+}
+
+/// Finishes a claim. A `failed` outcome writes its failure in the same transaction.
+async fn finish(
+    conn: &Connection,
+    id: &str,
+    owner: &str,
+    version: i64,
+    now: i64,
+    outcome: &str,
+) -> Work<bool> {
+    let sql = "UPDATE tasks SET state = ?1, lease_until = NULL, updated_at = ?5
+         WHERE id = ?2 AND owner = ?3 AND version = ?4 AND state = 'claimed'
+         AND (lease_until IS NULL OR lease_until > ?5)";
+    let params = vec![
+        s(outcome),
+        s(id),
+        s(owner),
+        Value::Integer(version),
+        Value::Integer(now),
+    ];
+    if conn.execute(sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    if outcome == "failed" {
+        let f = failures::task_failure(id, version, "failed", owner, now);
+        if let Err(e) = write_failure(conn, &f).await? {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(true))
+}
+
+/// Takes over an expired claim. The failure of the claim that ran out is written in the
+/// same transaction.
+async fn reclaim(
+    conn: &Connection,
+    id: &str,
+    owner: &str,
+    version: i64,
+    now: i64,
+    until: i64,
+) -> Work<bool> {
+    let old = task_state_and_owner(conn, id).await?;
+    let sql = format!(
+        "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
+         updated_at = ?5
+         WHERE id = ?3 AND version = ?4 AND state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= ?5
+         AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
+        links::waits("tasks")
+    );
+    let params = vec![
+        s(owner),
+        Value::Integer(until),
+        s(id),
+        Value::Integer(version),
+        Value::Integer(now),
+    ];
+    if conn.execute(&sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    let old_owner = old.and_then(|(_, owner)| owner).unwrap_or_default();
+    let f = failures::task_failure(id, version, "lapsed", &old_owner, now);
+    if let Err(e) = write_failure(conn, &f).await? {
+        return Ok(Err(e));
+    }
+    Ok(Ok(true))
+}
+
+/// Assigns an open task or an ended claim. An ended claim that is taken over writes its
+/// failure in the same transaction.
+async fn assign(
+    conn: &Connection,
+    id: &str,
+    assignee: Option<&str>,
+    expected_version: i64,
+    now: i64,
+) -> Work<bool> {
+    let old = task_state_and_owner(conn, id).await?;
+    let sql = "UPDATE tasks SET assignee = ?1, state = 'open', owner = NULL,
+         version = version + 1, lease_until = NULL, updated_at = ?4
+         WHERE id = ?2 AND version = ?3 AND (state = 'open' OR (state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= ?4))";
+    let params = vec![
+        assignee.map_or(Value::Null, s),
+        s(id),
+        Value::Integer(expected_version),
+        Value::Integer(now),
+    ];
+    if conn.execute(sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    if let Some((state, owner)) = old
+        && state == "claimed"
+    {
+        let old_owner = owner.unwrap_or_default();
+        let f = failures::task_failure(id, expected_version, "lapsed", &old_owner, now);
+        if let Err(e) = write_failure(conn, &f).await? {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(true))
+}
+
+/// Cancels an open task or an ended claim. An ended claim that is taken over writes its
+/// failure in the same transaction.
+async fn cancel(conn: &Connection, id: &str, expected_version: i64, now: i64) -> Work<bool> {
+    let old = task_state_and_owner(conn, id).await?;
+    let sql = "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
+         lease_until = NULL, updated_at = ?3
+         WHERE id = ?1 AND version = ?2 AND (state = 'open' OR (state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= ?3))";
+    let params = vec![s(id), Value::Integer(expected_version), Value::Integer(now)];
+    if conn.execute(sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    if let Some((state, owner)) = old
+        && state == "claimed"
+    {
+        let old_owner = owner.unwrap_or_default();
+        let f = failures::task_failure(id, expected_version, "lapsed", &old_owner, now);
+        if let Err(e) = write_failure(conn, &f).await? {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(true))
+}
+
 /// Writes how the task had ended and then reopens it. The caller commits both or neither. A
 /// record with the same key can only be one that a task left whose row was deleted by hand.
 async fn reopen(conn: &Connection, id: &str, version: i64, now: i64) -> Work<bool> {
@@ -1518,25 +1693,16 @@ impl Store for TursoStore {
         crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
-            .run(
-                &format!(
-                    "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
-                     updated_at = ?5
-                     WHERE id = ?3 AND version = ?4 AND state = 'claimed'
-                     AND lease_until IS NOT NULL AND lease_until <= ?5
-                     AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
-                    links::waits("tasks")
-                ),
-                vec![
-                    s(owner),
-                    Value::Integer(until),
-                    s(id),
-                    Value::Integer(version),
-                    Value::Integer(now),
-                ],
-            )
-            .await?;
-        if changed == 1 {
+            .writing(|| async {
+                let mut conn = self.db.connect()?;
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .await?;
+                let done = reclaim(&tx, id, owner, version, now, until).await;
+                end(tx, done).await
+            })
+            .await??;
+        if changed {
             return Ok(true);
         }
         let free = crate::lapsed(self.task_by_id(id).await?, version, now);
@@ -1591,21 +1757,15 @@ impl Store for TursoStore {
         outcome: &str,
     ) -> Result<bool, Error> {
         crate::check_outcome(outcome)?;
-        let changed = self
-            .run(
-                "UPDATE tasks SET state = ?1, lease_until = NULL, updated_at = ?5
-                 WHERE id = ?2 AND owner = ?3 AND version = ?4 AND state = 'claimed'
-                 AND (lease_until IS NULL OR lease_until > ?5)",
-                vec![
-                    s(outcome),
-                    s(id),
-                    s(owner),
-                    Value::Integer(version),
-                    Value::Integer(now),
-                ],
-            )
-            .await?;
-        Ok(changed == 1)
+        self.writing(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let done = finish(&tx, id, owner, version, now, outcome).await;
+            end(tx, done).await
+        })
+        .await?
     }
 
     async fn release_task(
@@ -1640,34 +1800,27 @@ impl Store for TursoStore {
         now: i64,
     ) -> Result<bool, Error> {
         crate::check_assignee(assignee)?;
-        let changed = self
-            .run(
-                "UPDATE tasks SET assignee = ?1, state = 'open', owner = NULL,
-                 version = version + 1, lease_until = NULL, updated_at = ?4
-                 WHERE id = ?2 AND version = ?3 AND (state = 'open' OR (state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?4))",
-                vec![
-                    assignee.map_or(Value::Null, s),
-                    s(id),
-                    Value::Integer(expected_version),
-                    Value::Integer(now),
-                ],
-            )
-            .await?;
-        Ok(changed == 1)
+        self.writing(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let done = assign(&tx, id, assignee, expected_version, now).await;
+            end(tx, done).await
+        })
+        .await?
     }
 
     async fn cancel_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
-        let changed = self
-            .run(
-                "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
-                 lease_until = NULL, updated_at = ?3
-                 WHERE id = ?1 AND version = ?2 AND (state = 'open' OR (state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?3))",
-                vec![s(id), Value::Integer(expected_version), Value::Integer(now)],
-            )
-            .await?;
-        Ok(changed == 1)
+        self.writing(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let done = cancel(&tx, id, expected_version, now).await;
+            end(tx, done).await
+        })
+        .await?
     }
 
     async fn reopen_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {

@@ -636,6 +636,272 @@ async fn insert_linked(
     Ok(made)
 }
 
+/// Writes a failure inside the transaction that changed its task. A key that is already
+/// there, from a task row deleted and made again, gets the next suffix.
+async fn write_failure(conn: &mut PgConnection, f: &Failure) -> Result<(), Error> {
+    let mut f = f.clone();
+    let base = f.id.clone();
+    let mut n = 1u64;
+    loop {
+        f.id = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        failures::check_new_failure(&f)?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM failures WHERE id = $1)")
+                .bind(&f.id)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(busy_or_backend)?;
+        if !exists {
+            break;
+        }
+        n += 1;
+    }
+    let files = json::encode_files(&f.files);
+    let sql = format!(
+        "INSERT INTO failures ({FAILURE})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+    );
+    sqlx::query(AssertSqlSafe(sql))
+        .bind(&f.id)
+        .bind(&f.task)
+        .bind(f.claim_version)
+        .bind(&f.kind)
+        .bind(&f.author)
+        .bind(f.ts)
+        .bind(&f.start_commit)
+        .bind(&f.fingerprint)
+        .bind(&f.summary)
+        .bind(&files)
+        .bind(&f.parent)
+        .execute(&mut *conn)
+        .await
+        .map_err(busy_or_backend)?;
+    Ok(())
+}
+
+/// The state and owner of a task, locked by the transaction that reads them.
+async fn task_state_and_owner(
+    conn: &mut PgConnection,
+    id: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    let row = sqlx::query("SELECT state, owner FROM tasks WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(busy_or_backend)?;
+    match row {
+        Some(row) => Ok(Some((
+            row.try_get(0).map_err(backend)?,
+            row.try_get(1).map_err(backend)?,
+        ))),
+        None => Ok(None),
+    }
+}
+
+/// Finishes a claim. A `failed` outcome writes its failure in the same transaction.
+async fn finish(
+    conn: &mut PgConnection,
+    id: &str,
+    owner: &str,
+    version: i64,
+    now: i64,
+    outcome: &str,
+) -> Result<bool, Error> {
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
+    let done = finish_in(&mut tx, id, owner, version, now, outcome).await;
+    end(tx, done).await
+}
+
+async fn finish_in(
+    tx: &mut PgConnection,
+    id: &str,
+    owner: &str,
+    version: i64,
+    now: i64,
+    outcome: &str,
+) -> Result<bool, Error> {
+    let changed = sqlx::query(
+        "UPDATE tasks SET state = $1, lease_until = NULL, updated_at = $5
+         WHERE id = $2 AND owner = $3 AND version = $4 AND state = 'claimed'
+         AND (lease_until IS NULL OR lease_until > $5)",
+    )
+    .bind(outcome)
+    .bind(id)
+    .bind(owner)
+    .bind(version)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(busy_or_backend)?;
+    if changed.rows_affected() != 1 {
+        return Ok(false);
+    }
+    if outcome == "failed" {
+        let f = failures::task_failure(id, version, "failed", owner, now);
+        write_failure(tx, &f).await?;
+    }
+    Ok(true)
+}
+
+/// Takes over an expired claim. The failure of the claim that ran out is written in the
+/// same transaction.
+async fn reclaim(
+    conn: &mut PgConnection,
+    id: &str,
+    owner: &str,
+    version: i64,
+    now: i64,
+    until: i64,
+) -> Result<bool, Error> {
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
+    let done = reclaim_in(&mut tx, id, owner, version, now, until).await;
+    end(tx, done).await
+}
+
+async fn reclaim_in(
+    tx: &mut PgConnection,
+    id: &str,
+    owner: &str,
+    version: i64,
+    now: i64,
+    until: i64,
+) -> Result<bool, Error> {
+    let there = sqlx::query(LOCK_LIMIT)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(busy_or_backend)?;
+    if there.is_none() {
+        return Ok(false);
+    }
+    let old = task_state_and_owner(tx, id).await?;
+    let sql = numbered_placeholders(&format!(
+        "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
+         updated_at = ?
+         WHERE id = ? AND version = ? AND state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= ?
+         AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
+        links::waits("tasks")
+    ));
+    let changed = sqlx::query(AssertSqlSafe(sql))
+        .bind(owner)
+        .bind(until)
+        .bind(now)
+        .bind(id)
+        .bind(version)
+        .bind(now)
+        .bind(owner)
+        .bind(owner)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(busy_or_backend)?;
+    if changed.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let old_owner = old.and_then(|(_, owner)| owner).unwrap_or_default();
+    let f = failures::task_failure(id, version, "lapsed", &old_owner, now);
+    write_failure(tx, &f).await?;
+    Ok(true)
+}
+
+/// Assigns an open task or an ended claim. An ended claim that is taken over writes its
+/// failure in the same transaction.
+async fn assign(
+    conn: &mut PgConnection,
+    id: &str,
+    assignee: Option<&str>,
+    expected_version: i64,
+    now: i64,
+) -> Result<bool, Error> {
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
+    let done = assign_in(&mut tx, id, assignee, expected_version, now).await;
+    end(tx, done).await
+}
+
+async fn assign_in(
+    tx: &mut PgConnection,
+    id: &str,
+    assignee: Option<&str>,
+    expected_version: i64,
+    now: i64,
+) -> Result<bool, Error> {
+    let old = task_state_and_owner(tx, id).await?;
+    let changed = sqlx::query(
+        "UPDATE tasks SET assignee = $1, state = 'open', owner = NULL,
+         version = version + 1, lease_until = NULL, updated_at = $4
+         WHERE id = $2 AND version = $3 AND (state = 'open' OR (state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= $4))",
+    )
+    .bind(assignee)
+    .bind(id)
+    .bind(expected_version)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(busy_or_backend)?;
+    if changed.rows_affected() != 1 {
+        return Ok(false);
+    }
+    if let Some((state, owner)) = old
+        && state == "claimed"
+    {
+        let old_owner = owner.unwrap_or_default();
+        let f = failures::task_failure(id, expected_version, "lapsed", &old_owner, now);
+        write_failure(tx, &f).await?;
+    }
+    Ok(true)
+}
+
+/// Cancels an open task or an ended claim. An ended claim that is taken over writes its
+/// failure in the same transaction.
+async fn cancel(
+    conn: &mut PgConnection,
+    id: &str,
+    expected_version: i64,
+    now: i64,
+) -> Result<bool, Error> {
+    let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
+    let done = cancel_in(&mut tx, id, expected_version, now).await;
+    end(tx, done).await
+}
+
+async fn cancel_in(
+    tx: &mut PgConnection,
+    id: &str,
+    expected_version: i64,
+    now: i64,
+) -> Result<bool, Error> {
+    let old = task_state_and_owner(tx, id).await?;
+    let changed = sqlx::query(
+        "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
+         lease_until = NULL, updated_at = $3
+         WHERE id = $1 AND version = $2 AND (state = 'open' OR (state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= $3))",
+    )
+    .bind(id)
+    .bind(expected_version)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(busy_or_backend)?;
+    if changed.rows_affected() != 1 {
+        return Ok(false);
+    }
+    if let Some((state, owner)) = old
+        && state == "claimed"
+    {
+        let old_owner = owner.unwrap_or_default();
+        let f = failures::task_failure(id, expected_version, "lapsed", &old_owner, now);
+        write_failure(tx, &f).await?;
+    }
+    Ok(true)
+}
+
 /// Writes how the task had ended and then reopens it. It locks the row first, so that of two
 /// calls the second sees what the first did. `tasks` comes before `task_ends`, as in an
 /// upgrade. A record with the same key can only be one that a task left whose row was
@@ -1223,31 +1489,22 @@ impl Store for PgStore {
     ) -> Result<bool, Error> {
         crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
-        let changed = self
-            .run_claim(
+        let changed = if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            reclaim(
+                self.locked(&mut holder).await?,
                 id,
-                &format!(
-                    "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
-                     updated_at = ?
-                     WHERE id = ? AND version = ? AND state = 'claimed'
-                     AND lease_until IS NOT NULL AND lease_until <= ?
-                     AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
-                    links::waits("tasks")
-                ),
-                |q| {
-                    q.bind(owner)
-                        .bind(until)
-                        .bind(now)
-                        .bind(id)
-                        .bind(version)
-                        .bind(now)
-                        .bind(owner)
-                        .bind(owner)
-                        .bind(now)
-                },
+                owner,
+                version,
+                now,
+                until,
             )
-            .await?;
-        if changed == 1 {
+            .await?
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            reclaim(&mut conn, id, owner, version, now, until).await?
+        };
+        if changed {
             return Ok(true);
         }
         let free = crate::lapsed(self.get_task(id).await?, version, now);
@@ -1300,22 +1557,21 @@ impl Store for PgStore {
         outcome: &str,
     ) -> Result<bool, Error> {
         crate::check_outcome(outcome)?;
-        let changed = self
-            .run(
-                "UPDATE tasks SET state = ?, lease_until = NULL, updated_at = ?
-                 WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
-                 AND (lease_until IS NULL OR lease_until > ?)",
-                |q| {
-                    q.bind(outcome)
-                        .bind(now)
-                        .bind(id)
-                        .bind(owner)
-                        .bind(version)
-                        .bind(now)
-                },
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            finish(
+                self.locked(&mut holder).await?,
+                id,
+                owner,
+                version,
+                now,
+                outcome,
             )
-            .await?;
-        Ok(changed == 1)
+            .await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            finish(&mut conn, id, owner, version, now, outcome).await
+        }
     }
 
     async fn release_task(
@@ -1345,35 +1601,30 @@ impl Store for PgStore {
         now: i64,
     ) -> Result<bool, Error> {
         crate::check_assignee(assignee)?;
-        let changed = self
-            .run(
-                "UPDATE tasks SET assignee = ?, state = 'open', owner = NULL,
-                 version = version + 1, lease_until = NULL, updated_at = ?
-                 WHERE id = ? AND version = ? AND (state = 'open' OR (state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?))",
-                |q| {
-                    q.bind(assignee)
-                        .bind(now)
-                        .bind(id)
-                        .bind(expected_version)
-                        .bind(now)
-                },
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            assign(
+                self.locked(&mut holder).await?,
+                id,
+                assignee,
+                expected_version,
+                now,
             )
-            .await?;
-        Ok(changed == 1)
+            .await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            assign(&mut conn, id, assignee, expected_version, now).await
+        }
     }
 
     async fn cancel_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
-        let changed = self
-            .run(
-                "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
-                 lease_until = NULL, updated_at = ?
-                 WHERE id = ? AND version = ? AND (state = 'open' OR (state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?))",
-                |q| q.bind(now).bind(id).bind(expected_version).bind(now),
-            )
-            .await?;
-        Ok(changed == 1)
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            cancel(self.locked(&mut holder).await?, id, expected_version, now).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            cancel(&mut conn, id, expected_version, now).await
+        }
     }
 
     async fn reopen_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {

@@ -346,6 +346,50 @@ fn check_failure_fields(failure: &Failure) -> Result<(), Error> {
     Ok(())
 }
 
+/// A failure that the server records itself: a task ended as `failed`, or a claim that
+/// ran out as `lapsed`. The id is made from the task, the claim's version and the kind, so
+/// a second write for the same claim has the same key.
+pub(crate) fn task_failure(
+    task: &str,
+    claim_version: i64,
+    kind: &str,
+    author: &str,
+    ts: i64,
+) -> Failure {
+    let summary = match kind {
+        "failed" => "task failed",
+        "lapsed" => "claim lapsed",
+        _ => "task failure",
+    };
+    Failure::new(
+        task_failure_id(task, claim_version, kind),
+        task,
+        claim_version,
+        kind,
+        author,
+        ts,
+        summary,
+    )
+}
+
+fn task_failure_id(task: &str, claim_version: i64, kind: &str) -> String {
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET;
+    let mut feed = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    };
+    feed(&(task.len() as u64).to_be_bytes());
+    feed(task.as_bytes());
+    feed(&claim_version.to_be_bytes());
+    feed(&(kind.len() as u64).to_be_bytes());
+    feed(kind.as_bytes());
+    format!("task-failure-{hash:032x}")
+}
+
 /// What an insert refuses beyond [`check_failure`]. A restore takes a board as it is.
 pub(crate) fn check_new_failure(failure: &Failure) -> Result<(), Error> {
     check_failure(failure)?;

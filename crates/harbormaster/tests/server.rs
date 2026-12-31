@@ -2326,6 +2326,116 @@ async fn a_limit_needs_a_name_that_a_task_can_have() {
     assert_eq!(contents(&mut c).await, before);
 }
 
+#[tokio::test]
+async fn failed_finish_and_lapsed_claims_are_recorded_but_a_release_is_not() {
+    let db = database().await;
+    let mut c = Client::connect(serve(Arc::clone(&db)).await).await;
+    for id in [
+        "failed",
+        "done",
+        "released",
+        "reclaimed",
+        "assigned",
+        "cancelled",
+    ] {
+        assert_eq!(
+            c.ask(json!({"op":"insert_task","id":id,"title":"x"})).await,
+            json!({"ok": true})
+        );
+    }
+    for (id, ttl) in [
+        ("failed", 3600),
+        ("done", 3600),
+        ("released", 3600),
+        ("reclaimed", 0),
+        ("assigned", 0),
+        ("cancelled", 0),
+    ] {
+        let r = c
+            .ask(json!({"op":"claim_task","id":id,"owner":"ann",
+                "expected_version":0,"ttl":ttl}))
+            .await;
+        assert_eq!(r["claimed"], true, "{id}: {r}");
+    }
+
+    let before = unix_now();
+    for request in [
+        json!({"op":"finish_task","id":"failed","owner":"ann","version":1,
+            "outcome":"failed"}),
+        json!({"op":"finish_task","id":"done","owner":"ann","version":1,
+            "outcome":"done"}),
+        json!({"op":"release_task","id":"released","owner":"ann","version":1}),
+        json!({"op":"reclaim_expired","id":"reclaimed","owner":"bob","version":1,"ttl":60}),
+        json!({"op":"assign_task","id":"assigned","assignee":"pc","expected_version":1}),
+        json!({"op":"cancel_task","id":"cancelled","expected_version":1}),
+    ] {
+        let r = c.ask(request.clone()).await;
+        assert!(
+            r["finished"] == true
+                || r["released"] == true
+                || r["reclaimed"] == true
+                || r["assigned"] == true
+                || r["cancelled"] == true,
+            "{request}: {r}"
+        );
+    }
+    let after = unix_now();
+
+    let failures = db.list_failures().await.unwrap();
+    assert_eq!(failures.len(), 4, "{failures:?}");
+    for (task, kind) in [
+        ("failed", "failed"),
+        ("reclaimed", "lapsed"),
+        ("assigned", "lapsed"),
+        ("cancelled", "lapsed"),
+    ] {
+        let got: Vec<_> = failures.iter().filter(|f| f.task == task).collect();
+        assert_eq!(got.len(), 1, "{task}: {failures:?}");
+        assert_eq!(got[0].claim_version, 1, "{task}");
+        assert_eq!(got[0].kind, kind, "{task}");
+        assert_eq!(got[0].author, "ann", "{task}");
+        assert!(
+            (before..=after).contains(&got[0].ts),
+            "{task}: {failures:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_clients_racing_a_failed_finish_record_one_failure() {
+    let db = database().await;
+    let addr = serve(Arc::clone(&db)).await;
+    let mut a = Client::connect(addr).await;
+    let mut b = Client::connect(addr).await;
+    assert_eq!(
+        a.ask(json!({"op":"insert_task","id":"t","title":"x"}))
+            .await,
+        json!({"ok": true})
+    );
+    let r = a
+        .ask(json!({"op":"claim_task","id":"t","owner":"ann","expected_version":0,"ttl":3600}))
+        .await;
+    assert_eq!(r["claimed"], true, "{r}");
+    let request = json!({"op":"finish_task","id":"t","owner":"ann","version":1,
+        "outcome":"failed"});
+    let (ra, rb) = tokio::join!(a.ask(request.clone()), b.ask(request));
+    assert_eq!(
+        [&ra, &rb].iter().filter(|r| r["finished"] == true).count(),
+        1,
+        "{ra} {rb}"
+    );
+    let failures = db.list_failures().await.unwrap();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(
+        (
+            failures[0].task.as_str(),
+            failures[0].claim_version,
+            failures[0].kind.as_str()
+        ),
+        ("t", 1, "failed")
+    );
+}
+
 /// Without a `limit` the sender may have forgotten or misspelled it. Read as null, that
 /// would lift the limit.
 #[tokio::test]
