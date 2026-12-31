@@ -361,6 +361,66 @@ fn a_board_moves_between_any_two_databases() {
     assert_eq!(files.names().len(), Database::all().count());
 }
 
+/// Failures that the server records itself and what clients send about them, through the real
+/// programs.
+#[test]
+fn failures_events_and_lessons_move_between_any_two_databases() {
+    let files = Dir::new("files");
+    let asks = [
+        json!({"op":"list_failures"}),
+        json!({"op":"get_failure","id":"f1"}),
+        json!({"op":"get_lesson","id":"l1"}),
+        json!({"op":"list_lessons","repo":"web"}),
+    ];
+    let event = json!({"op":"add_failure_event","id":"e1","failure":"f1","what":"solved",
+        "author":"bob","result":"é"});
+    for from in Database::all() {
+        let server = Server::start(&from.url);
+        let mut c = Conn::open(&server.addr);
+        c.ask(&json!({"op":"insert_task","id":"t1","title":"x"}));
+        let claim = json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0});
+        assert_eq!(c.ask(&claim)["claimed"], true);
+        let finish =
+            json!({"op":"finish_task","id":"t1","owner":"ann","version":1,"outcome":"failed"});
+        assert_eq!(c.ask(&finish)["finished"], true);
+        let own = c.ask(&asks[0])["failures"][0]["id"].take();
+        for request in [
+            json!({"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test",
+                "author":"ann","summary":"broke\nhere","start_commit":"abc","fingerprint":"beef",
+                "files":[{"name":"é.rs","hash":"h","size":3}],"parent":own}),
+            event.clone(),
+            json!({"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["é.rs"],
+                "text":"Wait \"30\" seconds.","test":"a_test"}),
+        ] {
+            assert_eq!(c.ask(&request), json!({"ok":true}), "{}", from.kind);
+        }
+        let before = asks.each_ref().map(|ask| c.ask(ask));
+        assert_eq!(before[0]["failures"].as_array().unwrap().len(), 2);
+
+        let file = files.file(from.kind);
+        succeeds(&["backup", &server.addr, &file]);
+        drop(server);
+        let board = from.board();
+        assert_eq!((board.failures.len(), board.lessons.len()), (2, 1));
+        assert_eq!(board.failure_events.len(), 1);
+        assert_eq!(read(&file), board, "{}", from.kind);
+
+        for to in Database::all() {
+            succeeds(&["restore", &file, &to.url]);
+            let restored = to.board();
+            let which = format!("{} to {}", from.kind, to.kind);
+            assert_eq!(restored.failure_events, board.failure_events, "{which}");
+            let server = Server::start(&to.url);
+            let mut c = Conn::open(&server.addr);
+            assert_eq!(asks.each_ref().map(|ask| c.ask(ask)), before, "{which}");
+            // Sent again, it is still stored once with its first time.
+            assert_eq!(c.ask(&event), json!({"ok":true}), "{which}");
+            drop(server);
+            assert_eq!(to.board(), restored, "{which}");
+        }
+    }
+}
+
 /// Every field that a request can set, through the real programs. Whoever got no answer to
 /// the first request may send it again to the restored board.
 #[test]

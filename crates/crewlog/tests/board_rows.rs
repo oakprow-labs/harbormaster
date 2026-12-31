@@ -1,11 +1,12 @@
 //! `Store::snapshot_rows` and `Store::restore_rows`: a board row by row, with the same result
 //! as the whole of it at once. Each test runs on every database in `place`.
 
+use std::collections::BTreeSet;
 use std::sync::mpsc::channel;
 
 use crewlog::{
-    Error, Failure, FailureEvent, Lesson, Link, Note, RepoLimit, RestoreRows, Snapshot,
-    SnapshotRow, Store, Task, TaskEnd,
+    Error, Failure, FailureEvent, FailureFile, Lesson, Link, NewTask, Note, RepoLimit, RestoreRows,
+    Snapshot, SnapshotRow, Store, Task, TaskEnd,
 };
 
 #[allow(dead_code)]
@@ -159,6 +160,139 @@ async fn rows_are_restored_as_a_whole_board_is() {
         let expected = whole.snapshot().await.unwrap();
         assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
         s.insert_task("next", "x", NOW).await.unwrap();
+    }
+}
+
+/// Fills every table and every column through the calls that a server makes: failures that the
+/// store records itself (ADR 0190), and a failure, an event and a lesson that a client sends.
+async fn work_on_a_board(s: &impl Store) {
+    s.set_repo_limit("web", Some(9)).await.unwrap();
+    s.insert_task("blocker", "x", 1).await.unwrap();
+    let mut new = NewTask::new("held", "work", "lead");
+    new.brief = Some("in full".into());
+    (new.repo, new.assignee) = (Some("web".into()), Some("ann".into()));
+    s.create_task(&new, 1).await.unwrap();
+    let mut new = NewTask::new("linked", "work", "lead");
+    new.blocked_by = vec!["blocker".into()];
+    s.create_task(&new, 1).await.unwrap();
+    for id in ["failed", "taken", "assigned", "cancelled"] {
+        s.insert_task(id, "work", 1).await.unwrap();
+        assert!(s.claim_task_leased(id, "ann", 0, 10, 30).await.unwrap());
+    }
+    assert!(s.claim_task_leased("held", "ann", 0, 10, 30).await.unwrap());
+    assert!(
+        s.finish_task("failed", "ann", 1, 20, "failed")
+            .await
+            .unwrap()
+    );
+    assert!(s.reopen_task("failed", 1, 21).await.unwrap());
+    assert!(s.reclaim_expired("taken", "bob", 1, 40, 30).await.unwrap());
+    assert!(s.assign_task("assigned", None, 1, 40).await.unwrap());
+    assert!(s.cancel_task("cancelled", 1, 40).await.unwrap());
+
+    let mut failure = Failure::new("sent", "failed", 1, "test", "ann", 50, "why");
+    failure.start_commit = "abc".into();
+    failure.fingerprint = "beef".into();
+    failure.files.push(FailureFile::new("a.rs", "h", 3));
+    let earlier = s.list_failures().await.unwrap().swap_remove(0);
+    failure.parent = Some(earlier.id);
+    s.insert_failure(&failure).await.unwrap();
+    let event = FailureEvent::new("e", "sent", 51, "solved", "bob", "ok");
+    s.insert_failure_event(&event).await.unwrap();
+    let mut lesson = Lesson::new("l", "sent", "web", vec!["a.rs".into()], "look");
+    lesson.test = Some("a_test".into());
+    s.insert_lesson(&lesson).await.unwrap();
+    assert!(s.count_lesson_shown("l").await.unwrap());
+    assert!(s.count_lesson_shown("l").await.unwrap());
+    assert!(s.count_lesson_failed_after("l").await.unwrap());
+    let note = Note::new("n", 5, "ann", "handoff", "body");
+    s.insert_note_on_task(&note, "held", 52).await.unwrap();
+}
+
+/// The tables whose rows are in `rows`, and each of their columns that has a value of its own
+/// in one of them, as `table.column`. The links are the blockers of the tasks.
+fn columns_with_a_value(rows: &[SnapshotRow]) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for row in rows {
+        let (table, shown) = match row {
+            SnapshotRow::Task { task, blocked_by } => {
+                if !blocked_by.is_empty() {
+                    found.extend(["task_blockers.task", "task_blockers.blocker"].map(String::from));
+                }
+                ("tasks", format!("{task:#?}"))
+            }
+            SnapshotRow::Note(n) => ("notes", format!("{n:#?}")),
+            SnapshotRow::RepoLimit(l) => ("repo_limits", format!("{l:#?}")),
+            SnapshotRow::TaskEnd(e) => ("task_ends", format!("{e:#?}")),
+            SnapshotRow::Failure(f) => ("failures", format!("{f:#?}")),
+            SnapshotRow::FailureEvent(e) => ("failure_events", format!("{e:#?}")),
+            SnapshotRow::Lesson(l) => ("lessons", format!("{l:#?}")),
+            other => panic!("a kind of row that this test does not know: {other:?}"),
+        };
+        let fields = shown.lines().filter_map(|line| {
+            // Deeper lines are parts of a field.
+            let (name, value) = line.strip_prefix("    ")?.split_once(": ")?;
+            let empty = ["None,", "\"\",", "0,", "[],"].contains(&value);
+            (!name.starts_with(' ') && !empty).then(|| format!("{table}.{name}"))
+        });
+        found.extend(fields);
+    }
+    found
+}
+
+/// A table or a column that the rows of a backup leave out fails here, since the names come
+/// from the database itself.
+#[tokio::test]
+async fn whatever_a_server_stores_comes_back_row_by_row_in_any_database() {
+    for from in Place::all("worked_on") {
+        let source = from.store().await;
+        work_on_a_board(&source).await;
+        let mut rows = read_rows(&source).await;
+
+        let columns = from.columns().await.into_iter();
+        let columns: BTreeSet<_> = columns
+            .filter(|c| c.table != "schema_version")
+            .map(|c| format!("{}.{}", c.table, c.name))
+            .collect();
+        assert_eq!(columns_with_a_value(&rows), columns, "{}", from.name());
+        let kinds: BTreeSet<_> = (rows.iter())
+            .filter_map(|row| match row {
+                SnapshotRow::Failure(f) => {
+                    Some((f.task.as_str(), f.kind.as_str(), f.author.as_str(), f.ts))
+                }
+                _ => None,
+            })
+            .collect();
+        let expected = [
+            ("assigned", "lapsed", "ann", 40),
+            ("cancelled", "lapsed", "ann", 40),
+            ("failed", "failed", "ann", 20),
+            ("failed", "test", "ann", 50),
+            ("taken", "lapsed", "ann", 40),
+        ];
+        assert_eq!(kinds, expected.into(), "{}", from.name());
+
+        let given = rows.clone();
+        for row in &mut rows {
+            if let SnapshotRow::Task { task, .. } = row {
+                task.version = NOW * 1000;
+            }
+        }
+        for to in Place::all("worked_on_again") {
+            let s = to.unmigrated().await;
+            s.restore_rows(&mut Passes::all(&given), NOW).await.unwrap();
+            let which = format!("{} to {}", from.name(), to.name());
+            assert_eq!(read_rows(&s).await, rows, "{which}");
+            // The next failure of a task whose earlier ones came back is one more.
+            let version = NOW * 1000;
+            let claimed = s.claim_task_leased("failed", "cy", version, NOW, 30).await;
+            assert!(claimed.unwrap(), "{which}");
+            let ended = s
+                .finish_task("failed", "cy", version + 1, NOW, "failed")
+                .await;
+            assert!(ended.unwrap(), "{which}");
+            assert_eq!(s.list_failures().await.unwrap().len(), 6, "{which}");
+        }
     }
 }
 
