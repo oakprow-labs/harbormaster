@@ -294,6 +294,14 @@ fn all_sessions_together_have_a_limit_and_share_it() {
 }
 
 #[test]
+fn no_all_runs_cause_when_every_session_is_held_for_another_reason() {
+    let mut waker = Waker::new(config("runs-per-hour = 1", &[("pc/alice", "")]));
+    let seen = tasks(&[("t1", "pc/alice", 0)]);
+    assert!(waker.look(&seen, 1000).is_some());
+    assert_eq!(waker.causes(&seen, 1000), [Cause::Running]);
+}
+
+#[test]
 fn two_sessions_can_run_side_by_side() {
     let mut waker = Waker::new(config("", &[("pc/a", ""), ("pc/b", "")]));
     let seen = tasks(&[("a1", "pc/a", 0), ("b1", "pc/b", 0)]);
@@ -429,6 +437,44 @@ fn pings_about_no_task_have_two_runs_in_an_hour() {
     waker.state.run_ended("pc/alice", true, 1004);
     assert!(waker.runs(&seen(3), 1001 + HOUR));
     assert!(!waker.runs(&seen(4), 1001 + HOUR));
+}
+
+#[test]
+fn a_task_ping_still_starts_after_the_taskless_runs_are_used_up() {
+    let mut waker = Waker::new(alice());
+    let taskless = |n: i64| {
+        pings(vec![note(
+            &format!("n{n}"),
+            "x",
+            "",
+            n,
+            &format!("@pc/alice {n}"),
+        )])
+    };
+    assert!(waker.runs(&taskless(1), 1000));
+    assert!(waker.runs(&taskless(2), 1001));
+    let on_task = pings(vec![note("n3", "x", "t1", 1002, "@pc/alice look")]);
+    let start = waker.look(&on_task, 1002).unwrap();
+    assert_eq!((start.note.as_deref(), start.pings), (Some("n3"), 1));
+}
+
+#[test]
+fn a_ping_on_a_task_does_not_use_up_the_taskless_runs() {
+    let mut waker = Waker::new(alice());
+    let on_task = |n: i64| {
+        pings(vec![note(
+            &format!("n{n}"),
+            "x",
+            "t1",
+            n,
+            &format!("@pc/alice {n}"),
+        )])
+    };
+    assert!(waker.runs(&on_task(1), 1000));
+    assert!(waker.runs(&on_task(2), 1001));
+    let taskless = pings(vec![note("n3", "x", "", 1002, "@pc/alice look")]);
+    let start = waker.look(&taskless, 1002).unwrap();
+    assert_eq!((start.note.as_deref(), start.pings), (Some("n3"), 1));
 }
 
 #[test]
