@@ -1,13 +1,15 @@
 use std::future::poll_fn;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgExecutor, PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Postgres, Row, Transaction};
-use tokio::sync::Mutex;
-use tokio::task::{spawn_blocking, yield_now};
+use tokio::sync::{Mutex, oneshot};
+use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 
+use crate::readers::Readers;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
@@ -188,6 +190,8 @@ pub struct PgStore {
     /// The connection that has the lock. `None` until it is first taken, and after
     /// it was lost.
     holder: Mutex<Option<PgConnection>>,
+    /// Threads on which the rows of a backup are written.
+    writers: Arc<Readers>,
 }
 
 fn backend(e: sqlx::Error) -> Error {
@@ -420,6 +424,7 @@ impl PgStore {
             pool,
             holding: AtomicBool::new(false),
             holder: Mutex::new(None),
+            writers: Readers::new(),
         })
     }
 
@@ -929,8 +934,12 @@ impl Take for Restored<'_> {
     }
 }
 
-/// Gives the rows to a function on a thread where it may block. `None` only while it runs.
-struct Aside<F>(Option<F>);
+/// Gives the rows to a function on a thread where it may block, or here if the system gives
+/// no thread. `take` is `None` only while it runs.
+struct Aside<F> {
+    take: Option<F>,
+    threads: Arc<Readers>,
+}
 
 impl<F> Take for Aside<F>
 where
@@ -938,13 +947,14 @@ where
 {
     async fn take(&mut self, rows: Vec<SnapshotRow>) -> Result<(), Error> {
         let stopped = || Error::Backend("a read of the board was stopped".into());
-        let mut take = self.0.take().ok_or_else(stopped)?;
-        let work = spawn_blocking(move || {
+        let mut take = self.take.take().ok_or_else(stopped)?;
+        let (answer, answered) = oneshot::channel();
+        self.threads.run(Box::new(move || {
             let done = rows.into_iter().try_for_each(&mut take);
-            (take, done)
-        });
-        let (take, done) = work.await.map_err(|_| stopped())?;
-        self.0 = Some(take);
+            drop(answer.send((take, done)));
+        }));
+        let (take, done) = answered.await.map_err(|_| stopped())?;
+        self.take = Some(take);
         done
     }
 }
@@ -1438,7 +1448,11 @@ impl Store for PgStore {
         take: impl FnMut(SnapshotRow) -> Result<(), Error> + Send + 'static,
     ) -> Result<(), Error> {
         let mut tx = self.begin_snapshot().await?;
-        each_row(&mut tx, &mut Aside(Some(take))).await?;
+        let mut aside = Aside {
+            take: Some(take),
+            threads: Arc::clone(&self.writers),
+        };
+        each_row(&mut tx, &mut aside).await?;
         tx.commit().await.map_err(backend)
     }
 
