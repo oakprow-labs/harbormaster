@@ -783,7 +783,8 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<NoteSummary>, Error>> + Send;
     /// The last note of each task that has one, newest first by `ts`, then by id in the
     /// order of its bytes. A note without a task is not included. Each has the start of
-    /// its long texts only, as [`Store::list_recent_notes`] gives them.
+    /// its long texts only, as [`Store::list_recent_notes`] gives them. There is no limit, as
+    /// there is none for [`Store::list_tasks`].
     fn list_last_notes(&self) -> impl Future<Output = Result<Vec<NoteSummary>, Error>> + Send;
     /// Records a failure. Sending the same one again changes nothing.
     ///

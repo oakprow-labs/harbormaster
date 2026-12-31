@@ -352,6 +352,16 @@ fn summary(row: &Row) -> Result<NoteSummary, turso::Error> {
     })
 }
 
+const LAST_NOTES: &str = "SELECT n.id, n.ts, n.author, n.kind, n.body, n.task, n.received_at
+     FROM tasks t
+     JOIN notes n ON n.id = (
+         SELECT l.id FROM notes l WHERE l.task = t.id ORDER BY l.ts DESC, l.id DESC LIMIT 1
+     )";
+
+fn newest_first(notes: &mut [NoteSummary]) {
+    notes.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
+}
+
 /// A task as its row is, without its blockers.
 fn stored_task(row: &Row) -> Result<Task, turso::Error> {
     Ok(Task {
@@ -1028,7 +1038,7 @@ impl TursoStore {
 
     /// Also for a database that has the number already: an index is no step (ADR 0151).
     async fn add_indexes(&self) -> Result<(), Error> {
-        for (table, name, sql) in indexes("") {
+        for (table, name, sql) in indexes("task, ts DESC, id DESC") {
             if !self.has_table(table).await? || self.has_index(name).await? {
                 continue;
             }
@@ -2110,23 +2120,18 @@ impl Store for TursoStore {
         params.push(Value::Integer(limit));
         let sql = format!("SELECT {NOTE} FROM notes WHERE id IN (SELECT id FROM notes{newest})");
         let mut notes = self.rows_on(&self.searches, &sql, params, summary).await?;
-        notes.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
+        newest_first(&mut notes);
         Ok(notes)
     }
 
-    /// The tasks are read, and for each one the index finds its last note. Neither the
-    /// time nor the memory grows with the number of notes.
+    /// The index finds the last note of each task. An `ORDER BY` would hold the whole body
+    /// of each. All of these are read for their lengths, so it runs with the searches.
     async fn list_last_notes(&self) -> Result<Vec<NoteSummary>, Error> {
-        let sql = "SELECT n.id, n.ts, n.author, n.kind, n.body, n.task, n.received_at
-             FROM tasks t
-             JOIN notes n ON n.id = (
-                 SELECT l.id FROM notes l
-                 WHERE l.task = t.id
-                 ORDER BY l.ts DESC, l.id DESC
-                 LIMIT 1
-             )
-             ORDER BY n.ts DESC, n.id DESC";
-        self.rows(sql, vec![], summary).await
+        let mut notes = self
+            .rows_on(&self.searches, LAST_NOTES, vec![], summary)
+            .await?;
+        newest_first(&mut notes);
+        Ok(notes)
     }
 
     async fn insert_failure(&self, f: &Failure) -> Result<(), Error> {
@@ -2364,6 +2369,33 @@ mod tests {
                 assert_eq!(got.len(), 1);
             }
         });
+    }
+
+    /// It reads the whole body of every last note, so it shares the threads of the searches.
+    #[test]
+    fn the_last_notes_do_not_keep_a_thread_of_the_lists() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("last").await {
+                s.insert_task("t", "work", 0).await.unwrap();
+                let note = Note::new("last", 0, "ann", "k", "b");
+                s.insert_note_on_task(&note, "t", 0).await.unwrap();
+                let _lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
+                assert_eq!(s.list_last_notes().await.unwrap().len(), 1);
+            }
+        });
+    }
+
+    /// Without the index it would read every note for each task, and a sorter would hold
+    /// the whole body of every last note.
+    #[tokio::test]
+    async fn the_last_notes_are_found_in_the_index_and_not_sorted_with_their_bodies() {
+        for (_folder, s) in stores("last-plan").await {
+            let sql = format!("EXPLAIN QUERY PLAN {LAST_NOTES}");
+            let plan = s.rows(&sql, vec![], |row| text(row.get_value(3)?));
+            let plan = plan.await.unwrap().join("\n");
+            assert!(plan.contains("INDEX notes_last_by_task (task=?)"), "{plan}");
+            assert!(!plan.contains("ORDER BY"), "{plan}");
+        }
     }
 
     /// The plain lists of failure memory use the threads of the lists. The newest failures

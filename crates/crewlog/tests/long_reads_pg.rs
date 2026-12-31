@@ -123,6 +123,9 @@ async fn a_read_of_many_rows_gives_way_between_them() {
         b.tasks.len() + b.notes.len() + b.links.len() + b.task_ends.len() + b.repo_limits.len()
     })
     .await;
+    let spread = format!("UPDATE {schema}.notes SET task = 't' || ts");
+    sql(&url, &spread).await;
+    assert_in_turns("list_last_notes", ROWS, s.list_last_notes(), Vec::len).await;
     // The links come with their tasks, and these have none.
     let taken = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&taken);

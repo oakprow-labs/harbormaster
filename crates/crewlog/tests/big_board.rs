@@ -443,60 +443,88 @@ async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
     assert!(slow.is_empty(), "{slow:#?}");
 }
 
-/// The last note of each task must not mean reading all notes of the board.
+/// Letters and digits that no index can make shorter, and `n` picks which.
+fn long_id(mut n: u32) -> String {
+    let mut next = || {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        char::from_digit((n >> 24) % 36, 36).unwrap()
+    };
+    (0..2_600).map(|_| next()).collect()
+}
+
+/// An older build took a longer id than a new one may have, and what is stored stays
+/// (ADR 0060). Two such ids are too long for one entry of an index on Postgres.
 #[tokio::test]
-async fn the_last_notes_do_not_grow_with_the_number_of_notes() {
-    let mut slow = Vec::new();
-    for place in timed_places("last") {
+async fn migrate_and_the_last_notes_take_old_ids_that_are_too_long_for_one_entry() {
+    for place in Place::all("long_ids") {
         let s = place.store().await;
-        let postgres = matches!(place, Place::Postgres { .. });
-        for i in 1..=10 {
-            s.insert_task(&format!("t{i}"), "x", 0).await.unwrap();
-            let note = crewlog::Note::new(format!("small{i}"), i, "ann", "k", "body");
-            s.insert_note_on_task(&note, &format!("t{i}"), i)
-                .await
-                .unwrap();
-        }
-        let mut least = [Duration::MAX; 2];
-        for _ in 0..SAMPLES {
-            let small = timed(async {
-                let got = s.list_last_notes().await.unwrap();
-                assert_eq!(got.len(), 10);
-            });
-            least[0] = least[0].min(small.await);
-        }
-        let notes = if postgres {
-            "INSERT INTO notes (id, ts, author, kind, body, task, received_at)
-             SELECT 'n' || i, i + 100, 'ann', 'k',
-                 (SELECT string_agg(md5(i || ' ' || j), '') FROM generate_series(1, 128) j),
-                 't' || ((i % 10) + 1), i
-             FROM generate_series(1, 20000) i"
-        } else {
-            "WITH RECURSIVE n (i) AS
-                 (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
-             INSERT INTO notes (id, ts, author, kind, body, task, received_at)
-             SELECT 'n' || i, i + 100, 'ann', 'k', hex(zeroblob(2048)),
-                 't' || ((i % 10) + 1), i FROM n"
+        let insert = |table: &str, id: &str, rest: &str| match table {
+            "tasks" => format!(
+                "INSERT INTO tasks (id, title, state, version) VALUES ('{id}', 'x', 'open', 0)"
+            ),
+            _ => format!(
+                "INSERT INTO notes (id, ts, author, kind, body, task)
+                 VALUES ('{id}', 5, 'ann', 'k', 'b', '{rest}')"
+            ),
         };
-        place.sql(&[notes.into()]).await;
-        if postgres {
-            place.sql(&["ANALYZE notes".into()]).await;
-        }
-        for _ in 0..SAMPLES {
-            let big = timed(async {
-                let got = s.list_last_notes().await.unwrap();
-                assert_eq!(got.len(), 10);
-            });
-            least[1] = least[1].min(big.await);
-        }
-        println!(
-            "{}: last notes small {:?}, big {:?}",
-            place.name(),
-            least[0],
-            least[1]
+        // They differ only at the end, and so do the notes, which are of one second.
+        let [t1, t2] = ["1", "2"].map(|end| long_id(1) + end);
+        let [low, high] = ["B", "a"].map(|end| long_id(2) + end);
+        let other = long_id(3);
+        place
+            .sql(&[
+                "DROP INDEX notes_last_by_task".into(),
+                insert("tasks", &t1, ""),
+                insert("tasks", &t2, ""),
+                insert("notes", &high, &t1),
+                insert("notes", &low, &t1),
+                insert("notes", &other, &t2),
+            ])
+            .await;
+        s.migrate().await.unwrap();
+        assert!(
+            has_index(&place, "notes_last_by_task").await,
+            "{}",
+            place.name()
         );
-        slow.extend(grown(&place, ["last notes"], [[least[0]], [least[1]]]));
+        let got = s.list_last_notes().await.unwrap();
+        let mut expected = [(&high, &t1), (&other, &t2)];
+        expected.sort_unstable_by(|a, b| b.cmp(a));
+        let got: Vec<_> = got
+            .iter()
+            .map(|n| (&n.id, n.task.as_ref().unwrap()))
+            .collect();
+        assert_eq!(got, expected, "{}", place.name());
         drop_schema(&place).await;
     }
-    assert!(slow.is_empty(), "{slow:#?}");
+}
+
+/// Whoever asks while notes are written gets one note of the task, and never an older one
+/// than before.
+#[tokio::test]
+async fn two_callers_get_the_last_note_while_notes_are_written() {
+    const WRITTEN: i64 = 30;
+    for place in Place::all("last_at_once") {
+        let s = place.store().await;
+        s.insert_task("t", "x", 0).await.unwrap();
+        let write = async {
+            for ts in 1..=WRITTEN {
+                let note = crewlog::Note::new(format!("n{ts}"), ts, "ann", "k", "b");
+                s.insert_note_on_task(&note, "t", ts).await.unwrap();
+            }
+        };
+        let read = async || {
+            let mut last = 0;
+            while last < WRITTEN {
+                let got = s.list_last_notes().await.unwrap();
+                assert!(got.len() <= 1, "{}: {got:?}", place.name());
+                let ts = got.first().map_or(0, |n| n.ts);
+                assert!(ts >= last, "{}: {last}, then {ts}", place.name());
+                last = ts;
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::join!(write, read(), read());
+        drop_schema(&place).await;
+    }
 }

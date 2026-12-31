@@ -1021,8 +1021,29 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
     end(tx, done).await
 }
 
+/// The index finds the last note of each task. It has only the starts of the two ids, so
+/// the order names the start and then the whole id, which is the same order.
+fn last_notes_sql() -> String {
+    format!(
+        "SELECT n.id, n.ts, left(n.author, {NOTE_START_CHARS}), left(n.kind, {NOTE_START_CHARS}),
+         n.task, n.received_at, left(n.body, {NOTE_START_CHARS}), octet_length(n.body)::bigint
+         FROM tasks t
+         CROSS JOIN LATERAL (
+             SELECT l.id, l.ts, l.author, l.kind, l.task, l.received_at, l.body
+             FROM notes l
+             WHERE left(l.task, 256) = left(t.id, 256) AND l.task = t.id
+             ORDER BY l.ts DESC, left(l.id, 256) COLLATE \"C\" DESC, l.id COLLATE \"C\" DESC
+             LIMIT 1
+         ) n
+         ORDER BY n.ts DESC, n.id COLLATE \"C\" DESC"
+    )
+}
+
 async fn add_indexes(conn: &mut PgConnection) -> Result<(), Error> {
-    for (table, name, sql) in indexes(" COLLATE \"C\"") {
+    // An entry has room for two ids of 1,024 bytes, but the id of an old task or note can be
+    // longer, so it has only the start of each.
+    let last_note = "left(task, 256), ts DESC, left(id, 256) COLLATE \"C\" DESC";
+    for (table, name, sql) in indexes(last_note) {
         if !table_exists(conn, table).await? {
             continue;
         }
@@ -1928,23 +1949,8 @@ impl Store for PgStore {
         read_all(query.bind(limit), &self.pool, summary).await
     }
 
-    /// The tasks are read, and for each one the index finds its last note. Neither the
-    /// time nor the memory grows with the number of notes.
     async fn list_last_notes(&self) -> Result<Vec<NoteSummary>, Error> {
-        let sql = format!(
-            "SELECT n.id, n.ts, left(n.author, {NOTE_START_CHARS}), left(n.kind, {NOTE_START_CHARS}),
-             n.task, n.received_at, left(n.body, {NOTE_START_CHARS}), octet_length(n.body)::bigint
-             FROM tasks t
-             CROSS JOIN LATERAL (
-                 SELECT l.id, l.ts, l.author, l.kind, l.task, l.received_at, l.body
-                 FROM notes l
-                 WHERE l.task = t.id AND l.task IS NOT NULL
-                 ORDER BY l.ts DESC, l.id COLLATE \"C\" DESC
-                 LIMIT 1
-             ) n
-             ORDER BY n.ts DESC, n.id COLLATE \"C\" DESC"
-        );
-        let query = sqlx::query(AssertSqlSafe(sql));
+        let query = sqlx::query(AssertSqlSafe(last_notes_sql()));
         read_all(query, &self.pool, summary).await
     }
 
@@ -2132,5 +2138,43 @@ impl Store for PgStore {
     async fn count_lesson_failed_after(&self, id: &str) -> Result<bool, Error> {
         let sql = count_one("times_failed_after", "?");
         Ok(self.run(&sql, |q| q.bind(id)).await? == 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without the index it would read every note of the board.
+    #[tokio::test]
+    async fn the_last_notes_are_found_in_the_index() {
+        let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+            assert!(
+                std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+                "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+            );
+            eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+            return;
+        };
+        let schema = format!("last_notes_plan_{}", std::process::id());
+        let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+        s.migrate().await.unwrap();
+        for sql in [
+            "INSERT INTO tasks (id, title, state, version)
+             SELECT 't' || i, 'x', 'open', 0 FROM generate_series(0, 9) i",
+            "INSERT INTO notes (id, ts, author, kind, body, task)
+             SELECT 'n' || i, i, 'ann', 'k', repeat('b', 1000), 't' || i % 10
+             FROM generate_series(1, 5000) i",
+            "ANALYZE tasks, notes",
+        ] {
+            sqlx::query(sql).execute(&s.pool).await.unwrap();
+        }
+        let sql = AssertSqlSafe(format!("EXPLAIN {}", last_notes_sql()));
+        let plan: Vec<String> = sqlx::query_scalar(sql).fetch_all(&s.pool).await.unwrap();
+        let plan = plan.join("\n");
+        let drop = AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE"));
+        sqlx::query(drop).execute(&s.pool).await.unwrap();
+        assert!(plan.contains("using notes_last_by_task on notes"), "{plan}");
+        assert!(!plan.contains("Seq Scan on notes"), "{plan}");
     }
 }

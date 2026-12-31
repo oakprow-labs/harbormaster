@@ -79,7 +79,8 @@ pub const MAX_LEASE_SECS: i64 = 28_800;
 pub const DEFAULT_RECENT_NOTES_LIMIT: i64 = 20;
 /// The most that these three return at once.
 pub const MAX_RECENT_NOTES_LIMIT: i64 = 200;
-/// How many characters of each body, author and kind `list_recent_notes` returns.
+/// How many characters of each body, author and kind `list_recent_notes` and
+/// `list_last_notes` return.
 pub const NOTE_START_CHARS: usize = 200;
 
 /// The second at which a lease of `ttl` seconds taken at `now` ends.
@@ -286,9 +287,10 @@ pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfi
      ON tasks (repo) WHERE state NOT IN ('done', 'failed', 'cancelled')";
 
 /// The indexes `migrate` makes where they are missing. None is a schema step (ADR 0151).
-/// Each names its table so that one whose table is missing is left alone.
-/// `id_order` follows `id` in the notes index, which Postgres needs for byte order.
-pub(crate) fn indexes(id_order: &str) -> [(&'static str, &'static str, String); 3] {
+/// Each comes with its table: a database that has the number is left as it is, also if a
+/// table is missing. `last_note` is what the one of the notes is by: the task, and then its
+/// last note first.
+pub(crate) fn indexes(last_note: &str) -> [(&'static str, &'static str, String); 3] {
     [
         ("tasks", "tasks_unfinished", UNFINISHED_INDEX.to_owned()),
         // Without it, the events of one failure are found by reading those of all.
@@ -298,13 +300,12 @@ pub(crate) fn indexes(id_order: &str) -> [(&'static str, &'static str, String); 
             "CREATE INDEX IF NOT EXISTS failure_events_failure ON failure_events (failure)"
                 .to_owned(),
         ),
-        // The last note of a task is the first row for its task in this index.
         (
             "notes",
             "notes_last_by_task",
             format!(
                 "CREATE INDEX IF NOT EXISTS notes_last_by_task
-                 ON notes (task, ts DESC, id{id_order} DESC) WHERE task IS NOT NULL"
+                 ON notes ({last_note}) WHERE task IS NOT NULL"
             ),
         ),
     ]
