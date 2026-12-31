@@ -1,4 +1,4 @@
-//! The server's own failure records (ADR 0166): a failed finish and a claim that lapsed,
+//! The server's own failure records (ADR 0190): a failed finish and a claim that lapsed,
 //! each written with the change that caused it and only when that change happened.
 
 use std::sync::Arc;

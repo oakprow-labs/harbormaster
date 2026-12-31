@@ -1,4 +1,4 @@
-# 166. The server writes failure records itself
+# 190. The server writes failure records itself
 
 Status: proposed, 2026-12-30. Adds to [ADR 0164](0164-failure-memory.md).
 
