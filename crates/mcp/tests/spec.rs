@@ -647,6 +647,16 @@ fn note_list_sends_filters_and_says_when_the_server_is_too_old() {
 }
 
 #[test]
+fn null_arguments_are_the_same_as_no_arguments() {
+    check_call(
+        "note_list",
+        "null",
+        &[(r#"{"op":"list_recent_notes"}"#, r#"{"notes":[]}"#)],
+        &Says::Json(r#"{"notes":[]}"#),
+    );
+}
+
+#[test]
 fn a_long_list_of_notes_is_cut_and_says_how_many_are_missing() {
     let quotes = |n: usize| "\"".repeat(n);
     let notes: Vec<Value> = (0..200)
@@ -678,6 +688,42 @@ fn a_long_list_of_notes_is_cut_and_says_how_many_are_missing() {
 }
 
 #[test]
+fn a_list_that_leaves_out_exactly_one_row_says_that_one_is_missing() {
+    let note = json!({"id": "i".repeat(1024), "ts": 1, "author": "a".repeat(200),
+        "kind": "k".repeat(200), "task": null, "received_at": null,
+        "body_start": "b".repeat(200), "body_bytes": 200});
+    let (one, _) = shown("note_list", &json!({}), &json!({"notes": [note.clone()]}));
+    let per = one["notes"][0].to_string().len() + 1;
+    let count = (64 * 1024 - 64) / per + 1;
+    let notes: Vec<Value> = (0..count).map(|_| note.clone()).collect();
+    let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": notes}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    assert_eq!(got["notes"].as_array().unwrap().len(), count - 1);
+    assert_eq!(got["omitted"], 1);
+}
+
+#[test]
+fn a_list_counts_the_bytes_around_its_rows() {
+    let note = |pad: usize| {
+        json!({"id": format!("n{}", "x".repeat(pad)), "ts": 1, "author": "a",
+            "kind": "k", "task": null, "received_at": null, "body_start": "b",
+            "body_bytes": 1})
+    };
+    let (one, _) = shown("note_list", &json!({}), &json!({"notes": [note(0)]}));
+    let row = one["notes"][0].to_string().len() + 1;
+    let slack = row - 59;
+    let target = 64 * 1024 - 64 - slack;
+    let (full, rest) = (target / row, target % row);
+    let mut notes: Vec<Value> = (0..full - 1).map(|_| note(0)).collect();
+    notes.push(note(rest));
+    notes.push(note(0));
+    let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": notes}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    assert_eq!(got["notes"].as_array().unwrap().len(), full);
+    assert_eq!(got["omitted"], 1);
+}
+
+#[test]
 fn a_note_in_a_list_says_when_there_is_more_of_it() {
     for (author, bytes, cut) in [
         (199, 400, None),
@@ -697,6 +743,14 @@ fn a_note_in_a_list_says_when_there_is_more_of_it() {
             "{author} {bytes}"
         );
     }
+}
+
+#[test]
+fn a_note_in_a_list_says_when_only_its_kind_was_cut() {
+    let note = json!({"id": "n1", "ts": 1, "author": "ann", "kind": "k".repeat(200),
+        "task": null, "received_at": null, "body_start": "short", "body_bytes": 5});
+    let (got, _) = shown("note_list", &json!({}), &json!({"notes": [note]}));
+    assert_eq!(got["notes"][0]["cut"], true);
 }
 
 #[test]
@@ -2180,6 +2234,47 @@ fn a_long_list_of_failures_is_cut_and_says_how_many_are_missing() {
     }
 }
 
+#[test]
+fn a_list_of_failures_fits_a_row_that_ends_exactly_at_64_kib() {
+    let row = |id_pad: usize, summary_pad: usize| -> (Value, Value) {
+        let id = format!("f{}", "x".repeat(id_pad));
+        let summary = "a".repeat(summary_pad);
+        let failure = json!({
+            "id": id, "task": "t1", "claim_version": 2, "kind": "test",
+            "author": "pc/ann", "ts": 10, "start_commit": "abc",
+            "fingerprint": "fp", "summary": summary, "files": [],
+            "parent": "f0"
+        });
+        let shown = json!({
+            "id": id, "task": "t1", "claim_version": 2, "kind": "test",
+            "author": "pc/ann", "ts": 10, "start_commit": "abc",
+            "fingerprint": "fp", "summary": summary, "parent": "f0",
+            "file_count": 0
+        });
+        (failure, shown)
+    };
+    let (_, base) = row(0, 0);
+    let base_len = base.to_string().len();
+    let count = 100;
+    let mut remaining = 64 * 1024 - 64 - count * (base_len + 1);
+    let mut failures = Vec::new();
+    let mut expected_bytes = 64;
+    for _ in 0..count {
+        let take = remaining.min(1023 + 200);
+        remaining -= take;
+        let id_pad = take.min(1023);
+        let (failure, shown) = row(id_pad, take - id_pad);
+        expected_bytes += shown.to_string().len() + 1;
+        failures.push(failure);
+    }
+    assert_eq!(remaining, 0);
+    assert_eq!(expected_bytes, 64 * 1024);
+    let (got, bytes) = shown("failure_list", &json!({}), &json!({"failures": failures}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    assert_eq!(got["failures"].as_array().unwrap().len(), count);
+    assert_eq!(got.get("omitted"), None);
+}
+
 /// A text is cut between characters, and one of exactly the limit is not called cut.
 #[test]
 fn a_text_in_a_list_of_failures_is_cut_after_200_characters() {
@@ -2219,6 +2314,62 @@ fn a_failure_is_shown_whole_up_to_64_kib_and_then_cut() {
 }
 
 #[test]
+fn a_failure_of_exactly_64_kib_is_shown_whole() {
+    let mut failure = json!({"id":"f1","task":"t1","claim_version":2,"kind":"test",
+        "author":"pc/ann","ts":10,"start_commit":"abc","fingerprint":"fp","summary":"",
+        "files":[{"name":"a.rs","hash":"h","size":1}],"parent":"f0"});
+    let pad = 64 * 1024 - failure.to_string().len();
+    failure["summary"] = json!("a".repeat(pad));
+    assert_eq!(failure.to_string().len(), 64 * 1024);
+    let (got, bytes) = shown(
+        "failure_get",
+        &json!({"id":"f1"}),
+        &json!({"failure": failure.clone()}),
+    );
+    assert_eq!(bytes, 64 * 1024);
+    assert_eq!(got, failure);
+    assert_eq!(got.get("cut"), None);
+}
+
+#[test]
+fn a_failure_over_64_kib_is_cut_like_a_list() {
+    let failure = largest_failure("f1");
+    let (got, bytes) = shown(
+        "failure_get",
+        &json!({"id":"f1"}),
+        &json!({"failure": failure}),
+    );
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    for text in ["kind", "author", "start_commit", "fingerprint", "summary"] {
+        assert_eq!(got[text].as_str().unwrap().chars().count(), 200, "{text}");
+    }
+    for file in got["files"].as_array().unwrap() {
+        for text in ["name", "hash"] {
+            assert_eq!(file[text].as_str().unwrap().chars().count(), 200, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_failure_cut_only_in_its_files_still_says_it_was_cut() {
+    let file = json!({"name": "n".repeat(3000), "hash": "h", "size": 1});
+    let failure = json!({"id":"f1","task":"t1","claim_version":2,"kind":"test",
+        "author":"pc/ann","ts":10,"start_commit":"abc","fingerprint":"fp",
+        "summary":"short","files":vec![file; 32],"parent":"f0"});
+    let (got, bytes) = shown(
+        "failure_get",
+        &json!({"id":"f1"}),
+        &json!({"failure": failure}),
+    );
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    assert_eq!(
+        got["files"][0]["name"].as_str().unwrap().chars().count(),
+        200
+    );
+    assert_eq!(got["cut"], true);
+}
+
+#[test]
 fn lesson_propose_sends_every_field_and_says_when_the_server_is_too_old() {
     let args = r#"{"id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login"}"#;
     let sent = format!(r#"{{"op":"propose_lesson",{}}}"#, &args[1..args.len() - 1]);
@@ -2237,4 +2388,150 @@ fn lesson_propose_sends_every_field_and_says_when_the_server_is_too_old() {
             "nothing was recorded: the harbormaster server is too old for lesson_propose; upgrade the server",
         ),
     );
+}
+
+#[test]
+fn a_limit_in_a_schema_is_from_zero_to_two_hundred() {
+    let mut mcp = Mcp::start(&[]);
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    mcp.finish();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for name in ["note_list", "failure_list"] {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        let limit = &tool["inputSchema"]["properties"]["limit"];
+        assert_eq!(limit["minimum"], 0, "{name}");
+        assert_eq!(limit["maximum"], 200, "{name}");
+    }
+}
+
+#[test]
+fn a_failure_claim_version_in_a_schema_starts_at_zero() {
+    let mut mcp = Mcp::start(&[]);
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    mcp.finish();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let report = tools
+        .iter()
+        .find(|t| t["name"] == "failure_report")
+        .unwrap();
+    assert_eq!(
+        report["inputSchema"]["properties"]["claim_version"]["minimum"],
+        0
+    );
+}
+
+#[test]
+fn a_failure_file_size_in_a_schema_starts_at_zero() {
+    let mut mcp = Mcp::start(&[]);
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    mcp.finish();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let report = tools
+        .iter()
+        .find(|t| t["name"] == "failure_report")
+        .unwrap();
+    let size = &report["inputSchema"]["properties"]["files"]["items"]["properties"]["size"];
+    assert_eq!(size["minimum"], 0);
+}
+
+#[test]
+fn a_lease_ttl_in_a_schema_starts_at_zero() {
+    let mut mcp = Mcp::start(&[]);
+    let list = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    mcp.finish();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for name in ["task_claim", "task_renew"] {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(
+            tool["inputSchema"]["properties"]["ttl_seconds"]["minimum"], 0,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_old_server_error_is_only_recognized_at_the_start() {
+    let reply = r#"{"error":"disk full; bad request: unknown variant `list_recent_notes`"}"#;
+    check_call(
+        "note_list",
+        "{}",
+        &[(r#"{"op":"list_recent_notes"}"#, reply)],
+        &Says::Error("server: disk full; bad request: unknown variant `list_recent_notes`"),
+    );
+}
+
+#[test]
+fn an_unknown_field_error_is_only_recognized_at_the_start() {
+    let reply = r#"{"error":"disk full; bad request: unknown field `blocked_by`"}"#;
+    check_call(
+        "task_create",
+        r#"{"id":"t1","title":"x","created_by":"pc/a"}"#,
+        &[(
+            r#"{"op":"create_task","id":"t1","title":"x","created_by":"pc/a"}"#,
+            reply,
+        )],
+        &Says::Error("server: disk full; bad request: unknown field `blocked_by`"),
+    );
+}
+
+#[test]
+fn an_error_without_details_has_no_data_field() {
+    let mut mcp = Mcp::start(&[]);
+    let reply = mcp.ask(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+    );
+    mcp.finish();
+    assert_eq!(reply["error"]["code"], -32602);
+    assert!(reply["error"].get("data").is_none(), "{reply}");
+}
+
+#[test]
+fn a_legacy_version_in_modern_metadata_is_refused() {
+    let mut mcp = Mcp::start(&[]);
+    let meta = META.replace("2026-07-28", "2025-11-25");
+    let reply = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{meta}}}}}"#
+    ));
+    mcp.finish();
+    assert_eq!(
+        reply,
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32022,
+            "message":"Unsupported protocol version",
+            "data":{"supported":["2026-07-28"],"requested":"2025-11-25"}}})
+    );
+}
+
+#[test]
+fn reopening_an_older_version_says_what_version_it_is_at() {
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":4}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"failed","owner":"pc/ann","version":3,"lease_until":null}}"#;
+    check_call(
+        "task_reopen",
+        r#"{"id":"t1","expected_version":4}"#,
+        &[(reopen, r#"{"reopened":false}"#), (get, task)],
+        &Says::Error("t1 is at version 3 now, not 4; read it again with task_get"),
+    );
+}
+
+#[test]
+fn an_optional_string_of_only_spaces_is_not_empty() {
+    check_call(
+        "note_list",
+        r#"{"author":" "}"#,
+        &[(
+            r#"{"op":"list_recent_notes","author":" "}"#,
+            r#"{"notes":[]}"#,
+        )],
+        &Says::Json(r#"{"notes":[]}"#),
+    );
+}
+
+#[test]
+fn any_notification_method_with_an_id_gets_a_null_result() {
+    let mut mcp = Mcp::start(&[]);
+    let reply =
+        mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"notifications/cancelled","params":{}}"#);
+    mcp.finish();
+    assert_eq!(reply, json!({"jsonrpc":"2.0","id":1,"result":null}));
 }
