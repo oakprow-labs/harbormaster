@@ -61,3 +61,5 @@ request to approve could come from the agent that wrote the lesson.
 
 Revisit: when a login says who sends a request, an approval could be a request of a person; and when
 tasks name paths, choose the lessons by them.
+
+Edit (2026-12-31): a line has exactly the six fields. One with a further field, such as `state`, or without `test` approves nothing, also if the lesson names no test. Before, both approved the lesson.

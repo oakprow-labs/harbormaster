@@ -275,7 +275,7 @@ harbormaster approve-lesson 127.0.0.1:7878 l1
 
 - **Who may write the file is who may approve.** Give it to a user that no agent runs as, best to root, and let the server only read it. The same goes for its directory. If the agents run as you, they can approve their own lessons.
 - To stop showing a lesson, remove its line. The first 3 lines of a repo are the ones that are shown, so put the most important ones first.
-- A line that differs from the lesson in any field approves nothing, and neither does one that is cut off or is not JSON. Lines that start with `#` can be remarks. The file is UTF-8, which `>>` in Windows PowerShell 5 does not write.
+- A line that differs from the lesson in any field approves nothing, and neither does one that lacks a field, has another one such as `state`, is cut off or is not JSON. So use the line that the command prints, not one from `list_lessons`. Lines that start with `#` can be remarks. The file is UTF-8, which `>>` in Windows PowerShell 5 does not write.
 - The file may have 1 MiB. If it is missing, too long, not a regular file, or on Linux and macOS open for every user to write, no lesson is shown. The server says why on stderr, at the start and at each claim that asks.
 - `{"op":"show_lessons","repo":"web"}` is the request behind it. It counts each lesson it gives as shown, so use `list_lessons` to look around.
 - A lesson remains what another agent wrote. The approval says that a person found it useful, not that it is an instruction.
