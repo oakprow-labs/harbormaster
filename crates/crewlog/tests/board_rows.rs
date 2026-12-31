@@ -145,6 +145,126 @@ async fn the_rows_of_a_board_are_those_of_its_snapshot_in_order() {
     }
 }
 
+/// The order of a failure event is that of its failure, time and every other field.
+#[tokio::test]
+async fn failure_events_keep_the_order_of_a_board() {
+    let event = |what: &str, author: &str, result: &str, id: &str| {
+        SnapshotRow::FailureEvent(FailureEvent::new(id, "f", 7, what, author, result))
+    };
+    let rows = vec![
+        event("parked", "a", "a", "z"),
+        event("parked", "a", "b", "y"),
+        event("parked", "b", "a", "x"),
+        event("proof", "a", "a", "w"),
+    ];
+    for place in Place::all("events_order") {
+        let s = place.unmigrated().await;
+        s.restore_rows(&mut Passes::all(&rows), NOW).await.unwrap();
+        assert_eq!(read_rows(&s).await, rows, "{}", place.name());
+    }
+    let mut backwards = rows;
+    backwards.reverse();
+    for place in Place::all("events_order_refused") {
+        let s = place.unmigrated().await;
+        let result = s.restore_rows(&mut Passes::all(&backwards), NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Refused { code, message })
+                if code == "invalid" && message.contains("order")),
+            "{}: {result:?}",
+            place.name()
+        );
+    }
+}
+
+/// Failure events tie on time, what, author and result, and still keep their failure and id.
+#[tokio::test]
+async fn failure_events_keep_the_order_of_their_failure_and_id() {
+    let event = |id: &str, failure: &str| {
+        SnapshotRow::FailureEvent(FailureEvent::new(id, failure, 7, "rerun", "bob", "ok"))
+    };
+    let cases = [
+        vec![event("z", "a"), event("a", "b")],
+        vec![event("a", "f"), event("b", "f")],
+    ];
+    for (i, rows) in cases.into_iter().enumerate() {
+        for place in Place::all(&format!("events_fields_{i}")) {
+            let s = place.unmigrated().await;
+            s.restore_rows(&mut Passes::all(&rows), NOW).await.unwrap();
+            assert_eq!(read_rows(&s).await, rows, "{}", place.name());
+        }
+        let mut backwards = rows;
+        backwards.reverse();
+        for place in Place::all(&format!("events_fields_refused_{i}")) {
+            let s = place.unmigrated().await;
+            let result = s.restore_rows(&mut Passes::all(&backwards), NOW).await;
+            assert!(
+                matches!(&result, Err(Error::Refused { code, message })
+                    if code == "invalid" && message.contains("order")),
+                "{}: {result:?}",
+                place.name()
+            );
+        }
+    }
+}
+
+/// Events that tie on every field but their id are read in id order, even when inserted
+/// in the other order.
+#[tokio::test]
+async fn failure_events_that_tie_on_every_other_field_are_read_in_id_order() {
+    let event = |id: &str| FailureEvent::new(id, "f", 7, "rerun", "bob", "ok");
+    let events: Vec<_> = ["a", "b", "c"].into_iter().map(event).collect();
+    let rows: Vec<_> = events
+        .iter()
+        .cloned()
+        .map(SnapshotRow::FailureEvent)
+        .collect();
+    for place in Place::all("events_tie_id") {
+        let s = place.store().await;
+        s.insert_task("t", "work", 1).await.unwrap();
+        s.insert_failure(&Failure::new("f", "t", 1, "test", "ann", 1, "x"))
+            .await
+            .unwrap();
+        for id in ["c", "b", "a"] {
+            s.insert_failure_event(&event(id)).await.unwrap();
+        }
+        assert_eq!(
+            s.snapshot().await.unwrap().failure_events,
+            events,
+            "{}",
+            place.name()
+        );
+        let read: Vec<_> = read_rows(&s)
+            .await
+            .into_iter()
+            .filter(|row| matches!(row, SnapshotRow::FailureEvent(_)))
+            .collect();
+        assert_eq!(read, rows, "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn lessons_keep_the_order_of_a_board() {
+    let lesson = |id: &str| SnapshotRow::Lesson(Lesson::new(id, "f", "web", vec![], "x"));
+    let rows = vec![lesson("a"), lesson("b")];
+    for place in Place::all("lessons_order") {
+        let s = place.unmigrated().await;
+        s.restore_rows(&mut Passes::all(&rows), NOW).await.unwrap();
+        assert_eq!(read_rows(&s).await, rows, "{}", place.name());
+    }
+    let mut backwards = rows;
+    backwards.reverse();
+    for place in Place::all("lessons_order_refused") {
+        let s = place.unmigrated().await;
+        let result = s.restore_rows(&mut Passes::all(&backwards), NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Refused { code, message })
+                if code == "invalid" && message.contains("order")),
+            "{}: {result:?}",
+            place.name()
+        );
+    }
+}
+
 #[tokio::test]
 async fn rows_are_restored_as_a_whole_board_is() {
     let mut rows = rows_of(&board());
@@ -416,6 +536,41 @@ async fn rows_that_cannot_be_restored_are_refused_before_anything_is_made() {
                     SnapshotRow::TaskEnd(TaskEnd::new("t", 1, "cancelled")),
                 ],
                 "order",
+            ),
+            (
+                vec![
+                    SnapshotRow::Failure(Failure::new("b", "t", 1, "test", "ann", 1, "x")),
+                    SnapshotRow::Failure(Failure::new("a", "t", 1, "test", "ann", 1, "x")),
+                ],
+                "order",
+            ),
+            (
+                vec![SnapshotRow::Failure(Failure::new(
+                    "f",
+                    "t",
+                    1,
+                    "test",
+                    "ann",
+                    1,
+                    "x".repeat(1025),
+                ))],
+                "`summary` must be at most 1024 bytes",
+            ),
+            (
+                vec![SnapshotRow::FailureEvent(FailureEvent::new(
+                    "e", "f", 1, "done", "ann", "",
+                ))],
+                "`what` must be one of",
+            ),
+            (
+                vec![SnapshotRow::Lesson(Lesson::new(
+                    "l",
+                    "f",
+                    "r",
+                    vec![],
+                    "a\nb\nc\nd\ne\nf",
+                ))],
+                "`text` must have at most 5 lines",
             ),
         ] {
             let result = s.restore_rows(&mut Passes::all(&rows), NOW).await;

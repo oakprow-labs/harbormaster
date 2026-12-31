@@ -409,6 +409,40 @@ async fn a_database_that_has_only_a_limit_is_refused_and_not_changed() {
     }
 }
 
+/// The tables of failure memory and ended tasks are not empty either.
+#[tokio::test]
+async fn a_database_that_has_only_other_rows_is_refused_and_not_changed() {
+    let mut end = Snapshot::default();
+    end.task_ends.push(TaskEnd::new("t", 1, "failed"));
+    let mut fail = Snapshot::default();
+    fail.failures
+        .push(Failure::new("f", "t", 1, "test", "ann", 1, "x"));
+    let mut event = Snapshot::default();
+    event
+        .failure_events
+        .push(FailureEvent::new("e", "f", 1, "rerun", "ann", "ok"));
+    let mut lesson = Snapshot::default();
+    lesson
+        .lessons
+        .push(Lesson::new("l", "f", "web", vec![], "x"));
+    for (i, (board, says)) in [
+        (&end, "1 task end"),
+        (&fail, "1 failure"),
+        (&event, "1 failure event"),
+        (&lesson, "1 lesson"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for place in Place::all(&format!("other_rows_{i}")) {
+            let s = place.store().await;
+            s.restore(board, NOW).await.unwrap();
+            assert_not_empty(s.restore(&odd_board(), NOW).await, says, &place);
+            assert_eq!(s.snapshot().await.unwrap(), *board, "{}", place.name());
+        }
+    }
+}
+
 /// Such a link would make every task with one of its two ids wait or be refused.
 #[tokio::test]
 async fn a_database_that_has_only_links_is_refused_and_not_changed() {
@@ -505,6 +539,46 @@ async fn a_limit_below_0_is_refused_and_nothing_is_made() {
     }
 }
 
+/// Failure memory is checked like every other row, before the tables are made.
+#[tokio::test]
+async fn bad_failure_memory_is_refused_before_the_tables_are_made() {
+    let mut failure = Snapshot::default();
+    failure.failures.push(Failure::new(
+        "f",
+        "t",
+        1,
+        "test",
+        "ann",
+        1,
+        "x".repeat(1025),
+    ));
+    let mut event = Snapshot::default();
+    event
+        .failure_events
+        .push(FailureEvent::new("e", "f", 1, "done", "ann", ""));
+    let mut lesson = Snapshot::default();
+    lesson
+        .lessons
+        .push(Lesson::new("l", "f", "r", vec![], "a\nb\nc\nd\ne\nf"));
+    for place in Place::all("bad_memory") {
+        let s = place.unmigrated().await;
+        for (board, says) in [
+            (&failure, "`summary` must be at most 1024 bytes"),
+            (&event, "`what` must be one of"),
+            (&lesson, "`text` must have at most 5 lines"),
+        ] {
+            match s.restore(board, NOW).await {
+                Err(Error::Refused { code, message }) => {
+                    assert_eq!(code, "invalid", "{}: {message}", place.name());
+                    assert!(message.contains(says), "{}: {message}", place.name());
+                }
+                other => panic!("{}: {other:?}", place.name()),
+            }
+            assert!(place.columns().await.is_empty(), "{}", place.name());
+        }
+    }
+}
+
 /// An older database would be upgraded for nothing, and older servers must not open an
 /// upgraded one.
 #[tokio::test]
@@ -566,6 +640,42 @@ async fn records_of_ended_tasks_come_back_in_order() {
         .task_ends
         .sort_by(|a, b| (&a.task, a.version).cmp(&(&b.task, b.version)));
     for place in Place::all("ends_order") {
+        let s = place.store().await;
+        s.restore(&board, NOW).await.unwrap();
+        assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn failure_memory_comes_back_in_order() {
+    let mut board = Snapshot::default();
+    board
+        .failures
+        .extend([Failure::new("b", "t", 1, "test", "ann", 1, "x")]);
+    board
+        .failures
+        .push(Failure::new("a", "t", 1, "test", "ann", 1, "x"));
+    let event = |what: &str, author: &str, result: &str, id: &str| {
+        FailureEvent::new(id, "f", 7, what, author, result)
+    };
+    board.failure_events.extend([
+        event("proof", "a", "a", "w"),
+        event("parked", "b", "a", "x"),
+        event("parked", "a", "b", "y"),
+        event("parked", "a", "a", "z"),
+    ]);
+    board.lessons.extend([
+        Lesson::new("b", "f", "web", vec![], "x"),
+        Lesson::new("a", "f", "web", vec![], "x"),
+    ]);
+    let mut expected = board.clone();
+    expected.failures.sort_by(|a, b| a.id.cmp(&b.id));
+    expected.failure_events.sort_by(|a, b| {
+        (&a.failure, a.ts, &a.what, &a.author, &a.result, &a.id)
+            .cmp(&(&b.failure, b.ts, &b.what, &b.author, &b.result, &b.id))
+    });
+    expected.lessons.sort_by(|a, b| a.id.cmp(&b.id));
+    for place in Place::all("memory_order") {
         let s = place.store().await;
         s.restore(&board, NOW).await.unwrap();
         assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());

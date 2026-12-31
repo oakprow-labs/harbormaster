@@ -710,6 +710,35 @@ fn a_repeated_record_or_one_with_too_high_a_version_is_refused() {
 }
 
 #[test]
+fn records_of_two_tasks_at_the_same_version_are_kept_apart() {
+    let header = r#"{"backup":{"format":1,"schema":6,"made_by":"9","taken_at":0}}"#;
+    let line =
+        |task: &str| format!(r#"{{"task_end":{{"task":"{task}","version":1,"state":"failed"}}}}"#);
+    let counts = r#""tasks":0,"notes":0,"task_ends":2"#;
+    let (one, two) = (line("t"), line("u"));
+    let board = read(sealed_with(&[header, &one, &two], counts)).unwrap();
+    assert_eq!(
+        board.snapshot.task_ends,
+        [
+            TaskEnd::new("t", 1, "failed"),
+            TaskEnd::new("u", 1, "failed")
+        ]
+    );
+}
+
+#[test]
+fn a_record_of_an_ended_task_at_the_highest_version_is_read() {
+    let header = r#"{"backup":{"format":1,"schema":6,"made_by":"9","taken_at":0}}"#;
+    let line = format!(r#"{{"task_end":{{"task":"t","version":{HIGHEST},"state":"failed"}}}}"#);
+    let counts = r#""tasks":0,"notes":0,"task_ends":1"#;
+    let board = read(sealed_with(&[header, &line], counts)).unwrap();
+    assert_eq!(
+        board.snapshot.task_ends,
+        [TaskEnd::new("t", HIGHEST, "failed")]
+    );
+}
+
+#[test]
 fn another_file_is_not_a_backup() {
     let no_header = &FILE[FILE.find('\n').unwrap() + 1..];
     for text in [
