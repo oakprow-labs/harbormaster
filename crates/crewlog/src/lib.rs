@@ -41,8 +41,8 @@ mod turso_store;
 pub use db::{Db, connect};
 pub use failures::{
     FAILURE_EVENTS, Failure, FailureEvent, FailureFile, FailureFilter, LESSON_STATES, Lesson,
-    MAX_EVENT_RESULT_BYTES, MAX_FAILURE_FILES, MAX_FAILURE_SUMMARY_BYTES, MAX_LESSON_LINES,
-    MAX_LESSON_PATHS, MAX_LESSON_TEXT_BYTES, OWN_FAILURE_PREFIX, check_failure,
+    LessonFilter, MAX_EVENT_RESULT_BYTES, MAX_FAILURE_FILES, MAX_FAILURE_SUMMARY_BYTES,
+    MAX_LESSON_LINES, MAX_LESSON_PATHS, MAX_LESSON_TEXT_BYTES, OWN_FAILURE_PREFIX, check_failure,
     check_failure_event, check_lesson,
 };
 pub use pg_store::PgStore;
@@ -73,9 +73,10 @@ pub const DEFAULT_LEASE_SECS: i64 = 900;
 /// The longest a claim, a renewal or a takeover may last, in seconds (8 hours).
 pub const MAX_LEASE_SECS: i64 = 28_800;
 
-/// How many `list_recent_notes` and `list_recent_failures` return when no limit is given.
+/// How many `list_recent_notes`, `list_recent_failures` and `list_lessons_for` return when
+/// no limit is given.
 pub const DEFAULT_RECENT_NOTES_LIMIT: i64 = 20;
-/// The most that `list_recent_notes` and `list_recent_failures` return at once.
+/// The most that these three return at once.
 pub const MAX_RECENT_NOTES_LIMIT: i64 = 200;
 /// How many characters of each body, author and kind `list_recent_notes` returns.
 pub const NOTE_START_CHARS: usize = 200;
@@ -219,6 +220,18 @@ fn check_limit(limit: i64) -> Result<(), Error> {
     check_not_negative("limit", limit)
 }
 
+/// How many rows a list gives at most.
+fn list_limit(limit: Option<i64>) -> Result<i64, Error> {
+    let limit = limit.unwrap_or(DEFAULT_RECENT_NOTES_LIMIT);
+    check_limit(limit)?;
+    if limit > MAX_RECENT_NOTES_LIMIT {
+        return Err(invalid(format!(
+            "`limit` must be at most {MAX_RECENT_NOTES_LIMIT}, not {limit}"
+        )));
+    }
+    Ok(limit)
+}
+
 fn check_not_negative(field: &str, value: i64) -> Result<(), Error> {
     if value < 0 {
         return Err(invalid(format!("`{field}` must be 0 or more, not {value}")));
@@ -249,13 +262,7 @@ fn recent<'a>(
     limit: Option<i64>,
     id_order: &str,
 ) -> Result<(String, Vec<&'a str>, i64), Error> {
-    let limit = limit.unwrap_or(DEFAULT_RECENT_NOTES_LIMIT);
-    check_limit(limit)?;
-    if limit > MAX_RECENT_NOTES_LIMIT {
-        return Err(invalid(format!(
-            "`limit` must be at most {MAX_RECENT_NOTES_LIMIT}, not {limit}"
-        )));
-    }
+    let limit = list_limit(limit)?;
     let (mut conds, mut texts) = (Vec::new(), Vec::new());
     for (field, value) in filters {
         if let Some(value) = value {

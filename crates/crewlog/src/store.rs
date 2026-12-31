@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::{Failure, FailureEvent, FailureFilter, Lesson};
+use crate::{Failure, FailureEvent, FailureFilter, Lesson, LessonFilter};
 
 /// An append-only note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -658,6 +658,10 @@ pub trait Store {
         &self,
         event: &FailureEvent,
     ) -> impl Future<Output = Result<(), Error>> + Send;
+    fn get_failure_event(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<FailureEvent>, Error>> + Send;
     /// The events of `failure`, oldest first by `ts`, then what, author,
     /// result and id.
     fn list_failure_events(
@@ -671,7 +675,13 @@ pub trait Store {
     /// [`crate::check_lesson`]).
     fn insert_lesson(&self, lesson: &Lesson) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_lesson(&self, id: &str) -> impl Future<Output = Result<Option<Lesson>, Error>> + Send;
-    /// Every lesson, in the order of their ids' bytes.
+    /// The lessons of one repo, in the order of their ids' bytes. A limit under 0 or over
+    /// 200, or U+0000 in `repo` or `after`, is `Error::Refused` with the code `invalid`.
+    fn list_lessons_for(
+        &self,
+        filter: &LessonFilter,
+    ) -> impl Future<Output = Result<Vec<Lesson>, Error>> + Send;
+    /// Every lesson, in the order of their ids' bytes. It holds them all in memory.
     fn list_lessons(&self) -> impl Future<Output = Result<Vec<Lesson>, Error>> + Send;
     /// Adds one to `times_shown`, up to `i64::MAX`. False if there is no such lesson.
     /// Sending it again counts again.

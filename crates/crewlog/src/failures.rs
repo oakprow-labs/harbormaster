@@ -2,6 +2,8 @@
 //! them (ADR 0164). Failures and events are only added. A lesson's two counts rise; nothing
 //! else of it changes.
 
+use std::collections::HashSet;
+
 use crate::{Error, check_not_negative, invalid};
 
 /// The longest id of a failure, an event or a lesson, the longest name of a task in one of
@@ -253,6 +255,78 @@ impl FailureEvent {
             ("author", *author == other.author),
             ("result", *result == other.result),
         ])
+    }
+}
+
+/// Which lessons [`crate::Store::list_lessons_for`] gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LessonFilter {
+    pub repo: String,
+    /// Only lessons that name one of these paths, in the same words, and those that name
+    /// none, which are for the whole repo. Empty for every lesson of the repo.
+    pub paths: Vec<String>,
+    /// Only lessons whose id comes after this one, in the order of their bytes: the last id
+    /// of a full list gives the next one.
+    pub after: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
+}
+
+impl LessonFilter {
+    pub fn new(repo: impl Into<String>) -> Self {
+        Self {
+            repo: repo.into(),
+            paths: Vec::new(),
+            after: None,
+            limit: None,
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        crate::check_text("repo", &self.repo)?;
+        crate::check_text("after", self.first())?;
+        crate::list_limit(self.limit).map(drop)
+    }
+
+    /// What the ids come after. No id is empty.
+    pub(crate) fn first(&self) -> &str {
+        self.after.as_deref().unwrap_or_default()
+    }
+}
+
+/// Keeps those rows of a repo that a [`LessonFilter`] asks for, and never more, so that a
+/// read of many lessons holds only its answer.
+pub(crate) struct LessonsFor<'a> {
+    paths: HashSet<&'a str>,
+    limit: usize,
+    kept: Vec<Lesson>,
+}
+
+impl<'a> LessonsFor<'a> {
+    /// `filter` has been checked.
+    pub(crate) fn new(filter: &'a LessonFilter) -> Self {
+        let limit = crate::list_limit(filter.limit).unwrap_or_default();
+        Self {
+            paths: filter.paths.iter().map(String::as_str).collect(),
+            limit: usize::try_from(limit).unwrap_or_default(),
+            kept: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.kept.len() >= self.limit
+    }
+
+    pub(crate) fn offer(&mut self, lesson: Lesson) {
+        let everywhere = self.paths.is_empty() || lesson.paths.is_empty();
+        if everywhere || lesson.paths.iter().any(|p| self.paths.contains(&**p)) {
+            self.kept.push(lesson);
+        }
+    }
+
+    pub(crate) fn kept(self) -> Vec<Lesson> {
+        self.kept
     }
 }
 

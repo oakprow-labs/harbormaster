@@ -11,7 +11,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use harbormaster_client::{
-    Client, Error, Failure, FailureFile, FailureFilter, NewTask, Note, NoteFilter, Task,
+    Client, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, LessonFilter,
+    NewTask, Note, NoteFilter, Task,
 };
 use serde_json::Value;
 
@@ -1045,83 +1046,75 @@ async fn a_server_that_is_too_old_for_failures_is_an_error_and_the_connection_st
     finish(c, server);
 }
 
+const EVENT: &str = r#"{"op":"add_failure_event","id":"e1","failure":"f1","what":"solved","author":"pc/alice","result":"raised the timeout"}"#;
+const LESSON: &str = r#"{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["src/login.rs"],"text":"The login test needs 30 seconds on a slow machine.","test":"login_waits"}"#;
+
+fn login_event() -> FailureEvent {
+    FailureEvent::new("e1", "f1", "solved", "pc/alice", "raised the timeout")
+}
+
+fn login_lesson() -> Lesson {
+    let text = "The login test needs 30 seconds on a slow machine.";
+    let mut lesson = Lesson::new("l1", "f1", "web", vec!["src/login.rs".into()], text);
+    lesson.test = Some("login_waits".into());
+    lesson
+}
+
 #[tokio::test]
-async fn events_and_lessons_are_sent_and_read_and_an_old_server_is_refused() {
-    use harbormaster_client::{FailureEvent, Lesson};
-    let event = FailureEvent::new("e1", "f1", 10, "solved", "ann", "fixed");
-    let lesson = Lesson::new("l1", "f1", "web", vec!["src/a.rs".into()], "check it");
-    let mut lesson = lesson;
-    lesson.test = Some("t_login".into());
-    let record = r#"{"id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login","state":"new","times_shown":0,"times_failed_after":0}"#;
-    let list_reply = format!(r#"{{"lessons":[{record}]}}"#);
-    let list_reply: &'static str = Box::leak(list_reply.into_boxed_str());
+async fn events_and_lessons_are_sent_and_lessons_read() {
     let (mut c, server) = scripted(vec![
+        documented(EVENT, r#"{"ok":true}"#),
+        documented(LESSON, r#"{"ok":true}"#),
+        (r#"{"op":"list_lessons","repo":"web"}"#, r#"{"lessons":[]}"#),
         (
-            r#"{"op":"add_failure_event","id":"e1","failure":"f1","ts":10,"what":"solved","author":"ann","result":"fixed"}"#,
-            r#"{"ok":true}"#,
-        ),
-        (
-            r#"{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login"}"#,
-            r#"{"ok":true}"#,
-        ),
-        (
-            r#"{"op":"list_lessons","repo":"web","paths":["src/a.rs"]}"#,
-            list_reply,
+            r#"{"op":"list_lessons","repo":"web","paths":["src/login.rs"],"after":"l0","limit":5}"#,
+            r#"{"lessons":[{"id":"l1","failure":"f1","repo":"web","paths":["src/login.rs"],"text":"The login test needs 30 seconds on a slow machine.","test":"login_waits","state":"active","times_shown":3,"times_failed_after":1}]}"#,
         ),
     ])
     .await;
-    c.add_failure_event(&event).await.unwrap();
-    c.propose_lesson(&lesson).await.unwrap();
-    let got = c
-        .list_lessons("web", &["src/a.rs".to_string()])
-        .await
-        .unwrap();
-    assert_eq!(got, [lesson]);
+    c.add_failure_event(&login_event()).await.unwrap();
+    c.propose_lesson(&login_lesson()).await.unwrap();
+    let mut filter = LessonFilter::new("web");
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), []);
+    filter.paths = vec!["src/login.rs".into()];
+    (filter.after, filter.limit) = (Some("l0".into()), Some(5));
+    let mut expected = login_lesson();
+    expected.state = "active".into();
+    (expected.times_shown, expected.times_failed_after) = (3, 1);
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), [expected]);
     finish(c, server);
 }
 
 #[tokio::test]
-async fn a_client_against_an_old_server_reports_the_unknown_variant_for_events_and_lessons() {
-    use harbormaster_client::{FailureEvent, Lesson};
-    let old = |op: &str| -> &'static str {
-        Box::leak(
-            format!(
-                r#"{{"error":"bad request: unknown variant `{op}`, expected one of `insert_note`, `insert_task` at line 1 column 1"}}"#
-            )
-            .into_boxed_str(),
-        )
-    };
+async fn a_server_that_is_too_old_for_lessons_is_an_error_and_the_connection_stays_open() {
     let (mut c, server) = scripted(vec![
         (
-            r#"{"op":"add_failure_event","id":"e1","failure":"f1","ts":1,"what":"rerun","author":"ann","result":""}"#,
-            old("add_failure_event"),
+            EVENT,
+            r#"{"error":"bad request: unknown variant `add_failure_event`, expected one of `insert_note`"}"#,
         ),
         (
-            r#"{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":[],"text":"x","test":null}"#,
-            old("propose_lesson"),
+            LESSON,
+            r#"{"error":"bad request: unknown variant `propose_lesson`, expected one of `insert_note`"}"#,
         ),
         (
-            r#"{"op":"list_lessons","repo":"web","paths":["src/a.rs"]}"#,
-            old("list_lessons"),
+            r#"{"op":"list_lessons","repo":"web"}"#,
+            r#"{"error":"bad request: unknown variant `list_lessons`, expected one of `insert_note`"}"#,
         ),
     ])
     .await;
-    let event = FailureEvent::new("e1", "f1", 1, "rerun", "ann", "");
-    let lesson = Lesson::new("l1", "f1", "web", vec![], "x");
+    let web = LessonFilter::new("web");
     for (result, op) in [
-        (c.add_failure_event(&event).await, "add_failure_event"),
-        (c.propose_lesson(&lesson).await, "propose_lesson"),
         (
-            c.list_lessons("web", &["src/a.rs".to_string()])
-                .await
-                .map(|_| ()),
-            "list_lessons",
+            c.add_failure_event(&login_event()).await,
+            "add_failure_event",
         ),
+        (c.propose_lesson(&login_lesson()).await, "propose_lesson"),
+        (c.list_lessons(&web).await.map(|_| ()), "list_lessons"),
     ] {
-        let err = result.unwrap_err();
+        let unknown = format!("unknown variant `{op}`");
         assert!(
-            matches!(&err, Error::Server(m) if m.contains(&format!("unknown variant `{op}`"))),
-            "{op}: {err:?}"
+            matches!(&result, Err(Error::Server(m)) if m.contains(&unknown)),
+            "{result:?}"
         );
     }
     assert!(c.is_usable());

@@ -13,9 +13,9 @@ use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson, Link,
-    NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, failures, json, links,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson,
+    LessonFilter, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo,
+    RepoLimit, Snapshot, Store, Task, TaskEnd, failures, json, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -895,6 +895,14 @@ impl TursoStore {
     async fn failure_by_id(&self, id: &str) -> Result<Option<Failure>, Error> {
         let sql = format!("SELECT {FAILURE} FROM failures WHERE id = ?1");
         let rows = self.look_up(&sql, vec![s(id)], failure).await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// [`Store::get_failure_event`] without giving way, for a write that reads after it has
+    /// run.
+    async fn failure_event_by_id(&self, id: &str) -> Result<Option<FailureEvent>, Error> {
+        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = ?1");
+        let rows = self.look_up(&sql, vec![s(id)], failure_event).await?;
         Ok(rows.into_iter().next())
     }
 
@@ -1974,14 +1982,13 @@ impl Store for TursoStore {
         if self.run(&sql, failure_event_row(e)).await? == 1 {
             return Ok(());
         }
-        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = ?1");
-        let stored = self.look_up(&sql, vec![s(&e.id)], failure_event).await?;
-        failures::not_written(
-            "event",
-            stored.into_iter().next(),
-            |s| s.differs(e),
-            &e.failure,
-        )
+        let stored = self.failure_event_by_id(&e.id).await?;
+        failures::not_written("event", stored, |s| s.differs(e), &e.failure)
+    }
+
+    async fn get_failure_event(&self, id: &str) -> Result<Option<FailureEvent>, Error> {
+        tokio::task::yield_now().await;
+        self.failure_event_by_id(id).await
     }
 
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
@@ -2010,6 +2017,28 @@ impl Store for TursoStore {
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
         tokio::task::yield_now().await;
         self.lesson_by_id(id).await
+    }
+
+    /// Runs with the searches, since it may go through every lesson to find one.
+    async fn list_lessons_for(&self, filter: &LessonFilter) -> Result<Vec<Lesson>, Error> {
+        filter.check()?;
+        self.retrying(|| {
+            let filter = filter.clone();
+            self.aside(&self.searches, async move |conn| {
+                let sql =
+                    format!("SELECT {LESSON} FROM lessons WHERE repo = ?1 AND id > ?2 ORDER BY id");
+                let params = vec![s(&filter.repo), s(filter.first())];
+                let mut lessons = failures::LessonsFor::new(&filter);
+                let mut rows = conn.query(sql, params).await?;
+                while !lessons.is_full()
+                    && let Some(row) = rows.next().await?
+                {
+                    lessons.offer(lesson(&row)?);
+                }
+                Ok(lessons.kept())
+            })
+        })
+        .await
     }
 
     async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {

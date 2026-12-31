@@ -117,3 +117,6 @@ for failures that a client sends, and is still to be decided before schema 7 is 
 
 Edit (2026-12-31): the arrival time is decided by [ADR 0191](0191-report-and-read-failures-over-the-wire.md):
 the server sets `ts` of a failure that a client sends to its own time, so no column is added.
+
+Edit (2026-12-31): events and lessons can be sent too ([ADR 0193](0193-send-failure-events-and-lessons.md)),
+with the server's time for an event, and the lessons of one repo have a list of their own.

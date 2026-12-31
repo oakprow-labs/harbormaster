@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{
-    CheckpointTask, Created, Error, Failure, FailureEvent, FailureFilter, Lesson, NewTask, Note,
-    NoteFilter, NoteSummary, PgStore, Repo, Snapshot, Store, Task, TursoStore,
+    CheckpointTask, Created, Error, Failure, FailureEvent, FailureFilter, Lesson, LessonFilter,
+    NewTask, Note, NoteFilter, NoteSummary, PgStore, Repo, Snapshot, Store, Task, TursoStore,
 };
 
 /// A store opened from a URL; see [`connect`].
@@ -357,6 +357,13 @@ impl Store for Db {
         }
     }
 
+    async fn get_failure_event(&self, id: &str) -> Result<Option<FailureEvent>, Error> {
+        match self {
+            Db::Turso(s) => s.get_failure_event(id).await,
+            Db::Postgres(s) => s.get_failure_event(id).await,
+        }
+    }
+
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
         match self {
             Db::Turso(s) => s.list_failure_events(failure).await,
@@ -375,6 +382,13 @@ impl Store for Db {
         match self {
             Db::Turso(s) => s.get_lesson(id).await,
             Db::Postgres(s) => s.get_lesson(id).await,
+        }
+    }
+
+    async fn list_lessons_for(&self, filter: &LessonFilter) -> Result<Vec<Lesson>, Error> {
+        match self {
+            Db::Turso(s) => s.list_lessons_for(filter).await,
+            Db::Postgres(s) => s.list_lessons_for(filter).await,
         }
     }
 

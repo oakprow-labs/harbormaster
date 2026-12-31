@@ -231,6 +231,7 @@ A tunnel that drops fails the call at once; one that hangs fails it after 30 sec
 | `task_create` | `task_list`, by title | use its id |
 | `note_add` | `note_search` | do not write it again |
 | `failure_report` | `failure_list` with the `task` | do not report it again |
+| `lesson_propose` | no tool shows it | repeat it with the same `id` if you gave one; it is then stored once |
 | `task_claim` | `task_get` | do not work on it, even under your name: nobody got the `version`. Claim again after `lease_until` |
 | `task_renew` | `task_get` | a later `lease_until` means it worked |
 | `task_done`, `task_fail`, `task_release` | `task_get` | the state shows it |

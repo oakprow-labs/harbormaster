@@ -10,9 +10,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson, Link,
-    NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, failures, json, links, numbered_placeholders,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson,
+    LessonFilter, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo,
+    RepoLimit, Snapshot, Store, Task, TaskEnd, failures, json, links, numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -1829,10 +1829,14 @@ impl Store for PgStore {
         if changed == 1 {
             return Ok(());
         }
-        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = $1");
-        let query = sqlx::query(AssertSqlSafe(sql)).bind(&e.id);
-        let stored = read_all(query, &self.pool, failure_event).await?.pop();
+        let stored = self.get_failure_event(&e.id).await?;
         failures::not_written("event", stored, |s| s.differs(e), &e.failure)
+    }
+
+    async fn get_failure_event(&self, id: &str) -> Result<Option<FailureEvent>, Error> {
+        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = $1");
+        let query = sqlx::query(AssertSqlSafe(sql)).bind(id);
+        Ok(read_all(query, &self.pool, failure_event).await?.pop())
     }
 
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
@@ -1883,6 +1887,31 @@ impl Store for PgStore {
             .await
             .map_err(backend)?;
         row.as_ref().map(lesson).transpose().map_err(backend)
+    }
+
+    async fn list_lessons_for(&self, filter: &LessonFilter) -> Result<Vec<Lesson>, Error> {
+        filter.check()?;
+        let sql = format!(
+            "SELECT {LESSON} FROM lessons WHERE repo = $1 AND id COLLATE \"C\" > $2
+             ORDER BY id COLLATE \"C\""
+        );
+        let query = sqlx::query(AssertSqlSafe(sql));
+        let mut rows = query
+            .bind(&filter.repo)
+            .bind(filter.first())
+            .fetch(&self.pool);
+        let mut lessons = failures::LessonsFor::new(filter);
+        let mut read = 0_usize;
+        while !lessons.is_full()
+            && let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await
+        {
+            lessons.offer(lesson(&row.map_err(backend)?).map_err(backend)?);
+            read += 1;
+            if read.is_multiple_of(TURN) {
+                yield_now().await;
+            }
+        }
+        Ok(lessons.kept())
     }
 
     async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {

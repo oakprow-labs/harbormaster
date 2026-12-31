@@ -68,7 +68,7 @@ async fn answer<T>(reply: Reply<T>, write: impl Future<Output = Result<T, Error>
 /// another one. The first stays, and does not make it another failure.
 async fn insert_failure(store: &Db, mut failure: Failure) -> Result<(), Error> {
     let first = store.insert_failure(&failure).await;
-    if !matches!(&first, Err(Error::Refused { code, .. }) if code == "already_exists") {
+    if !is_taken(&first) {
         return first;
     }
     let Some(stored) = store.get_failure(&failure.id).await? else {
@@ -76,6 +76,23 @@ async fn insert_failure(store: &Db, mut failure: Failure) -> Result<(), Error> {
     };
     failure.ts = stored.ts;
     store.insert_failure(&failure).await
+}
+
+/// As [`insert_failure`], for an event.
+async fn insert_failure_event(store: &Db, mut event: FailureEvent) -> Result<(), Error> {
+    let first = store.insert_failure_event(&event).await;
+    if !is_taken(&first) {
+        return first;
+    }
+    let Some(stored) = store.get_failure_event(&event.id).await? else {
+        return first;
+    };
+    event.ts = stored.ts;
+    store.insert_failure_event(&event).await
+}
+
+fn is_taken(inserted: &Result<(), Error>) -> bool {
+    matches!(inserted, Err(Error::Refused { code, .. }) if code == "already_exists")
 }
 
 impl WriterQueue {
@@ -125,7 +142,7 @@ impl WriterQueue {
                         answer(r, worker.insert_note_on_task(&n, &task, now)).await
                     }
                     Job::Failure(f, r) => answer(r, insert_failure(&worker, f)).await,
-                    Job::FailureEvent(e, r) => answer(r, worker.insert_failure_event(&e)).await,
+                    Job::FailureEvent(e, r) => answer(r, insert_failure_event(&worker, e)).await,
                     Job::Lesson(l, r) => answer(r, worker.insert_lesson(&l)).await,
                     #[cfg(test)]
                     Job::Crash(when) => {
@@ -355,6 +372,7 @@ impl WriterQueue {
         self.submit(|r| Job::Failure(failure.clone(), r)).await
     }
 
+    /// Records an event. One that is there already keeps its `ts`, whatever `ts` this has.
     pub async fn insert_failure_event(&self, event: &FailureEvent) -> Result<(), Error> {
         self.submit(|r| Job::FailureEvent(event.clone(), r)).await
     }

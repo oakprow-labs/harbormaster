@@ -401,7 +401,7 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ("failure_get", "id:string", json!(["id"])),
         (
             "lesson_propose",
-            "failure:string id:string paths:array repo:string test:[string,null] text:string",
+            "failure:string id:string paths:array repo:string test:string text:string",
             json!(["failure", "repo", "text"]),
         ),
     ]
@@ -1439,6 +1439,26 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
         ("failure_list", r#"{"task":""}"#, "task"),
         ("failure_get", "{}", "id"),
         (
+            "lesson_propose",
+            r#"{"failure":"f1","repo":"web","paths":"src/a.rs","text":"x"}"#,
+            "paths",
+        ),
+        (
+            "lesson_propose",
+            r#"{"failure":"f1","repo":"web","paths":[1],"text":"x"}"#,
+            "paths",
+        ),
+        (
+            "lesson_propose",
+            r#"{"failure":"f1","repo":"web","text":"x","test":""}"#,
+            "test",
+        ),
+        (
+            "lesson_propose",
+            r#"{"failure":"f1","repo":"web","text":"x","state":"active"}"#,
+            "state",
+        ),
+        (
             "failure_report",
             r#"{"task":"t","kind":"k","author":"a","summary":"s"}"#,
             "claim_version",
@@ -2159,7 +2179,7 @@ fn a_failure_is_shown_whole_up_to_64_kib_and_then_cut() {
 }
 
 #[test]
-fn lesson_propose_sends_the_documented_line_and_refuses_an_old_server() {
+fn lesson_propose_sends_every_field_and_says_when_the_server_is_too_old() {
     let args = r#"{"id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login"}"#;
     let sent = format!(r#"{{"op":"propose_lesson",{}}}"#, &args[1..args.len() - 1]);
     check_call(
@@ -2174,19 +2194,7 @@ fn lesson_propose_sends_the_documented_line_and_refuses_an_old_server() {
         args,
         &[(&sent, old)],
         &Says::Error(
-            "no lesson was proposed: the harbormaster server is too old for lesson_propose; upgrade the server",
+            "nothing was recorded: the harbormaster server is too old for lesson_propose; upgrade the server",
         ),
     );
-    for (arguments, says) in [
-        (
-            r#"{"failure":"f1","repo":"web","paths":"src/a.rs","text":"x"}"#,
-            "`paths` must be a list of path strings",
-        ),
-        (
-            r#"{"failure":"f1","repo":"web","text":"x","test":1}"#,
-            "`test` must be a string or null",
-        ),
-    ] {
-        check_call("lesson_propose", arguments, &[], &Says::Error(says));
-    }
 }

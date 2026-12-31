@@ -4,8 +4,9 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crewlog::{
-    DEFAULT_LEASE_SECS, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, NewTask,
-    Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo, Snapshot, Store, Task,
+    DEFAULT_LEASE_SECS, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson,
+    LessonFilter, NewTask, Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo, Snapshot,
+    Store, Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -280,25 +281,19 @@ struct GetFailure {
     id: String,
 }
 
-/// An event sent by a writer. Its id is chosen by the writer.
+/// Refuses a field it does not know, and so a `ts`, as `ReportFailure` does.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddFailureEvent {
     id: String,
     failure: String,
-    ts: i64,
     what: String,
     author: String,
     result: String,
 }
 
-impl From<AddFailureEvent> for FailureEvent {
-    fn from(e: AddFailureEvent) -> Self {
-        FailureEvent::new(e.id, e.failure, e.ts, e.what, e.author, e.result)
-    }
-}
-
-/// A lesson sent by a writer. It always starts as `new` with both counts at zero.
+/// Refuses a field it does not know, as `CreateTask` does: a client cannot say what state
+/// its lesson is in. `paths` must be there, since a lesson without any is for the whole repo.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProposeLesson {
@@ -307,25 +302,17 @@ struct ProposeLesson {
     repo: String,
     paths: Vec<String>,
     text: String,
-    #[serde(default)]
     test: Option<String>,
 }
 
-impl From<ProposeLesson> for Lesson {
-    fn from(l: ProposeLesson) -> Self {
-        let mut lesson = Lesson::new(l.id, l.failure, l.repo, l.paths, l.text);
-        lesson.test = l.test;
-        lesson
-    }
-}
-
-/// Lessons of one repo, optionally only those that apply to any of `paths`.
+/// Refuses a field it does not know, as `CreateTask` does.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListLessons {
     repo: String,
-    #[serde(default)]
     paths: Option<Vec<String>>,
+    after: Option<String>,
+    limit: Option<i64>,
 }
 
 fn now() -> i64 {
@@ -426,18 +413,6 @@ fn lesson_json(l: &Lesson) -> Value {
     json!({"id": l.id, "failure": l.failure, "repo": l.repo, "paths": l.paths,
         "text": l.text, "test": l.test, "state": l.state,
         "times_shown": l.times_shown, "times_failed_after": l.times_failed_after})
-}
-
-/// Whether a lesson is for `repo` and any of `paths`. A lesson without paths applies to
-/// the whole repo; no paths given means every path.
-fn lesson_matches(l: &Lesson, repo: &str, paths: Option<&[String]>) -> bool {
-    if l.repo != repo {
-        return false;
-    }
-    match paths {
-        None | Some([]) => true,
-        Some(paths) => l.paths.is_empty() || l.paths.iter().any(|p| paths.contains(p)),
-    }
 }
 
 /// How much of a list is written, in bytes, before other tasks get a turn.
@@ -676,23 +651,23 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             json!({"failure": q.store().get_failure(&id).await?.as_ref().map(failure_json)})
         }
         Request::AddFailureEvent(e) => {
-            let event: FailureEvent = e.into();
+            let event = FailureEvent::new(e.id, e.failure, now(), e.what, e.author, e.result);
             q.insert_failure_event(&event).await?;
             json!({"ok": true})
         }
         Request::ProposeLesson(l) => {
-            let lesson: Lesson = l.into();
+            let mut lesson = Lesson::new(l.id, l.failure, l.repo, l.paths, l.text);
+            lesson.test = l.test;
             q.insert_lesson(&lesson).await?;
             json!({"ok": true})
         }
         Request::ListLessons(l) => {
-            let lessons = q.store().list_lessons().await?;
-            let paths = l.paths.as_deref();
-            let lessons = lessons
-                .into_iter()
-                .filter(|lesson| lesson_matches(lesson, &l.repo, paths))
-                .collect();
-            return Ok(Reply::ListLessons(lessons));
+            let mut filter = LessonFilter::new(l.repo);
+            filter.paths = l.paths.unwrap_or_default();
+            (filter.after, filter.limit) = (l.after, l.limit);
+            return Ok(Reply::ListLessons(
+                q.store().list_lessons_for(&filter).await?,
+            ));
         }
         Request::Backup => {
             let taken_at = now();
@@ -1073,6 +1048,8 @@ mod tests {
         for id in ["open", "held", "over"] {
             q.insert_task(id, "x", 0).await.unwrap();
         }
+        let failure = Failure::new("there", "open", 0, "k", "ann", 0, "x");
+        q.insert_failure(&failure).await.unwrap();
         for (id, at) in [("held", now()), ("over", 0)] {
             assert!(q.claim_task_leased(id, "ann", 0, at, 900).await.unwrap());
         }
@@ -1105,6 +1082,10 @@ mod tests {
             r#"{"op":"cancel_task","id":"open","expected_version":0}"#.into(),
             r#"{"op":"reopen_task","id":"open","expected_version":0}"#.into(),
             r#"{"op":"report_failure","id":"f","task":"open","claim_version":0,"kind":"k","author":"ann","summary":"x"}"#
+                .into(),
+            r#"{"op":"add_failure_event","id":"e","failure":"there","what":"solved","author":"ann","result":""}"#
+                .into(),
+            r#"{"op":"propose_lesson","id":"l","failure":"there","repo":"web","paths":[],"text":"x"}"#
                 .into(),
         ] {
             let (Reply::Line(reply), _) = answer(&q, &write).await else {

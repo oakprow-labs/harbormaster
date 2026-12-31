@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
-use crewlog::{Db, Failure, FailureEvent, Lesson, Note, Store, connect};
+use crewlog::{Db, Failure, FailureEvent, Lesson, LessonFilter, Note, Store, connect};
 
 const NOTES: usize = 40;
 const LETTERS: usize = 8 * 1024;
@@ -82,7 +82,6 @@ async fn every_read_that_grows_with_the_board_leaves_the_callers_thread() {
     for board in Board::both("each") {
         let db = board.filled().await;
         let newest = Default::default();
-        let failures = Default::default();
         let left = [
             ("search", leaves_this_thread(|| db.search_notes("b")).await),
             (
@@ -94,10 +93,6 @@ async fn every_read_that_grows_with_the_board_leaves_the_callers_thread() {
             (
                 "newest notes",
                 leaves_this_thread(|| db.list_recent_notes(&newest)).await,
-            ),
-            (
-                "newest failures",
-                leaves_this_thread(|| db.list_recent_failures(&failures)).await,
             ),
             ("tasks", leaves_this_thread(|| db.list_tasks(None)).await),
             (
@@ -196,13 +191,22 @@ async fn the_lists_of_failure_memory_leave_the_callers_thread() {
             let lesson = Lesson::new(&id, &id, "web", vec![], "text");
             db.insert_lesson(&lesson).await.unwrap();
         }
+        let (newest, of_web) = (Default::default(), LessonFilter::new("web"));
         for (read, left) in [
             ("failures", leaves_this_thread(|| db.list_failures()).await),
             (
                 "events",
                 leaves_this_thread(|| db.list_failure_events("r0")).await,
             ),
+            (
+                "newest failures",
+                leaves_this_thread(|| db.list_recent_failures(&newest)).await,
+            ),
             ("lessons", leaves_this_thread(|| db.list_lessons()).await),
+            (
+                "lessons of a repo",
+                leaves_this_thread(|| db.list_lessons_for(&of_web)).await,
+            ),
         ] {
             assert!(left, "{read}, {}", board.name());
         }

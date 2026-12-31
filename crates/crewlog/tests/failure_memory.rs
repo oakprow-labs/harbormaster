@@ -3,8 +3,8 @@
 //! database in `place`.
 
 use crewlog::{
-    Db, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, SCHEMA_NUMBER, Snapshot,
-    Store,
+    Db, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, LessonFilter,
+    SCHEMA_NUMBER, Snapshot, Store,
 };
 
 mod place;
@@ -1039,6 +1039,91 @@ async fn the_newest_failures_come_first_and_can_be_those_of_one_task() {
         ] {
             assert_code(s.list_recent_failures(&bad).await, "invalid", &place);
         }
+    }
+}
+
+#[tokio::test]
+async fn the_lessons_of_a_repo_are_listed_by_path_and_page_by_page() {
+    let mut board = Snapshot::default();
+    for i in 0..450 {
+        let (repo, paths) = match i % 3 {
+            0 => ("api", vec!["src/a.rs".into()]),
+            1 if i == 400 => ("web", vec![]),
+            1 if i > 400 => ("web", vec!["src/b.rs".into(), "src/a.rs".into()]),
+            _ => ("web", vec!["src/b.rs".into()]),
+        };
+        let id = format!("l{i:03}");
+        board.lessons.push(Lesson::new(id, "f", repo, paths, "x"));
+    }
+    // In the order of the bytes these come before and after the others.
+    for id in ["B", "é"] {
+        board.lessons.push(Lesson::new(id, "f", "web", vec![], "x"));
+    }
+    board.lessons.sort_by(|a, b| a.id.cmp(&b.id));
+    let web = |lesson: &&Lesson| lesson.repo == "web";
+    let of_web: Vec<Lesson> = board.lessons.iter().filter(web).cloned().collect();
+    for place in Place::all("lessons_for") {
+        let s = place.store().await;
+        s.restore(&board, 1000).await.unwrap();
+        let name = place.name();
+        let mut filter = LessonFilter::new("web");
+        let first = s.list_lessons_for(&filter).await.unwrap();
+        assert_eq!(first, of_web[..20], "{name}");
+
+        filter.limit = Some(200);
+        let mut paged = Vec::new();
+        loop {
+            let page = s.list_lessons_for(&filter).await.unwrap();
+            assert!(page.len() <= 200, "{name}");
+            filter.after = page.last().map(|l| l.id.clone());
+            let last = page.len() < 200;
+            paged.extend(page);
+            if last {
+                break;
+            }
+        }
+        assert_eq!(paged, of_web, "{name}");
+
+        let mut filter = LessonFilter::new("web");
+        filter.paths = vec!["src/a.rs".into(), "src/none.rs".into()];
+        let for_a: Vec<Lesson> = of_web
+            .iter()
+            .filter(|l| l.paths.is_empty() || l.paths.len() == 2)
+            .cloned()
+            .collect();
+        assert_eq!(s.list_lessons_for(&filter).await.unwrap(), for_a, "{name}");
+        filter.limit = Some(3);
+        assert_eq!(s.list_lessons_for(&filter).await.unwrap(), for_a[..3]);
+        filter.limit = Some(0);
+        assert!(s.list_lessons_for(&filter).await.unwrap().is_empty());
+        for other in ["Web", "none", ""] {
+            let none = s.list_lessons_for(&LessonFilter::new(other)).await;
+            assert!(none.unwrap().is_empty(), "{name}: {other}");
+        }
+
+        let mut bad = vec![LessonFilter::new("a\0")];
+        for limit in [-1, 201] {
+            let mut filter = LessonFilter::new("web");
+            filter.limit = Some(limit);
+            bad.push(filter);
+        }
+        let mut after = LessonFilter::new("web");
+        after.after = Some("\0".into());
+        bad.push(after);
+        for filter in bad {
+            assert_code(s.list_lessons_for(&filter).await, "invalid", &place);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_event_is_read_by_its_id() {
+    for place in Place::all("event_by_id") {
+        let s = with_failure(&place).await;
+        let e = event("e", "f");
+        s.insert_failure_event(&e).await.unwrap();
+        assert_eq!(s.get_failure_event("e").await.unwrap(), Some(e));
+        assert_eq!(s.get_failure_event("E").await.unwrap(), None);
     }
 }
 

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
 use harbormaster_client::{
-    Client, Created, Error, Failure, FailureFile, FailureFilter, NewTask, Note, NoteFilter,
-    NoteSummary,
+    Client, Created, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson,
+    LessonFilter, NewTask, Note, NoteFilter, NoteSummary,
 };
 
 async fn start() -> Client {
@@ -571,82 +571,53 @@ async fn failures_are_reported_read_and_listed() {
     );
 }
 
+fn refused_as(result: Result<(), Error>, wanted: &str) {
+    assert!(
+        matches!(&result, Err(Error::Refused { code, .. }) if code == wanted),
+        "{result:?}"
+    );
+}
+
 #[tokio::test]
-async fn events_and_lessons_round_trip_and_repeats_are_safe() {
-    use harbormaster_client::{Failure, FailureEvent, Lesson};
+async fn events_and_lessons_are_sent_and_the_lessons_of_a_repo_listed() {
     let mut c = start().await;
     c.insert_task("t1", "x").await.unwrap();
     let f = Failure::new("f1", "t1", 1, "test", "ann", "broke");
     c.report_failure(&f).await.unwrap();
 
-    let event = FailureEvent::new("e1", "f1", 20, "replayed", "ann", "same again");
+    let mut event = FailureEvent::new("e1", "f1", "replayed", "ann", "same again");
     c.add_failure_event(&event).await.unwrap();
     c.add_failure_event(&event).await.unwrap();
-    let mut other_event = event.clone();
-    other_event.result = "different".into();
-    let err = c.add_failure_event(&other_event).await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Refused { code, message } if code == "already_exists" && message.contains("result")),
-        "{err:?}"
-    );
+    event.result = "different".into();
+    refused_as(c.add_failure_event(&event).await, "already_exists");
+    let event = FailureEvent::new("e2", "missing", "solved", "ann", "");
+    refused_as(c.add_failure_event(&event).await, "no_such_failure");
 
     let mut lesson = Lesson::new("l1", "f1", "web", vec!["src/a.rs".into()], "check it");
     lesson.test = Some("t_login".into());
+    // Only the server says how a lesson does.
+    let mut sent = lesson.clone();
+    (sent.state, sent.times_shown) = ("active".into(), 7);
+    c.propose_lesson(&sent).await.unwrap();
     c.propose_lesson(&lesson).await.unwrap();
-    c.propose_lesson(&lesson).await.unwrap();
-    let mut other = lesson.clone();
-    other.text = "different".into();
-    let err = c.propose_lesson(&other).await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Refused { code, message } if code == "already_exists" && message.contains("text")),
-        "{err:?}"
-    );
-    let mut second = Lesson::new("l2", "f1", "api", vec!["src/a.rs".into()], "other repo");
-    second.state = "active".into();
-    c.propose_lesson(&second).await.unwrap();
-    let mut third = Lesson::new("l3", "f1", "web", vec!["src/b.rs".into()], "other path");
-    third.state = "parked".into();
-    c.propose_lesson(&third).await.unwrap();
-    let mut whole_repo = Lesson::new("l4", "f1", "web", vec![], "whole repo");
-    whole_repo.state = "active".into();
-    c.propose_lesson(&whole_repo).await.unwrap();
+    let everywhere = Lesson::new("l2", "f1", "web", vec![], "whole repo");
+    let elsewhere = Lesson::new("l3", "f1", "web", vec!["src/b.rs".into()], "other path");
+    let other_repo = Lesson::new("l4", "f1", "api", vec!["src/a.rs".into()], "other repo");
+    for l in [&everywhere, &elsewhere, &other_repo] {
+        c.propose_lesson(l).await.unwrap();
+    }
+    sent.text = "different".into();
+    refused_as(c.propose_lesson(&sent).await, "already_exists");
+    let missing = Lesson::new("l9", "missing", "web", vec![], "x");
+    refused_as(c.propose_lesson(&missing).await, "no_such_failure");
 
-    let mut expected_whole = whole_repo.clone();
-    expected_whole.state = "new".into();
-    let mut expected_third = third.clone();
-    expected_third.state = "new".into();
-    let got = c
-        .list_lessons("web", &["src/a.rs".to_string()])
-        .await
-        .unwrap();
-    assert_eq!(got, [lesson.clone(), expected_whole.clone()]);
-    assert_eq!(got[0].state, "new");
-    let got = c
-        .list_lessons("web", &["src/b.rs".to_string()])
-        .await
-        .unwrap();
-    assert_eq!(got, [expected_third.clone(), expected_whole.clone()]);
-    let got = c.list_lessons("web", &[]).await.unwrap();
-    assert_eq!(got, [lesson.clone(), expected_third, expected_whole]);
-    let got = c
-        .list_lessons("api", &["src/a.rs".to_string()])
-        .await
-        .unwrap();
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].id, "l2");
-    assert_eq!(got[0].state, "new", "a lesson always starts as new");
-
-    let missing = FailureEvent::new("e2", "missing", 1, "solved", "ann", "");
-    let err = c.add_failure_event(&missing).await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Refused { code, .. } if code == "no_such_failure"),
-        "{err:?}"
-    );
-    let mut bad = Lesson::new("l9", "missing", "web", vec![], "x");
-    bad.failure = "missing".into();
-    let err = c.propose_lesson(&bad).await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Refused { code, .. } if code == "no_such_failure"),
-        "{err:?}"
-    );
+    let mut filter = LessonFilter::new("web");
+    let all = c.list_lessons(&filter).await.unwrap();
+    assert_eq!(all, [lesson.clone(), everywhere.clone(), elsewhere.clone()]);
+    filter.paths = vec!["src/a.rs".into()];
+    let for_a = c.list_lessons(&filter).await.unwrap();
+    assert_eq!(for_a, [lesson, everywhere.clone()]);
+    filter.paths.clear();
+    (filter.after, filter.limit) = (Some("l1".into()), Some(1));
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), [everywhere]);
 }
