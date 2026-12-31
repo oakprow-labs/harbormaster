@@ -410,6 +410,13 @@ async fn rows_that_cannot_be_restored_are_refused_before_anything_is_made() {
             ),
             (vec![bad_event.clone()], "`what` must be one of"),
             (vec![bad_lesson.clone()], "`state` must be one of"),
+            (
+                vec![
+                    SnapshotRow::TaskEnd(TaskEnd::new("t", 2, "failed")),
+                    SnapshotRow::TaskEnd(TaskEnd::new("t", 1, "cancelled")),
+                ],
+                "order",
+            ),
         ] {
             let result = s.restore_rows(&mut Passes::all(&rows), NOW).await;
             assert!(

@@ -657,6 +657,36 @@ fn an_existing_file_is_not_overwritten() {
 }
 
 #[test]
+fn an_existing_file_is_refused_before_the_server_is_asked() {
+    let dir = Dir::new("exists-first");
+    let file = dir.file("board");
+    std::fs::write(&file, "mine").unwrap();
+    // Below the ports that the system hands out, so no other test's server or client gets
+    // it meanwhile. Looked at without binding it: a program that another test is just
+    // starting would keep a copy of that listener, which holds the port.
+    let closed = (0..5)
+        .map(|attempt| {
+            let port = 20_000 + (std::process::id() * 5 + attempt) % 10_000;
+            format!("127.0.0.1:{port}")
+        })
+        .find(|addr| TcpStream::connect(addr).is_err())
+        .expect("a port on which nothing listens");
+    let error = fails(&["backup", &closed, &file]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[test]
+fn a_backup_leaves_only_the_file() {
+    let dir = Dir::new("backup-only");
+    let server = Server::start("turso://:memory:");
+    let file = dir.file("board");
+    succeeds(&["backup", &server.addr, &file]);
+    assert_eq!(dir.names(), ["board"]);
+    assert_eq!(read(&file), Snapshot::default());
+}
+
+#[test]
 fn a_file_that_comes_while_the_backup_runs_is_not_overwritten() {
     let dir = Dir::new("late");
     let file = dir.file("board");
@@ -1351,6 +1381,40 @@ fn a_restore_into_memory_leaves_nothing_behind() {
     assert!(out.status.success(), "{}", said(&out));
     let told = String::from_utf8(out.stdout).unwrap();
     assert!(told.contains("3 tasks and 3 notes"), "{told}");
+    assert_eq!(dir.names(), ["board"]);
+}
+
+#[test]
+fn a_restore_into_an_existing_database_leaves_no_wal() {
+    let dir = Dir::new("wal");
+    let file = dir.file("board");
+    let board = large_board(3);
+    write(&file, &board);
+    let database = Database::new("turso").unwrap();
+    let path = database.file().unwrap();
+    run(async {
+        let db = connect(&database.url).await.unwrap();
+        db.migrate().await.unwrap();
+    });
+    let wal = format!("{}-wal", path.display());
+    let wal_size = || std::fs::metadata(&wal).map_or(0, |m| m.len());
+    assert!(wal_size() > 0, "the WAL should have grown");
+    succeeds(&["restore", &file, &database.url]);
+    assert_eq!(wal_size(), 0);
+    assert_eq!(without_versions(database.board()), board);
+}
+
+#[test]
+fn a_restore_into_memory_creates_no_file() {
+    let dir = Dir::new("memory-file");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let out = Command::new(PROGRAM)
+        .current_dir(&dir.0)
+        .args(["restore", &file, "turso://:memory:"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
     assert_eq!(dir.names(), ["board"]);
 }
 
