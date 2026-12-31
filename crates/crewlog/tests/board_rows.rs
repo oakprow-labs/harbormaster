@@ -654,3 +654,40 @@ async fn tasks_keep_their_blockers_in_a_database_with_another_encoding() {
         assert_eq!(blockers, expected.map(|(id, on)| (id, on.to_owned())));
     }
 }
+
+/// A source that turns a row invalid after the check before the database is touched must
+/// still be refused, not written.
+#[tokio::test]
+async fn a_row_that_turns_invalid_after_the_check_keeps_nothing() {
+    for place in Place::all("turn_invalid") {
+        let s = place.unmigrated().await;
+        let valid = SnapshotRow::Task {
+            task: Task::new("t", "x"),
+            blocked_by: vec![],
+        };
+        let mut waiting = Task::new("t", "x");
+        waiting.state = "waiting".into();
+        let invalid = SnapshotRow::Task {
+            task: waiting,
+            blocked_by: vec![],
+        };
+        let passes = vec![
+            good(&[valid]),
+            good(std::slice::from_ref(&invalid)),
+            good(&[invalid]),
+        ];
+        let result = s.restore_rows(&mut Passes::new(passes), NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Refused { code, message })
+                if code == "invalid" && message.contains("`waiting`")),
+            "{}: {result:?}",
+            place.name()
+        );
+        assert_eq!(
+            s.snapshot().await.unwrap(),
+            Snapshot::default(),
+            "{}",
+            place.name()
+        );
+    }
+}

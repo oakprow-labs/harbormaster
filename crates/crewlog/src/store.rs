@@ -401,8 +401,11 @@ impl<'a> Restored<'a> {
     }
 
     pub(crate) fn next(&mut self) -> Result<Option<SnapshotRow>, Error> {
-        let row = self.rows.next_row().map_err(Error::Backend)?;
-        Ok(row.map(|row| row.restored(self.now)))
+        let Some(row) = self.rows.next_row().map_err(Error::Backend)? else {
+            return Ok(None);
+        };
+        row.check()?;
+        Ok(Some(row.restored(self.now)))
     }
 
     /// Compares the next row, or the end, with what the database gave.

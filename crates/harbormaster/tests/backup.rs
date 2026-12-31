@@ -934,3 +934,16 @@ fn a_refused_failure_memory_row_is_named() {
     let (_, reason) = bad_line(&sealed_with(&[header, lesson], counts));
     assert!(reason.starts_with("lesson l7: "), "{reason}");
 }
+
+/// A task that waits for another is stored as `open`, with its links; `waiting` is only
+/// what a reader works out. A file that names it as a state is refused.
+#[test]
+fn a_task_that_is_waiting_is_refused_in_a_file() {
+    let task = r#"{"task":{"id":"t","title":"x","state":"waiting","version":0}}"#;
+    let (line, reason) = bad_line(&sealed(&[rows()[0], task], 1, 0));
+    assert_eq!(line, 2);
+    assert_eq!(
+        reason,
+        "the state `waiting` is not stored; it follows from `links`"
+    );
+}
