@@ -21,4 +21,4 @@ tokio = { version = "1.54.2", features = ["net", "io-util", "time"] }
 [dev-dependencies]
 crewlog = { version = "=0.2.0-alpha.2", path = "../crewlog" }
 harbormaster = { version = "=0.2.0-alpha.2", path = "../harbormaster" }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "test-util"] }

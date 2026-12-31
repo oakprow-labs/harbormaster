@@ -44,13 +44,13 @@ pub enum Error {
     },
     /// The connection was not made, or a call did not finish, within the limit
     /// set with [`Client::connect_with_limit`] or [`Client::set_call_limit`].
-    /// A call that timed out left its connection unusable; connect again.
+    /// After a call, the connection is unusable. The server may have done what was
+    /// asked, or may still do it, so look at the board before repeating a write.
     TimedOut {
         /// The limit that ran out.
         limit: Duration,
-        /// Whether a request was sent and may have changed the board. This is
-        /// false for a connection that was not made, and true for a call that
-        /// timed out after sending its request.
+        /// False if the connection was not made: nothing was sent. True for every
+        /// call, also for one that only reads.
         may_have_changed: bool,
     },
 }
@@ -78,7 +78,7 @@ impl std::fmt::Display for Error {
                 may_have_changed: true,
             } => write!(
                 f,
-                "no reply within {limit:?}; the request was sent, so a change may have happened; connect again"
+                "no answer within {limit:?}; the request may have reached the server, so a change may have happened: connect again and look before repeating it"
             ),
         }
     }
@@ -287,9 +287,13 @@ impl Client {
         Self::connect_with_limit(addr, None).await
     }
 
-    /// Connects to the server at `addr`, waiting at most `limit`; `None`, the
-    /// default, is no limit. A connection that is not made in time gives
-    /// [`Error::TimedOut`] with `may_have_changed` false: nothing was sent.
+    /// Connects to the server at `addr`, waiting at most `limit`; `None` is no
+    /// limit. A connection that is not made in time is [`Error::TimedOut`]. The
+    /// calls have a limit of their own: [`set_call_limit`](Self::set_call_limit).
+    ///
+    /// # Panics
+    ///
+    /// With a limit, if the tokio runtime has no timers (`enable_time`).
     pub async fn connect_with_limit(
         addr: SocketAddr,
         limit: Option<Duration>,
@@ -321,10 +325,17 @@ impl Client {
         self.reply_limit = limit;
     }
 
-    /// Sets the longest each call may take, from sending its request until its
-    /// reply is read; `None`, the default, is no limit. A call that runs over
-    /// gives [`Error::TimedOut`] with `may_have_changed` true, because its
-    /// request was sent, and leaves the connection unusable: connect again.
+    /// Sets the longest each later call may take, from sending its request until
+    /// its whole reply is read; `None`, the default, is no limit. A call that runs
+    /// over is [`Error::TimedOut`], and nothing is sent again.
+    ///
+    /// The limit also ends a healthy call that is slow, such as a long list or a
+    /// write that waits for others, so leave room for those.
+    ///
+    /// # Panics
+    ///
+    /// With a limit, the calls panic if the tokio runtime has no timers
+    /// (`enable_time`).
     pub fn set_call_limit(&mut self, limit: Option<Duration>) {
         self.call_limit = limit;
     }
