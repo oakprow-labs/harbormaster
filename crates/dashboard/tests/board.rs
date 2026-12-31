@@ -113,6 +113,15 @@ impl Fake {
         acts: impl IntoIterator<Item = Act>,
         notes: Vec<u8>,
     ) -> Self {
+        Self::start_with_replies(addr, acts, notes.clone(), notes).await
+    }
+
+    async fn start_with_replies(
+        addr: SocketAddr,
+        acts: impl IntoIterator<Item = Act>,
+        last: Vec<u8>,
+        recent: Vec<u8>,
+    ) -> Self {
         let clock = StoppedClock::new();
         let listener = TcpListener::bind(addr).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -120,7 +129,13 @@ impl Fake {
         Self {
             addr,
             seen,
-            server: tokio::spawn(serve(listener, acts.into_iter().collect(), notes, record)),
+            server: tokio::spawn(serve(
+                listener,
+                acts.into_iter().collect(),
+                last,
+                recent,
+                record,
+            )),
             _clock: clock,
         }
     }
@@ -153,7 +168,8 @@ impl Fake {
 async fn serve(
     listener: TcpListener,
     acts: Vec<Act>,
-    notes: Vec<u8>,
+    last: Vec<u8>,
+    recent: Vec<u8>,
     record: watch::Sender<Vec<usize>>,
 ) {
     let mut acts = acts.into_iter();
@@ -164,8 +180,12 @@ async fn serve(
             if !matches!(stream.read_line(&mut request).await, Ok(1..)) {
                 break;
             }
+            if request == "{\"op\":\"list_last_notes\"}\n" {
+                let _ = stream.write_all(&last).await;
+                continue;
+            }
             if request == "{\"limit\":200,\"op\":\"list_recent_notes\"}\n" {
-                let _ = stream.write_all(&notes).await;
+                let _ = stream.write_all(&recent).await;
                 continue;
             }
             assert_eq!(request, "{\"op\":\"list_tasks\"}\n");
@@ -442,21 +462,61 @@ mod last_notes {
         assert_eq!(shown.by_task, HashMap::from(expected));
     }
 
-    /// At the limit of the request there may be older notes that did not come.
+    /// An older server answers the new request with an error and gives the newest 200.
+    /// At that limit there may be older notes that did not come.
     #[tokio::test(start_paused = true)]
-    async fn a_reply_of_200_notes_may_not_be_all() {
+    async fn a_reply_of_200_notes_may_not_be_all_on_an_older_server() {
+        let old = line(
+            r#"{"error":"bad request: unknown variant `list_last_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
+        );
         for (count, all) in [(0, true), (199, true), (200, false)] {
             let reply = notes(&vec![(Some("t1"), "x", None); count]);
-            let fake = fake(reply, [Act::Send(list("t1"))]).await;
+            let fake = Fake::start_with_replies(
+                "127.0.0.1:0".parse().unwrap(),
+                [Act::Send(list("t1"))],
+                old.clone(),
+                reply,
+            )
+            .await;
             let snapshot = current(fake.board().look().await);
             assert_eq!(snapshot.last_notes.as_ref().unwrap().all, all, "{count}");
         }
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_older_server_still_gives_its_newest_notes() {
+        let old = line(
+            r#"{"error":"bad request: unknown variant `list_last_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
+        );
+        let recent = notes(&[(Some("t1"), "new", Some(7))]);
+        let fake = Fake::start_with_replies(
+            "127.0.0.1:0".parse().unwrap(),
+            [Act::Send(list("t1"))],
+            old,
+            recent,
+        )
+        .await;
+        let snapshot = current(fake.board().look().await);
+        let shown = snapshot.last_notes.as_ref().unwrap();
+        assert!(shown.all);
+        assert_eq!(shown.by_task["t1"].text, "new");
+        assert_eq!(shown.by_task["t1"].received_at, Some(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_new_request_gives_the_last_note_of_every_task() {
+        for count in [0, 199, 200, 500] {
+            let reply = notes(&vec![(Some("t1"), "x", None); count]);
+            let fake = fake(reply, [Act::Send(list("t1"))]).await;
+            let snapshot = current(fake.board().look().await);
+            assert!(snapshot.last_notes.as_ref().unwrap().all, "{count}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_error_instead_of_notes_leaves_the_tasks_and_the_connection() {
         for reply in [
-            r#"{"error":"bad request: unknown variant `list_recent_notes`"}"#,
+            r#"{"error":"bad request: unknown variant `list_last_notes`"}"#,
             r#"{"error":"no","code":"invalid"}"#,
             "{}",
             r#"{"notes":[{"id":"n"}]}"#,

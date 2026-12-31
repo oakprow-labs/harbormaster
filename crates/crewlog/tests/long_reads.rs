@@ -94,6 +94,10 @@ async fn every_read_that_grows_with_the_board_leaves_the_callers_thread() {
                 "newest notes",
                 leaves_this_thread(|| db.list_recent_notes(&newest)).await,
             ),
+            (
+                "last notes",
+                leaves_this_thread(|| db.list_last_notes()).await,
+            ),
             ("tasks", leaves_this_thread(|| db.list_tasks(None)).await),
             (
                 "open tasks",

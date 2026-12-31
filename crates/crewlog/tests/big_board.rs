@@ -320,17 +320,14 @@ async fn the_repos_agree_with_the_tasks_however_they_end_and_come_back() {
     }
 }
 
-async fn has_the_index(place: &Place) -> bool {
+async fn has_index(place: &Place, name: &str) -> bool {
     let sql = match place {
         Place::Turso { .. } => "SELECT name FROM sqlite_schema WHERE type = 'index'",
         Place::Postgres { .. } => {
             "SELECT indexname::text FROM pg_indexes WHERE schemaname = current_schema()"
         }
     };
-    texts(place, sql)
-        .await
-        .iter()
-        .any(|n| n == "tasks_unfinished")
+    texts(place, sql).await.iter().any(|n| n == name)
 }
 
 /// An earlier build of this version left the same number and no index.
@@ -338,7 +335,11 @@ async fn has_the_index(place: &Place) -> bool {
 async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_index() {
     for place in Place::all("no_index") {
         let s = place.store().await;
-        assert!(has_the_index(&place).await, "{}: a new one", place.name());
+        assert!(
+            has_index(&place, "tasks_unfinished").await,
+            "{}: a new one",
+            place.name()
+        );
         s.create_task(&new_task("t", Some("web")), 0).await.unwrap();
         let before = s.snapshot().await.unwrap();
         let columns_before = columns(&place).await;
@@ -346,8 +347,43 @@ async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_in
         drop(s);
 
         let s = place.store().await;
-        assert!(has_the_index(&place).await, "{}", place.name());
+        assert!(
+            has_index(&place, "tasks_unfinished").await,
+            "{}",
+            place.name()
+        );
         assert_eq!(s.snapshot().await.unwrap(), before);
+        assert_eq!(columns(&place).await, columns_before);
+        let number = texts(&place, "SELECT CAST(version AS TEXT) FROM schema_version").await;
+        assert_eq!(number, [SCHEMA_NUMBER.to_string()]);
+        s.migrate().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn migrate_adds_the_notes_index_to_a_database_that_has_the_number_and_not_the_index() {
+    for place in Place::all("no_notes_index") {
+        let s = place.store().await;
+        assert!(
+            has_index(&place, "notes_last_by_task").await,
+            "{}: a new one",
+            place.name()
+        );
+        s.insert_task("t", "x", 0).await.unwrap();
+        let n = crewlog::Note::new("n", 1, "ann", "k", "x");
+        s.insert_note_on_task(&n, "t", 1).await.unwrap();
+        let before = s.list_last_notes().await.unwrap();
+        let columns_before = columns(&place).await;
+        place.sql(&["DROP INDEX notes_last_by_task".into()]).await;
+        drop(s);
+
+        let s = place.store().await;
+        assert!(
+            has_index(&place, "notes_last_by_task").await,
+            "{}",
+            place.name()
+        );
+        assert_eq!(s.list_last_notes().await.unwrap(), before);
         assert_eq!(columns(&place).await, columns_before);
         let number = texts(&place, "SELECT CAST(version AS TEXT) FROM schema_version").await;
         assert_eq!(number, [SCHEMA_NUMBER.to_string()]);
@@ -402,6 +438,64 @@ async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
         if newest > measure * times + Duration::from_millis(ALLOWED_MS) {
             slow.push(format!("{}: {measure:?}, then {newest:?}", place.name()));
         }
+        drop_schema(&place).await;
+    }
+    assert!(slow.is_empty(), "{slow:#?}");
+}
+
+/// The last note of each task must not mean reading all notes of the board.
+#[tokio::test]
+async fn the_last_notes_do_not_grow_with_the_number_of_notes() {
+    let mut slow = Vec::new();
+    for place in timed_places("last") {
+        let s = place.store().await;
+        let postgres = matches!(place, Place::Postgres { .. });
+        for i in 1..=10 {
+            s.insert_task(&format!("t{i}"), "x", 0).await.unwrap();
+            let note = crewlog::Note::new(format!("small{i}"), i, "ann", "k", "body");
+            s.insert_note_on_task(&note, &format!("t{i}"), i)
+                .await
+                .unwrap();
+        }
+        let mut least = [Duration::MAX; 2];
+        for _ in 0..SAMPLES {
+            let small = timed(async {
+                let got = s.list_last_notes().await.unwrap();
+                assert_eq!(got.len(), 10);
+            });
+            least[0] = least[0].min(small.await);
+        }
+        let notes = if postgres {
+            "INSERT INTO notes (id, ts, author, kind, body, task, received_at)
+             SELECT 'n' || i, i + 100, 'ann', 'k',
+                 (SELECT string_agg(md5(i || ' ' || j), '') FROM generate_series(1, 128) j),
+                 't' || ((i % 10) + 1), i
+             FROM generate_series(1, 20000) i"
+        } else {
+            "WITH RECURSIVE n (i) AS
+                 (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO notes (id, ts, author, kind, body, task, received_at)
+             SELECT 'n' || i, i + 100, 'ann', 'k', hex(zeroblob(2048)),
+                 't' || ((i % 10) + 1), i FROM n"
+        };
+        place.sql(&[notes.into()]).await;
+        if postgres {
+            place.sql(&["ANALYZE notes".into()]).await;
+        }
+        for _ in 0..SAMPLES {
+            let big = timed(async {
+                let got = s.list_last_notes().await.unwrap();
+                assert_eq!(got.len(), 10);
+            });
+            least[1] = least[1].min(big.await);
+        }
+        println!(
+            "{}: last notes small {:?}, big {:?}",
+            place.name(),
+            least[0],
+            least[1]
+        );
+        slow.extend(grown(&place, ["last notes"], [[least[0]], [least[1]]]));
         drop_schema(&place).await;
     }
     assert!(slow.is_empty(), "{slow:#?}");

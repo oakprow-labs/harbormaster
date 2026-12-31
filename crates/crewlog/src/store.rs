@@ -781,6 +781,10 @@ pub trait Store {
         &self,
         filter: &NoteFilter,
     ) -> impl Future<Output = Result<Vec<NoteSummary>, Error>> + Send;
+    /// The last note of each task that has one, newest first by `ts`, then by id in the
+    /// order of its bytes. A note without a task is not included. Each has the start of
+    /// its long texts only, as [`Store::list_recent_notes`] gives them.
+    fn list_last_notes(&self) -> impl Future<Output = Result<Vec<NoteSummary>, Error>> + Send;
     /// Records a failure. Sending the same one again changes nothing.
     ///
     /// `Error::Refused` with the code `already_exists`: another failure has the id.

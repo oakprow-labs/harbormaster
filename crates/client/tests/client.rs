@@ -48,6 +48,30 @@ async fn notes_round_trip_and_can_be_counted_and_searched() {
 }
 
 #[tokio::test]
+async fn last_notes_round_trip_one_per_task_newest_first() {
+    let mut c = start().await;
+    for task in ["t1", "t2"] {
+        c.create_task(&NewTask::new(task, "x", "ann"))
+            .await
+            .unwrap();
+    }
+    for (id, task, ts) in [("a", "t1", 1), ("b", "t1", 2), ("c", "t2", 3)] {
+        let note = Note::new(id, ts, "ann", "k", format!("body {id}"));
+        c.insert_note_on_task(&note, task).await.unwrap();
+    }
+    c.insert_note(&Note::new("loose", 9, "ann", "k", "loose"))
+        .await
+        .unwrap();
+    let got = c.list_last_notes().await.unwrap();
+    let ids: Vec<_> = got.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["c", "b"]);
+    assert_eq!(got[1].task.as_deref(), Some("t1"));
+    assert_eq!(got[1].body_start, "body b");
+    assert_eq!(got[1].body_bytes, 6);
+    assert!(got[1].received_at.is_some());
+}
+
+#[tokio::test]
 async fn a_repeated_note_id_is_a_no_op_and_the_first_note_stays() {
     let mut c = start().await;
     c.insert_note(&Note::new("n1", 1, "a", "k", "first"))

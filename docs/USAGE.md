@@ -38,6 +38,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"list_notes","task":"t1"}  -> {"notes":[...]}   (the notes on this task, by `ts`)
 {"op":"list_recent_notes"}  -> {"notes":[...]}   (the newest 20 notes, each with the start of its body)
 {"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}  -> {"notes":[...]}
+{"op":"list_last_notes"}                         -> {"notes":[...]}   (the last note of each task that has one)
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
@@ -234,6 +235,8 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - `limit` is 20 when left out and at most 200. Another number is refused as `invalid`, as is U+0000 in a filter. There is no way to get further back.
 - It refuses a field it does not know. A server without it answers `unknown variant`.
 - In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. For an MCP session it is `note_list`.
+
+`list_last_notes` gives the last note of each task that has one, newest first, with the same fields as `list_recent_notes` ([ADR 0199](adr/0199-the-last-note-of-each-task.md)). It takes no fields, refuses a field it does not know, and leaves out notes without a task. A server without it answers `unknown variant`. In Rust it is `list_last_notes`, in the client and in `crewlog`.
 
 ### Failures
 The server records by itself that a claim was finished as `failed`, or ran out and was taken from its owner ([ADR 0190](adr/0190-the-server-writes-failure-records.md)). Whoever knows why it failed can add that with `report_failure` ([ADR 0191](adr/0191-report-and-read-failures-over-the-wire.md)).

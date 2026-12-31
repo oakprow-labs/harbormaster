@@ -12,9 +12,9 @@ use tokio::time::{sleep, timeout};
 use crate::readers::Readers;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson,
-    LessonFilter, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo,
-    RepoLimit, RestoreRows, Restored, Snapshot, SnapshotRow, Store, Task, TaskEnd, failures, json,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, Lesson, LessonFilter,
+    Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
+    RestoreRows, Restored, Snapshot, SnapshotRow, Store, Task, TaskEnd, failures, indexes, json,
     links, numbered_placeholders,
 };
 
@@ -1022,7 +1022,10 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
 }
 
 async fn add_indexes(conn: &mut PgConnection) -> Result<(), Error> {
-    for (name, sql) in INDEXES {
+    for (table, name, sql) in indexes(" COLLATE \"C\"") {
+        if !table_exists(conn, table).await? {
+            continue;
+        }
         let there: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM pg_indexes
              WHERE schemaname = current_schema() AND indexname = $1",
@@ -1035,7 +1038,7 @@ async fn add_indexes(conn: &mut PgConnection) -> Result<(), Error> {
             continue;
         }
         let mut tx = begin_locked(conn).await?;
-        let done = execute(&mut tx, sql.into()).await;
+        let done = execute(&mut tx, sql).await;
         end(tx, done).await?;
     }
     Ok(())
@@ -1923,6 +1926,26 @@ impl Store for PgStore {
             query = query.bind(text);
         }
         read_all(query.bind(limit), &self.pool, summary).await
+    }
+
+    /// The tasks are read, and for each one the index finds its last note. Neither the
+    /// time nor the memory grows with the number of notes.
+    async fn list_last_notes(&self) -> Result<Vec<NoteSummary>, Error> {
+        let sql = format!(
+            "SELECT n.id, n.ts, left(n.author, {NOTE_START_CHARS}), left(n.kind, {NOTE_START_CHARS}),
+             n.task, n.received_at, left(n.body, {NOTE_START_CHARS}), octet_length(n.body)::bigint
+             FROM tasks t
+             CROSS JOIN LATERAL (
+                 SELECT l.id, l.ts, l.author, l.kind, l.task, l.received_at, l.body
+                 FROM notes l
+                 WHERE l.task = t.id AND l.task IS NOT NULL
+                 ORDER BY l.ts DESC, l.id COLLATE \"C\" DESC
+                 LIMIT 1
+             ) n
+             ORDER BY n.ts DESC, n.id COLLATE \"C\" DESC"
+        );
+        let query = sqlx::query(AssertSqlSafe(sql));
+        read_all(query, &self.pool, summary).await
     }
 
     async fn insert_failure(&self, f: &Failure) -> Result<(), Error> {

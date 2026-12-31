@@ -468,6 +468,54 @@ pub async fn recent_notes_of_one_second_are_in_the_byte_order_of_their_ids<S: St
     assert_eq!(got, ["\u{e9}", "b"]);
 }
 
+pub async fn last_notes_are_one_per_task_newest_first<S: Store>(s: &S) {
+    assert!(s.list_last_notes().await.unwrap().is_empty());
+    for task in ["t1", "t2", "t3", "t4", "t5", "t6"] {
+        s.insert_task(task, "x", 0).await.unwrap();
+    }
+    s.insert_note(&note("loose", 100, "on no task"), 100)
+        .await
+        .unwrap();
+    for (id, task, ts, body, arrived) in [
+        ("a1", "t1", 10, "t1 old", 101),
+        ("a2", "t1", 20, "t1 lower id", 102),
+        ("b2", "t1", 20, "t1 higher id", 103),
+        ("b1", "t2", 5, "t2 only", 104),
+        ("c1", "t3", 30, "t3 only", 105),
+    ] {
+        let n = Note::new(id, ts, "ann", "k", body);
+        s.insert_note_on_task(&n, task, arrived).await.unwrap();
+    }
+    let long = "é".repeat(201);
+    let long_body = "b".repeat(100_000);
+    let n = Note::new("long", 40, long.clone(), long.clone(), long_body);
+    s.insert_note_on_task(&n, "t5", 106).await.unwrap();
+    for (i, id) in ["b", "_x", "é", "B", "a"].into_iter().enumerate() {
+        let n = Note::new(id, 7, "ann", "k", id);
+        s.insert_note_on_task(&n, "t6", 107 + i as i64)
+            .await
+            .unwrap();
+    }
+    let got = s.list_last_notes().await.unwrap();
+    let ids: Vec<_> = got.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["long", "c1", "b2", "é", "b1"]);
+    let b2 = got.iter().find(|n| n.id == "b2").unwrap();
+    assert_eq!(
+        (
+            b2.task.as_deref(),
+            b2.received_at,
+            b2.body_start.as_str(),
+            b2.body_bytes
+        ),
+        (Some("t1"), Some(103), "t1 higher id", 12)
+    );
+    let long = got.iter().find(|n| n.id == "long").unwrap();
+    assert_eq!(long.body_start, "b".repeat(200));
+    assert_eq!(long.body_bytes, 100_000);
+    assert_eq!(long.author, "é".repeat(200));
+    assert_eq!(long.kind, "é".repeat(200));
+}
+
 pub async fn recent_notes_limit_defaults_to_20_and_is_at_most_200<S: Store>(s: &S) {
     for ts in 1..=201 {
         let id = format!("n{ts:03}");

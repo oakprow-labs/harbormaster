@@ -286,14 +286,29 @@ pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfi
      ON tasks (repo) WHERE state NOT IN ('done', 'failed', 'cancelled')";
 
 /// The indexes `migrate` makes where they are missing. None is a schema step (ADR 0151).
-pub(crate) const INDEXES: [(&str, &str); 2] = [
-    ("tasks_unfinished", UNFINISHED_INDEX),
-    // Without it, the events of one failure are found by reading those of all.
-    (
-        "failure_events_failure",
-        "CREATE INDEX IF NOT EXISTS failure_events_failure ON failure_events (failure)",
-    ),
-];
+/// Each names its table so that one whose table is missing is left alone.
+/// `id_order` follows `id` in the notes index, which Postgres needs for byte order.
+pub(crate) fn indexes(id_order: &str) -> [(&'static str, &'static str, String); 3] {
+    [
+        ("tasks", "tasks_unfinished", UNFINISHED_INDEX.to_owned()),
+        // Without it, the events of one failure are found by reading those of all.
+        (
+            "failure_events",
+            "failure_events_failure",
+            "CREATE INDEX IF NOT EXISTS failure_events_failure ON failure_events (failure)"
+                .to_owned(),
+        ),
+        // The last note of a task is the first row for its task in this index.
+        (
+            "notes",
+            "notes_last_by_task",
+            format!(
+                "CREATE INDEX IF NOT EXISTS notes_last_by_task
+                 ON notes (task, ts DESC, id{id_order} DESC) WHERE task IS NOT NULL"
+            ),
+        ),
+    ]
+}
 
 /// Whether the task that a statement inserts is in a repo that is new beside others: one
 /// that [`Store::list_repos`] did not give, while it gave another. For a `RETURNING`, where a
