@@ -730,3 +730,30 @@ async fn rows_that_come_while_a_restore_waits_for_the_lock_are_kept() {
         }
     }
 }
+
+/// The same on Turso, where a write that has begun holds up the restore but not its first look.
+#[tokio::test]
+async fn a_row_written_while_a_restore_waits_for_its_turn_is_kept() {
+    for way in WAYS {
+        for place in Place::all("turn") {
+            let Place::Turso { dir, .. } = &place else {
+                continue;
+            };
+            let s = place.store().await;
+            let writer = place::turso_connection(dir).await;
+            writer.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+            let insert =
+                "INSERT INTO tasks (id, title, state, version) VALUES ('mine', 'x', 'open', 0)";
+            writer.execute(insert, ()).await.unwrap();
+            let commit = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                writer.execute("COMMIT", ()).await.unwrap();
+            };
+            let (restored, ()) = tokio::join!(restore_odd(way, &s), commit);
+
+            assert_not_empty(restored, "1 task and 0 notes", &place);
+            let left = s.snapshot().await.unwrap();
+            assert_eq!((left.tasks.len(), left.notes.len()), (1, 0));
+        }
+    }
+}
