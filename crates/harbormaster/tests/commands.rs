@@ -394,14 +394,26 @@ fn failures_events_and_lessons_move_between_any_two_databases() {
         ] {
             assert_eq!(c.ask(&request), json!({"ok":true}), "{}", from.kind);
         }
+        // A claim that lapses records a failure of its own (ADR 0190).
+        c.ask(&json!({"op":"insert_task","id":"t2","title":"x"}));
+        let claim = json!({"op":"claim_task","id":"t2","owner":"ann","expected_version":0,
+            "ttl":0});
+        assert_eq!(c.ask(&claim)["claimed"], true, "{}", from.kind);
+        let cancel = json!({"op":"cancel_task","id":"t2","expected_version":1});
+        assert_eq!(c.ask(&cancel)["cancelled"], true, "{}", from.kind);
         let before = asks.each_ref().map(|ask| c.ask(ask));
-        assert_eq!(before[0]["failures"].as_array().unwrap().len(), 2);
+        assert_eq!(before[0]["failures"].as_array().unwrap().len(), 3);
 
         let file = files.file(from.kind);
         succeeds(&["backup", &server.addr, &file]);
         drop(server);
         let board = from.board();
-        assert_eq!((board.failures.len(), board.lessons.len()), (2, 1));
+        assert_eq!((board.failures.len(), board.lessons.len()), (3, 1));
+        assert!(
+            board.failures.iter().any(|f| f.kind == "lapsed"),
+            "{}",
+            from.kind
+        );
         assert_eq!(board.failure_events.len(), 1);
         assert_eq!(read(&file), board, "{}", from.kind);
 

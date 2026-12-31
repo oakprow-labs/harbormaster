@@ -5,8 +5,8 @@
 use std::time::{Duration, Instant};
 
 use crewlog::{
-    Error, Link, NewTask, Note, PgStore, RepoLimit, RestoreRows, SCHEMA_NUMBER, Snapshot,
-    SnapshotRow, Store, Task,
+    Error, Failure, FailureEvent, Lesson, Link, NewTask, Note, PgStore, RepoLimit, RestoreRows,
+    SCHEMA_NUMBER, Snapshot, SnapshotRow, Store, Task,
 };
 
 mod place;
@@ -579,39 +579,102 @@ async fn a_restore_that_fails_half_way_keeps_nothing_and_can_run_again() {
 /// with ids that it sorts, and so returns, in another order.
 #[tokio::test]
 async fn a_restore_that_reads_back_other_rows_keeps_nothing() {
-    for place in Place::all("changed") {
-        let s = place.unmigrated().await;
-        if matches!(place, Place::Turso { .. }) {
-            place
-                .sql(&["CREATE TABLE notes (id TEXT COLLATE NOCASE PRIMARY KEY,
-                     ts INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL,
-                     body TEXT NOT NULL)"
-                    .into()])
-                .await;
-        } else {
-            s.migrate().await.unwrap();
-            place
-                .sql(&[
-                    "CREATE FUNCTION change() RETURNS trigger LANGUAGE plpgsql AS
-                     $$ BEGIN NEW.body := 'other'; RETURN NEW; END $$"
-                        .into(),
-                    "CREATE TRIGGER change BEFORE INSERT ON notes
-                     FOR EACH ROW EXECUTE FUNCTION change()"
-                        .into(),
-                ])
-                .await;
+    for what in ["notes", "failures", "failure_events", "lessons"] {
+        for place in Place::all(&format!("changed_{what}")) {
+            let s = place.unmigrated().await;
+            if matches!(place, Place::Turso { .. }) {
+                let table = match what {
+                    "notes" => {
+                        "CREATE TABLE notes (id TEXT COLLATE NOCASE PRIMARY KEY,
+                         ts INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL,
+                         body TEXT NOT NULL)"
+                    }
+                    "failures" => {
+                        "CREATE TABLE failures (id TEXT COLLATE NOCASE PRIMARY KEY,
+                         task TEXT NOT NULL, claim_version INTEGER NOT NULL, kind TEXT NOT NULL,
+                         author TEXT NOT NULL, ts INTEGER NOT NULL, start_commit TEXT NOT NULL,
+                         fingerprint TEXT NOT NULL, summary TEXT NOT NULL, files TEXT NOT NULL,
+                         parent TEXT)"
+                    }
+                    "failure_events" => {
+                        "CREATE TABLE failure_events (id TEXT PRIMARY KEY,
+                         failure TEXT NOT NULL COLLATE NOCASE, ts INTEGER NOT NULL,
+                         what TEXT NOT NULL, author TEXT NOT NULL, result TEXT NOT NULL)"
+                    }
+                    "lessons" => {
+                        "CREATE TABLE lessons (id TEXT COLLATE NOCASE PRIMARY KEY,
+                         failure TEXT NOT NULL, repo TEXT NOT NULL, paths TEXT NOT NULL,
+                         text TEXT NOT NULL, state TEXT NOT NULL, times_shown INTEGER NOT NULL,
+                         times_failed_after INTEGER NOT NULL, test TEXT)"
+                    }
+                    _ => unreachable!(),
+                };
+                place.sql(&[table.into()]).await;
+            } else {
+                s.migrate().await.unwrap();
+                let column = match what {
+                    "notes" => "body",
+                    "failures" => "summary",
+                    "failure_events" => "result",
+                    "lessons" => "text",
+                    _ => unreachable!(),
+                };
+                place
+                    .sql(&[
+                        format!(
+                            "CREATE FUNCTION change() RETURNS trigger LANGUAGE plpgsql AS
+                             $$ BEGIN NEW.{column} := 'other'; RETURN NEW; END $$"
+                        ),
+                        format!(
+                            "CREATE TRIGGER change BEFORE INSERT ON {what}
+                             FOR EACH ROW EXECUTE FUNCTION change()"
+                        ),
+                    ])
+                    .await;
+            }
+            let mut board = Snapshot::default();
+            match what {
+                "notes" => {
+                    for id in ["B", "a"] {
+                        board.notes.push(Note::new(id, 1, "ann", "k", "b"));
+                    }
+                }
+                "failures" => {
+                    for id in ["B", "a"] {
+                        board
+                            .failures
+                            .push(Failure::new(id, "t", 1, "test", "ann", 1, "broke"));
+                    }
+                }
+                "failure_events" => {
+                    for (id, failure) in [("1", "B"), ("2", "a")] {
+                        board
+                            .failure_events
+                            .push(FailureEvent::new(id, failure, 1, "rerun", "ann", "ok"));
+                    }
+                }
+                "lessons" => {
+                    for id in ["B", "a"] {
+                        board
+                            .lessons
+                            .push(Lesson::new(id, "f", "web", vec![], "text"));
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let result = s.restore(&board, NOW).await;
+            assert!(
+                matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
+                "{what}, {}: {result:?}",
+                place.name()
+            );
+            assert_eq!(
+                s.snapshot().await.unwrap(),
+                Snapshot::default(),
+                "{what}, {}",
+                place.name()
+            );
         }
-        let mut board = Snapshot::default();
-        for id in ["B", "a"] {
-            board.notes.push(Note::new(id, 1, "ann", "k", "b"));
-        }
-        let result = s.restore(&board, NOW).await;
-        assert!(
-            matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
-            "{}: {result:?}",
-            place.name()
-        );
-        assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
     }
 }
 
