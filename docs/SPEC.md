@@ -17,6 +17,7 @@ Authentication, clustering, a web UI that changes the board, power-loss testing.
 - `harbormaster-mcp` (binary, `crates/mcp`): an MCP server on stdio that forwards to a running server ([ADR 0022](adr/0022-mcp-server.md)).
 - `harbormaster-dashboard` (binary and library, `crates/dashboard`, not published): a view-only web page of the tasks, as a program of its own ([ADR 0070](adr/0070-dashboard-listener.md)).
 - `harbormaster-waker` (binary and library, `crates/waker`, not published): starts a listed agent on its machine when an open task or a note is for it, and only while the task `harbormaster-waker-switch` is open. It does not run on Windows. [WAKER.md](WAKER.md) says how to use and stop it ([ADR 0155](adr/0155-who-is-woken-and-when-not.md), and [ADR 0157](adr/0157-commands-for-a-person-at-the-waker.md) for its commands).
+- `harbormaster-atif` (library, `crates/atif`, not published): reads logs of agent runs in the [ATIF 2](https://github.com/harbor-framework/atif) events format. It depends on no one agent program. The hand-written logs in `crates/atif/tests/data` show what a log holds.
 
 ## Data model
 Spike C schema (battle-tested), minimal on purpose. Postgres uses `BIGINT` for times and `version`; Turso uses `INTEGER`. The columns marked "2" came with schema number 2 ([ADR 0062](adr/0062-times-and-task-columns.md)); all of them can be NULL and are NULL on older rows. Extensions (indexes, an edges table, vectors) each get their own ADR; one index is in.

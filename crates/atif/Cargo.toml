@@ -1,0 +1,17 @@
+[package]
+name = "harbormaster-atif"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Reads ATIF 2 events logs of agent runs"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
