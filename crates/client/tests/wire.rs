@@ -971,3 +971,99 @@ async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open()
     c.insert_task("t1", "x").await.unwrap();
     finish(c, server);
 }
+
+#[tokio::test]
+async fn failures_are_sent_and_read_and_an_old_server_is_refused() {
+    use harbormaster_client::{Failure, FailureFile};
+    let mut f = Failure::new("f1", "t1", 2, "test", "ann", 10, "broke");
+    f.start_commit = "abc".into();
+    f.fingerprint = "fp".into();
+    f.files = vec![FailureFile::new("src/a.rs", "h1", 12)];
+    f.parent = Some("f0".into());
+    let sent = r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":2,"kind":"test","author":"ann","ts":10,"start_commit":"abc","fingerprint":"fp","summary":"broke","files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":"f0"}"#;
+    let record = r#"{"id":"f1","task":"t1","claim_version":2,"kind":"test","author":"ann","ts":10,"start_commit":"abc","fingerprint":"fp","summary":"broke","files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":"f0"}"#;
+    let leaked = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let one = leaked(format!(r#"{{"failure":{record}}}"#));
+    let cut_reply = leaked(format!(
+        r#"{{"failures":[{record}],"cut":true,"omitted":3}}"#
+    ));
+    let whole_reply = leaked(format!(r#"{{"failures":[{record}]}}"#));
+    let (mut c, server) = scripted(vec![
+        (sent, r#"{"ok":true}"#),
+        (r#"{"op":"get_failure","id":"f1"}"#, one),
+        (
+            r#"{"op":"get_failure","id":"missing"}"#,
+            r#"{"failure":null}"#,
+        ),
+        (r#"{"op":"list_failures"}"#, cut_reply),
+        (r#"{"op":"list_failures"}"#, whole_reply),
+    ])
+    .await;
+    c.report_failure(&f).await.unwrap();
+    assert_eq!(c.get_failure("f1").await.unwrap(), Some(f.clone()));
+    assert_eq!(c.get_failure("missing").await.unwrap(), None);
+    let cut = c.list_failures().await.unwrap();
+    assert_eq!(cut.failures, [f.clone()]);
+    assert!(cut.cut);
+    assert_eq!(cut.omitted, 3);
+    let whole = c.list_failures().await.unwrap();
+    assert_eq!(whole.failures, [f.clone()]);
+    assert!(!whole.cut);
+    assert_eq!(whole.omitted, 0);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_client_against_an_old_server_reports_the_unknown_variant_for_failures() {
+    let old = |op: &str| -> &'static str {
+        Box::leak(
+            format!(
+                r#"{{"error":"bad request: unknown variant `{op}`, expected one of `insert_note`, `insert_task` at line 1 column 1"}}"#
+            )
+            .into_boxed_str(),
+        )
+    };
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"ann","ts":1,"start_commit":"","fingerprint":"","summary":"broke","files":[],"parent":null}"#,
+            old("report_failure"),
+        ),
+        (r#"{"op":"list_failures"}"#, old("list_failures")),
+        (r#"{"op":"get_failure","id":"f1"}"#, old("get_failure")),
+    ])
+    .await;
+    let f = harbormaster_client::Failure::new("f1", "t1", 1, "test", "ann", 1, "broke");
+    for (result, op) in [
+        (c.report_failure(&f).await, "report_failure"),
+        (c.list_failures().await.map(|_| ()), "list_failures"),
+        (c.get_failure("f1").await.map(|_| ()), "get_failure"),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, Error::Server(m) if m.contains(&format!("unknown variant `{op}`"))),
+            "{op}: {err:?}"
+        );
+    }
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_failure_list_with_a_bad_cut_is_a_protocol_error() {
+    let list = r#"{"op":"list_failures"}"#;
+    let (mut c, server) = scripted(vec![
+        (list, r#"{"failures":[],"cut":"yes"}"#),
+        (list, r#"{"failures":[],"omitted":"3"}"#),
+        (list, r#"{"failures":[],"cut":true,"omitted":1}"#),
+    ])
+    .await;
+    for _ in 0..2 {
+        let got = c.list_failures().await;
+        assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+        assert!(c.is_usable());
+    }
+    let got = c.list_failures().await.unwrap();
+    assert!(got.cut);
+    assert_eq!(got.omitted, 1);
+    finish(c, server);
+}

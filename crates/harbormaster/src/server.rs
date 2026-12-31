@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crewlog::{
-    DEFAULT_LEASE_SECS, Error, NewTask, Note, NoteFilter, NoteSummary, Repo, Snapshot, Store, Task,
+    DEFAULT_LEASE_SECS, Error, Failure, FailureFile, NewTask, Note, NoteFilter, NoteSummary, Repo,
+    Snapshot, Store, Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -103,6 +104,9 @@ enum Request {
     ReopenTask(TaskAtVersion),
     SetRepoLimit(SetRepoLimit),
     ListRepos(ListRepos),
+    ReportFailure(ReportFailure),
+    ListFailures(ListFailures),
+    GetFailure(GetFailure),
     Backup,
 }
 
@@ -202,6 +206,69 @@ struct SetRepoLimit {
 #[serde(deny_unknown_fields)]
 struct ListRepos {}
 
+/// A failure record sent by a writer. Optional parts may be left out or null.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportFailure {
+    id: String,
+    task: String,
+    claim_version: i64,
+    kind: String,
+    author: String,
+    ts: i64,
+    #[serde(default)]
+    start_commit: Option<String>,
+    #[serde(default)]
+    fingerprint: Option<String>,
+    summary: String,
+    #[serde(default)]
+    files: Option<Vec<ReportedFailureFile>>,
+    #[serde(default)]
+    parent: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportedFailureFile {
+    name: String,
+    hash: String,
+    size: i64,
+}
+
+impl From<ReportFailure> for Failure {
+    fn from(f: ReportFailure) -> Self {
+        let mut failure = Failure::new(
+            f.id,
+            f.task,
+            f.claim_version,
+            f.kind,
+            f.author,
+            f.ts,
+            f.summary,
+        );
+        failure.start_commit = f.start_commit.unwrap_or_default();
+        failure.fingerprint = f.fingerprint.unwrap_or_default();
+        failure.files = f
+            .files
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| FailureFile::new(file.name, file.hash, file.size))
+            .collect();
+        failure.parent = f.parent;
+        failure
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListFailures {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetFailure {
+    id: String,
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -285,6 +352,53 @@ fn task_json(t: &Task) -> Value {
 
 fn repo_json(r: &Repo) -> Value {
     json!({"repo": r.repo, "limit": r.limit, "claimed": r.claimed})
+}
+
+fn failure_file_json(f: &FailureFile) -> Value {
+    json!({"name": f.name, "hash": f.hash, "size": f.size})
+}
+
+fn failure_json(f: &Failure) -> Value {
+    let files: Vec<Value> = f.files.iter().map(failure_file_json).collect();
+    json!({"id": f.id, "task": f.task, "claim_version": f.claim_version,
+        "kind": f.kind, "author": f.author, "ts": f.ts,
+        "start_commit": f.start_commit, "fingerprint": f.fingerprint,
+        "summary": f.summary, "files": files, "parent": f.parent})
+}
+
+/// The most failures a list reply carries, and the most bytes it may take.
+pub const MAX_FAILURE_LIST: usize = 200;
+pub const MAX_FAILURE_LIST_BYTES: usize = 256 * 1024;
+
+/// Bounds a list of failures in id order. When rows are left out, the reply says
+/// `cut` and how many were `omitted`.
+fn failure_list_json(failures: &[Failure]) -> Value {
+    // Room for `{"failures":[` and `],"cut":true,"omitted":...}` around the rows.
+    const REPLY_OVERHEAD: usize = 64;
+    let mut rows: Vec<Value> = Vec::new();
+    let mut bytes = 0usize;
+    let mut omitted = 0usize;
+    for (i, failure) in failures.iter().enumerate() {
+        if rows.len() == MAX_FAILURE_LIST {
+            omitted = failures.len() - i;
+            break;
+        }
+        let row = failure_json(failure);
+        let row_bytes = serde_json::to_string(&row).map_or(0, |s| s.len());
+        let add = row_bytes + usize::from(!rows.is_empty());
+        if !rows.is_empty() && bytes + add > MAX_FAILURE_LIST_BYTES - REPLY_OVERHEAD {
+            omitted = failures.len() - i;
+            break;
+        }
+        bytes += add;
+        rows.push(row);
+    }
+    let mut reply = json!({"failures": rows});
+    if omitted > 0 {
+        reply["cut"] = json!(true);
+        reply["omitted"] = json!(omitted);
+    }
+    reply
 }
 
 /// How much of a list is written, in bytes, before other tasks get a turn.
@@ -505,6 +619,18 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::ListRepos(ListRepos {}) => {
             return Ok(Reply::ListRepos(q.store().list_repos(now()).await?));
+        }
+        Request::ReportFailure(f) => {
+            let failure: Failure = f.into();
+            q.insert_failure(&failure).await?;
+            json!({"ok": true})
+        }
+        Request::GetFailure(GetFailure { id }) => {
+            json!({"failure": q.store().get_failure(&id).await?.as_ref().map(failure_json)})
+        }
+        Request::ListFailures(ListFailures {}) => {
+            let failures = q.store().list_failures().await?;
+            return Ok(Reply::Line(failure_list_json(&failures)));
         }
         Request::Backup => {
             let taken_at = now();
@@ -1033,6 +1159,72 @@ mod tests {
         let blind = q.clone().reading(no_tables);
         assert_eq!(create(&blind, "wEb").await, json!({"created": true}));
         assert!(q.store().get_task("wEb").await.unwrap().is_some());
+    }
+
+    fn row_size(f: &Failure) -> usize {
+        serde_json::to_string(&failure_json(f)).unwrap().len()
+    }
+
+    /// A valid failure whose encoded row is exactly `target` bytes long.
+    fn failure_of_size(id: &str, target: usize) -> Failure {
+        let mut f = Failure::new(id, "t1", 0, "k", "a", 0, "x");
+        f.files = (0..32)
+            .map(|i| FailureFile::new(format!("n{i}"), "h", 0))
+            .collect();
+        let mut extra = target - row_size(&f);
+        for step in 0.. {
+            let mut grew = false;
+            let grow = |value: &mut String, max: usize, extra: &mut usize| {
+                let take = (*extra).min(max - value.len());
+                value.push_str(&"x".repeat(take));
+                *extra -= take;
+                take > 0
+            };
+            match step {
+                0 => grew |= grow(&mut f.summary, 1024, &mut extra),
+                1..=32 => {
+                    let file = &mut f.files[step - 1];
+                    grew |= grow(&mut file.name, 1024, &mut extra);
+                }
+                33..=64 => {
+                    let file = &mut f.files[step - 33];
+                    grew |= grow(&mut file.hash, 200, &mut extra);
+                }
+                65 => grew |= grow(&mut f.kind, 200, &mut extra),
+                66 => grew |= grow(&mut f.author, 200, &mut extra),
+                67 => grew |= grow(&mut f.start_commit, 200, &mut extra),
+                68 => grew |= grow(&mut f.fingerprint, 200, &mut extra),
+                _ => break,
+            }
+            if !grew && extra == 0 {
+                break;
+            }
+        }
+        assert_eq!(extra, 0, "cannot make a row of {target} bytes");
+        assert_eq!(row_size(&f), target);
+        f
+    }
+
+    /// The cut fields themselves fit in the limit, so a reply cut by bytes stays within it.
+    #[test]
+    fn a_failure_list_cut_by_bytes_stays_within_its_limit() {
+        let mut failures: Vec<Failure> = (0..6)
+            .map(|i| failure_of_size(&format!("f{i}"), 40_000))
+            .collect();
+        let used: usize = failures.iter().map(row_size).sum::<usize>() + failures.len() - 1;
+        let target = MAX_FAILURE_LIST_BYTES - 4 - used;
+        failures.push(failure_of_size("f6", target));
+        failures.push(Failure::new("f7", "t1", 0, "k", "a", 0, "x"));
+        let reply = failure_list_json(&failures);
+        let line = serde_json::to_string(&reply).unwrap();
+        assert!(
+            line.len() <= MAX_FAILURE_LIST_BYTES,
+            "reply is {} bytes, limit {}",
+            line.len(),
+            MAX_FAILURE_LIST_BYTES
+        );
+        assert_eq!(reply["cut"], true);
+        assert_eq!(reply["omitted"], 2);
     }
 
     #[tokio::test]

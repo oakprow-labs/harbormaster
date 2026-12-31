@@ -387,6 +387,13 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
             "expected_version:integer id:string",
             json!(["id", "expected_version"]),
         ),
+        (
+            "failure_report",
+            "author:string claim_version:integer files:array fingerprint:string id:string kind:string parent:[string,null] start_commit:string summary:string task:string ts:integer",
+            json!(["task", "claim_version", "kind", "author", "summary"]),
+        ),
+        ("failure_list", "", json!([])),
+        ("failure_get", "id:string", json!(["id"])),
     ]
     .map(|(name, args, required)| (name, args.to_owned(), required));
     assert_eq!(schemas, expected);
@@ -1547,11 +1554,12 @@ fn task_unblock_removes_one_link_and_says_if_there_was_one() {
 }
 
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 16] = {
+const CALLS: [(&str, &str, &[&str]); 19] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
     const HELD: &str = r#"{"id":"t1","owner":"pc/a","version":1}"#;
+    const FAILURE: &str = r#"{"failure":{"id":"f1","task":"t1","claim_version":1,"kind":"failed","author":"pc/a","ts":1,"start_commit":"","fingerprint":"","summary":"broke","files":[],"parent":null}}"#;
     [
         (
             "note_add",
@@ -1601,6 +1609,13 @@ const CALLS: [(&str, &str, &[&str]); 16] = {
             r#"{"id":"t1","expected_version":0}"#,
             &[r#"{"reopened":true}"#],
         ),
+        (
+            "failure_report",
+            r#"{"id":"f1","task":"t1","claim_version":1,"kind":"failed","author":"pc/a","summary":"broke"}"#,
+            &[r#"{"ok":true}"#],
+        ),
+        ("failure_list", "{}", &[r#"{"failures":[]}"#]),
+        ("failure_get", r#"{"id":"f1"}"#, &[FAILURE]),
     ]
 };
 
@@ -1615,7 +1630,8 @@ fn sent(tool: &str, arguments: &Value, replies: &[&str]) -> Vec<Value> {
     let mut seen = mcp.finish();
     assert_eq!(seen.len(), replies.len(), "{call}: {seen:?}");
     for request in &mut seen {
-        if ["insert_note", "create_task"].contains(&request["op"].as_str().unwrap()) {
+        let op = request["op"].as_str().unwrap().to_owned();
+        if ["insert_note", "create_task", "report_failure"].contains(&op.as_str()) {
             request["id"] = json!("made up");
             request["ts"] = json!("made up");
         }
@@ -1756,6 +1772,12 @@ fn only_that_name_is_let_through() {
         ("task_unblock", "id, blocker"),
         ("task_cancel", "id, expected_version"),
         ("task_reopen", "id, expected_version"),
+        (
+            "failure_report",
+            "id, task, claim_version, kind, author, ts, start_commit, fingerprint, summary, files, parent",
+        ),
+        ("failure_list", ""),
+        ("failure_get", "id"),
     ] {
         for (arguments, unknown) in [
             (r#"{"wait_for_previous":true,"breif":"x"}"#, "breif"),
@@ -1781,6 +1803,9 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         "task_unblock",
         "task_cancel",
         "task_reopen",
+        "failure_report",
+        "failure_list",
+        "failure_get",
     ] {
         let mut mcp = Mcp::start(&[]);
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -1791,4 +1816,162 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         assert!(text.contains("unknown argument `z`"), "{tool}: {text}");
         assert!(!text.contains("wait_for_previous"), "{tool}: {text}");
     }
+}
+
+const FAILURE_RECORD: &str = r#"{"id":"f1","task":"t1","claim_version":2,"kind":"test","author":"ann","ts":10,"start_commit":"abc","fingerprint":"fp","summary":"broke","files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":"f0"}"#;
+
+#[test]
+fn failure_tools_send_the_documented_lines() {
+    let args = r#"{"id":"f1","task":"t1","claim_version":2,"kind":"test","author":"ann","ts":10,"start_commit":"abc","fingerprint":"fp","summary":"broke","files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":"f0"}"#;
+    let sent = format!(r#"{{"op":"report_failure",{}}}"#, &args[1..args.len() - 1]);
+    check_call(
+        "failure_report",
+        args,
+        &[(&sent, r#"{"ok":true}"#)],
+        &Says::Json(r#"{"id":"f1"}"#),
+    );
+    let get = r#"{"op":"get_failure","id":"f1"}"#;
+    check_call(
+        "failure_get",
+        r#"{"id":"f1"}"#,
+        &[(get, &format!(r#"{{"failure":{FAILURE_RECORD}}}"#))],
+        &Says::Json(FAILURE_RECORD),
+    );
+    check_call(
+        "failure_get",
+        r#"{"id":"f1"}"#,
+        &[(get, r#"{"failure":null}"#)],
+        &Says::Error("no failure f1"),
+    );
+    let list = r#"{"op":"list_failures"}"#;
+    check_call(
+        "failure_list",
+        "{}",
+        &[(
+            list,
+            &format!(r#"{{"failures":[{FAILURE_RECORD}],"cut":true,"omitted":5}}"#),
+        )],
+        &Says::Json(&format!(
+            r#"{{"failures":[{FAILURE_RECORD}],"cut":true,"omitted":5}}"#
+        )),
+    );
+    for (tool, args, op, says) in [
+        (
+            "failure_report",
+            r#"{"id":"f1","task":"t1","claim_version":1,"kind":"test","author":"ann","summary":"broke"}"#,
+            "report_failure",
+            "no failure was recorded: the harbormaster server is too old for failure_report; upgrade the server",
+        ),
+        (
+            "failure_list",
+            "{}",
+            "list_failures",
+            "the harbormaster server is too old for failure_list; upgrade the server",
+        ),
+        (
+            "failure_get",
+            r#"{"id":"f1"}"#,
+            "get_failure",
+            "the harbormaster server is too old for failure_get; upgrade the server",
+        ),
+    ] {
+        let old = format!(
+            r#"{{"error":"bad request: unknown variant `{op}`, expected one of `insert_note`, `insert_task` at line 1 column 1"}}"#
+        );
+        let (request, reply) = match op {
+            "report_failure" => (
+                r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"ann","ts":1,"start_commit":"","fingerprint":"","summary":"broke","files":[],"parent":null}"#.to_owned(),
+                old,
+            ),
+            "list_failures" => (r#"{"op":"list_failures"}"#.to_owned(), old),
+            _ => (r#"{"op":"get_failure","id":"f1"}"#.to_owned(), old),
+        };
+        // The report has a made-up time unless given one.
+        let args = if op == "report_failure" {
+            args.replace("\"summary\"", "\"ts\":1,\"summary\"")
+        } else {
+            args.to_owned()
+        };
+        check_call(tool, &args, &[(&request, &reply)], &Says::Error(says));
+    }
+}
+
+#[test]
+fn failure_replies_are_bounded_and_say_when_cut() {
+    let huge = "x".repeat(1000);
+    let files: Vec<Value> = (0..32)
+        .map(|i| json!({"name": format!("{huge}{i}"), "hash": huge, "size": 1}))
+        .collect();
+    let failures: Vec<Value> = (0..10)
+        .map(|i| {
+            json!({
+                "id": format!("f{i}-{huge}"),
+                "task": huge,
+                "claim_version": 1,
+                "kind": huge,
+                "author": huge,
+                "ts": i,
+                "start_commit": huge,
+                "fingerprint": huge,
+                "summary": huge,
+                "files": files,
+                "parent": huge,
+            })
+        })
+        .collect();
+    let server_reply = json!({"failures": failures}).to_string();
+    let mut mcp = Mcp::start(&[&server_reply]);
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"failure_list","arguments":{}}});
+    let answer = mcp.ask(&call.to_string());
+    mcp.finish();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 64 * 1024, "reply is {} bytes", text.len());
+    let got: Value = serde_json::from_str(text).unwrap();
+    let rows = got["failures"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() < 10, "the list was not cut");
+    assert_eq!(got["cut"], true, "{got}");
+    assert!(got["omitted"].as_u64().unwrap() > 0, "{got}");
+    for row in rows {
+        for key in [
+            "id",
+            "task",
+            "kind",
+            "author",
+            "start_commit",
+            "fingerprint",
+            "summary",
+            "parent",
+        ] {
+            let value = row[key].as_str().unwrap();
+            assert!(value.chars().count() <= 200, "{key} is not bounded");
+        }
+        assert_eq!(row["cut"], true, "{row}");
+    }
+
+    let one = json!({
+        "failure": {
+            "id": "\"".repeat(1024),
+            "task": "t1",
+            "claim_version": 1,
+            "kind": "test",
+            "author": "ann",
+            "ts": 1,
+            "start_commit": "",
+            "fingerprint": "",
+            "summary": "\"".repeat(1024),
+            "files": (0..32).map(|_| json!({"name": "\"".repeat(1024), "hash": "h", "size": 1})).collect::<Vec<_>>(),
+            "parent": null,
+        }
+    })
+    .to_string();
+    let mut mcp = Mcp::start(&[&one]);
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"failure_get","arguments":{"id":"f1"}}});
+    let answer = mcp.ask(&call.to_string());
+    mcp.finish();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 64 * 1024, "reply is {} bytes", text.len());
+    let got: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(got["cut"], true, "{got}");
 }

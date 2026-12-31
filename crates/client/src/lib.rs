@@ -139,6 +139,93 @@ pub struct NoteSummary {
     pub body_bytes: u64,
 }
 
+/// A file named by a failure: its name, content hash and size.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct FailureFile {
+    pub name: String,
+    pub hash: String,
+    pub size: i64,
+}
+
+impl FailureFile {
+    pub fn new(name: impl Into<String>, hash: impl Into<String>, size: i64) -> Self {
+        Self {
+            name: name.into(),
+            hash: hash.into(),
+            size,
+        }
+    }
+}
+
+/// One recorded failure. A failure is never changed or deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Failure {
+    pub id: String,
+    pub task: String,
+    pub claim_version: i64,
+    pub kind: String,
+    pub author: String,
+    /// Unix seconds, by the writer's clock.
+    pub ts: i64,
+    #[serde(default)]
+    pub start_commit: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    pub summary: String,
+    #[serde(default)]
+    pub files: Vec<FailureFile>,
+    #[serde(default)]
+    pub parent: Option<String>,
+}
+
+impl Failure {
+    pub fn new(
+        id: impl Into<String>,
+        task: impl Into<String>,
+        claim_version: i64,
+        kind: impl Into<String>,
+        author: impl Into<String>,
+        ts: i64,
+        summary: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            task: task.into(),
+            claim_version,
+            kind: kind.into(),
+            author: author.into(),
+            ts,
+            start_commit: String::new(),
+            fingerprint: String::new(),
+            summary: summary.into(),
+            files: Vec::new(),
+            parent: None,
+        }
+    }
+}
+
+/// The answer of [`Client::list_failures`]. When the list was cut, `cut` is true and
+/// `omitted` counts the failures left out; otherwise `omitted` is zero.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct FailureList {
+    pub failures: Vec<Failure>,
+    #[serde(default)]
+    pub cut: bool,
+    #[serde(default)]
+    pub omitted: u64,
+}
+
+impl std::ops::Deref for FailureList {
+    type Target = [Failure];
+
+    fn deref(&self) -> &[Failure] {
+        &self.failures
+    }
+}
+
 /// A task that one owner can claim.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[non_exhaustive]
@@ -489,6 +576,74 @@ impl Client {
     pub async fn insert_task(&mut self, id: &str, title: &str) -> Result<(), Error> {
         self.ok(json!({"op": "insert_task", "id": id, "title": title}))
             .await
+    }
+
+    /// Records a failure. Sending the same record again is safe and changes nothing.
+    ///
+    /// [`Error::Refused`] with the code `already_exists` means another failure has the id,
+    /// and the message names the first field that differs. `no_such_task`, `no_such_failure`
+    /// or `invalid` are the other refusals.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn report_failure(&mut self, failure: &Failure) -> Result<(), Error> {
+        let files: Vec<Value> = failure
+            .files
+            .iter()
+            .map(|f| json!({"name": f.name, "hash": f.hash, "size": f.size}))
+            .collect();
+        self.ok(json!({
+            "op": "report_failure",
+            "id": failure.id,
+            "task": failure.task,
+            "claim_version": failure.claim_version,
+            "kind": failure.kind,
+            "author": failure.author,
+            "ts": failure.ts,
+            "start_commit": failure.start_commit,
+            "fingerprint": failure.fingerprint,
+            "summary": failure.summary,
+            "files": files,
+            "parent": failure.parent,
+        }))
+        .await
+    }
+
+    /// One failure by id, or `None` if there is none.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn get_failure(&mut self, id: &str) -> Result<Option<Failure>, Error> {
+        self.field(json!({"op": "get_failure", "id": id}), "failure")
+            .await
+    }
+
+    /// Failures in id order. The reply is bounded; when it was cut, `cut` is true and
+    /// `omitted` counts what was left out.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn list_failures(&mut self) -> Result<FailureList, Error> {
+        let reply = self.call(json!({"op": "list_failures"})).await?;
+        let failures = reply
+            .get("failures")
+            .cloned()
+            .ok_or_else(|| Error::Protocol("reply has no `failures`".into()))?;
+        let failures: Vec<Failure> = serde_json::from_value(failures)
+            .map_err(|e| Error::Protocol(format!("`failures`: {e}")))?;
+        let cut = match reply.get("cut") {
+            None | Some(Value::Null) => false,
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|e| Error::Protocol(format!("`cut`: {e}")))?,
+        };
+        let omitted = match reply.get("omitted") {
+            None | Some(Value::Null) => 0,
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|e| Error::Protocol(format!("`omitted`: {e}")))?,
+        };
+        Ok(FailureList {
+            failures,
+            cut,
+            omitted,
+        })
     }
 
     /// Makes an open task, with its brief if it has one.

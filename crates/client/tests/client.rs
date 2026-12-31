@@ -530,3 +530,38 @@ async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
     let task = c.get_task("t1").await.unwrap().unwrap();
     assert_eq!((task.state.as_str(), task.version), ("open", 2));
 }
+
+#[tokio::test]
+async fn failures_round_trip_and_a_repeat_is_safe() {
+    let mut c = start().await;
+    c.insert_task("t1", "x").await.unwrap();
+    let mut f = harbormaster_client::Failure::new("f1", "t1", 2, "test", "ann", 10, "broke");
+    f.start_commit = "abc".into();
+    f.fingerprint = "fp".into();
+    f.files = vec![harbormaster_client::FailureFile::new("src/a.rs", "h1", 12)];
+    c.report_failure(&f).await.unwrap();
+    c.report_failure(&f).await.unwrap();
+    assert_eq!(c.get_failure("f1").await.unwrap(), Some(f.clone()));
+    assert_eq!(c.get_failure("missing").await.unwrap(), None);
+    let mut child = harbormaster_client::Failure::new("f2", "t1", 3, "build", "bob", 20, "again");
+    child.parent = Some("f1".into());
+    c.report_failure(&child).await.unwrap();
+    let list = c.list_failures().await.unwrap();
+    assert_eq!(list.failures, [f.clone(), child]);
+    assert!(!list.cut);
+    assert_eq!(list.omitted, 0);
+
+    let mut other = f.clone();
+    other.summary = "different".into();
+    let err = c.report_failure(&other).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, message } if code == "already_exists" && message.contains("summary")),
+        "{err:?}"
+    );
+    let missing = harbormaster_client::Failure::new("f3", "nope", 1, "test", "ann", 1, "x");
+    let err = c.report_failure(&missing).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "no_such_task"),
+        "{err:?}"
+    );
+}

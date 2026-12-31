@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use crewlog::{Created, Db, Error, NewTask, Note, Store};
+use crewlog::{Created, Db, Error, Failure, NewTask, Note, Store};
 use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -22,6 +22,7 @@ enum Job {
     RepoLimit(String, Option<i64>, Reply<()>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
+    Failure(Failure, Reply<()>),
     #[cfg(test)]
     Crash(oneshot::Receiver<()>),
 }
@@ -107,6 +108,7 @@ impl WriterQueue {
                     Job::NoteOnTask(n, task, now, r) => {
                         answer(r, worker.insert_note_on_task(&n, &task, now)).await
                     }
+                    Job::Failure(f, r) => answer(r, worker.insert_failure(&f)).await,
                     #[cfg(test)]
                     Job::Crash(when) => {
                         let _ = when.await;
@@ -328,5 +330,9 @@ impl WriterQueue {
     ) -> Result<(), Error> {
         self.submit(|r| Job::NoteOnTask(note.clone(), task_id.to_owned(), now, r))
             .await
+    }
+
+    pub async fn insert_failure(&self, failure: &Failure) -> Result<(), Error> {
+        self.submit(|r| Job::Failure(failure.clone(), r)).await
     }
 }

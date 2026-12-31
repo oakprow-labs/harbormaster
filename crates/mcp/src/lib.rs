@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use harbormaster_client::{Client, Error, NewTask, Note, Task};
+use harbormaster_client::{Client, Error, Failure, FailureFile, FailureList, NewTask, Note, Task};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -21,6 +21,10 @@ pub const CALL_LIMIT: Duration = Duration::from_secs(30);
 const NOTES_LIMIT: Duration = Duration::from_secs(5);
 /// The longest line that [`serve`] reads from the client, in bytes, without the newline.
 pub const MAX_LINE_BYTES: usize = 1 << 20;
+/// The most characters of each string field in a bounded failure reply.
+pub const FAILURE_FIELD_CHARS: usize = 200;
+/// The most bytes a failure list reply may take.
+pub const FAILURE_REPLY_MAX_BYTES: usize = 64 * 1024;
 
 const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -29,7 +33,7 @@ const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// How long a client may cache the tool list and discovery result, which only
 /// change with the binary.
 const CACHE_TTL_MS: u64 = 3_600_000;
-const TOOL_NAMES: [&str; 16] = [
+const TOOL_NAMES: [&str; 19] = [
     "note_add",
     "note_get",
     "note_search",
@@ -46,14 +50,19 @@ const TOOL_NAMES: [&str; 16] = [
     "task_unblock",
     "task_cancel",
     "task_reopen",
+    "failure_report",
+    "failure_list",
+    "failure_get",
 ];
 /// The tools that write nothing, so that a call without an answer is safe to repeat.
-const READ_ONLY_TOOLS: [&str; 5] = [
+const READ_ONLY_TOOLS: [&str; 7] = [
     "note_get",
     "note_search",
     "task_get",
     "task_list",
     "task_notes",
+    "failure_list",
+    "failure_get",
 ];
 /// The states `task_list` can filter by.
 const STATES: [&str; 6] = ["open", "waiting", "claimed", "done", "failed", "cancelled"];
@@ -141,6 +150,12 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"id": {"type": "string"}, "expected_version": {"type": "integer", "description": "the version task_get shows"}}), &["id", "expected_version"])},
         {"name": "task_reopen", "description": "Make a failed or cancelled task open again, with its links, brief and notes. A done task stays done.",
          "inputSchema": s(json!({"id": {"type": "string"}, "expected_version": {"type": "integer", "description": "the version task_get shows"}}), &["id", "expected_version"])},
+        {"name": "failure_report", "description": "Record a failure for a task; repeat with the same id if the reply was lost.",
+         "inputSchema": s(json!({"id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}, "task": {"type": "string"}, "claim_version": {"type": "integer", "minimum": 0}, "kind": {"type": "string"}, "author": {"type": "string"}, "ts": {"type": "integer", "description": "unix seconds; default now"}, "start_commit": {"type": "string"}, "fingerprint": {"type": "string"}, "summary": {"type": "string"}, "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "hash": {"type": "string"}, "size": {"type": "integer", "minimum": 0}}, "required": ["name", "hash", "size"]}}, "parent": {"type": ["string", "null"]}}), &["task", "claim_version", "kind", "author", "summary"])},
+        {"name": "failure_list", "description": "List failures in id order; the reply is bounded and says when it was cut.",
+         "inputSchema": s(json!({}), &[])},
+        {"name": "failure_get", "description": "Read one failure by id, with its files and parent.",
+         "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
     ])
 }
 
@@ -247,6 +262,55 @@ fn blocked_by_arg(args: &Map<String, Value>) -> Result<Vec<String>, String> {
     }
 }
 
+fn optional_text_arg(args: &Map<String, Value>, key: &str) -> Result<String, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err(format!("`{key}` must be a string")),
+    }
+}
+
+fn parent_arg(args: &Map<String, Value>) -> Result<Option<String>, String> {
+    match args.get("parent") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err("`parent` must be a failure id or null".into()),
+    }
+}
+
+fn failure_files_arg(args: &Map<String, Value>) -> Result<Vec<FailureFile>, String> {
+    const FORM: &str = "`files` must be a list of {name, hash, size} objects";
+    match args.get("files") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                let obj = item.as_object().ok_or_else(|| FORM.to_owned())?;
+                if obj
+                    .keys()
+                    .any(|k| !["name", "hash", "size"].contains(&k.as_str()))
+                {
+                    return Err(FORM.into());
+                }
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| FORM.to_owned())?;
+                let hash = obj
+                    .get("hash")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| FORM.to_owned())?;
+                let size = obj
+                    .get("size")
+                    .and_then(integer_arg)
+                    .ok_or_else(|| FORM.to_owned())?;
+                Ok(FailureFile::new(name, hash, size))
+            })
+            .collect(),
+        Some(_) => Err(FORM.into()),
+    }
+}
+
 fn expected_version_arg(args: &Map<String, Value>) -> Result<i64, String> {
     args.get("expected_version")
         .and_then(integer_arg)
@@ -287,6 +351,109 @@ fn shown_id(id: &str) -> String {
 fn note_json(n: &Note) -> Value {
     json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "body": n.body,
         "task": n.task, "received_at": n.received_at})
+}
+
+/// Cuts `text` after `limit` characters, or not at all when `limit` is `usize::MAX`.
+fn cut_chars(text: &str, limit: usize) -> (String, bool) {
+    if limit == usize::MAX {
+        return (text.to_owned(), false);
+    }
+    let mut chars = text.chars();
+    let start: String = chars.by_ref().take(limit).collect();
+    (start, chars.next().is_some())
+}
+
+fn cut_text(text: &str, limit: usize, cut: &mut bool) -> String {
+    let (text, was) = cut_chars(text, limit);
+    *cut |= was;
+    text
+}
+
+/// One failure as MCP shows it, with every string field bounded by `limit` characters.
+/// A row with any cut field says `cut: true`.
+fn bounded_failure(f: &Failure, limit: usize) -> (Value, bool) {
+    let mut cut = false;
+    let files: Vec<Value> = f
+        .files
+        .iter()
+        .map(|file| {
+            json!({
+                "name": cut_text(&file.name, limit, &mut cut),
+                "hash": cut_text(&file.hash, limit, &mut cut),
+                "size": file.size,
+            })
+        })
+        .collect();
+    let parent = f
+        .parent
+        .as_deref()
+        .map(|parent| cut_text(parent, limit, &mut cut));
+    let mut row = json!({
+        "id": cut_text(&f.id, limit, &mut cut),
+        "task": cut_text(&f.task, limit, &mut cut),
+        "claim_version": f.claim_version,
+        "kind": cut_text(&f.kind, limit, &mut cut),
+        "author": cut_text(&f.author, limit, &mut cut),
+        "ts": f.ts,
+        "start_commit": cut_text(&f.start_commit, limit, &mut cut),
+        "fingerprint": cut_text(&f.fingerprint, limit, &mut cut),
+        "summary": cut_text(&f.summary, limit, &mut cut),
+        "files": files,
+        "parent": parent,
+    });
+    if cut {
+        row["cut"] = json!(true);
+    }
+    (row, cut)
+}
+
+/// One failure reply, bounded to [`FAILURE_REPLY_MAX_BYTES`]. Fields are cut only when
+/// the whole record would otherwise be over the limit, and then `cut` is true.
+fn failure_reply(f: &Failure) -> Value {
+    let (row, _) = bounded_failure(f, usize::MAX);
+    if serde_json::to_string(&row).map_or(0, |s| s.len()) <= FAILURE_REPLY_MAX_BYTES {
+        return row;
+    }
+    for limit in [512, 256, 200, 100, 50, 20, 0] {
+        let (mut row, _) = bounded_failure(f, limit);
+        row["cut"] = json!(true);
+        if serde_json::to_string(&row).map_or(0, |s| s.len()) <= FAILURE_REPLY_MAX_BYTES {
+            return row;
+        }
+    }
+    let (mut row, _) = bounded_failure(f, 0);
+    row["cut"] = json!(true);
+    row
+}
+
+/// The reply to `failure_list`: bounded per field and in all, with `cut` and `omitted`
+/// when anything was left out or cut.
+fn failure_list_reply(list: &FailureList) -> Value {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut bytes = 0usize;
+    let mut local_omitted = 0usize;
+    let mut any_cut = list.cut;
+    for (i, failure) in list.failures.iter().enumerate() {
+        let (row, field_cut) = bounded_failure(failure, FAILURE_FIELD_CHARS);
+        any_cut |= field_cut;
+        let row_bytes = serde_json::to_string(&row).map_or(0, |s| s.len());
+        let add = row_bytes + usize::from(!rows.is_empty());
+        if !rows.is_empty() && bytes + add > FAILURE_REPLY_MAX_BYTES - 64 {
+            local_omitted = list.failures.len() - i;
+            break;
+        }
+        bytes += add;
+        rows.push(row);
+    }
+    if local_omitted > 0 {
+        any_cut = true;
+    }
+    let mut reply = json!({"failures": rows});
+    if any_cut {
+        reply["cut"] = json!(true);
+        reply["omitted"] = json!(list.omitted.saturating_add(local_omitted as u64));
+    }
+    reply
 }
 
 /// A task without its brief, which a list from the server leaves out.
@@ -842,6 +1009,76 @@ impl McpServer {
                     Err(e) if is_too_old(&e, op) => Err(format!(
                         "nothing was changed: the harbormaster server is too old for {name}; upgrade the server"
                     )),
+                    Err(e) => Err(fail(name, &e)),
+                }
+            }
+            "failure_report" => {
+                only_args(
+                    args,
+                    &[
+                        "id",
+                        "task",
+                        "claim_version",
+                        "kind",
+                        "author",
+                        "ts",
+                        "start_commit",
+                        "fingerprint",
+                        "summary",
+                        "files",
+                        "parent",
+                    ],
+                )?;
+                let id = optional_arg(args, "id")?.unwrap_or_else(|| new_id("f"));
+                let task = str_arg(args, "task")?;
+                let claim_version = args
+                    .get("claim_version")
+                    .and_then(integer_arg)
+                    .filter(|v| *v >= 0)
+                    .ok_or_else(|| "`claim_version` must be an integer >= 0".to_owned())?;
+                let kind = str_arg(args, "kind")?;
+                let author = str_arg(args, "author")?;
+                let ts = match args.get("ts") {
+                    None | Some(Value::Null) => now(),
+                    Some(v) => {
+                        integer_arg(v).ok_or_else(|| "`ts` must be an integer".to_owned())?
+                    }
+                };
+                let summary = str_arg(args, "summary")?;
+                let mut failure = Failure::new(id, task, claim_version, kind, author, ts, summary);
+                failure.start_commit = optional_text_arg(args, "start_commit")?;
+                failure.fingerprint = optional_text_arg(args, "fingerprint")?;
+                failure.files = failure_files_arg(args)?;
+                failure.parent = parent_arg(args)?;
+                match client.report_failure(&failure).await {
+                    Ok(()) => Ok(json!({"id": failure.id})),
+                    Err(e) if is_too_old(&e, "report_failure") => {
+                        Err("no failure was recorded: the harbormaster server is too old for failure_report; upgrade the server".into())
+                    }
+                    Err(e) => Err(fail(name, &e)),
+                }
+            }
+            "failure_get" => {
+                only_args(args, &["id"])?;
+                let id = str_arg(args, "id")?;
+                match client.get_failure(&id).await {
+                    Ok(Some(failure)) => Ok(failure_reply(&failure)),
+                    Ok(None) => Err(format!("no failure {}", shown_id(&id))),
+                    Err(e) if is_too_old(&e, "get_failure") => Err(
+                        "the harbormaster server is too old for failure_get; upgrade the server"
+                            .into(),
+                    ),
+                    Err(e) => Err(fail(name, &e)),
+                }
+            }
+            "failure_list" => {
+                only_args(args, &[])?;
+                match client.list_failures().await {
+                    Ok(list) => Ok(failure_list_reply(&list)),
+                    Err(e) if is_too_old(&e, "list_failures") => Err(
+                        "the harbormaster server is too old for failure_list; upgrade the server"
+                            .into(),
+                    ),
                     Err(e) => Err(fail(name, &e)),
                 }
             }
