@@ -1,4 +1,4 @@
-# 181. A new test of the waker must catch a fault that no other test catches
+# 181. A new test of the waker must catch a fault, or hold a promise, that no other test does
 
 Status: accepted, 2026-12-31.
 
@@ -13,7 +13,7 @@ Faults were planted in the waker one at a time. Some passed every test. Tests we
 
 ## Rejected
 
-- Tests that hold something no document promises, such as the order of pings of the same second or of two causes that are both true: they would stop a harmless change (the author's own).
+- Tests of an order that no document promises and that nobody would notice, such as that of pings of the same second, or of the wait after a failure and the hourly limit: they would stop a harmless change (the author's own). Two tests of which cause is named were kept, because a person acts on it: after five failures a session needs a reset, not patience, and a session that is held for a reason of its own is not said to wait for the limit for all.
 - A test of a 1 ms poll: the settings allow 2 seconds or more (the author's own).
 
 ## Consequences
