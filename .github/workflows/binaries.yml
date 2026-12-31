@@ -36,8 +36,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - name: A C compiler, git, tar and a Python that reads TOML
-        run: dnf install -y gcc git gzip python3.11 tar
+      - name: A C compiler, and a Python that reads TOML
+        run: dnf install -y gcc python3.11
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -53,7 +53,7 @@ jobs:
           --out "$RUNNER_TEMP/THIRD-PARTY-LICENCES.txt" harbormaster harbormaster-mcp
       - name: Pack
         run: >-
-          python3.11 scripts/release_archive.py --platform x86_64-linux --bin-dir target/release
+          python3.11 scripts/release_archive.py --bin-dir target/release
           --third-party "$RUNNER_TEMP/THIRD-PARTY-LICENCES.txt"
           --std-copyright "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
           --out-dir dist
@@ -77,8 +77,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - name: A C compiler, git, tar and a Python that reads TOML
-        run: dnf install -y gcc git gzip python3.11 tar
+      - name: A C compiler, and a Python that reads TOML
+        run: dnf install -y gcc python3.11
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
