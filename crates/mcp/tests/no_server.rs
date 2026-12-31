@@ -279,6 +279,14 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
             json!({"id": "t1", "expected_version": 1}),
             true,
         ),
+        (
+            "failure_report",
+            json!({"task": "t1", "claim_version": 1, "kind": "test", "author": "pc/a",
+                "summary": "broke"}),
+            true,
+        ),
+        ("failure_list", json!({}), false),
+        ("failure_get", json!({"id": "f1"}), false),
     ];
     for (name, args, writes) in cases {
         let (addr, _) = scripted(vec![vec![FROZEN.into()]]).await;

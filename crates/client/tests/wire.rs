@@ -10,7 +10,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use harbormaster_client::{Client, Error, NewTask, Note, NoteFilter, Task};
+use harbormaster_client::{
+    Client, Error, Failure, FailureFile, FailureFilter, NewTask, Note, NoteFilter, Task,
+};
 use serde_json::Value;
 
 const USAGE: &str = include_str!("../../../docs/USAGE.md");
@@ -972,98 +974,73 @@ async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open()
     finish(c, server);
 }
 
+const REPORT: &str = r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/alice","summary":"the login test timed out","start_commit":"3f2a9c1","fingerprint":"login-timeout","files":[{"name":"src/login.rs","hash":"9b1c","size":812}],"parent":null}"#;
+
+fn login_failure() -> Failure {
+    let mut f = Failure::new(
+        "f1",
+        "t1",
+        1,
+        "test",
+        "pc/alice",
+        "the login test timed out",
+    );
+    f.start_commit = "3f2a9c1".into();
+    f.fingerprint = "login-timeout".into();
+    f.files = vec![FailureFile::new("src/login.rs", "9b1c", 812)];
+    f
+}
+
 #[tokio::test]
-async fn failures_are_sent_and_read_and_an_old_server_is_refused() {
-    use harbormaster_client::{Failure, FailureFile};
-    let mut f = Failure::new("f1", "t1", 2, "test", "ann", 10, "broke");
-    f.start_commit = "abc".into();
-    f.fingerprint = "fp".into();
-    f.files = vec![FailureFile::new("src/a.rs", "h1", 12)];
-    f.parent = Some("f0".into());
-    let sent = r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":2,"kind":"test","author":"ann","ts":10,"start_commit":"abc","fingerprint":"fp","summary":"broke","files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":"f0"}"#;
-    let record = r#"{"id":"f1","task":"t1","claim_version":2,"kind":"test","author":"ann","ts":10,"start_commit":"abc","fingerprint":"fp","summary":"broke","files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":"f0"}"#;
-    let leaked = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-    let one = leaked(format!(r#"{{"failure":{record}}}"#));
-    let cut_reply = leaked(format!(
-        r#"{{"failures":[{record}],"cut":true,"omitted":3}}"#
-    ));
-    let whole_reply = leaked(format!(r#"{{"failures":[{record}]}}"#));
+async fn failures_are_sent_and_read() {
+    const LISTED: &str = r#"{"failures":[{"id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/alice","ts":7,"start_commit":"3f2a9c1","fingerprint":"login-timeout","summary":"the login test timed out","files":[{"name":"src/login.rs","hash":"9b1c","size":812}],"parent":"f0"}]}"#;
     let (mut c, server) = scripted(vec![
-        (sent, r#"{"ok":true}"#),
-        (r#"{"op":"get_failure","id":"f1"}"#, one),
-        (
-            r#"{"op":"get_failure","id":"missing"}"#,
-            r#"{"failure":null}"#,
-        ),
-        (r#"{"op":"list_failures"}"#, cut_reply),
-        (r#"{"op":"list_failures"}"#, whole_reply),
+        documented(REPORT, r#"{"ok":true}"#),
+        (r#"{"op":"get_failure","id":"f1"}"#, r#"{"failure":null}"#),
+        (r#"{"op":"list_failures"}"#, r#"{"failures":[]}"#),
+        (r#"{"op":"list_failures","task":"t1","limit":5}"#, LISTED),
     ])
     .await;
-    c.report_failure(&f).await.unwrap();
-    assert_eq!(c.get_failure("f1").await.unwrap(), Some(f.clone()));
-    assert_eq!(c.get_failure("missing").await.unwrap(), None);
-    let cut = c.list_failures().await.unwrap();
-    assert_eq!(cut.failures, [f.clone()]);
-    assert!(cut.cut);
-    assert_eq!(cut.omitted, 3);
-    let whole = c.list_failures().await.unwrap();
-    assert_eq!(whole.failures, [f.clone()]);
-    assert!(!whole.cut);
-    assert_eq!(whole.omitted, 0);
+    c.report_failure(&login_failure()).await.unwrap();
+    assert_eq!(c.get_failure("f1").await.unwrap(), None);
+    let mut filter = FailureFilter::default();
+    assert_eq!(c.list_failures(&filter).await.unwrap(), []);
+    (filter.task, filter.limit) = (Some("t1".into()), Some(5));
+    let mut expected = login_failure();
+    (expected.ts, expected.parent) = (7, Some("f0".into()));
+    assert_eq!(c.list_failures(&filter).await.unwrap(), [expected]);
     finish(c, server);
 }
 
 #[tokio::test]
-async fn a_client_against_an_old_server_reports_the_unknown_variant_for_failures() {
-    let old = |op: &str| -> &'static str {
-        Box::leak(
-            format!(
-                r#"{{"error":"bad request: unknown variant `{op}`, expected one of `insert_note`, `insert_task` at line 1 column 1"}}"#
-            )
-            .into_boxed_str(),
-        )
-    };
+async fn a_server_that_is_too_old_for_failures_is_an_error_and_the_connection_stays_open() {
     let (mut c, server) = scripted(vec![
         (
-            r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"ann","ts":1,"start_commit":"","fingerprint":"","summary":"broke","files":[],"parent":null}"#,
-            old("report_failure"),
+            REPORT,
+            r#"{"error":"bad request: unknown variant `report_failure`, expected one of `insert_note`"}"#,
         ),
-        (r#"{"op":"list_failures"}"#, old("list_failures")),
-        (r#"{"op":"get_failure","id":"f1"}"#, old("get_failure")),
+        (
+            r#"{"op":"list_failures"}"#,
+            r#"{"error":"bad request: unknown variant `list_failures`, expected one of `insert_note`"}"#,
+        ),
+        (
+            r#"{"op":"get_failure","id":"f1"}"#,
+            r#"{"error":"bad request: unknown variant `get_failure`, expected one of `insert_note`"}"#,
+        ),
     ])
     .await;
-    let f = harbormaster_client::Failure::new("f1", "t1", 1, "test", "ann", 1, "broke");
+    let all = FailureFilter::default();
     for (result, op) in [
-        (c.report_failure(&f).await, "report_failure"),
-        (c.list_failures().await.map(|_| ()), "list_failures"),
+        (c.report_failure(&login_failure()).await, "report_failure"),
+        (c.list_failures(&all).await.map(|_| ()), "list_failures"),
         (c.get_failure("f1").await.map(|_| ()), "get_failure"),
     ] {
-        let err = result.unwrap_err();
+        let unknown = format!("unknown variant `{op}`");
         assert!(
-            matches!(&err, Error::Server(m) if m.contains(&format!("unknown variant `{op}`"))),
-            "{op}: {err:?}"
+            matches!(&result, Err(Error::Server(m)) if m.contains(&unknown)),
+            "{result:?}"
         );
     }
     assert!(c.is_usable());
-    finish(c, server);
-}
-
-#[tokio::test]
-async fn a_failure_list_with_a_bad_cut_is_a_protocol_error() {
-    let list = r#"{"op":"list_failures"}"#;
-    let (mut c, server) = scripted(vec![
-        (list, r#"{"failures":[],"cut":"yes"}"#),
-        (list, r#"{"failures":[],"omitted":"3"}"#),
-        (list, r#"{"failures":[],"cut":true,"omitted":1}"#),
-    ])
-    .await;
-    for _ in 0..2 {
-        let got = c.list_failures().await;
-        assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
-        assert!(c.is_usable());
-    }
-    let got = c.list_failures().await.unwrap();
-    assert!(got.cut);
-    assert_eq!(got.omitted, 1);
     finish(c, server);
 }

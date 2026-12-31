@@ -62,6 +62,20 @@ async fn answer<T>(reply: Reply<T>, write: impl Future<Output = Result<T, Error>
     kept
 }
 
+/// `ts` is this server's clock, so a failure that is sent again after a lost reply has
+/// another one. The first stays, and does not make it another failure.
+async fn insert_failure(store: &Db, mut failure: Failure) -> Result<(), Error> {
+    let first = store.insert_failure(&failure).await;
+    if !matches!(&first, Err(Error::Refused { code, .. }) if code == "already_exists") {
+        return first;
+    }
+    let Some(stored) = store.get_failure(&failure.id).await? else {
+        return first;
+    };
+    failure.ts = stored.ts;
+    store.insert_failure(&failure).await
+}
+
 impl WriterQueue {
     pub fn new(store: Arc<Db>) -> Self {
         let (tx, mut rx) = mpsc::channel::<Job>(256);
@@ -108,7 +122,7 @@ impl WriterQueue {
                     Job::NoteOnTask(n, task, now, r) => {
                         answer(r, worker.insert_note_on_task(&n, &task, now)).await
                     }
-                    Job::Failure(f, r) => answer(r, worker.insert_failure(&f)).await,
+                    Job::Failure(f, r) => answer(r, insert_failure(&worker, f)).await,
                     #[cfg(test)]
                     Job::Crash(when) => {
                         let _ = when.await;
@@ -332,6 +346,7 @@ impl WriterQueue {
             .await
     }
 
+    /// Records a failure. One that is there already keeps its `ts`, whatever `ts` this has.
     pub async fn insert_failure(&self, failure: &Failure) -> Result<(), Error> {
         self.submit(|r| Job::Failure(failure.clone(), r)).await
     }

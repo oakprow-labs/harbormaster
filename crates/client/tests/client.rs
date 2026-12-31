@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
-use harbormaster_client::{Client, Created, Error, NewTask, Note, NoteFilter, NoteSummary};
+use harbormaster_client::{
+    Client, Created, Error, Failure, FailureFile, FailureFilter, NewTask, Note, NoteFilter,
+    NoteSummary,
+};
 
 async fn start() -> Client {
     let db = connect("turso://:memory:").await.unwrap();
@@ -532,36 +535,38 @@ async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
 }
 
 #[tokio::test]
-async fn failures_round_trip_and_a_repeat_is_safe() {
+async fn failures_are_reported_read_and_listed() {
     let mut c = start().await;
-    c.insert_task("t1", "x").await.unwrap();
-    let mut f = harbormaster_client::Failure::new("f1", "t1", 2, "test", "ann", 10, "broke");
+    for task in ["t1", "t2"] {
+        c.insert_task(task, "x").await.unwrap();
+    }
+    let mut f = Failure::new("f1", "t1", 2, "test", "ann", "broke");
     f.start_commit = "abc".into();
     f.fingerprint = "fp".into();
-    f.files = vec![harbormaster_client::FailureFile::new("src/a.rs", "h1", 12)];
+    f.files = vec![FailureFile::new("src/a.rs", "h1", 12)];
     c.report_failure(&f).await.unwrap();
     c.report_failure(&f).await.unwrap();
-    assert_eq!(c.get_failure("f1").await.unwrap(), Some(f.clone()));
+    let got = c.get_failure("f1").await.unwrap().unwrap();
+    assert!(got.ts > 0, "{got:?}");
+    f.ts = got.ts;
+    assert_eq!(got, f);
     assert_eq!(c.get_failure("missing").await.unwrap(), None);
-    let mut child = harbormaster_client::Failure::new("f2", "t1", 3, "build", "bob", 20, "again");
+
+    let mut child = Failure::new("f2", "t2", 3, "build", "bob", "again");
     child.parent = Some("f1".into());
     c.report_failure(&child).await.unwrap();
-    let list = c.list_failures().await.unwrap();
-    assert_eq!(list.failures, [f.clone(), child]);
-    assert!(!list.cut);
-    assert_eq!(list.omitted, 0);
+    let all = c.list_failures(&FailureFilter::default()).await.unwrap();
+    assert_eq!(all.len(), 2);
+    let mut filter = FailureFilter::default();
+    filter.task = Some("t1".into());
+    assert_eq!(c.list_failures(&filter).await.unwrap(), [f.clone()]);
+    filter.limit = Some(0);
+    assert_eq!(c.list_failures(&filter).await.unwrap(), []);
 
-    let mut other = f.clone();
-    other.summary = "different".into();
-    let err = c.report_failure(&other).await.unwrap_err();
+    f.summary = "different".into();
+    let err = c.report_failure(&f).await.unwrap_err();
     assert!(
-        matches!(&err, Error::Refused { code, message } if code == "already_exists" && message.contains("summary")),
-        "{err:?}"
-    );
-    let missing = harbormaster_client::Failure::new("f3", "nope", 1, "test", "ann", 1, "x");
-    let err = c.report_failure(&missing).await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Refused { code, .. } if code == "no_such_task"),
+        matches!(&err, Error::Refused { code, .. } if code == "already_exists"),
         "{err:?}"
     );
 }

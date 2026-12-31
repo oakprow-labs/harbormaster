@@ -1411,78 +1411,49 @@ async fn a_search_finds_only_notes_that_contain_the_text_whatever_the_case_of_a_
 }
 
 #[tokio::test]
-async fn failure_tools_report_read_and_list_and_never_change_the_task() {
+async fn failures_are_reported_read_and_listed_and_the_task_stays_as_it_is() {
     let mut m = mcp().await;
-    let task = call(
-        &mut m,
-        tool(
-            "task_create",
-            json!({"id":"t1","title":"x","created_by":"pc/lead"}),
-        ),
-    )
-    .await;
-    assert!(!is_error(&task), "{task}");
+    let task = json!({"id":"t1","title":"x","created_by":"pc/lead"});
+    call(&mut m, tool("task_create", task)).await;
     let before = text(&call(&mut m, tool("task_get", json!({"id":"t1"}))).await);
 
-    let report = json!({
-        "id": "f1", "task": "t1", "claim_version": 1, "kind": "test",
-        "author": "pc/ann", "ts": 10, "start_commit": "abc", "fingerprint": "fp",
-        "summary": "broke", "files": [{"name":"src/a.rs","hash":"h1","size":12}],
-        "parent": null
-    });
-    let made = call(&mut m, tool("failure_report", report.clone())).await;
-    assert!(!is_error(&made), "{made}");
-    assert_eq!(text(&made), json!({"id":"f1"}));
-    let again = call(&mut m, tool("failure_report", report.clone())).await;
-    assert!(!is_error(&again), "{again}");
-    assert_eq!(text(&again), json!({"id":"f1"}));
+    let mut report = json!({"id":"f1","task":"t1","claim_version":1,"kind":"test",
+        "author":"pc/ann","start_commit":"abc","fingerprint":"fp","summary":"broke",
+        "files":[{"name":"src/a.rs","hash":"h1","size":12}]});
+    for _ in 0..2 {
+        let made = call(&mut m, tool("failure_report", report.clone())).await;
+        assert!(!is_error(&made), "{made}");
+        assert_eq!(text(&made), json!({"id":"f1"}));
+    }
+    let next = json!({"task":"t1","claim_version":2,"kind":"build","author":"pc/bob",
+        "summary":"again","parent":"f1"});
+    let made = call(&mut m, tool("failure_report", next)).await;
+    let made_up = text(&made)["id"].as_str().unwrap().to_owned();
+    assert!(made_up.starts_with("f-"), "{made_up}");
 
-    let child = json!({
-        "id": "f2", "task": "t1", "claim_version": 2, "kind": "build",
-        "author": "pc/bob", "summary": "again", "parent": "f1"
-    });
-    assert!(!is_error(
-        &call(&mut m, tool("failure_report", child)).await
-    ));
-
-    let got = text(&call(&mut m, tool("failure_get", json!({"id":"f1"}))).await);
-    assert_eq!(
-        got,
-        json!({
-            "id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/ann",
-            "ts":10,"start_commit":"abc","fingerprint":"fp","summary":"broke",
-            "files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":null
-        })
-    );
+    let mut got = text(&call(&mut m, tool("failure_get", json!({"id":"f1"}))).await);
+    assert!(got["ts"].as_i64().unwrap() > 0, "{got}");
+    got.as_object_mut().unwrap().remove("ts");
+    report["parent"] = Value::Null;
+    assert_eq!(got, report);
     let missing = call(&mut m, tool("failure_get", json!({"id":"nope"}))).await;
     assert!(is_error(&missing), "{missing}");
-    assert!(text(&missing).as_str().unwrap().contains("no failure nope"));
+    assert_eq!(text(&missing), "no failure nope");
 
-    let list = text(&call(&mut m, tool("failure_list", json!({}))).await);
-    let ids: Vec<&str> = list["failures"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["f1", "f2"]);
-    assert!(list.get("cut").is_none());
+    let list = text(&call(&mut m, tool("failure_list", json!({"task":"t1"}))).await);
+    let rows = list["failures"].as_array().unwrap();
+    let mut ids: Vec<&str> = rows.iter().map(|f| f["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [&*made_up, "f1"]);
+    let none = text(&call(&mut m, tool("failure_list", json!({"task":"t2"}))).await);
+    assert_eq!(none, json!({"failures": []}));
 
-    let refused = call(
-        &mut m,
-        tool(
-            "failure_report",
-            json!({"id":"f3","task":"nope","claim_version":1,"kind":"test",
-                "author":"pc/ann","summary":"x"}),
-        ),
-    )
-    .await;
+    report["task"] = "nope".into();
+    report["id"] = "f3".into();
+    let refused = call(&mut m, tool("failure_report", report)).await;
     assert!(is_error(&refused), "{refused}");
-    assert!(
-        text(&refused).as_str().unwrap().contains("no task nope"),
-        "{refused}"
-    );
+    assert!(text(&refused).as_str().unwrap().contains("no task nope"));
 
     let after = text(&call(&mut m, tool("task_get", json!({"id":"t1"}))).await);
-    assert_eq!(before, after, "recording a failure changed the task");
+    assert_eq!(before, after);
 }

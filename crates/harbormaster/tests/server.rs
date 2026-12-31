@@ -2466,123 +2466,194 @@ async fn the_requests_for_limits_refuse_a_missing_and_an_unknown_field() {
     assert_eq!(contents(&mut c).await, before);
 }
 
-#[tokio::test]
-async fn failures_are_reported_read_listed_and_a_repeat_is_safe() {
-    let mut c = start().await;
-    assert_eq!(
-        c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
-            .await,
-        json!({"ok": true})
-    );
-    let report = json!({
-        "op":"report_failure","id":"f0","task":"t1","claim_version":1,
-        "kind":"build","author":"ann","ts":10,"start_commit":"abc",
-        "fingerprint":"fp","summary":"broke",
-        "files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":null
-    });
-    assert_eq!(c.ask(report.clone()).await, json!({"ok": true}));
-    assert_eq!(c.ask(report).await, json!({"ok": true}), "a repeat is safe");
-
-    let child = json!({
-        "op":"report_failure","id":"f1","task":"t1","claim_version":2,
-        "kind":"test","author":"bob","ts":20,"start_commit":"",
-        "fingerprint":"","summary":"still broke","files":[],"parent":"f0"
-    });
-    assert_eq!(c.ask(child).await, json!({"ok": true}));
-    let got = c.ask(json!({"op":"get_failure","id":"f1"})).await;
-    assert_eq!(
-        got["failure"],
-        json!({
-            "id":"f1","task":"t1","claim_version":2,"kind":"test","author":"bob",
-            "ts":20,"start_commit":"","fingerprint":"","summary":"still broke",
-            "files":[],"parent":"f0"
-        })
-    );
-    assert_eq!(
-        c.ask(json!({"op":"get_failure","id":"missing"})).await["failure"],
-        Value::Null
-    );
-    let list = c.ask(json!({"op":"list_failures"})).await;
-    let ids: Vec<&str> = list["failures"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["f0", "f1"]);
-    assert!(list.get("cut").is_none());
-    assert_eq!(
-        list["failures"][0]["files"],
-        json!([{"name":"src/a.rs","hash":"h1","size":12}])
-    );
-
-    let mut other = json!({
-        "op":"report_failure","id":"f0","task":"t1","claim_version":1,
-        "kind":"build","author":"ann","ts":10,"start_commit":"abc",
-        "fingerprint":"fp","summary":"different",
-        "files":[{"name":"src/a.rs","hash":"h1","size":12}],"parent":null
-    });
-    let r = c.ask(other.clone()).await;
-    assert_eq!(r["code"], "already_exists", "{r}");
-    assert!(r["error"].as_str().unwrap().contains("summary"), "{r}");
-
-    other["id"] = json!("f2");
-    other["task"] = json!("nowhere");
-    let r = c.ask(other).await;
-    assert_eq!(r["code"], "no_such_task", "{r}");
+/// A failure that a client reports, as short as it may be.
+fn report(id: &str, task: &str) -> Value {
+    json!({"op":"report_failure","id":id,"task":task,"claim_version":1,"kind":"test",
+        "author":"pc/ann","summary":"broke"})
 }
 
+async fn listed_failures(c: &mut Client, request: Value) -> Vec<String> {
+    let reply = c.ask(request).await;
+    let rows = reply["failures"].as_array();
+    let rows = rows.unwrap_or_else(|| panic!("{reply}")).iter();
+    rows.map(|f| f["id"].as_str().unwrap().to_owned()).collect()
+}
+
+/// The requests are the ones docs/USAGE.md shows.
 #[tokio::test]
-async fn failure_list_is_bounded_and_says_when_cut() {
+async fn failures_are_reported_read_and_listed() {
+    let usage = include_str!("../../../docs/USAGE.md");
+    let whole = r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/alice","summary":"the login test timed out","start_commit":"3f2a9c1","fingerprint":"login-timeout","files":[{"name":"src/login.rs","hash":"9b1c","size":812}],"parent":null}"#;
+    let get = r#"{"op":"get_failure","id":"f1"}"#;
+    let list = r#"{"op":"list_failures","task":"t1","limit":5}"#;
+    for shown in [whole, get, list] {
+        assert!(usage.contains(shown), "{shown}");
+    }
     let mut c = start().await;
     c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
         .await;
-    for i in 0..201 {
-        let id = format!("f{i:03}");
-        let r = c
-            .ask(json!({
-                "op":"report_failure","id":id,"task":"t1","claim_version":1,
-                "kind":"test","author":"ann","ts":i,"start_commit":"",
-                "fingerprint":"","summary":"x","files":[],"parent":null
-            }))
-            .await;
-        assert_eq!(r, json!({"ok": true}));
+    let before = unix_now();
+    assert_eq!(c.raw(whole).await, json!({"ok": true}));
+    let got = c.raw(get).await["failure"].clone();
+    let ts = got["ts"].as_i64().unwrap();
+    assert!((before..=unix_now()).contains(&ts), "{got}");
+    let mut expected: Value = serde_json::from_str(whole).unwrap();
+    expected.as_object_mut().unwrap().remove("op");
+    expected["ts"] = ts.into();
+    assert_eq!(got, expected);
+    assert_eq!(c.raw(list).await, json!({"failures": [expected]}));
+
+    let mut child = report("f2", "t1");
+    child["parent"] = "f1".into();
+    assert_eq!(c.ask(child).await, json!({"ok": true}));
+    let got = c.ask(json!({"op":"get_failure","id":"f2"})).await["failure"].clone();
+    assert_eq!(got["parent"], "f1");
+    for (field, empty) in [
+        ("start_commit", json!("")),
+        ("fingerprint", json!("")),
+        ("files", json!([])),
+    ] {
+        assert_eq!(got[field], empty, "{field}");
     }
-    let r = c.ask(json!({"op":"list_failures"})).await;
-    assert_eq!(r["failures"].as_array().unwrap().len(), 200);
-    assert_eq!(r["cut"], true);
-    assert_eq!(r["omitted"], 1);
-    assert_eq!(r["failures"][0]["id"], "f000");
-    assert_eq!(r["failures"][199]["id"], "f199");
+    assert_eq!(
+        c.ask(json!({"op":"get_failure","id":"missing"})).await,
+        json!({"failure": null})
+    );
+}
+
+/// The server's clock has moved on by the time a lost reply is noticed.
+#[tokio::test]
+async fn a_failure_sent_again_is_stored_once_with_its_first_time() {
+    let db = database().await;
+    db.insert_task("t1", "x", 0).await.unwrap();
+    let mut old = crewlog::Failure::new("f1", "t1", 1, "test", "pc/ann", 7, "broke");
+    old.start_commit = "abc".into();
+    db.insert_failure(&old).await.unwrap();
+    let mut c = Client::connect(serve(Arc::clone(&db)).await).await;
+    let mut again = report("f1", "t1");
+    again["start_commit"] = "abc".into();
+    assert_eq!(c.ask(again.clone()).await, json!({"ok": true}));
+    assert_eq!(db.list_failures().await.unwrap(), [old]);
+
+    again["summary"] = "another".into();
+    let r = c.ask(again).await;
+    assert_eq!(r["code"], "already_exists", "{r}");
+    assert!(r["error"].as_str().unwrap().contains("summary"), "{r}");
+}
+
+#[tokio::test]
+async fn a_bad_failure_is_refused_with_its_code() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let with = |field: &str, value: Value| {
+        let mut request = report("f1", "t1");
+        request[field] = value;
+        request
+    };
+    let file = json!({"name":"a","hash":"h","size":1});
+    for (request, code) in [
+        (report("f1", "nowhere"), "no_such_task"),
+        (with("parent", json!("missing")), "no_such_failure"),
+        (with("parent", json!("f1")), "invalid"),
+        (with("id", json!("")), "invalid"),
+        (with("id", json!("a\u{0}b")), "invalid"),
+        (with("summary", json!("x".repeat(1025))), "invalid"),
+        (with("summary", json!("\u{1b}[2J")), "invalid"),
+        (with("claim_version", json!(-1)), "invalid"),
+        (with("files", json!(vec![file; 33])), "invalid"),
+    ] {
+        let r = c.ask(request.clone()).await;
+        assert_eq!(r["code"], code, "{request}: {r}");
+    }
+    assert!(
+        listed_failures(&mut c, json!({"op":"list_failures"}))
+            .await
+            .is_empty()
+    );
+}
+
+/// The start of an id says that the server wrote the record. A client that could take such
+/// an id could write one in its name, and hold up the end of a task behind taken ids.
+#[tokio::test]
+async fn a_client_cannot_report_under_an_id_of_the_servers_own_records() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    for id in ["task-failure-", "task-failure-0123"] {
+        let r = c.ask(report(id, "t1")).await;
+        assert_eq!(r["code"], "invalid", "{r}");
+        assert!(r["error"].as_str().unwrap().contains("task-failure-"));
+    }
+    for id in ["task-failure", "Task-failure-1", "my-task-failure-1"] {
+        assert_eq!(c.ask(report(id, "t1")).await, json!({"ok": true}), "{id}");
+    }
+}
+
+/// On a board with many failures a session must still see the last ones, and those of the
+/// task it is about to take.
+#[tokio::test]
+async fn the_newest_failures_are_listed_and_a_task_narrows_them() {
+    let db = database().await;
+    for task in ["t1", "t2"] {
+        db.insert_task(task, "x", 0).await.unwrap();
+    }
+    for i in 0..230 {
+        let task = if i == 3 { "t2" } else { "t1" };
+        let id = format!("f{i:03}");
+        let failure = crewlog::Failure::new(id, task, 1, "test", "ann", i, "broke");
+        db.insert_failure(&failure).await.unwrap();
+    }
+    let mut c = Client::connect(serve(db).await).await;
+    let newest = |n: i64| -> Vec<String> { (0..n).map(|i| format!("f{:03}", 229 - i)).collect() };
+    let list = json!({"op":"list_failures"});
+    assert_eq!(listed_failures(&mut c, list).await, newest(20));
+    let list = json!({"op":"list_failures","task":null,"limit":200});
+    assert_eq!(listed_failures(&mut c, list).await, newest(200));
+    let list = json!({"op":"list_failures","task":"t2"});
+    assert_eq!(listed_failures(&mut c, list).await, ["f003"]);
+    let list = json!({"op":"list_failures","task":"missing"});
+    assert!(listed_failures(&mut c, list).await.is_empty());
+    for (field, value) in [
+        ("limit", json!(201)),
+        ("limit", json!(-1)),
+        ("task", json!("a\u{0}")),
+    ] {
+        let mut list = json!({"op":"list_failures"});
+        list[field] = value;
+        let r = c.ask(list).await;
+        assert_eq!(r["code"], "invalid", "{r}");
+        assert!(r["error"].as_str().unwrap().contains(field), "{r}");
+    }
 }
 
 #[tokio::test]
 async fn failure_requests_refuse_a_missing_and_an_unknown_field() {
     let mut c = start().await;
-    assert_eq!(
-        c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
-            .await,
-        json!({"ok": true})
-    );
-    let report = json!({
-        "op":"report_failure","id":"f1","task":"t1","claim_version":1,
-        "kind":"test","author":"ann","ts":1,"start_commit":"",
-        "fingerprint":"","summary":"broke","files":[],"parent":null
-    });
     let get = json!({"op":"get_failure","id":"f1"});
     let list = json!({"op":"list_failures"});
     let mut bad = Vec::new();
-    for (mut request, field) in [
-        (report.clone(), "summary"),
-        (report.clone(), "task"),
-        (get.clone(), "id"),
-    ] {
-        request.as_object_mut().unwrap().remove(field);
-        bad.push((request, format!("missing field `{field}`")));
+    for field in ["id", "task", "claim_version", "kind", "author", "summary"] {
+        bad.push((report("f1", "t1"), field));
     }
-    for mut request in [report, get, list] {
-        request["extra"] = 1.into();
-        bad.push((request, "unknown field `extra`".into()));
+    bad.push((get.clone(), "id"));
+    let mut bad: Vec<_> = bad
+        .into_iter()
+        .map(|(mut request, field)| {
+            request.as_object_mut().unwrap().remove(field);
+            (request, format!("missing field `{field}`"))
+        })
+        .collect();
+    // The time is the server's, as for `received_at` of a note.
+    for (request, field) in [
+        (report("f1", "t1"), "ts"),
+        (report("f1", "t1"), "extra"),
+        (get, "extra"),
+        (list, "extra"),
+    ] {
+        let mut request = request;
+        request[field] = 1.into();
+        bad.push((request, format!("unknown field `{field}`")));
     }
     for (request, says) in bad {
         let r = c.ask(request).await;
@@ -2593,8 +2664,4 @@ async fn failure_requests_refuse_a_missing_and_an_unknown_field() {
         );
         assert_eq!(r.get("code"), None, "{r}");
     }
-    assert_eq!(
-        c.ask(json!({"op":"list_failures"})).await["failures"],
-        json!([])
-    );
 }
