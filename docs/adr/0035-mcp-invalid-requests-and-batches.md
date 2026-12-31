@@ -14,3 +14,5 @@ Status: accepted, 2026-12-21
 - Running a batch's items concurrently: they share one connection that handles one request at a time.
 
 Not changed here: a `notifications/*` message that carries an id still gets a reply (low severity in the review).
+
+Edit (2026-12-29): `harbormaster-mcp` reads lines of at most 1 MiB (`MAX_LINE_BYTES`, without the newline), as the server does (ADR 0013). A longer line is skipped, and it and a line that is not UTF-8 each get `-32700` with id null; the next line is served. Before, a line of any length was read whole and one that is not UTF-8 ended the program. `handle_line`, which takes a line already in memory, has no limit. Rejected (the author's own): ending the program, since the client would lose it over one line. Known limits: the reply cannot name the request, so a client that waits for its id may wait for good; and a client that writes non-ASCII text as `\uXXXX` reaches the limit with text that would fit in the server's. Revisit: if a client hits either, raise `MAX_LINE_BYTES` in `crates/mcp/src/lib.rs`.

@@ -298,11 +298,11 @@ impl Client {
         {
             return Err(Error::ReplyTooLarge { limit });
         }
-        let reply = String::from_utf8(reply)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error()))?;
         if !whole {
             return Err(Error::Closed);
         }
+        let reply = String::from_utf8(reply)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error()))?;
         Ok(reply)
     }
 
@@ -325,9 +325,17 @@ impl Client {
             .get(key)
             .and_then(Value::as_bool)
             .ok_or_else(|| Error::Protocol(format!("reply has no `{key}`")))?;
+        let sent = reply.get("lease_until").unwrap_or(&Value::Null);
+        let lease_until = Option::<i64>::deserialize(sent)
+            .map_err(|e| Error::Protocol(format!("`lease_until`: {e}")))?;
+        // No server ends a claim before 1970, so such a time is a broken reply.
+        if lease_until.is_some_and(|until| until < 0) {
+            return Err(Error::Protocol("`lease_until`: negative".into()));
+        }
         Ok(Lease {
             granted,
-            lease_until: reply.get("lease_until").and_then(Value::as_i64),
+            // `Lease` promises no time for a refused request.
+            lease_until: lease_until.filter(|_| granted),
         })
     }
 

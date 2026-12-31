@@ -8,6 +8,7 @@ pub struct Row<'a> {
     pub owner: Option<&'a str>,
     pub version: i64,
     pub lease_until: Option<i64>,
+    pub updated_at: Option<i64>,
 }
 
 pub fn open(id: &str) -> Row<'_> {
@@ -18,6 +19,7 @@ pub fn open(id: &str) -> Row<'_> {
         owner: None,
         version: 0,
         lease_until: None,
+        updated_at: None,
     }
 }
 
@@ -28,13 +30,14 @@ pub fn list(rows: &[Row<'_>]) -> String {
         .map(|row| {
             let number = |n: Option<i64>| n.map_or("null".to_owned(), |n| n.to_string());
             format!(
-                r#"{{"id":{},"title":{},"state":{},"owner":{},"version":{},"lease_until":{}}}"#,
+                r#"{{"id":{},"title":{},"state":{},"owner":{},"version":{},"lease_until":{},"updated_at":{}}}"#,
                 string(row.id),
                 string(row.title),
                 string(row.state),
                 row.owner.map_or("null".to_owned(), string),
                 row.version,
                 number(row.lease_until),
+                number(row.updated_at),
             )
         })
         .collect();

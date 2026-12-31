@@ -3,7 +3,7 @@
 use std::task::Poll;
 use std::time::Duration;
 
-use crewlog::{Db, Error, Link, NewTask, Note, Store, Task};
+use crewlog::{Db, Error, Link, NewTask, Note, Snapshot, Store, Task};
 use tokio::time::timeout;
 
 mod place;
@@ -273,6 +273,32 @@ async fn the_refusal_names_what_the_task_waits_for() {
                 let says = format!("{id} is waiting for {named}");
                 assert_refused(take(&s, &id, ended, "bob").await, "waiting", &says);
             }
+        }
+    }
+}
+
+/// A blocker's state can come from a restore or a hand-written backup, so the refusal shows
+/// it as it shows an id or a name: on one line and cut after 100 characters.
+#[tokio::test]
+async fn a_waiting_refusal_shows_an_odd_or_long_blocker_state_in_quotes_or_cut() {
+    let long = "x".repeat(5_000);
+    let cut = format!("{}... (5000 bytes)", &long[..100]);
+    for (state, shown) in [("op\nen", r#""op\nen""#.to_owned()), (long.as_str(), cut)] {
+        let mut board = Snapshot::default();
+        let mut blocker = Task::new("b", "x");
+        blocker.state = state.into();
+        board.tasks.extend([blocker, Task::new("t", "x")]);
+        board.links.push(Link::new("t", "b"));
+        for place in Place::all("odd_state") {
+            let s = place.store().await;
+            s.restore(&board, 1_767_000_000).await.unwrap();
+            let t = s.get_task("t").await.unwrap().unwrap();
+            let says = format!("t is waiting for b ({shown})");
+            assert_refused(
+                s.claim_task_leased("t", "bob", t.version, 100, 30).await,
+                "waiting",
+                &says,
+            );
         }
     }
 }
@@ -800,6 +826,28 @@ async fn two_tasks_never_wait_for_each_other() {
         assert!(!make(&s, "a", &["b"]).await);
         let links = s.snapshot().await.unwrap().links;
         assert_eq!(links, [Link::new("b", "a")], "{}", place.name());
+    }
+}
+
+/// Rust's `Debug` leaves these literal, and a reader sees nothing where they are. U+2801,
+/// next to the first of them, has dots to see.
+#[tokio::test]
+async fn a_refusal_escapes_a_blank_character_of_an_id() {
+    let blank = [0x2800, 0x303f, 0x13441, 0x13442, 0x1d159, 0x1da7f, 0x1da80];
+    for (place, s) in boards("blank").await {
+        for code in blank {
+            let id = format!("a{}b", char::from_u32(code).unwrap());
+            let refused = s.create_task(&new_task("t", &[&id]), 10).await;
+            let says = format!("there is no task \"a\\u{{{code:x}}}b\"");
+            assert_refused(refused, "no_such_task", &says);
+        }
+        let refused = s.create_task(&new_task("t", &["a\u{2801}b"]), 10).await;
+        assert_refused(refused, "no_such_task", "there is no task a\u{2801}b");
+        assert!(
+            s.snapshot().await.unwrap().links.is_empty(),
+            "{}",
+            place.name()
+        );
     }
 }
 

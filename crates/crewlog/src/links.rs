@@ -54,7 +54,7 @@ pub(crate) fn check_none_left(id: &str, left: &[Link]) -> Result<(), Error> {
 /// same rule, in `waits`.
 pub(crate) fn check_ready(task: &Task) -> Result<(), Error> {
     let unfinished = task.blocked_by.iter().filter(|b| b.state != "done");
-    let named = unfinished.map(|b| format!("{} ({})", shown(&b.id), b.state));
+    let named = unfinished.map(|b| format!("{} ({})", shown(&b.id), shown(&b.state)));
     let named: Vec<_> = named.collect();
     if named.is_empty() {
         return Ok(());
