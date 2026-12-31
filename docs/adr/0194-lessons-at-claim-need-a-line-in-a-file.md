@@ -1,74 +1,61 @@
-# 194. Lessons at claim are live only while a line in a file approves them
+# 194. A claim shows the lessons that a person has approved by a line in a file
 
-Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md).
+Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md) and [ADR 0193](0193-send-failure-events-and-lessons.md).
 
 ## Context
-
-ADR 0164 added lessons, their state and their two counts, but nothing showed a lesson to
-whoever claimed a task, and there was no way to say that a proposed lesson should be shown.
-There is no login on the server, so approving a lesson cannot be a request from a client.
+Agents can propose lessons, but nobody is shown them. A lesson carries text from one agent to
+every later one in the repo, so somebody has to judge it first. The server has no login: a
+request to approve could come from the agent that wrote the lesson.
 
 ## Decision
-
-- A lesson is live only while its id and a hash of its current text are both in the file
-  named by `HARBORMASTER_LESSONS` on the server host. The server reads the path from the
-  environment when it starts, and reads the file on each request that asks for live
-  lessons. An unset variable, a missing or unreadable file, a malformed line and a missing
-  line all approve nothing. A line for another text, as after a lesson is edited, approves
-  nothing.
-- Each line is `<id> <hash>`, separated by white space, or one JSON object
-  `{"id":"...","hash":"..."}` when the id contains white space or would not read back as
-  a simple line (it starts with `#` or `{`). Comments start with `#` and blank lines are
-  ignored. Removing the line retires the lesson.
-- The hash is the lowercase hexadecimal SHA-256 of the UTF-8 text. `sha2` was already in
-  `Cargo.lock` (through `sqlx`); it is a direct dependency of `harbormaster` with its
-  default features off, so no package is downloaded and no new crate is added.
-- `harbormaster approve-lesson <addr-or-database-url> <lesson-id>` prints the line to add,
-  followed by a newline, and changes nothing. It reads the lesson from the running server
-  by a new `get_lesson` request, or from a database URL when that is given instead of an
-  address. With an older server it says to upgrade.
-- A new `list_live_lessons` request takes `repo`, optional `paths` and optional `limit`
-  (3 when left out), and gives the live lessons of that repo that match any of the paths,
-  in id order. A lesson with no paths applies to the whole repo. Before replying, the
-  server adds one to `times_shown` of each lesson it returns, in the writer queue. A limit
-  below 0 is `invalid`.
-- `harbormaster-mcp` asks for up to 3 live lessons for the claimed task's repository after
-  the claim succeeds, and adds them to the `task_claim` reply as `lessons`, with the same
-  fields as `list_lessons`. Tasks have no path list, so the request names the repo and all
-  paths. A task with no repo gets `[]`. If the server is too old or the request fails or
-  times out, the claim still stands and `lessons` is null, as `notes` is.
-- No existing request or reply changes. A failure or lesson record still gives no
-  permission and turns off no check; only the approval file makes a lesson live.
+- **Approval:** a lesson is shown only while the file that `HARBORMASTER_LESSONS` names has it on
+  a line. A person on the server's machine writes the file. No request reads or changes it, and
+  without the variable no lesson is shown.
+- **A line is the lesson itself**, as JSON with the six fields that its writer chose: `id`,
+  `failure`, `repo`, `paths`, `text` and `test`. If one differs, the line approves nothing. So the
+  person has read all that a session will be shown, and nothing can be put behind the line later.
+- **The command** `harbormaster approve-lesson <address> <id>` prints the line and changes nothing.
+  Characters that a terminal hides or that turn text round are written as `\u` and a number.
+- **Reading:** the server reads the file for each request, on a thread where it holds nobody up. A
+  line that is not whole JSON approves nothing and leaves the others alone, so a file that is being
+  written shows too little, never too much. A file that is missing, over 1 MiB, not a regular file
+  or, on Unix, open for everyone to write is not used at all. The server says why on stderr, and to
+  the client only that it cannot use the file.
+- **Requests:** `show_lessons` takes a `repo` and gives the first 3 lessons of it in the order of
+  the file, each once, without parked ones. It counts each as shown before it replies. `get_lesson`
+  gives one lesson by id. Both refuse a field they do not know (ADR 0076).
+- **At a claim:** `harbormaster-mcp` asks after the claim stands, in the 5 seconds that counting the
+  notes has too. The lessons are in `lessons`, behind words that say that other agents wrote them
+  and that they are information. If there are none, or no answer, the reply has no `lessons`.
+- A lesson gives no permission and turns off no check.
 
 ## Rejected
-
-- An `approve_lesson` request or MCP tool: there is no login, so any client could approve
-  its own lesson. The file is edited by a person on the server host.
-- Having `harbormaster-mcp` read the file: on a second machine that is not the server host,
-  and the approval belongs with the server.
-- Counting a showing in the MCP program with a separate request per lesson: a lost reply or
-  a second call would count differently, and a read followed by a write could count a
-  lesson that was removed between them. The server counts the exact lessons it returns.
-- Storing the approved state in `lessons.state` or a new column: removing a line must
-  retire a lesson without a write to the board, and an old backup would need the approval
-  too. Liveness stays in the file.
-- Keeping the exact text in the file instead of a hash: `sha2` is already locked and gives
-  a short line that does not put lesson text on the server host's approval file.
-- Filtering `list_lessons` itself by the file: it is the board's list of all lessons, and
-  an older server or a test without an approval file would lose it.
+- A request or a tool to approve: any agent could approve its own lesson.
+- The id and a hash of the text in the file: the person would approve letters and digits without
+  seeing the text, and `test`, `paths` and `failure`, which are free text too, would not be covered.
+  SHA-256 also needs `sha2` as a new direct dependency. The short hash that the waker has would not
+  do, since somebody can make two texts with the same one.
+- The `state` of the lesson as the approval: it is in the database, which every client can write to
+  through the server, and in backups, which would carry an approval to another board.
+- `harbormaster-mcp` reading the file: it runs beside the agent, not beside the server.
+- The lessons in the order of their ids: the writers choose those, so they would choose which 3 are
+  shown.
+- `paths` and `limit` in `show_lessons`: a task has no paths, and nobody needs more than 3 yet. Both
+  can be added.
+- A `lessons` that is null when they could not be read, as `notes` is: there is nothing that the
+  session could do about it.
+- Lessons in the server's own reply to a claim: a claim would wait for the file and for the counts.
 
 ## Consequences
+- Who can write the file, or its directory, can approve. If the agents run as the same user as the
+  person, the file keeps nobody out; it has to belong to a user that no agent runs as. The server
+  checks only that not everybody can write it.
+- A claim of a task with a repo takes one more request, and up to 3 counts that are written to the
+  database.
+- Anyone can send `show_lessons` and so raise the counts, as they can write anything else.
+- An approved lesson can still be wrong or harmful. The approval is only as good as the reading.
+- Whoever claims without `harbormaster-mcp` has to ask for the lessons and mark them.
+- Whoever has more than 3 lessons for a repo sees only the first 3 of the file.
 
-- Editing the file takes effect on the next claim; removing a line retires the lesson
-  without changing its row or its counts. A lesson can become live again if its line is
-  added back while its text is unchanged.
-- The approval file is trusted only as much as the server host: anyone who can write it can
-  approve a lesson, and the hash only keeps an edited lesson from matching an older line,
-  not a malicious writer from hashing the edited text.
-- A lesson with a matching line but another state, including `parked`, is still live. State
-  remains informational until a later part changes it.
-- An older server does not know `get_lesson` or `list_live_lessons`; a claim through a new
-  `harbormaster-mcp` still works and has no lessons. An older `harbormaster-mcp` ignores the
-  new server requests and its claim reply is unchanged.
-- Reading the file on each live-lessons request is cheap for the small files expected; a
-  very large file is read whole on every claim.
+Revisit: when a login says who sends a request, an approval could be a request of a person; and when
+tasks name paths, choose the lessons by them.

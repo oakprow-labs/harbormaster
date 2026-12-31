@@ -1606,26 +1606,19 @@ async fn lesson_propose_adds_a_new_lesson_and_never_changes_the_failure_or_task(
     assert_eq!(before_task, after_task);
 }
 
-/// Lessons are shown at claim only while their id and a hash of their text are in the
-/// approval file; each showing is counted, and removing a line retires the lesson.
+/// The server shows no more than 3, and only what the file has as it was written.
 #[tokio::test]
 async fn task_claim_shows_up_to_three_approved_unedited_lessons_and_counts_each() {
     let db = database().await;
-    let path = std::env::temp_dir().join(format!(
-        "harbormaster-mcp-lessons-{}.txt",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    // l1, l2 and l3 are approved for their stored text. l4 is unapproved. l5 is
-    // approved for another text, as if the lesson had been edited after approval.
-    std::fs::write(
-        &path,
-        "l1 fbd159b6b66184bf011eab37fd92eb76499a55c0f59a70b19835a3eae433d02c\n\
-         l2 16367aacb67a4a017c8da8ab95682ccb390863780f7114dda0a0e0c55644c7c4\n\
-         l3 b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927\n\
-         l5 1fb9f4097256db2d7b1e13aff79cee44339891a31c556b9cf6093885773b3618\n",
-    )
-    .unwrap();
+    let path = std::env::temp_dir().join(format!("hm_mcp_lessons_{}", std::process::id()));
+    let approve = |ids: &[(&str, &str)]| {
+        let lines = ids.iter().map(|(id, text)| {
+            let line = json!({"id": id, "failure": "f1", "repo": "web", "paths": [],
+                "text": text, "test": null});
+            format!("{line}\n")
+        });
+        std::fs::write(&path, lines.collect::<String>()).unwrap();
+    };
     let server = Server::bind("127.0.0.1:0", WriterQueue::new(Arc::clone(&db)))
         .await
         .unwrap()
@@ -1633,102 +1626,53 @@ async fn task_claim_shows_up_to_three_approved_unedited_lessons_and_counts_each(
     let addr = server.local_addr();
     tokio::spawn(server.serve());
     let mut m = McpServer::connect(addr).await.unwrap();
-    for id in ["t1", "t2"] {
-        let made = call(
-            &mut m,
-            tool(
-                "task_create",
-                json!({"id": id, "title": "x", "repo": "web", "created_by": "pc/lead"}),
-            ),
-        )
-        .await;
-        assert!(!is_error(&made), "{made}");
+    let mut calls = vec![(
+        "failure_report",
+        json!({"id":"f1","task":"t1","claim_version":1,"kind":"failed","author":"pc/a",
+            "summary":"broke"}),
+    )];
+    for (id, repo) in [("t3", "api"), ("t2", "web"), ("t1", "web")] {
+        let task = json!({"id": id, "title": "x", "repo": repo, "created_by": "pc/lead"});
+        calls.insert(0, ("task_create", task));
     }
-    let report = call(
-        &mut m,
-        tool(
-            "failure_report",
-            json!({"id":"f1","task":"t1","claim_version":1,"kind":"failed",
-                "author":"pc/a","summary":"broke"}),
-        ),
-    )
-    .await;
-    assert!(!is_error(&report), "{report}");
-    for (id, text) in [
-        ("l1", "check it"),
-        ("l2", "second"),
-        ("l3", "third"),
-        ("l4", "fourth"),
-        ("l5", "original"),
-    ] {
-        let made = call(
-            &mut m,
-            tool(
-                "lesson_propose",
-                json!({"id":id,"failure":"f1","repo":"web","paths":[],"text":text}),
-            ),
-        )
-        .await;
-        assert!(!is_error(&made), "{made}");
+    for id in ["l1", "l2", "l3", "l4", "l5"] {
+        let lesson = json!({"id":id,"failure":"f1","repo":"web","paths":[],"text":"check it"});
+        calls.push(("lesson_propose", lesson));
+    }
+    for (name, args) in calls {
+        let reply = call(&mut m, tool(name, args)).await;
+        assert!(!is_error(&reply), "{reply}");
     }
 
-    let claimed = call(
-        &mut m,
-        tool("task_claim", json!({"id":"t1","owner":"pc/a"})),
-    )
-    .await;
-    assert!(!is_error(&claimed), "{claimed}");
-    let got = text(&claimed);
-    let ids: Vec<&str> = got["lessons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| l["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["l1", "l2", "l3"], "{got}");
-    let texts: Vec<&str> = got["lessons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| l["text"].as_str().unwrap())
-        .collect();
-    assert_eq!(texts, ["check it", "second", "third"]);
-    for (id, shown) in [("l1", 1), ("l2", 1), ("l3", 1), ("l4", 0), ("l5", 0)] {
-        assert_eq!(
-            db.get_lesson(id).await.unwrap().unwrap().times_shown,
-            shown,
-            "{id}"
-        );
+    let ids = |claim: &Value| -> Vec<String> {
+        let shown = claim["lessons"]["shown"].as_array().unwrap();
+        let ids = shown.iter().map(|l| l["id"].as_str().unwrap().to_owned());
+        ids.collect()
+    };
+    let good = |id| (id, "check it");
+    approve(&[
+        ("l5", "edited"),
+        good("l1"),
+        good("l2"),
+        good("l3"),
+        good("l4"),
+    ]);
+    let args = json!({"id":"t1","owner":"pc/a"});
+    let claim = text(&call(&mut m, tool("task_claim", args)).await);
+    assert_eq!(ids(&claim), ["l1", "l2", "l3"], "{claim}");
+
+    approve(&[("l5", "edited"), good("l2")]);
+    let args = json!({"id":"t2","owner":"pc/b"});
+    let claim = text(&call(&mut m, tool("task_claim", args)).await);
+    assert_eq!(ids(&claim), ["l2"], "l1 has no line any more: {claim}");
+
+    let args = json!({"id":"t3","owner":"pc/c"});
+    let claim = text(&call(&mut m, tool("task_claim", args)).await);
+    assert_eq!(claim["claimed"], true, "{claim}");
+    assert_eq!(claim.get("lessons"), None, "another repo: {claim}");
+    for (id, times) in [("l1", 1), ("l2", 2), ("l3", 1), ("l4", 0), ("l5", 0)] {
+        let lesson = db.get_lesson(id).await.unwrap().unwrap();
+        assert_eq!(lesson.times_shown, times, "{id}");
     }
-
-    // Removing l1's line retires it; the next claim shows the remaining two and counts
-    // another showing for each.
-    std::fs::write(
-        &path,
-        "l2 16367aacb67a4a017c8da8ab95682ccb390863780f7114dda0a0e0c55644c7c4\n\
-         l3 b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927\n\
-         l5 1fb9f4097256db2d7b1e13aff79cee44339891a31c556b9cf6093885773b3618\n",
-    )
-    .unwrap();
-    let claimed = call(
-        &mut m,
-        tool("task_claim", json!({"id":"t2","owner":"pc/b"})),
-    )
-    .await;
-    assert!(!is_error(&claimed), "{claimed}");
-    let got = text(&claimed);
-    let ids: Vec<&str> = got["lessons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| l["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["l2", "l3"], "{got}");
-    assert_eq!(db.get_lesson("l1").await.unwrap().unwrap().times_shown, 1);
-    assert_eq!(db.get_lesson("l2").await.unwrap().unwrap().times_shown, 2);
-    assert_eq!(db.get_lesson("l3").await.unwrap().unwrap().times_shown, 2);
-    assert_eq!(db.get_lesson("l4").await.unwrap().unwrap().times_shown, 0);
-    assert_eq!(db.get_lesson("l5").await.unwrap().unwrap().times_shown, 0);
-
     let _ = std::fs::remove_file(&path);
 }

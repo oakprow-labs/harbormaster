@@ -1,12 +1,10 @@
 //! The commands `harbormaster set-repo-limit` and `harbormaster list-repos` (ADR 0066).
 
-use std::io::{self, ErrorKind, Write};
-
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::client::{Server, accepted};
-use crate::commands::{Failure, say, warn};
+use crate::commands::{Failure, print, say, warn};
 use crate::hint::{self, word};
 
 #[derive(Deserialize)]
@@ -63,13 +61,7 @@ pub async fn list(addr: &str) -> Result<(), Failure> {
         warn("no repo has a limit or an unfinished task");
     }
     let lines: String = repos.iter().map(line).collect();
-    let mut out = io::stdout();
-    match out.write_all(lines.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
-            Err(format!("cannot write the list: {e}").into())
-        }
-        _ => Ok(()),
-    }
+    print("the list", &lines)
 }
 
 fn line(r: &Repo) -> String {

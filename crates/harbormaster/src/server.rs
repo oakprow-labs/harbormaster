@@ -113,7 +113,7 @@ enum Request {
     ProposeLesson(ProposeLesson),
     ListLessons(ListLessons),
     GetLesson(GetLesson),
-    ListLiveLessons(LiveLessons),
+    ShowLessons(ShowLessons),
     Backup,
 }
 
@@ -318,22 +318,18 @@ struct ListLessons {
     limit: Option<i64>,
 }
 
+/// Refuses a field it does not know, as `CreateTask` does.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GetLesson {
     id: String,
 }
 
-/// Live lessons of one repo and paths, up to `limit` (3 when left out), each counted as
-/// shown.
+/// Refuses a field it does not know, as `CreateTask` does.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LiveLessons {
+struct ShowLessons {
     repo: String,
-    #[serde(default)]
-    paths: Option<Vec<String>>,
-    #[serde(default)]
-    limit: Option<i64>,
 }
 
 fn now() -> i64 {
@@ -505,6 +501,48 @@ enum Reply {
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
     Board(Snapshot, i64),
+}
+
+/// The most lessons that a request shows.
+const SHOWN_LESSONS: usize = 3;
+
+/// The first lessons of `repo` that are approved in `file` and not parked, each counted as
+/// shown.
+async fn show_lessons(
+    q: &WriterQueue,
+    repo: &str,
+    file: Option<&Path>,
+) -> Result<Vec<Lesson>, Error> {
+    let Some(file) = file.map(Path::to_owned) else {
+        return Ok(Vec::new());
+    };
+    // Reading a file blocks, and other connections must not wait for it.
+    let approved = tokio::task::spawn_blocking(move || {
+        lessons::read(&file).inspect_err(|e| {
+            log(format_args!("no lesson is shown: {}: {e}", file.display()));
+        })
+    });
+    let approved = approved.await.map_err(|e| Error::Backend(e.to_string()))?;
+    let approved = approved
+        .map_err(|_| Error::Config("the server cannot use its file of approved lessons".into()))?;
+    let mut shown: Vec<Lesson> = Vec::new();
+    for approval in approved.iter().filter(|a| a.repo() == repo) {
+        if shown.len() == SHOWN_LESSONS {
+            break;
+        }
+        let Some(mut lesson) = q.store().get_lesson(approval.id()).await? else {
+            continue;
+        };
+        let again = shown.iter().any(|l| l.id == lesson.id);
+        if again || lesson.state == "parked" || !approval.is_of(&lesson) {
+            continue;
+        }
+        if q.count_lesson_shown(&lesson.id).await? {
+            lesson.times_shown = lesson.times_shown.saturating_add(1);
+            shown.push(lesson);
+        }
+    }
+    Ok(shown)
 }
 
 async fn handle(
@@ -697,37 +735,10 @@ async fn handle(
         Request::GetLesson(GetLesson { id }) => {
             json!({"lesson": q.store().get_lesson(&id).await?.as_ref().map(lesson_json)})
         }
-        Request::ListLiveLessons(l) => {
-            let limit = l.limit.unwrap_or(3);
-            if limit < 0 {
-                return Err(Error::Refused {
-                    code: "invalid".into(),
-                    message: format!("`limit` must be 0 or more, not {limit}"),
-                });
-            }
-            let approvals = lessons_file.map(lessons::approvals_in).unwrap_or_default();
-            let all = q.store().list_lessons().await?;
-            let paths = l.paths.as_deref();
-            let take = usize::try_from(limit).unwrap_or(usize::MAX);
-            let mut shown = Vec::new();
-            for mut lesson in all
-                .into_iter()
-                .filter(|lesson| {
-                    let paths = paths.unwrap_or_default();
-                    lesson.repo == l.repo
-                        && (paths.is_empty()
-                            || lesson.paths.is_empty()
-                            || lesson.paths.iter().any(|p| paths.contains(p)))
-                        && lessons::is_live(lesson, &approvals)
-                })
-                .take(take)
-            {
-                if q.count_lesson_shown(&lesson.id).await? {
-                    lesson.times_shown = lesson.times_shown.saturating_add(1);
-                    shown.push(lesson);
-                }
-            }
-            return Ok(Reply::ListLessons(shown));
+        Request::ShowLessons(ShowLessons { repo }) => {
+            return Ok(Reply::ListLessons(
+                show_lessons(q, &repo, lessons_file).await?,
+            ));
         }
         Request::Backup => {
             let taken_at = now();
@@ -959,12 +970,12 @@ impl Server {
             addr: bound,
             queue,
             access,
-            lessons_file: lessons::path_from_env(),
+            lessons_file: None,
         })
     }
 
-    /// Overrides the approval file named by `HARBORMASTER_LESSONS`, for tests and callers
-    /// that already know its path.
+    /// Shows the lessons that a person has approved in this file, which is read for each
+    /// request. Without one, no lesson is shown.
     pub fn with_lessons_file(mut self, path: Option<PathBuf>) -> Self {
         self.lessons_file = path;
         self

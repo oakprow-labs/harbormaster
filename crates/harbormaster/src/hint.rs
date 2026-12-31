@@ -43,7 +43,7 @@ pub fn word(name: &str) -> String {
 
 /// Characters that take space but show nothing. Rust's `Debug` leaves these literal, unlike
 /// the zero-width and combining characters it already escapes.
-fn blank(c: char) -> bool {
+pub fn blank(c: char) -> bool {
     matches!(
         c,
         '\u{2800}'

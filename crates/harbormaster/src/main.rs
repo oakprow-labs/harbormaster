@@ -10,12 +10,12 @@ mod signal_mask;
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crewlog::{Db, Store, connect};
-use harbormaster::{Access, Server, WriterQueue};
+use harbormaster::{Access, Server, WriterQueue, lessons};
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
@@ -46,11 +46,11 @@ fn main() {
             }
         }
         ["list-repos", _] => block_on(repos::list(text(1))),
-        ["approve-lesson" | "lesson-approve", _, _] => block_on(lesson::approve(text(1), text(2))),
+        ["approve-lesson", _, _] => block_on(lesson::approve(text(1), text(2))),
         ["import-plan", _] => block_on(import::run(text(1))),
         [
             "backup" | "restore" | "set-repo-limit" | "list-repos" | "approve-lesson"
-            | "lesson-approve" | "import-plan",
+            | "import-plan",
             ..,
         ]
         | []
@@ -108,6 +108,21 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
     Ok(access)
 }
 
+/// The file of approved lessons: `HARBORMASTER_LESSONS`. Unset or empty means that no lesson
+/// is shown. One that cannot be used does not stop the server, which reads it each time.
+fn lessons_file() -> Option<PathBuf> {
+    let file = std::env::var_os("HARBORMASTER_LESSONS").filter(|file| !file.is_empty())?;
+    let file = PathBuf::from(file);
+    if let Err(e) = lessons::read(&file) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "harbormaster: no lesson will be shown until {} can be used: {e}",
+            file.display()
+        );
+    }
+    Some(file)
+}
+
 /// The part of the start that can take long: a database that does not answer,
 /// a lock that is held, an upgrade. It has a thread of its own, because Turso
 /// opens its file with calls that block, and a stop must not wait for them.
@@ -140,6 +155,7 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let queue = WriterQueue::new(Arc::clone(&db));
     let writer = queue.clone();
     let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
+    let server = server.with_lessons_file(lessons_file());
     let _ = writeln!(
         std::io::stderr(),
         "harbormaster listening on {}",

@@ -166,11 +166,11 @@ struct Server {
 
 impl Server {
     fn start(url: &str) -> Self {
-        let mut child = Command::new(PROGRAM)
-            .args([url, "127.0.0.1:0"])
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Self::from(Command::new(PROGRAM).args([url, "127.0.0.1:0"]))
+    }
+
+    fn from(program: &mut Command) -> Self {
+        let mut child = program.stderr(Stdio::piped()).spawn().unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let mut line = String::new();
         stderr.read_line(&mut line).unwrap();
@@ -2672,4 +2672,64 @@ fn imports_at_the_same_moment_all_succeed_and_write_one_note() {
         assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
         assert_eq!(notes(&mut c, "B-1"), ["Do it well."]);
     }
+}
+
+/// The whole way of a lesson: proposed, read by a person, added to the file, shown.
+#[test]
+fn a_lesson_is_shown_once_its_line_is_added_to_the_file() {
+    for db in Database::all() {
+        let approved = db.dir.file("approved");
+        std::fs::write(&approved, "").unwrap();
+        let mut program = Command::new(PROGRAM);
+        program.args([&db.url, "127.0.0.1:0"]);
+        let server = Server::from(program.env("HARBORMASTER_LESSONS", &approved));
+        let mut c = Conn::open(&server.addr);
+        for request in [
+            json!({"op":"insert_task","id":"t1","title":"x"}),
+            json!({"op":"report_failure","id":"f1","task":"t1","claim_version":1,
+                "kind":"test","author":"ann","summary":"broke"}),
+            json!({"op":"propose_lesson","id":"l1","failure":"f1","repo":"web",
+                "paths":["é.rs"],"text":"Wait \"30\" seconds.\nThen look.","test":null}),
+        ] {
+            assert_eq!(c.ask(&request), json!({"ok":true}), "{}", db.kind);
+        }
+        let show = json!({"op":"show_lessons","repo":"web"});
+        assert_eq!(c.ask(&show), json!({"lessons":[]}), "{}", db.kind);
+
+        let (line, said) = tells(&["approve-lesson", &server.addr, "l1"]);
+        assert!(said.contains("HARBORMASTER_LESSONS"), "{said}");
+        assert_eq!(c.ask(&show), json!({"lessons":[]}), "it only prints");
+        std::fs::write(&approved, line).unwrap();
+        let shown = c.ask(&show);
+        assert_eq!(shown["lessons"][0]["id"], "l1", "{}: {shown}", db.kind);
+        assert_eq!(shown["lessons"][0]["times_shown"], 1, "{shown}");
+
+        let error = fails(&["approve-lesson", &server.addr, "l1 "]);
+        assert_eq!(error, "harbormaster: there is no lesson \"l1\\u{20}\"\n");
+    }
+    const OLD: &str = "{\"error\":\"bad request: unknown variant `get_lesson`, expected `x`\"}\n";
+    let error = fails(&["approve-lesson", &scripted_server(&[OLD]), "l1"]);
+    assert!(error.contains("the server is too old for this"), "{error}");
+    let other = scripted_server(&["{\"lesson\":{\"id\":\"l1\"}}\n"]);
+    let error = fails(&["approve-lesson", &other, "l1"]);
+    assert!(error.contains("is not a harbormaster server"), "{error}");
+}
+
+/// A server must start all the same, and say why no lesson is shown.
+#[test]
+fn a_server_whose_file_of_lessons_cannot_be_used_says_so_at_the_start() {
+    let missing = Dir::new("lessons").file("missing");
+    let mut child = Command::new(PROGRAM)
+        .args(["turso://:memory:", "127.0.0.1:0"])
+        .env("HARBORMASTER_LESSONS", &missing)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = BufReader::new(child.stderr.take().unwrap());
+    let lines: Vec<_> = stderr.lines().take(2).map(Result::unwrap).collect();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(lines[0].contains("no lesson will be shown"), "{lines:?}");
+    assert!(lines[0].contains(&missing), "{lines:?}");
+    assert!(lines[1].contains("listening"), "{lines:?}");
 }

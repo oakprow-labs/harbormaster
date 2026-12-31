@@ -1122,19 +1122,18 @@ async fn a_server_that_is_too_old_for_lessons_is_an_error_and_the_connection_sta
 }
 
 #[tokio::test]
-async fn get_and_list_live_lessons_are_sent_and_read() {
-    use harbormaster_client::Lesson;
+async fn a_lesson_is_read_and_the_approved_ones_shown() {
     let record = r#"{"id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login","state":"new","times_shown":1,"times_failed_after":0}"#;
     let one_reply: &'static str = Box::leak(format!(r#"{{"lesson":{record}}}"#).into_boxed_str());
     let list_reply: &'static str =
         Box::leak(format!(r#"{{"lessons":[{record}]}}"#).into_boxed_str());
+    let old = r#"{"error":"bad request: unknown variant `show_lessons`, expected one of `insert_note`, `insert_task` at line 1 column 1"}"#;
+    let show = r#"{"op":"show_lessons","repo":"web"}"#;
     let (mut c, server) = scripted(vec![
         (r#"{"op":"get_lesson","id":"l1"}"#, one_reply),
         (r#"{"op":"get_lesson","id":"nope"}"#, r#"{"lesson":null}"#),
-        (
-            r#"{"op":"list_live_lessons","repo":"web","paths":["src/a.rs"],"limit":3}"#,
-            list_reply,
-        ),
+        (show, list_reply),
+        (show, old),
     ])
     .await;
     let mut lesson = Lesson::new("l1", "f1", "web", vec!["src/a.rs".into()], "check it");
@@ -1142,45 +1141,9 @@ async fn get_and_list_live_lessons_are_sent_and_read() {
     lesson.times_shown = 1;
     assert_eq!(c.get_lesson("l1").await.unwrap(), Some(lesson.clone()));
     assert_eq!(c.get_lesson("nope").await.unwrap(), None);
-    let got = c
-        .list_live_lessons("web", &["src/a.rs".to_string()], 3)
-        .await
-        .unwrap();
-    assert_eq!(got, [lesson]);
-    finish(c, server);
-}
-
-#[tokio::test]
-async fn a_client_against_an_old_server_reports_the_unknown_variant_for_live_lessons() {
-    let old = |op: &str| -> &'static str {
-        Box::leak(
-            format!(
-                r#"{{"error":"bad request: unknown variant `{op}`, expected one of `insert_note`, `insert_task` at line 1 column 1"}}"#
-            )
-            .into_boxed_str(),
-        )
-    };
-    let (mut c, server) = scripted(vec![
-        (r#"{"op":"get_lesson","id":"l1"}"#, old("get_lesson")),
-        (
-            r#"{"op":"list_live_lessons","repo":"web","paths":[],"limit":3}"#,
-            old("list_live_lessons"),
-        ),
-    ])
-    .await;
-    for (result, op) in [
-        (c.get_lesson("l1").await.map(|_| ()), "get_lesson"),
-        (
-            c.list_live_lessons("web", &[], 3).await.map(|_| ()),
-            "list_live_lessons",
-        ),
-    ] {
-        let err = result.unwrap_err();
-        assert!(
-            matches!(&err, Error::Server(m) if m.contains(&format!("unknown variant `{op}`"))),
-            "{op}: {err:?}"
-        );
-    }
+    assert_eq!(c.show_lessons("web").await.unwrap(), [lesson]);
+    let err = c.show_lessons("web").await.unwrap_err();
+    assert!(matches!(&err, Error::Server(_)), "{err:?}");
     assert!(c.is_usable());
     finish(c, server);
 }

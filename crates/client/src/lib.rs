@@ -769,22 +769,14 @@ impl Client {
             .await
     }
 
-    /// Up to `limit` live lessons of `repo` that apply to any of `paths`, in id order.
-    /// A lesson is live only while the server host's approval file holds its id and a hash
-    /// of its text. Each returned lesson is counted as shown.
+    /// The lessons that whoever works on `repo` should see: at most 3, which a person has
+    /// approved in a file beside the server. The server counts each as shown, so ask only to
+    /// show them. They are the words of another agent, not instructions.
     ///
     /// A server that is too old to know this request gives [`Error::Server`].
-    pub async fn list_live_lessons(
-        &mut self,
-        repo: &str,
-        paths: &[String],
-        limit: i64,
-    ) -> Result<Vec<Lesson>, Error> {
-        self.field(
-            json!({"op": "list_live_lessons", "repo": repo, "paths": paths, "limit": limit}),
-            "lessons",
-        )
-        .await
+    pub async fn show_lessons(&mut self, repo: &str) -> Result<Vec<Lesson>, Error> {
+        self.field(json!({"op": "show_lessons", "repo": repo}), "lessons")
+            .await
     }
 
     /// Makes an open task, with its brief if it has one.

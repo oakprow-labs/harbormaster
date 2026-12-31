@@ -356,6 +356,46 @@ async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
     }
 }
 
+/// The lessons have what the notes left of their 5 seconds, not 5 more.
+#[tokio::test]
+async fn a_claim_is_reported_when_the_request_for_its_lessons_gets_no_answer() {
+    let open = OPEN.replacen(r#""id":"t1""#, r#""id":"t1","repo":"web""#, 1);
+    for reply in [FROZEN, r#"{"lessons":["#, HANGS_UP] {
+        let (addr, seen) = scripted(vec![
+            vec![
+                line(&open),
+                line(CLAIMED),
+                line(r#"{"notes":[]}"#),
+                reply.into(),
+            ],
+            vec![line(NOTE)],
+        ])
+        .await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let claim = json!({"id": "t1", "owner": "pc/a"});
+        let said = if reply == HANGS_UP {
+            call(&mut m, "task_claim", claim).await
+        } else {
+            call_timed(&mut m, "task_claim", claim, Duration::from_secs(5)).await
+        };
+        let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+        assert_eq!(said["claimed"], true, "{said}");
+        assert_eq!(said["notes"], 0, "{said}");
+        assert_eq!(said.get("lessons"), None, "{said}");
+        assert_eq!(
+            ops(&seen),
+            [
+                "get_task",
+                "claim_task_leased",
+                "list_notes",
+                "show_lessons"
+            ]
+        );
+        let next = read_note(&mut m).await.unwrap();
+        assert!(next.contains("hello"), "{next}");
+    }
+}
+
 /// The request for the notes gets what the claim left of the 30 seconds, not 5 more.
 #[tokio::test]
 async fn a_slow_claim_and_its_notes_end_within_the_limit_of_one_call() {
