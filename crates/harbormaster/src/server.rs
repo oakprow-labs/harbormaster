@@ -1033,6 +1033,7 @@ mod tests {
     use std::sync::Arc;
 
     use crewlog::{Store, connect};
+    use tokio::io::AsyncReadExt;
     use tokio::time::timeout;
 
     use super::*;
@@ -1250,54 +1251,59 @@ mod tests {
         }
     }
 
-    /// Failure and lesson lists are written in several turns too, not in one go.
+    /// What `send` writes for `reply` to a client that reads all of it, and how many turns
+    /// it took.
+    async fn sent(reply: Reply) -> (String, usize) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (_unread, mut write) = listener.accept().await.unwrap().0.into_split();
+        let mut turns = 0;
+        let sending = async {
+            {
+                let mut sending = std::pin::pin!(send(reply, &mut write));
+                std::future::poll_fn(|cx| {
+                    turns += 1;
+                    sending.as_mut().poll(cx)
+                })
+                .await
+                .unwrap();
+            }
+            drop(write);
+        };
+        let mut line = String::new();
+        let (read, ()) = tokio::join!(client.read_to_string(&mut line), sending);
+        read.unwrap();
+        (line, turns)
+    }
+
+    /// The replies with failures and lessons take a turn for each row that is as long as a
+    /// turn, as other lists do.
     #[tokio::test]
     async fn failure_and_lesson_lists_are_written_in_several_turns() {
-        let failures: Vec<_> = (0..8)
-            .map(|i| Failure::new(format!("f{i}"), "t", 1, "k", "ann", i, "x".repeat(TURN)))
+        const ROWS: usize = 40;
+        let long = || "x".repeat(TURN);
+        let failures: Vec<_> = (0..ROWS)
+            .map(|i| Failure::new(format!("f{i}"), "t", 1, "k", "ann", 0, long()))
             .collect();
-        let whole = json!({"failures": failures.iter().map(failure_json).collect::<Vec<_>>()});
-        let mut out = VecWriter::default();
-        let mut turns = 0;
-        {
-            let mut writing =
-                std::pin::pin!(write_list(&mut out, "failures", &failures, failure_json));
-            std::future::poll_fn(|cx| {
-                turns += 1;
-                writing.as_mut().poll(cx)
-            })
-            .await
-            .unwrap();
-        }
-        assert_eq!(String::from_utf8(out.bytes).unwrap(), format!("{whole}\n"));
-        assert!(turns > 1, "the failure list was written in {turns} turn(s)");
-
-        let lessons: Vec<_> = (0..8)
-            .map(|i| {
-                Lesson::new(
-                    format!("l{i}"),
-                    "f",
-                    "web",
-                    vec!["a".repeat(TURN)],
-                    "x".repeat(TURN),
-                )
-            })
+        let lessons: Vec<_> = (0..ROWS)
+            .map(|i| Lesson::new(format!("l{i}"), "f", "web", vec!["a".into()], long()))
             .collect();
-        let whole = json!({"lessons": lessons.iter().map(lesson_json).collect::<Vec<_>>()});
-        let mut out = VecWriter::default();
-        let mut turns = 0;
-        {
-            let mut writing =
-                std::pin::pin!(write_list(&mut out, "lessons", &lessons, lesson_json));
-            std::future::poll_fn(|cx| {
-                turns += 1;
-                writing.as_mut().poll(cx)
-            })
-            .await
-            .unwrap();
+        for (whole, reply) in [
+            (
+                json!({"failures": failures.iter().map(failure_json).collect::<Vec<_>>()}),
+                Reply::ListFailures(failures),
+            ),
+            (
+                json!({"lessons": lessons.iter().map(lesson_json).collect::<Vec<_>>()}),
+                Reply::ListLessons(lessons),
+            ),
+        ] {
+            let (line, turns) = sent(reply).await;
+            assert!(line == format!("{whole}\n"), "{} bytes", line.len());
+            assert!(turns >= ROWS, "{turns} turns");
         }
-        assert_eq!(String::from_utf8(out.bytes).unwrap(), format!("{whole}\n"));
-        assert!(turns > 1, "the lesson list was written in {turns} turn(s)");
     }
 
     /// A list is written as it is made, not only once every row is in memory.

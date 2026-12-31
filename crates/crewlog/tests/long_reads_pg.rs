@@ -6,6 +6,8 @@ use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
 use std::time::Duration;
 
 use crewlog::{FailureFilter, LessonFilter, PgStore, Store};
@@ -62,28 +64,36 @@ async fn assert_in_turns<T, E: Debug>(
     );
 }
 
-/// Like [`assert_in_turns`], but the read reads `rows` rows and gives `shown` rows. It
-/// requires the first turn to have been given, which matters when `rows` is small.
-async fn assert_in_turns_showing<T, E: Debug>(
-    name: &str,
-    rows: usize,
-    shown: usize,
-    read: impl Future<Output = Result<T, E>>,
-    len: impl Fn(&T) -> usize,
-) {
-    let mut read = pin!(read);
-    let mut polls = 0;
-    let answer = poll_fn(|cx| {
-        polls += 1;
-        std::thread::sleep(Duration::from_millis(1));
-        read.as_mut().poll(cx)
+/// Counts how often a read gives way: only then does it wake its own waker while it is
+/// polled. Postgres wakes it from a thread of the runtime.
+struct GaveWay {
+    reader: Thread,
+    times: AtomicUsize,
+}
+
+impl Wake for GaveWay {
+    fn wake(self: Arc<Self>) {
+        if std::thread::current().id() == self.reader.id() {
+            self.times.fetch_add(1, Ordering::SeqCst);
+        }
+        self.reader.unpark();
+    }
+}
+
+/// What `read` gives, and how often it gave way. The caller is on no thread of the runtime.
+fn count_turns<T>(read: impl Future<Output = T>) -> (T, usize) {
+    let gave_way = Arc::new(GaveWay {
+        reader: std::thread::current(),
+        times: AtomicUsize::new(0),
     });
-    assert_eq!(len(&answer.await.unwrap()), shown, "{name}");
-    eprintln!("{name}: {polls} polls for {rows} rows");
-    assert!(
-        (rows / 128 + 1..rows / 2).contains(&polls),
-        "{name}: {polls} polls for {rows} rows"
-    );
+    let waker = Waker::from(Arc::clone(&gave_way));
+    let mut read = pin!(read);
+    loop {
+        if let Poll::Ready(got) = read.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return (got, gave_way.times.load(Ordering::SeqCst));
+        }
+        std::thread::park();
+    }
 }
 
 #[tokio::test]
@@ -157,27 +167,52 @@ async fn failure_memory_reads_give_way_between_rows() {
         Vec::len,
     )
     .await;
-    let mut recent = FailureFilter::default();
-    recent.limit = Some(200);
-    assert_in_turns_showing(
-        "list_recent_failures",
-        200,
-        200,
-        s.list_recent_failures(&recent),
-        Vec::len,
-    )
-    .await;
     assert_in_turns("list_lessons", ROWS, s.list_lessons(), Vec::len).await;
+    // It gives way for the lessons it reads, though it keeps none of them.
     let mut filter = LessonFilter::new("web");
     filter.paths = vec!["missing".into()];
-    assert_in_turns_showing(
-        "list_lessons_for",
-        ROWS,
-        0,
-        s.list_lessons_for(&filter),
-        Vec::len,
-    )
+    let none = s.list_lessons_for(&filter);
+    assert_in_turns("list_lessons_for", ROWS, none, |kept| {
+        assert!(kept.is_empty());
+        ROWS
+    })
     .await;
 
     sql(&url, &format!("DROP SCHEMA {schema} CASCADE")).await;
+}
+
+/// At most 200 rows, too few to tell a turn from a wait for Postgres by the number of polls.
+#[test]
+fn the_newest_failures_give_way_between_rows() {
+    let Some((url, schema)) = url_and_schema() else {
+        return;
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let s = runtime.block_on(async {
+        let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+        s.migrate().await.unwrap();
+        let fill = format!(
+            "INSERT INTO {schema}.failures (id, task, claim_version, kind, author, ts,
+               start_commit, fingerprint, summary, files, parent)
+               SELECT 'f' || i, 't1', 1, 'k', 'ann', i, '', '', 'x', '[]', NULL
+               FROM generate_series(1, 200) i"
+        );
+        sql(&url, &fill).await;
+        s
+    });
+    let _inside = runtime.enter();
+    for (rows, turns) in [(127, 0), (128, 1), (200, 1)] {
+        let mut filter = FailureFilter::default();
+        filter.limit = Some(rows);
+        let (newest, gave_way) = count_turns(s.list_recent_failures(&filter));
+        assert_eq!(newest.unwrap().len() as i64, rows);
+        assert_eq!(gave_way, turns, "{rows} rows");
+    }
+
+    let drop_schema = format!("DROP SCHEMA {schema} CASCADE");
+    runtime.block_on(sql(&url, &drop_schema));
 }
