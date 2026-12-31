@@ -1,7 +1,7 @@
 //! The tasks that a task waits for: how they are read, and what is refused. Both databases
 //! use the same SQL (ADR 0067).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{Blocker, Error, Link, NewTask, Task, check_text, invalid, shown};
 
@@ -155,6 +155,16 @@ pub(crate) fn gather(rows: Vec<(Task, Option<Blocker>)>) -> Vec<Task> {
         task.blocked_by.sort_by(|a, b| a.id.cmp(&b.id));
     }
     tasks
+}
+
+/// The blockers of each task, in the order of `links`. They are found by the id of the task:
+/// a Postgres database that is not in UTF-8 has another order of ids than Rust.
+pub(crate) fn by_task(links: Vec<Link>) -> HashMap<String, Vec<String>> {
+    let mut blockers: HashMap<_, Vec<_>> = HashMap::new();
+    for link in links {
+        blockers.entry(link.task).or_default().push(link.blocker);
+    }
+    blockers
 }
 
 /// A row of a list that reads the tasks and the links apart.

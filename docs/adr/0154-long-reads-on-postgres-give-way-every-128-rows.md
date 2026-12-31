@@ -42,3 +42,5 @@ Status: proposed, 2026-12-28. Adds to ADR 0089.
 Tests: `crewlog/tests/long_reads_pg.rs` counts the polls of each of these reads on 20,000 rows a table. The old code needed 4 for a list and 18 for a snapshot of 100,000 rows; the new code needs 160 and 798. It measures no times.
 
 Revisit: if the last step of `list_tasks` holds others up on much bigger boards; `links::gather` could then run as the rows come. The change is private to `pg_store.rs` and cheap to undo.
+
+Edit (2026-12-31): the server's backup reads its rows with `snapshot_rows` ([ADR 0197](0197-a-backup-and-a-restore-go-row-by-row.md)), which gives way after every 16, when it hands them on to be written to a file. `snapshot` still does after every 128.

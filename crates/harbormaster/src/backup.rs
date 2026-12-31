@@ -7,7 +7,7 @@ use std::iter;
 
 use crewlog::{
     Failure, FailureEvent, FailureFile, Lesson, Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot,
-    Task, TaskEnd,
+    SnapshotRow, Task, TaskEnd,
 };
 use serde::{Deserialize, Serialize};
 
@@ -393,16 +393,104 @@ impl Checksum {
     }
 }
 
+/// How many rows of each kind a backup has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Counts {
+    pub tasks: usize,
+    pub notes: usize,
+    pub repo_limits: usize,
+    pub task_ends: usize,
+    pub failures: usize,
+    pub failure_events: usize,
+    pub lessons: usize,
+}
+
+impl Counts {
+    fn add(&mut self, line: &Line) {
+        *match line {
+            Line::Backup(_) | Line::End(_) => return,
+            Line::Task(_) => &mut self.tasks,
+            Line::Note(_) => &mut self.notes,
+            Line::RepoLimit(_) => &mut self.repo_limits,
+            Line::TaskEnd(_) => &mut self.task_ends,
+            Line::Failure(_) => &mut self.failures,
+            Line::FailureEvent(_) => &mut self.failure_events,
+            Line::Lesson(_) => &mut self.lessons,
+        } += 1;
+    }
+}
+
+/// Makes the lines of a backup file one at a time, each with its newline.
+pub struct Writer {
+    sum: Checksum,
+    counts: Counts,
+}
+
+impl Writer {
+    /// The writer and the first line. `taken_at` is as in [`lines`].
+    pub fn start(taken_at: i64) -> io::Result<(Self, String)> {
+        let mut writer = Self {
+            sum: Checksum::new(),
+            counts: Counts::default(),
+        };
+        let first = writer.line(&Line::Backup(Header {
+            format: FORMAT,
+            schema: SCHEMA_NUMBER,
+            made_by: VERSION.into(),
+            taken_at,
+        }))?;
+        Ok((writer, first))
+    }
+
+    /// The line of the next row of the board.
+    pub fn row(&mut self, row: SnapshotRow) -> io::Result<String> {
+        let line = match &row {
+            SnapshotRow::Task { task, blocked_by } => {
+                Line::Task(TaskRow::new(task, blocked_by.clone()))
+            }
+            SnapshotRow::Note(n) => Line::Note(n.into()),
+            SnapshotRow::RepoLimit(l) => Line::RepoLimit(l.into()),
+            SnapshotRow::TaskEnd(e) => Line::TaskEnd(e.into()),
+            SnapshotRow::Failure(f) => Line::Failure(f.into()),
+            SnapshotRow::FailureEvent(e) => Line::FailureEvent(e.into()),
+            SnapshotRow::Lesson(l) => Line::Lesson(l.into()),
+            _ => return Err(io::Error::other("a backup has no line for this row")),
+        };
+        self.line(&line)
+    }
+
+    /// The last line, after all rows.
+    pub fn end(&self) -> io::Result<String> {
+        let counts = self.counts;
+        text(&Line::End(End {
+            tasks: counts.tasks,
+            notes: counts.notes,
+            repo_limits: counts.repo_limits,
+            task_ends: counts.task_ends,
+            failures: counts.failures,
+            failure_events: counts.failure_events,
+            lessons: counts.lessons,
+            checksum: self.sum.hex(),
+        }))
+    }
+
+    fn line(&mut self, line: &Line) -> io::Result<String> {
+        let text = text(line)?;
+        self.sum.add(text.as_bytes());
+        self.counts.add(line);
+        Ok(text)
+    }
+}
+
+fn text(line: &Line) -> io::Result<String> {
+    Ok(serde_json::to_string(line)? + "\n")
+}
+
 /// The lines of the file, each with its newline. `taken_at` is the time in Unix seconds just
 /// before the snapshot was read. A link is in the line of the task that waits, so one that is left of a
 /// task without a row is not in the file.
 pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Result<String>> {
-    let header = Line::Backup(Header {
-        format: FORMAT,
-        schema: SCHEMA_NUMBER,
-        made_by: VERSION.into(),
-        taken_at,
-    });
     let mut blockers: HashMap<_, Vec<_>> = HashMap::new();
     for link in &snapshot.links {
         let of_task = blockers.entry(link.task.as_str()).or_default();
@@ -422,39 +510,25 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
         .iter()
         .map(|e| Line::FailureEvent(e.into()));
     let lessons = snapshot.lessons.iter().map(|l| Line::Lesson(l.into()));
-    let mut before_end = iter::once(header)
-        .chain(tasks)
+    let mut rows = tasks
         .chain(notes)
         .chain(limits)
         .chain(ends)
         .chain(failures)
         .chain(events)
         .chain(lessons);
-    let mut sum = Checksum::new();
-    let mut ended = false;
+    let (mut writer, mut first) = match Writer::start(taken_at) {
+        Ok((writer, first)) => (Some(writer), Some(Ok(first))),
+        Err(e) => (None, Some(Err(e))),
+    };
     iter::from_fn(move || {
-        let line = match before_end.next() {
-            Some(line) => line,
-            None if ended => return None,
-            None => {
-                ended = true;
-                Line::End(End {
-                    tasks: snapshot.tasks.len(),
-                    notes: snapshot.notes.len(),
-                    repo_limits: snapshot.repo_limits.len(),
-                    task_ends: snapshot.task_ends.len(),
-                    failures: snapshot.failures.len(),
-                    failure_events: snapshot.failure_events.len(),
-                    lessons: snapshot.lessons.len(),
-                    checksum: sum.hex(),
-                })
-            }
-        };
-        let text = serde_json::to_string(&line).map(|json| json + "\n");
-        if let Ok(text) = &text {
-            sum.add(text.as_bytes());
+        if let Some(first) = first.take() {
+            return Some(first);
         }
-        Some(text.map_err(io::Error::from))
+        match rows.next() {
+            Some(line) => Some(writer.as_mut()?.line(&line)),
+            None => Some(writer.take()?.end()),
+        }
     })
 }
 
@@ -657,47 +731,132 @@ pub fn read(input: impl BufRead) -> Result<Backup, Error> {
 }
 
 /// `read` for a version that knows the schema numbers up to `newest`.
-fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
-    let mut line = Vec::new();
-    let got = next_line(&mut input, &mut line);
-    if !matches!(got, Err(Error::Io(_))) && !line.starts_with(START) && !START.starts_with(&line) {
-        return Err(Error::NotABackup);
+fn read_up_to(newest: i64, input: impl BufRead) -> Result<Backup, Error> {
+    let mut reader = Reader::with_newest(newest, input)?;
+    let mut snapshot = Snapshot::default();
+    while let Some(row) = reader.next_row()? {
+        match row {
+            SnapshotRow::Task { task, blocked_by } => {
+                let links = blocked_by.into_iter().map(|b| Link::new(&task.id, b));
+                snapshot.links.extend(links);
+                snapshot.tasks.push(task);
+            }
+            SnapshotRow::Note(n) => snapshot.notes.push(n),
+            SnapshotRow::RepoLimit(l) => snapshot.repo_limits.push(l),
+            SnapshotRow::TaskEnd(e) => snapshot.task_ends.push(e),
+            SnapshotRow::Failure(f) => snapshot.failures.push(f),
+            SnapshotRow::FailureEvent(e) => snapshot.failure_events.push(e),
+            SnapshotRow::Lesson(l) => snapshot.lessons.push(l),
+            _ => unreachable!("the reader makes no other row"),
+        }
     }
-    got?;
-    let first: AnyHeader = serde_json::from_slice(&line).map_err(|_| Error::NotABackup)?;
-    let AnyFormat {
-        format,
-        schema,
-        made_by,
-    } = first.backup;
-    if format != FORMAT {
-        return Err(Error::Format { found: format });
-    }
-    if let Some(found) = schema.filter(|s| !(FIRST_SCHEMA..=newest).contains(s)) {
-        return Err(Error::Schema { found });
-    }
-    let Line::Backup(header) = parse(&line, 1, &made_by)? else {
-        return Err(Error::NotABackup);
-    };
-    if header.taken_at > MAX_VERSION / 1000 {
-        return Err(too_high(1, "taken_at"));
+    let summary = reader.summary();
+    Ok(Backup {
+        made_by: summary.made_by,
+        taken_at: summary.taken_at,
+        snapshot,
+    })
+}
+
+/// What a backup file holds besides its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Summary {
+    /// The version of harbormaster that wrote the file.
+    pub made_by: String,
+    /// Unix seconds, by the clock of the server that wrote the file.
+    pub taken_at: i64,
+    pub counts: Counts,
+}
+
+/// Reads a backup file one row at a time and keeps only the ids, to find one that is
+/// repeated. A file is whole and good only if [`next_row`](Self::next_row) gets to `None`:
+/// that is when the counts, the checksum and the end are checked.
+pub struct Reader<R: BufRead> {
+    input: R,
+    line: Vec<u8>,
+    number: usize,
+    schema: i64,
+    made_by: String,
+    taken_at: i64,
+    sum: Checksum,
+    counts: Counts,
+    task_ids: HashSet<String>,
+    note_ids: HashSet<String>,
+    limited: HashSet<String>,
+    ended: HashSet<(String, i64)>,
+    failure_ids: HashSet<String>,
+    event_ids: HashSet<String>,
+    lesson_ids: HashSet<String>,
+    done: bool,
+}
+
+impl<R: BufRead> Reader<R> {
+    pub fn new(input: R) -> Result<Self, Error> {
+        Self::with_newest(SCHEMA_NUMBER, input)
     }
 
-    let mut snapshot = Snapshot::default();
-    let mut task_ids = HashSet::new();
-    let mut note_ids = HashSet::new();
-    let mut limited = HashSet::new();
-    let mut ended = HashSet::new();
-    let mut failure_ids = HashSet::new();
-    let mut event_ids = HashSet::new();
-    let mut lesson_ids = HashSet::new();
-    let mut sum = Checksum::new();
-    let mut number = 1;
-    let end = loop {
+    fn with_newest(newest: i64, mut input: R) -> Result<Self, Error> {
+        let mut line = Vec::new();
+        let got = next_line(&mut input, &mut line);
+        if !matches!(got, Err(Error::Io(_)))
+            && !line.starts_with(START)
+            && !START.starts_with(&line)
+        {
+            return Err(Error::NotABackup);
+        }
+        got?;
+        let first: AnyHeader = serde_json::from_slice(&line).map_err(|_| Error::NotABackup)?;
+        let AnyFormat {
+            format,
+            schema,
+            made_by,
+        } = first.backup;
+        if format != FORMAT {
+            return Err(Error::Format { found: format });
+        }
+        if let Some(found) = schema.filter(|s| !(FIRST_SCHEMA..=newest).contains(s)) {
+            return Err(Error::Schema { found });
+        }
+        let Line::Backup(header) = parse(&line, 1, &made_by)? else {
+            return Err(Error::NotABackup);
+        };
+        if header.taken_at > MAX_VERSION / 1000 {
+            return Err(too_high(1, "taken_at"));
+        }
+        let mut sum = Checksum::new();
         sum.add(&line);
-        next_line(&mut input, &mut line)?;
-        number += 1;
-        match parse(&line, number, &made_by)? {
+        Ok(Self {
+            input,
+            line,
+            number: 1,
+            schema: header.schema,
+            made_by: header.made_by,
+            taken_at: header.taken_at,
+            sum,
+            counts: Counts::default(),
+            task_ids: HashSet::new(),
+            note_ids: HashSet::new(),
+            limited: HashSet::new(),
+            ended: HashSet::new(),
+            failure_ids: HashSet::new(),
+            event_ids: HashSet::new(),
+            lesson_ids: HashSet::new(),
+            done: false,
+        })
+    }
+
+    /// The next row, or `None` after the last line has been checked.
+    pub fn next_row(&mut self) -> Result<Option<SnapshotRow>, Error> {
+        if self.done {
+            return Ok(None);
+        }
+        self.number += 1;
+        let number = self.number;
+        next_line(&mut self.input, &mut self.line)?;
+        let line = parse(&self.line, number, &self.made_by)?;
+        self.counts.add(&line);
+        let row = match line {
             Line::Backup(_) => {
                 return Err(Error::BadLine {
                     line: number,
@@ -709,33 +868,34 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     return Err(too_high(number, "version"));
                 }
                 let blocked_by = std::mem::take(&mut row.blocked_by);
-                check_blockers(&blocked_by, header.schema).map_err(|reason| Error::BadLine {
+                check_blockers(&blocked_by, self.schema).map_err(|reason| Error::BadLine {
                     line: number,
                     reason,
                 })?;
-                if !task_ids.insert(row.id.clone()) {
+                if !self.task_ids.insert(row.id.clone()) {
                     return Err(Error::RepeatedId {
                         line: number,
                         id: row.id,
                     });
                 }
-                let links = blocked_by.into_iter().map(|b| Link::new(&row.id, b));
-                snapshot.links.extend(links);
-                snapshot.tasks.push(row.into());
+                SnapshotRow::Task {
+                    task: row.into(),
+                    blocked_by,
+                }
             }
             Line::Note(row) => {
-                if !note_ids.insert(row.id.clone()) {
+                if !self.note_ids.insert(row.id.clone()) {
                     return Err(Error::RepeatedId {
                         line: number,
                         id: row.id,
                     });
                 }
-                snapshot.notes.push(row.into());
+                SnapshotRow::Note(row.into())
             }
-            Line::RepoLimit(_) if header.schema < LIMITS_SCHEMA => {
+            Line::RepoLimit(_) if self.schema < LIMITS_SCHEMA => {
                 return Err(Error::BadLine {
                     line: number,
-                    reason: format!("a board with schema {} has no `repo_limit`", header.schema),
+                    reason: format!("a board with schema {} has no `repo_limit`", self.schema),
                 });
             }
             Line::RepoLimit(row) if row.max_claims < 0 => {
@@ -745,25 +905,25 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                 });
             }
             Line::RepoLimit(row) => {
-                if !limited.insert(row.repo.clone()) {
+                if !self.limited.insert(row.repo.clone()) {
                     return Err(Error::BadLine {
                         line: number,
                         reason: format!("a second limit for the repo {:?}", row.repo),
                     });
                 }
-                snapshot.repo_limits.push(row.into());
+                SnapshotRow::RepoLimit(row.into())
             }
-            Line::TaskEnd(_) if header.schema < ENDS_SCHEMA => {
+            Line::TaskEnd(_) if self.schema < ENDS_SCHEMA => {
                 return Err(Error::BadLine {
                     line: number,
-                    reason: format!("a board with schema {} has no `task_end`", header.schema),
+                    reason: format!("a board with schema {} has no `task_end`", self.schema),
                 });
             }
             Line::TaskEnd(row) if row.version > MAX_VERSION => {
                 return Err(too_high(number, "version"));
             }
             Line::TaskEnd(row) => {
-                if !ended.insert((row.task.clone(), row.version)) {
+                if !self.ended.insert((row.task.clone(), row.version)) {
                     return Err(Error::BadLine {
                         line: number,
                         reason: format!(
@@ -772,12 +932,12 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                         ),
                     });
                 }
-                snapshot.task_ends.push(row.into());
+                SnapshotRow::TaskEnd(row.into())
             }
-            Line::Failure(_) if header.schema < FAILURES_SCHEMA => {
+            Line::Failure(_) if self.schema < FAILURES_SCHEMA => {
                 return Err(Error::BadLine {
                     line: number,
-                    reason: format!("a board with schema {} has no `failure`", header.schema),
+                    reason: format!("a board with schema {} has no `failure`", self.schema),
                 });
             }
             Line::Failure(row) => {
@@ -787,18 +947,15 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     line: number,
                     reason: e.to_string(),
                 })?;
-                if !failure_ids.insert(id.clone()) {
+                if !self.failure_ids.insert(id.clone()) {
                     return Err(Error::RepeatedId { line: number, id });
                 }
-                snapshot.failures.push(failure);
+                SnapshotRow::Failure(failure)
             }
-            Line::FailureEvent(_) if header.schema < FAILURES_SCHEMA => {
+            Line::FailureEvent(_) if self.schema < FAILURES_SCHEMA => {
                 return Err(Error::BadLine {
                     line: number,
-                    reason: format!(
-                        "a board with schema {} has no `failure_event`",
-                        header.schema
-                    ),
+                    reason: format!("a board with schema {} has no `failure_event`", self.schema),
                 });
             }
             Line::FailureEvent(row) => {
@@ -807,18 +964,18 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     line: number,
                     reason: e.to_string(),
                 })?;
-                if !event_ids.insert(event.id.clone()) {
+                if !self.event_ids.insert(event.id.clone()) {
                     return Err(Error::RepeatedId {
                         line: number,
                         id: event.id,
                     });
                 }
-                snapshot.failure_events.push(event);
+                SnapshotRow::FailureEvent(event)
             }
-            Line::Lesson(_) if header.schema < FAILURES_SCHEMA => {
+            Line::Lesson(_) if self.schema < FAILURES_SCHEMA => {
                 return Err(Error::BadLine {
                     line: number,
-                    reason: format!("a board with schema {} has no `lesson`", header.schema),
+                    reason: format!("a board with schema {} has no `lesson`", self.schema),
                 });
             }
             Line::Lesson(row) => {
@@ -828,53 +985,62 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     line: number,
                     reason: e.to_string(),
                 })?;
-                if !lesson_ids.insert(id.clone()) {
+                if !self.lesson_ids.insert(id.clone()) {
                     return Err(Error::RepeatedId { line: number, id });
                 }
-                snapshot.lessons.push(lesson);
+                SnapshotRow::Lesson(lesson)
             }
-            Line::End(end) => break end,
-        }
-    };
+            Line::End(end) => {
+                let counts = self.counts;
+                let stated = (end.tasks, end.notes);
+                let found = (counts.tasks, counts.notes);
+                if stated != found {
+                    return Err(Error::Count { stated, found });
+                }
+                let (stated, found) = (end.repo_limits, counts.repo_limits);
+                if stated != found {
+                    return Err(Error::RepoLimitCount { stated, found });
+                }
+                let (stated, found) = (end.task_ends, counts.task_ends);
+                if stated != found {
+                    return Err(Error::TaskEndCount { stated, found });
+                }
+                let (stated, found) = (end.failures, counts.failures);
+                if stated != found {
+                    return Err(Error::FailureCount { stated, found });
+                }
+                let (stated, found) = (end.failure_events, counts.failure_events);
+                if stated != found {
+                    return Err(Error::FailureEventCount { stated, found });
+                }
+                let (stated, found) = (end.lessons, counts.lessons);
+                if stated != found {
+                    return Err(Error::LessonCount { stated, found });
+                }
+                if end.checksum != self.sum.hex() {
+                    return Err(Error::Checksum);
+                }
+                let mut rest = Vec::new();
+                (&mut self.input).take(1).read_to_end(&mut rest)?;
+                if !rest.is_empty() {
+                    return Err(Error::AfterEnd);
+                }
+                self.done = true;
+                return Ok(None);
+            }
+        };
+        self.sum.add(&self.line);
+        Ok(Some(row))
+    }
 
-    let stated = (end.tasks, end.notes);
-    let found = (snapshot.tasks.len(), snapshot.notes.len());
-    if stated != found {
-        return Err(Error::Count { stated, found });
+    /// What has been read so far, so it is that of the file after the last row.
+    pub fn summary(&self) -> Summary {
+        Summary {
+            made_by: self.made_by.clone(),
+            taken_at: self.taken_at,
+            counts: self.counts,
+        }
     }
-    let (stated, found) = (end.repo_limits, snapshot.repo_limits.len());
-    if stated != found {
-        return Err(Error::RepoLimitCount { stated, found });
-    }
-    let (stated, found) = (end.task_ends, snapshot.task_ends.len());
-    if stated != found {
-        return Err(Error::TaskEndCount { stated, found });
-    }
-    let (stated, found) = (end.failures, snapshot.failures.len());
-    if stated != found {
-        return Err(Error::FailureCount { stated, found });
-    }
-    let (stated, found) = (end.failure_events, snapshot.failure_events.len());
-    if stated != found {
-        return Err(Error::FailureEventCount { stated, found });
-    }
-    let (stated, found) = (end.lessons, snapshot.lessons.len());
-    if stated != found {
-        return Err(Error::LessonCount { stated, found });
-    }
-    if end.checksum != sum.hex() {
-        return Err(Error::Checksum);
-    }
-    let mut rest = Vec::new();
-    input.take(1).read_to_end(&mut rest)?;
-    if !rest.is_empty() {
-        return Err(Error::AfterEnd);
-    }
-    Ok(Backup {
-        made_by: header.made_by,
-        taken_at: header.taken_at,
-        snapshot,
-    })
 }
 
 #[cfg(test)]

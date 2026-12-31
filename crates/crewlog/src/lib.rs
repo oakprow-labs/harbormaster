@@ -47,9 +47,10 @@ pub use failures::{
 };
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
+pub(crate) use store::Restored;
 pub use store::{
     Blocker, Created, Error, Link, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
-    Snapshot, Store, Task, TaskEnd,
+    RestoreRows, Snapshot, SnapshotRow, Store, Task, TaskEnd,
 };
 pub use turso_store::{CheckpointTask, TursoStore};
 

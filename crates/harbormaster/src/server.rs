@@ -6,18 +6,18 @@ use std::time::Duration;
 
 use crewlog::{
     DEFAULT_LEASE_SECS, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson,
-    LessonFilter, NewTask, Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo, Snapshot,
-    Store, Task,
+    LessonFilter, NewTask, Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo, Store, Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup, hint, lessons};
+use crate::spool::Spool;
+use crate::{Access, WriterQueue, hint, lessons};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -498,9 +498,8 @@ enum Reply {
     ListRepos(Vec<Repo>),
     ListFailures(Vec<Failure>),
     ListLessons(Vec<Lesson>),
-    /// The backup file itself, the only reply with more than one line. The board was
-    /// read at the given time.
-    Board(Snapshot, i64),
+    /// The backup file itself, the only reply with more than one line.
+    Backup(Spool),
 }
 
 /// The most lessons that a request shows.
@@ -741,8 +740,7 @@ async fn handle(
             ));
         }
         Request::Backup => {
-            let taken_at = now();
-            return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
+            return Ok(Reply::Backup(Spool::fill(q.store(), now()).await?));
         }
     }))
 }
@@ -756,13 +754,7 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
         Reply::ListFailures(rows) => write_list(write, "failures", &rows, failure_json).await,
         Reply::ListLessons(rows) => write_list(write, "lessons", &rows, lesson_json).await,
-        Reply::Board(board, taken_at) => {
-            let mut write = BufWriter::new(write);
-            for line in backup::lines(&board, taken_at) {
-                write.write_all(line?.as_bytes()).await?;
-            }
-            write.flush().await
-        }
+        Reply::Backup(file) => file.send(write).await,
     }
 }
 

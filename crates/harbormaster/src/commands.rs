@@ -3,12 +3,12 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crewlog::{Db, Snapshot, Store, connect};
-use harbormaster::backup::{self, Backup};
+use crewlog::{Db, RestoreRows, SnapshotRow, Store, connect};
+use harbormaster::backup::{self, Counts, Reader, Summary};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -52,21 +52,20 @@ async fn backup_publishing(
     }
     .await;
     drop(out);
-    let board = checked
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&partial);
-        })?
-        .snapshot;
+    let summary = checked.inspect_err(|_| {
+        let _ = fs::remove_file(&partial);
+    })?;
     // `publish` removes the partial itself. After it, the name may belong to another backup.
     publish(&partial, file)?;
-    say(&format!("backed up {} to {}", size(&board), file.display()));
+    let size = size(&summary.counts);
+    say(&format!("backed up {size} to {}", file.display()));
     Ok(())
 }
 
 /// Puts the board in `file` in the empty database at `url`, after checking all of the file.
 pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
-    let backup = read(file)?;
-    if let Some(ahead) = seconds_ahead(&backup, now()) {
+    let mut backup = Checked::open(file)?;
+    if let Some(ahead) = seconds_ahead(backup.latest, now()) {
         warn(&format!(
             "one of two clocks is wrong: the backup has a time {ahead} seconds after the time \
              on this machine. Until then, each restore of this file gives the tasks the same \
@@ -74,39 +73,127 @@ pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
         ));
     }
     match TursoFile::named_by(url) {
-        Some(target) => restore_to_turso_file(&backup, url, &target).await?,
+        Some(target) => restore_to_turso_file(&mut backup, url, &target).await?,
         None => {
-            fill(&backup, url).await?;
+            fill(&mut backup, url).await?;
         }
     }
-    say(&format!("restored {}", size(&backup.snapshot)));
+    say(&format!("restored {}", size(&backup.summary.counts)));
     Ok(())
 }
 
-/// How many seconds this clock is behind the latest time in the backup, if it is. After a
-/// restore the version of a task is a time too, and `Store::restore` adds one to it if the
-/// task is not done.
-fn seconds_ahead(backup: &Backup, now: i64) -> Option<i64> {
-    let tasks = backup.snapshot.tasks.iter();
-    let latest = tasks
-        .filter(|t| t.state != "done")
-        .map(|t| (t.version + 1) / 1000)
-        .fold(backup.taken_at, i64::max);
+/// A backup file that has been read once and found good.
+struct Checked {
+    summary: Summary,
+    /// The latest time in it, as [`read_all`] gives it.
+    latest: i64,
+    rows: Rows,
+}
+
+/// The rows of a backup, as a restore reads them several times.
+enum Rows {
+    /// From the file, which is checked again each time.
+    File(File, Box<Reader<BufReader<File>>>),
+    /// All of them, if the file can be read only once, such as a pipe, or has them in
+    /// another order than a restore needs. This program writes no such file.
+    Memory { rows: Vec<SnapshotRow>, next: usize },
+}
+
+impl Checked {
+    fn open(path: &Path) -> Result<Self, Failure> {
+        let cannot = |e: io::Error| format!("cannot read {}: {e}", path.display());
+        let file = File::open(path).map_err(cannot)?;
+        if file.metadata().map_err(cannot)?.is_file() {
+            let mut reader = from_start(&file)?;
+            let (mut last, mut in_order) = (None::<SnapshotRow>, true);
+            let latest = read_all(&mut reader, |row| {
+                in_order &= last.take().is_none_or(|last| last.order(&row).is_le());
+                last = Some(row);
+            })?;
+            if in_order {
+                return Ok(Self {
+                    summary: reader.summary(),
+                    latest,
+                    rows: Rows::File(file, Box::new(reader)),
+                });
+            }
+            (&file).rewind().map_err(cannot)?;
+        }
+        let mut reader = Reader::new(BufReader::new(file))?;
+        let mut rows = Vec::new();
+        let latest = read_all(&mut reader, |row| rows.push(row))?;
+        rows.sort_by(SnapshotRow::order);
+        Ok(Self {
+            summary: reader.summary(),
+            latest,
+            rows: Rows::Memory { rows, next: 0 },
+        })
+    }
+}
+
+fn from_start(mut file: &File) -> Result<Reader<BufReader<File>>, backup::Error> {
+    file.rewind()?;
+    Reader::new(BufReader::new(file.try_clone()?))
+}
+
+/// Gives every row to `each` and the latest time in the backup to the caller. After a
+/// restore the version of a task is a time too, and `Store::restore_rows` adds one to it if
+/// the task is not done.
+fn read_all(
+    reader: &mut Reader<impl BufRead>,
+    mut each: impl FnMut(SnapshotRow),
+) -> Result<i64, backup::Error> {
+    let mut latest = reader.summary().taken_at;
+    while let Some(row) = reader.next_row()? {
+        if let SnapshotRow::Task { task, .. } = &row
+            && task.state != "done"
+        {
+            latest = latest.max((task.version + 1) / 1000);
+        }
+        each(row);
+    }
+    Ok(latest)
+}
+
+impl RestoreRows for Checked {
+    fn next_row(&mut self) -> Result<Option<SnapshotRow>, String> {
+        match &mut self.rows {
+            Rows::File(_, reader) => reader.next_row().map_err(|e| e.to_string()),
+            Rows::Memory { rows, next } => {
+                *next += 1;
+                Ok(rows.get(*next - 1).cloned())
+            }
+        }
+    }
+
+    fn rewind(&mut self) -> Result<(), String> {
+        match &mut self.rows {
+            Rows::File(file, reader) => {
+                **reader = from_start(file).map_err(|e| e.to_string())?;
+            }
+            Rows::Memory { next, .. } => *next = 0,
+        }
+        Ok(())
+    }
+}
+
+/// How many seconds this clock is behind the latest time in the backup, if it is.
+fn seconds_ahead(latest: i64, now: i64) -> Option<i64> {
     (latest > now).then(|| latest - now)
 }
 
-async fn fill(backup: &Backup, url: &str) -> Result<Db, Failure> {
+async fn fill(backup: &mut Checked, url: &str) -> Result<Db, Failure> {
     let db = connect(url).await?;
     // The server that made the file may have a clock that is ahead of this one.
-    let now = now().max(backup.taken_at);
-    db.restore(&backup.snapshot, now).await?;
+    let now = now().max(backup.summary.taken_at);
+    db.restore_rows(backup, now).await?;
     Ok(db)
 }
 
 /// A new file is built under another name, because Turso cannot open one that it was
 /// stopped from making.
 async fn restore_to_turso_file(
-    backup: &Backup,
+    backup: &mut Checked,
     url: &str,
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
@@ -351,17 +438,13 @@ pub fn warn(text: &str) {
     let _ = writeln!(io::stderr(), "harbormaster: {text}");
 }
 
-fn size(board: &Snapshot) -> String {
-    let rows = format!(
-        "{} tasks and {} notes",
-        board.tasks.len(),
-        board.notes.len()
-    );
+fn size(counts: &Counts) -> String {
+    let rows = format!("{} tasks and {} notes", counts.tasks, counts.notes);
     [
-        (board.repo_limits.len(), "repo limit"),
-        (board.failures.len(), "failure"),
-        (board.failure_events.len(), "failure event"),
-        (board.lessons.len(), "lesson"),
+        (counts.repo_limits, "repo limit"),
+        (counts.failures, "failure"),
+        (counts.failure_events, "failure event"),
+        (counts.lessons, "lesson"),
     ]
     .into_iter()
     .fold(rows, |said, (count, what)| match count {
@@ -394,9 +477,12 @@ fn create(file: &Path) -> io::Result<File> {
     options.open(file)
 }
 
-fn read(file: &Path) -> Result<Backup, Failure> {
+/// Checks all of a backup and keeps none of its rows.
+fn read(file: &Path) -> Result<Summary, Failure> {
     let input = File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    Ok(backup::read(BufReader::new(input))?)
+    let mut reader = Reader::new(BufReader::new(input))?;
+    read_all(&mut reader, drop)?;
+    Ok(reader.summary())
 }
 
 pub async fn reach(addr: &str) -> Result<TcpStream, Failure> {
@@ -448,7 +534,7 @@ async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure
 }
 
 /// Reads back what was written. If that is an error from the server, gives its text.
-fn check(partial: &Path) -> Result<Backup, Failure> {
+fn check(partial: &Path) -> Result<Summary, Failure> {
     read(partial).map_err(|e| {
         let refusal = File::open(partial)
             .ok()
@@ -520,7 +606,7 @@ fn check_no_old_log(link: &Path, database: &Path) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use crewlog::Task;
+    use crewlog::{Snapshot, Task};
 
     use super::*;
 
@@ -536,7 +622,8 @@ mod tests {
         let file: String = backup::lines(&board, taken_at)
             .map(Result::unwrap)
             .collect();
-        seconds_ahead(&backup::read(file.as_bytes()).unwrap(), NOW)
+        let mut reader = Reader::new(file.as_bytes()).unwrap();
+        seconds_ahead(read_all(&mut reader, drop).unwrap(), NOW)
     }
 
     #[test]

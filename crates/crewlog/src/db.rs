@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use crate::{
     CheckpointTask, Created, Error, Failure, FailureEvent, FailureFilter, Lesson, LessonFilter,
-    NewTask, Note, NoteFilter, NoteSummary, PgStore, Repo, Snapshot, Store, Task, TursoStore,
+    NewTask, Note, NoteFilter, NoteSummary, PgStore, Repo, RestoreRows, Snapshot, SnapshotRow,
+    Store, Task, TursoStore,
 };
 
 /// A store opened from a URL; see [`connect`].
@@ -214,10 +215,25 @@ impl Store for Db {
             Db::Postgres(s) => s.snapshot().await,
         }
     }
+    async fn snapshot_rows(
+        &self,
+        take: impl FnMut(SnapshotRow) -> Result<(), Error> + Send + 'static,
+    ) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.snapshot_rows(take).await,
+            Db::Postgres(s) => s.snapshot_rows(take).await,
+        }
+    }
     async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
         match self {
             Db::Turso(s) => s.restore(board, now).await,
             Db::Postgres(s) => s.restore(board, now).await,
+        }
+    }
+    async fn restore_rows(&self, rows: &mut dyn RestoreRows, now: i64) -> Result<(), Error> {
+        match self {
+            Db::Turso(s) => s.restore_rows(rows, now).await,
+            Db::Postgres(s) => s.restore_rows(rows, now).await,
         }
     }
     async fn finish_task(
