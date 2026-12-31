@@ -400,7 +400,9 @@ fn claims(row: &Row) -> Result<Claims, turso::Error> {
 impl TursoStore {
     /// Opens (creating if needed) the database at `path`; `:memory:` works too.
     pub async fn open(path: &str) -> Result<Self, Error> {
-        Self::build(path).await.map_err(|e| cannot_open(path, &e))
+        panic_as_corrupt(Self::build(path))
+            .await
+            .map_err(|e| cannot_open(path, &e))
     }
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
@@ -1158,7 +1160,17 @@ impl Store for TursoStore {
     }
 
     async fn search_notes(&self, keyword: &str) -> Result<Vec<Note>, Error> {
-        self.like(&crate::contains_pattern(keyword)).await
+        // `instr` has no limit on the keyword's length and reads past U+0000, unlike LIKE.
+        self.rows_on(
+            &self.searches,
+            &format!(
+                "SELECT {NOTE} FROM notes
+                 WHERE instr(lower(body), lower(?1)) > 0 ORDER BY ts, id"
+            ),
+            vec![s(keyword)],
+            note,
+        )
+        .await
     }
 
     async fn search_notes_pattern(&self, pattern: &str) -> Result<Vec<Note>, Error> {

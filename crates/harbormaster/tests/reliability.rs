@@ -443,6 +443,51 @@ fn a_restart_between_requests_loses_nothing_and_the_old_connection_fails_cleanly
     assert_eq!(fresh.ask(&note("after", 3)).unwrap()["ok"], true);
 }
 
+/// Open, claimed, done and failed tasks with their leases and links, and the repo limits,
+/// are the same after `kill -9` and a new start.
+#[test]
+fn claims_leases_links_and_limits_are_the_same_after_kill_9() {
+    let db = db_url("same-board");
+    let mut server = Server::start(&db);
+    let mut c = Conn::open(&server.addr).unwrap();
+    let mut ask = |request: Value| accepted(c.ask(&request).unwrap());
+    ask(json!({"op":"set_repo_limit","repo":"web","limit":3}));
+    for id in ["held", "renewed", "released", "done", "failed"] {
+        ask(json!({"op":"create_task","id":id,"title":"x","created_by":"lead","repo":"web"}));
+    }
+    ask(
+        json!({"op":"create_task","id":"waits","title":"x","created_by":"lead",
+        "blocked_by":["held"]}),
+    );
+    let mut claim = |id: &str, then: Option<Value>| {
+        let r = ask(json!({"op":"claim_task_leased","id":id,"owner":"ann",
+            "expected_version":0,"ttl":600}));
+        assert_eq!(r["claimed"], true, "{id}: {r}");
+        if let Some(mut request) = then {
+            (request["id"], request["owner"], request["version"]) =
+                (id.into(), "ann".into(), 1.into());
+            ask(request);
+        }
+    };
+    claim("held", None);
+    claim("renewed", Some(json!({"op":"renew_lease","ttl":3600})));
+    claim("released", Some(json!({"op":"release_task"})));
+    claim("done", Some(json!({"op":"finish_task","outcome":"done"})));
+    claim(
+        "failed",
+        Some(json!({"op":"finish_task","outcome":"failed"})),
+    );
+    let board = |addr: &str| {
+        let mut c = Conn::open(addr).unwrap();
+        ["list_tasks", "list_repos"].map(|op| accepted(c.ask(&json!({"op":op})).unwrap()))
+    };
+    let before = board(&server.addr);
+    assert_eq!(before[0]["tasks"].as_array().unwrap().len(), 6);
+    server.kill9();
+    server = Server::start(&db);
+    assert_eq!(board(&server.addr), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_full_disk_gives_errors_not_corruption_and_acknowledged_notes_survive() {

@@ -77,7 +77,7 @@ Schema number 5 changes no table: from it on a task can be `cancelled` (ADR 0068
 | `owner` | TEXT | who failed it; NULL for a cancelled one |
 | `ended_at` | integer | its `updated_at` before the reopen; NULL if it ended before schema number 2 |
 
-Beside the primary keys there is one index, `tasks_unfinished`: `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)). `migrate` makes it if it is missing, also in a database that has the schema number already. Note search scans `body` with `LIKE` (see ADR 0011).
+Beside the primary keys there is one index, `tasks_unfinished`: `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)). `migrate` makes it if it is missing, also in a database that has the schema number already. Note search scans `body`, with `LIKE`, or with `instr` for a keyword on Turso (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
@@ -85,7 +85,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `insert_note(&Note, now)`: `ON CONFLICT (id) DO NOTHING`, so a repeat insert is a no-op and `received_at` stays the first `now`.
 - `get_note(id) -> Option<Note>`; `count_notes() -> i64`.
 - `search_notes(keyword) -> Vec<Note>`: the keyword is plain text, matched anywhere in `body`, ignoring case (Turso: ASCII letters only; Postgres: the database's locale; ADR 0050); `%`, `_` and `\` are ordinary characters.
-- `search_notes_pattern(pattern) -> Vec<Note>`: a SQL `LIKE` pattern for the whole body, ignoring case as `search_notes` does; `%` any run, `_` one character, `\` escapes. A separate, explicit operation, never the default (ADR 0011).
+- `search_notes_pattern(pattern) -> Vec<Note>`: a SQL `LIKE` pattern for the whole body, ignoring case as `search_notes` does; `%` any run, `_` one character, `\` escapes. A separate, explicit operation, never the default (ADR 0011). On Turso a pattern reads an old note whose `body` holds U+0000 only up to that character; `search_notes` reads all of it ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)).
 - `insert_task(id, title, now)`: starts as `open`, owner NULL, version 0; a repeated id is an error.
 - `create_task(&NewTask, now) -> Created { created, new_repo }`: the same, with `created_by` and an optional `brief`, `repo`, `assignee` and `blocked_by`. If the id has a task with the same title, brief, repo and `created_by`, `created` is false and nothing changes; if one of them differs, it is refused as `already_exists` ([ADR 0071](adr/0071-create-a-task-with-its-brief.md)). `new_repo` is true if the task was made in a repo that `list_repos` did not give before, while it gave others: the name may be misspelled (ADR 0066). `blocked_by` names up to 100 tasks that must be `done` first. The task and its links are written in one transaction; if a blocker does not exist it is `no_such_task` and nothing is written ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)).
 - A new task, by `insert_task` too, whose id is still in a link of a deleted task is refused as `has_links`.

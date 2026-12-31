@@ -65,3 +65,5 @@ On `da0b9e8`, four servers started at once on one new path, 300 times, half of t
 Also on `da0b9e8`, an existing database beside a lock file that the server may not open: the first server served it, and the second said that it is locked. With an input or output error or a full disk simulated at five steps of the making, the error named the database each time and the next start worked.
 
 Revisit: when Turso makes an MVCC database in one step that can be cut off, this can go; it is private to `new_mvcc.rs`, and no file format depends on it. If someone needs a file system without hard links, choose between the rename and the refusal again.
+
+Edit (2026-12-29): a plain file that makes Turso panic while it opens it now gives the same error, `cannot open <path>` with what Turso said, where it was a panic before. Only the advice to delete the files stays with `?mvcc`. Nothing else changes for plain databases.

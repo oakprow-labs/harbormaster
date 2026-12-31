@@ -3,6 +3,16 @@ use std::sync::Arc;
 use crewlog::{Error, NewTask, Note, Store, connect};
 use harbormaster::WriterQueue;
 
+/// `turso`, and the Postgres server of `HARBORMASTER_TEST_PG_URL` if one is set.
+fn urls(turso: String) -> Vec<String> {
+    let pg = std::env::var("HARBORMASTER_TEST_PG_URL").ok();
+    assert!(
+        pg.is_some() || std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+        "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+    );
+    std::iter::once(turso).chain(pg).collect()
+}
+
 async fn queue() -> WriterQueue {
     let db = connect("turso://:memory:").await.unwrap();
     db.migrate().await.unwrap();
@@ -212,4 +222,49 @@ async fn a_reopen_is_a_write_of_the_queue() {
     let t = q.store().get_task("t1").await.unwrap().unwrap();
     assert_eq!((t.state.as_str(), t.version), ("open", 2));
     assert_eq!(t.updated_at, Some(8));
+}
+
+#[tokio::test]
+async fn a_claim_whose_caller_stops_waiting_in_the_queue_is_not_made() {
+    for url in urls("turso://:memory:".to_owned()) {
+        let db = connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let q = WriterQueue::new(Arc::new(db));
+        let id = format!("dropped-claim-{}", std::process::id());
+        q.insert_task(&id, "x", 0).await.unwrap();
+        // The first poll sends the claim, and the writer has not run when it is dropped.
+        tokio::select! {
+            biased;
+            _ = q.claim_task_leased(&id, "ann", 0, 5, 30) => panic!("answered at once"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(q.claim_task_leased(&id, "bob", 0, 5, 30).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_claim_that_has_begun_runs_to_its_end_when_its_caller_stops_waiting() {
+    // A plain file, where the write is still under way after the writer's first turn.
+    let pid = std::process::id();
+    let file = std::env::temp_dir().join(format!("harbormaster-begun-claim-{pid}"));
+    for url in urls(format!("turso://{}", file.display())) {
+        let db = connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let q = WriterQueue::new(Arc::new(db));
+        let id = format!("begun-claim-{pid}");
+        q.insert_task(&id, "x", 0).await.unwrap();
+        let mut claim = Box::pin(q.claim_task_leased(&id, "ann", 0, 5, 30));
+        tokio::select! {
+            biased;
+            _ = &mut claim => panic!("answered at once"),
+            () = std::future::ready(()) => {}
+        }
+        // The writer takes the claim and begins it.
+        tokio::task::yield_now().await;
+        drop(claim);
+        assert!(!q.claim_task_leased(&id, "bob", 0, 5, 30).await.unwrap());
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", file.display()));
+    }
 }
