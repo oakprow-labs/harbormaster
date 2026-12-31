@@ -8,6 +8,7 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | Part of this page | Tried |
 |---|---|
 | The build | CI builds the server with the same three Visual Studio parts, but [its machine](https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md) has much more installed. That the three are enough is read from the build scripts, not tried. `cargo install` itself was not run on Windows |
+| The ready-made programs | no: no release has them yet, and the workflow that builds them has not run |
 | The checksum of `rustup-init.exe` | compared with the file on 2026-12-23, on Linux |
 | The commands that start the server | CI runs them as they stand here, with another folder and port |
 | Paths: both kinds of slash, a space, a letter such as `ë`, and the refused form | CI |
@@ -23,7 +24,18 @@ One PC, its own board, sessions on the same PC. To use the board of another mach
 | The messages under "When something fails" | CI, except the ones about `aegis`, the port and hard links, which nobody has seen there |
 
 ## Install
-For an x64 PC. You install these yourself, in this order; all commands are for PowerShell.
+For an x64 PC. All commands are for PowerShell.
+
+If the [release page](https://github.com/oakprow-labs/harbormaster/releases) of the version you want has a file that ends in `-x86_64-windows.zip`, you need nothing else. Download it and its `.sha256` file, compare the two checksums, and unpack it:
+
+```powershell
+(Get-FileHash .\harbormaster-VERSION-x86_64-windows.zip -Algorithm SHA256).Hash -eq (-split (Get-Content .\harbormaster-VERSION-x86_64-windows.zip.sha256))[0]
+Expand-Archive .\harbormaster-VERSION-x86_64-windows.zip .
+```
+
+Go on only if the first line says `True`. The programs are not signed, so Windows may warn about them. Start them from the unpacked folder as `.\harbormaster.exe` where this page says `harbormaster`, and give your sessions the full path of `harbormaster-mcp.exe`.
+
+Otherwise you build it: install these yourself, in this order.
 
 ### 1. Microsoft's C++ tools
 Download [Build Tools for Visual Studio](https://aka.ms/vs/stable/vs_BuildTools.exe) (Microsoft's link, from its [downloads page](https://visualstudio.microsoft.com/downloads/); on 2026-12-23 it gave the 2026 version). Microsoft gives no checksum for it, so look at its signature first. In the folder it is in:

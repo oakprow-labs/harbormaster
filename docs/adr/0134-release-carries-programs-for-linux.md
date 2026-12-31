@@ -38,3 +38,5 @@ Using harbormaster needed Rust and a build. The owner asked for ready-made progr
 
 - [runner images](https://github.com/actions/runner-images#available-images) and the [retirement of ubuntu-22.04](https://github.com/actions/runner-images/issues/14254).
 - GitHub on [artifact attestations](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds) and [reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
+
+Edit (2026-12-31): programs for Linux on Arm and for Windows are proposed in [ADR 0198](0198-programs-for-windows-and-linux-on-arm.md), each as a job of its own in `binaries.yml`. `attest` did need a change, because the Windows archive is a `.zip`.

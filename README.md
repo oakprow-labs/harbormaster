@@ -33,7 +33,7 @@ sha256sum -c harbormaster-<version>-x86_64-linux.tar.gz.sha256   # must say OK
 tar -xzf harbormaster-<version>-x86_64-linux.tar.gz
 ```
 
-The checksum finds a damaged download. To check that the archive was built by this repository's release workflow: `gh attestation verify harbormaster-<version>-x86_64-linux.tar.gz --repo oakprow-labs/harbormaster`. There are no ready-made programs for macOS, Arm Linux or Windows yet.
+The checksum finds a damaged download. To check that the archive was built by this repository's release workflow: `gh attestation verify harbormaster-<version>-x86_64-linux.tar.gz --repo oakprow-labs/harbormaster`. Programs for Linux on Arm (`aarch64-linux.tar.gz`) and Windows (`x86_64-windows.zip`, see [WINDOWS.md](docs/WINDOWS.md#install)) are to follow; the release page shows whether a version has them. There are none for macOS.
 
 **With Rust**, 1.95 or newer. Pre-release versions are only picked when you name them, so give the version:
 

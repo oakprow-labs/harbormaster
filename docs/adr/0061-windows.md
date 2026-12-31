@@ -31,4 +31,4 @@ Revisit: once the job has been green for a while, require it in the gate; that i
 
 Edit (2026-12-23): the handlers are now registered before the database is opened, so a stop during the start is clean too ([ADR 0077](0077-stop-while-starting-and-windows-tools.md)). The database is now opened and upgraded on a thread of its own, not on the main thread. That thread has [2 MiB](https://doc.rust-lang.org/std/thread/index.html#stack-size) of stack by default; on Linux, with the debug binary, a start also works with 384 KiB there, plain and with MVCC.
 
-Edit (2026-12-30): ready-made `.exe` files are no longer rejected: the release workflow now builds and attaches Windows programs (BIN-3 in [plan.md](../plan.md)). The rest of this ADR still describes how the server runs on a PC.
+Edit (2026-12-31): ready-made `.exe` files are no longer left out: the release workflow is to build them and put them on the release page ([ADR 0198](0198-programs-for-windows-and-linux-on-arm.md)). There is still no Windows service.

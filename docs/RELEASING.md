@@ -12,16 +12,16 @@ How a version of `crewlog`, `harbormaster`, `harbormaster-client` and `harbormas
 The checks around the tag are in [ADR 0029](adr/0029-release-workflow.md) and [ADR 0036](adr/0036-publish-on-the-crates-io-environment.md).
 
 ## Programs on the release page
-From `0.2.0-alpha.3` on, a release has `harbormaster` and `harbormaster-mcp` ready to run on Linux x86-64 (glibc 2.34 or newer): one `.tar.gz` and its `.sha256` file. There are none for Mac, Arm Linux or Windows.
+From `0.2.0-alpha.3` on, a release has `harbormaster` and `harbormaster-mcp` ready to run on Linux x86-64 (glibc 2.34 or newer): one `.tar.gz` and its `.sha256` file. The workflow also builds them for Linux on Arm (the same) and for Windows x86-64 (a `.zip`), which no release has carried yet ([ADR 0198](adr/0198-programs-for-windows-and-linux-on-arm.md)). There are none for Mac.
 
-- **Build.** On a tag, the `binaries` job runs [binaries.yml](../.github/workflows/binaries.yml) once `verify` has passed, beside the dry run and the publish. It builds the tagged commit in an AlmaLinux 9 container, writes the licence texts of the linked crates, packs the archive, unpacks it and passes a note through both programs. It may only read.
-- **Attach.** Only after the publish, `attach` puts the two files on the release of the tag. If you made the release on GitHub (which also makes the tag), they appear there, and its title and text stay as they are. If there is no release, it makes a **draft**: open Releases, edit the draft, write the text and click **Publish release**.
-- **Attestation.** `attest` has GitHub sign a statement that this run built the archive. To check a download: `gh attestation verify <file> --repo oakprow-labs/harbormaster`.
+- **Build.** On a tag, the `binaries` job runs [binaries.yml](../.github/workflows/binaries.yml) once `verify` has passed, beside the dry run and the publish. For each system it builds the tagged commit (on Linux in an AlmaLinux 9 container), writes the licence texts of the linked crates, packs the archive, unpacks it and passes a note through both programs. It may only read.
+- **Attach.** Only after the publish, `attach` puts the archives and their `.sha256` files on the release of the tag. It waits for all systems: if one build fails, nothing is attached until that build passes. If you made the release on GitHub (which also makes the tag), they appear there, and its title and text stay as they are. If there is no release, it makes a **draft**: open Releases, edit the draft, write the text and click **Publish release**.
+- **Attestation.** `attest` has GitHub sign a statement that this run built the archives. To check a download: `gh attestation verify <file> --repo oakprow-labs/harbormaster`.
 - **If something fails**, the publish stands. Use **Re-run failed jobs**, which does not publish again. Do not use "Re-run all jobs": the publish would fail and nothing would be attached. A file that is already attached is never overwritten; if it differs, the job fails, and you delete the file on the release page first.
 - **If a fix needs a new commit**, the tag cannot get it: that release stays without programs.
 - **Immutable releases** (a repository setting, off at the time of writing) would refuse files added to a published release. If it is turned on, push the tag yourself, let the workflow make the draft and publish that.
 
-**Try it without a release:** run the `Binaries` workflow by hand, or open a pull request that changes it, its scripts or the dependencies. The archive is kept with the run only.
+**Try it without a release:** run the `Binaries` workflow by hand, or open a pull request that changes it, its scripts or the dependencies. The archives are kept with the run only.
 
 **Licence texts.** [third_party_licences.py](../scripts/third_party_licences.py) fails if a crate has no licence text or a licence that `deny.toml` does not allow. Some crates ship no text: theirs are stored in [scripts/licences/](../scripts/licences/), taken from their repositories, and listed in `index.json`. For a new one, add the files and an entry there (`declared` is the `license` of its `Cargo.toml`, `dir` the folder, `source` where the text is from). When a stored crate is updated, check that its texts still hold.
 
