@@ -522,7 +522,7 @@ impl PgStore {
         done.map(|r| r.rows_affected()).map_err(backend)
     }
 
-    /// `run` for the statement of a claim or takeover of the task `id`.
+    /// `run` for the statement of a claim of the task `id`.
     async fn run_claim(
         &self,
         id: &str,
@@ -636,100 +636,86 @@ async fn insert_linked(
     Ok(made)
 }
 
-/// Writes a failure inside the transaction that changed its task. A key that is already
-/// there, from a task row deleted and made again, gets the next suffix.
-async fn write_failure(conn: &mut PgConnection, f: &Failure) -> Result<(), Error> {
-    let mut f = f.clone();
-    let base = f.id.clone();
-    let mut n = 1u64;
-    loop {
-        f.id = if n == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{n}")
-        };
-        failures::check_new_failure(&f)?;
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM failures WHERE id = $1)")
-                .bind(&f.id)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(busy_or_backend)?;
-        if !exists {
-            break;
-        }
-        n += 1;
-    }
-    let files = json::encode_files(&f.files);
+/// Writes the failure in the transaction that changes its task. If the id is taken, as by a
+/// task that was deleted by hand and made again, it gets a number.
+async fn record(tx: &mut PgConnection, failure: Option<Failure>) -> Result<(), Error> {
+    let Some(mut f) = failure else { return Ok(()) };
     let sql = format!(
         "INSERT INTO failures ({FAILURE})
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (id) DO NOTHING"
     );
-    sqlx::query(AssertSqlSafe(sql))
-        .bind(&f.id)
-        .bind(&f.task)
-        .bind(f.claim_version)
-        .bind(&f.kind)
-        .bind(&f.author)
-        .bind(f.ts)
-        .bind(&f.start_commit)
-        .bind(&f.fingerprint)
-        .bind(&f.summary)
-        .bind(&files)
-        .bind(&f.parent)
-        .execute(&mut *conn)
-        .await
-        .map_err(busy_or_backend)?;
-    Ok(())
-}
-
-/// The state and owner of a task, locked by the transaction that reads them.
-async fn task_state_and_owner(
-    conn: &mut PgConnection,
-    id: &str,
-) -> Result<Option<(String, Option<String>)>, Error> {
-    let row = sqlx::query("SELECT state, owner FROM tasks WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(busy_or_backend)?;
-    match row {
-        Some(row) => Ok(Some((
-            row.try_get(0).map_err(backend)?,
-            row.try_get(1).map_err(backend)?,
-        ))),
-        None => Ok(None),
+    let files = json::encode_files(&f.files);
+    let id = f.id.clone();
+    let mut n = 1;
+    loop {
+        let done = sqlx::query(AssertSqlSafe(sql.as_str()))
+            .bind(&f.id)
+            .bind(&f.task)
+            .bind(f.claim_version)
+            .bind(&f.kind)
+            .bind(&f.author)
+            .bind(f.ts)
+            .bind(&f.start_commit)
+            .bind(&f.fingerprint)
+            .bind(&f.summary)
+            .bind(&files)
+            .bind(&f.parent)
+            .execute(&mut *tx)
+            .await
+            .map_err(busy_or_backend)?;
+        if done.rows_affected() == 1 {
+            return Ok(());
+        }
+        n += 1;
+        f.id = format!("{id}-{n}");
     }
 }
 
-/// Finishes a claim. A `failed` outcome writes its failure in the same transaction.
-async fn finish(
+/// The owner of the claim at `version`. `None` if the task has no such claim. The task is
+/// locked whatever its version is, so that no claim can begin before the caller's change.
+async fn claim_owner(
+    tx: &mut PgConnection,
+    id: &str,
+    version: i64,
+) -> Result<Option<String>, Error> {
+    let owner: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT CASE WHEN version = $2 AND state = 'claimed' THEN COALESCE(owner, '') END
+         FROM tasks WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(version)
+    .fetch_optional(tx)
+    .await
+    .map_err(busy_or_backend)?;
+    Ok(owner.flatten())
+}
+
+/// Finishes a claim as `failed`, with its record.
+async fn fail(
     conn: &mut PgConnection,
     id: &str,
     owner: &str,
     version: i64,
     now: i64,
-    outcome: &str,
 ) -> Result<bool, Error> {
     let mut tx = conn.begin_with(BEGIN_WRITE).await.map_err(backend)?;
-    let done = finish_in(&mut tx, id, owner, version, now, outcome).await;
+    let done = fail_in(&mut tx, id, owner, version, now).await;
     end(tx, done).await
 }
 
-async fn finish_in(
+async fn fail_in(
     tx: &mut PgConnection,
     id: &str,
     owner: &str,
     version: i64,
     now: i64,
-    outcome: &str,
 ) -> Result<bool, Error> {
     let changed = sqlx::query(
-        "UPDATE tasks SET state = $1, lease_until = NULL, updated_at = $5
-         WHERE id = $2 AND owner = $3 AND version = $4 AND state = 'claimed'
-         AND (lease_until IS NULL OR lease_until > $5)",
+        "UPDATE tasks SET state = 'failed', lease_until = NULL, updated_at = $4
+         WHERE id = $1 AND owner = $2 AND version = $3 AND state = 'claimed'
+         AND (lease_until IS NULL OR lease_until > $4)",
     )
-    .bind(outcome)
     .bind(id)
     .bind(owner)
     .bind(version)
@@ -740,10 +726,7 @@ async fn finish_in(
     if changed.rows_affected() != 1 {
         return Ok(false);
     }
-    if outcome == "failed" {
-        let f = failures::task_failure(id, version, "failed", owner, now);
-        write_failure(tx, &f).await?;
-    }
+    record(tx, failures::failed(id, version, owner, now)).await?;
     Ok(true)
 }
 
@@ -778,7 +761,8 @@ async fn reclaim_in(
     if there.is_none() {
         return Ok(false);
     }
-    let old = task_state_and_owner(tx, id).await?;
+    // After the limit, as in `claim_in`, so that the two cannot deadlock.
+    let old = claim_owner(tx, id, version).await?;
     let sql = numbered_placeholders(&format!(
         "UPDATE tasks SET owner = ?, version = version + 1, lease_until = ?,
          updated_at = ?
@@ -803,9 +787,9 @@ async fn reclaim_in(
     if changed.rows_affected() != 1 {
         return Ok(false);
     }
-    let old_owner = old.and_then(|(_, owner)| owner).unwrap_or_default();
-    let f = failures::task_failure(id, version, "lapsed", &old_owner, now);
-    write_failure(tx, &f).await?;
+    if let Some(old) = old {
+        record(tx, failures::lapsed(id, version, &old, now)).await?;
+    }
     Ok(true)
 }
 
@@ -830,7 +814,7 @@ async fn assign_in(
     expected_version: i64,
     now: i64,
 ) -> Result<bool, Error> {
-    let old = task_state_and_owner(tx, id).await?;
+    let old = claim_owner(tx, id, expected_version).await?;
     let changed = sqlx::query(
         "UPDATE tasks SET assignee = $1, state = 'open', owner = NULL,
          version = version + 1, lease_until = NULL, updated_at = $4
@@ -847,12 +831,8 @@ async fn assign_in(
     if changed.rows_affected() != 1 {
         return Ok(false);
     }
-    if let Some((state, owner)) = old
-        && state == "claimed"
-    {
-        let old_owner = owner.unwrap_or_default();
-        let f = failures::task_failure(id, expected_version, "lapsed", &old_owner, now);
-        write_failure(tx, &f).await?;
+    if let Some(old) = old {
+        record(tx, failures::lapsed(id, expected_version, &old, now)).await?;
     }
     Ok(true)
 }
@@ -876,7 +856,7 @@ async fn cancel_in(
     expected_version: i64,
     now: i64,
 ) -> Result<bool, Error> {
-    let old = task_state_and_owner(tx, id).await?;
+    let old = claim_owner(tx, id, expected_version).await?;
     let changed = sqlx::query(
         "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
          lease_until = NULL, updated_at = $3
@@ -892,12 +872,8 @@ async fn cancel_in(
     if changed.rows_affected() != 1 {
         return Ok(false);
     }
-    if let Some((state, owner)) = old
-        && state == "claimed"
-    {
-        let old_owner = owner.unwrap_or_default();
-        let f = failures::task_failure(id, expected_version, "lapsed", &old_owner, now);
-        write_failure(tx, &f).await?;
+    if let Some(old) = old {
+        record(tx, failures::lapsed(id, expected_version, &old, now)).await?;
     }
     Ok(true)
 }
@@ -1557,21 +1533,31 @@ impl Store for PgStore {
         outcome: &str,
     ) -> Result<bool, Error> {
         crate::check_outcome(outcome)?;
-        if self.holding.load(Ordering::SeqCst) {
-            let mut holder = self.holder.lock().await;
-            finish(
-                self.locked(&mut holder).await?,
-                id,
-                owner,
-                version,
-                now,
-                outcome,
-            )
-            .await
-        } else {
-            let mut conn = self.pool.acquire().await.map_err(backend)?;
-            finish(&mut conn, id, owner, version, now, outcome).await
+        if outcome == "failed" {
+            return if self.holding.load(Ordering::SeqCst) {
+                let mut holder = self.holder.lock().await;
+                fail(self.locked(&mut holder).await?, id, owner, version, now).await
+            } else {
+                let mut conn = self.pool.acquire().await.map_err(backend)?;
+                fail(&mut conn, id, owner, version, now).await
+            };
         }
+        let changed = self
+            .run(
+                "UPDATE tasks SET state = ?, lease_until = NULL, updated_at = ?
+                 WHERE id = ? AND owner = ? AND version = ? AND state = 'claimed'
+                 AND (lease_until IS NULL OR lease_until > ?)",
+                |q| {
+                    q.bind(outcome)
+                        .bind(now)
+                        .bind(id)
+                        .bind(owner)
+                        .bind(version)
+                        .bind(now)
+                },
+            )
+            .await?;
+        Ok(changed == 1)
     }
 
     async fn release_task(

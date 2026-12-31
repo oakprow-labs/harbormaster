@@ -3,9 +3,11 @@
 
 use std::sync::Arc;
 
-use crewlog::{Error, Failure, Store};
+use crewlog::{Db, Error, Failure, Store};
 use tokio::sync::Barrier;
 
+// This test needs only part of it.
+#[allow(dead_code)]
 mod place;
 
 use place::Place;
@@ -371,6 +373,203 @@ async fn two_clients_racing_write_one_failure() {
             assert_record(got[0], "boundary", 1, "failed", "ann", 129);
         } else {
             assert_record(got[0], "boundary", 1, "lapsed", "ann", 130);
+        }
+    }
+}
+
+/// Worked out from the text of ADR 0190 with another program.
+const IDS: [&str; 3] = [
+    "task-failure-2aa6dd1746f18a6b5a715aa5c07ef25c",
+    "task-failure-b515baa01e666957733a4dbca0a8302f",
+    "task-failure-fe044950dc09a89f8cfcc2cbe52231f9",
+];
+
+#[tokio::test]
+async fn each_failure_of_a_task_is_recorded_with_its_own_claim() {
+    for place in Place::all("failure_again") {
+        let name = place.name();
+        let s = place.store().await;
+        s.insert_task("t", "work", 0).await.unwrap();
+        claim(&s, "t", "ann", 100, 30).await;
+        assert!(s.reclaim_expired("t", "bob", 1, 130, 30).await.unwrap());
+        assert!(s.finish_task("t", "bob", 2, 140, "failed").await.unwrap());
+        assert!(s.reopen_task("t", 2, 150).await.unwrap());
+        assert!(s.claim_task_leased("t", "cat", 3, 160, 30).await.unwrap());
+        assert!(s.finish_task("t", "cat", 4, 170, "failed").await.unwrap());
+        let mut failures = s.list_failures().await.unwrap();
+        failures.sort_by_key(|f| f.claim_version);
+        assert_eq!(failures.len(), 3, "{name}: {failures:?}");
+        assert_record(&failures[0], "t", 1, "lapsed", "ann", 130);
+        assert_record(&failures[1], "t", 2, "failed", "bob", 140);
+        assert_record(&failures[2], "t", 4, "failed", "cat", 170);
+        // The ids are stored for good, so the way they are made cannot change.
+        let ids: Vec<_> = failures.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, IDS, "{name}");
+    }
+}
+
+async fn change(s: &Db, how: &str, id: &str, owner: &str) -> Result<bool, Error> {
+    match how {
+        "failed" => s.finish_task(id, owner, 1, 129, "failed").await,
+        "reclaimed" => s.reclaim_expired(id, "new", 1, 130, 30).await,
+        "assigned" => s.assign_task(id, Some("pc"), 1, 130).await,
+        _ => s.cancel_task(id, 1, 130).await,
+    }
+}
+
+const CHANGES: [&str; 4] = ["failed", "reclaimed", "assigned", "cancelled"];
+
+/// A claim takes any owner, so a name too long for a record must not keep its task.
+#[tokio::test]
+async fn no_name_of_an_owner_keeps_a_task_from_being_failed_or_freed() {
+    let owners = [
+        (String::new(), String::new()),
+        ("\u{1b}[2J\r\n ".into(), "\u{1b}[2J\r\n ".into()),
+        ("x".repeat(200), "x".repeat(200)),
+        ("x".repeat(201), "x".repeat(200)),
+        // Two bytes each, so byte 200 is in the middle of one.
+        (
+            format!("x{}", "é".repeat(5000)),
+            format!("x{}", "é".repeat(99)),
+        ),
+    ];
+    for place in Place::all("failure_owners") {
+        let name = place.name();
+        let s = place.store().await;
+        for (n, (owner, author)) in owners.iter().enumerate() {
+            for how in CHANGES {
+                let id = format!("{how}-{n}");
+                s.insert_task(&id, "work", 0).await.unwrap();
+                claim(&s, &id, owner, 100, 30).await;
+                let changed = change(&s, how, &id, owner).await;
+                assert!(matches!(changed, Ok(true)), "{name} {id}: {changed:?}");
+                let failures = s.list_failures().await.unwrap();
+                let got = for_task(&failures, &id);
+                assert_eq!(got.len(), 1, "{name} {id}: {got:?}");
+                let (kind, ts) = match how {
+                    "failed" => ("failed", 129),
+                    _ => ("lapsed", 130),
+                };
+                assert_record(got[0], &id, 1, kind, author, ts);
+            }
+        }
+        let board = s.snapshot().await.unwrap();
+        let copy = Place::all("failure_owners_copy")
+            .swap_remove(0)
+            .store()
+            .await;
+        copy.restore(&board, 200).await.unwrap();
+        assert_eq!(
+            copy.list_failures().await.unwrap(),
+            board.failures,
+            "{name}"
+        );
+    }
+}
+
+/// Versions before the limit on ids stored longer ones. A failure cannot name such a task.
+#[tokio::test]
+async fn odd_ids_are_recorded_and_one_too_long_for_a_record_still_ends() {
+    for place in Place::all("failure_ids") {
+        let name = place.name();
+        let s = place.store().await;
+        for id in ["", " ", "it's\r\n\u{202e}", &"é".repeat(512)] {
+            s.insert_task(id, "work", 0).await.unwrap();
+            claim(&s, id, "ann", 100, 30).await;
+            assert!(change(&s, "failed", id, "ann").await.unwrap(), "{name}");
+            let failures = s.list_failures().await.unwrap();
+            let got = for_task(&failures, id);
+            assert_eq!(got.len(), 1, "{name} {id:?}: {got:?}");
+            assert_record(got[0], id, 1, "failed", "ann", 129);
+        }
+        let before = s.list_failures().await.unwrap();
+        for (how, letter) in CHANGES.iter().zip(["a", "b", "c", "d"]) {
+            let id = letter.repeat(1025);
+            let row = format!(
+                "INSERT INTO tasks (id, title, state, owner, version, lease_until)
+                 VALUES ('{id}', 'work', 'claimed', 'ann', 1, 130)"
+            );
+            place.sql(&[row]).await;
+            let changed = change(&s, how, &id, "ann").await;
+            assert!(matches!(changed, Ok(true)), "{name} {how}: {changed:?}");
+        }
+        assert_eq!(s.list_failures().await.unwrap(), before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn without_its_record_the_task_does_not_change() {
+    for place in Place::all("failure_together") {
+        let name = place.name();
+        let s = place.store().await;
+        for how in CHANGES {
+            s.insert_task(how, "work", 0).await.unwrap();
+            claim(&s, how, "ann", 100, 30).await;
+        }
+        let before = s.list_tasks(None).await.unwrap();
+        place
+            .sql(&["ALTER TABLE failures RENAME TO gone".into()])
+            .await;
+        for how in CHANGES {
+            let changed = change(&s, how, how, "ann").await;
+            assert!(
+                matches!(changed, Err(Error::Backend(_))),
+                "{name} {how}: {changed:?}"
+            );
+        }
+        assert_eq!(s.list_tasks(None).await.unwrap(), before, "{name}");
+        // What records nothing needs no such table.
+        s.insert_task("done", "work", 0).await.unwrap();
+        claim(&s, "done", "ann", 100, 30).await;
+        assert!(
+            s.finish_task("done", "ann", 1, 120, "done").await.unwrap(),
+            "{name}"
+        );
+    }
+}
+
+/// Every pair of the four changes at once, from two stores on threads of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_changes_at_once_one_wins_and_only_it_is_recorded() {
+    async fn until_not_busy(s: &Db, how: &str, id: &str) -> bool {
+        loop {
+            match change(s, how, id, "ann").await {
+                Err(Error::Busy { .. }) => {}
+                other => return other.unwrap(),
+            }
+        }
+    }
+    for place in Place::all("failure_pairs") {
+        let name = place.name();
+        let stores = [Arc::new(place.store().await), Arc::new(place.store().await)];
+        for (n, first) in CHANGES.iter().enumerate() {
+            for second in &CHANGES[n..] {
+                for round in 0..5 {
+                    let id = format!("{first} {second} {round}");
+                    stores[0].insert_task(&id, "work", 0).await.unwrap();
+                    claim(&*stores[0], &id, "ann", 100, 30).await;
+                    let start = Arc::new(Barrier::new(2));
+                    let [a, b] = [(0, *first), (1, *second)].map(|(n, how)| {
+                        let (s, start) = (Arc::clone(&stores[n]), Arc::clone(&start));
+                        let id = id.clone();
+                        tokio::spawn(async move {
+                            start.wait().await;
+                            until_not_busy(&s, how, &id).await
+                        })
+                    });
+                    let won = [a.await.unwrap(), b.await.unwrap()];
+                    assert!(won[0] != won[1], "{name} {id}: {won:?}");
+                    let winner = if won[0] { *first } else { *second };
+                    let failures = stores[0].list_failures().await.unwrap();
+                    let got = for_task(&failures, &id);
+                    assert_eq!(got.len(), 1, "{name} {id}: {got:?}");
+                    let (kind, ts) = match winner {
+                        "failed" => ("failed", 129),
+                        _ => ("lapsed", 130),
+                    };
+                    assert_record(got[0], &id, 1, kind, "ann", ts);
+                }
+            }
         }
     }
 }

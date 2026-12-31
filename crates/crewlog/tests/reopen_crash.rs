@@ -1,6 +1,6 @@
 //! A program that fails, reopens and cancels tasks is killed with `kill -9` over and over.
 //! Every reopen it was told is stored must be there with its record, and no record may be
-//! there without its reopen. `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch this into a soak
+//! there without its reopen; the same goes for a failed finish and its failure. `HM_CRASH_CYCLES` and `HM_CYCLE_MS` stretch this into a soak
 //! run.
 
 use crewlog::{Store, Task, TaskEnd, connect};
@@ -105,6 +105,14 @@ async fn kill_9_loses_no_acknowledged_reopen_and_leaves_none_by_half() {
                 expected.extend(ends(n, steps));
             }
             assert_eq!(board.task_ends, expected, "{url}: told {told}");
+            let failed = tasks.iter().filter(|t| steps(t) >= 3).map(|t| &t.id);
+            let mut recorded: Vec<_> = board.failures.iter().map(|f| &f.task).collect();
+            recorded.sort();
+            assert_eq!(
+                recorded,
+                failed.collect::<Vec<_>>(),
+                "{url}: told {told}, one failure for each failed finish"
+            );
             let stored = i64::try_from(tasks.len()).unwrap() - 1;
             assert!(
                 stored == told || stored == told + 1,

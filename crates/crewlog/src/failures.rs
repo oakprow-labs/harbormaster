@@ -346,32 +346,35 @@ fn check_failure_fields(failure: &Failure) -> Result<(), Error> {
     Ok(())
 }
 
-/// A failure that the server records itself: a task ended as `failed`, or a claim that
-/// ran out as `lapsed`. The id is made from the task, the claim's version and the kind, so
-/// a second write for the same claim has the same key.
-pub(crate) fn task_failure(
-    task: &str,
-    claim_version: i64,
-    kind: &str,
-    author: &str,
-    ts: i64,
-) -> Failure {
-    let summary = match kind {
-        "failed" => "task failed",
-        "lapsed" => "claim lapsed",
-        _ => "task failure",
-    };
-    Failure::new(
-        task_failure_id(task, claim_version, kind),
-        task,
-        claim_version,
-        kind,
-        author,
-        ts,
-        summary,
-    )
+/// The record of a claim that its owner finished as `failed` (ADR 0190).
+pub(crate) fn failed(task: &str, version: i64, owner: &str, now: i64) -> Option<Failure> {
+    task_failure(task, version, "failed", owner, now, "task failed")
 }
 
+/// The record of a claim that ran out and was taken from its owner (ADR 0190).
+pub(crate) fn lapsed(task: &str, version: i64, owner: &str, now: i64) -> Option<Failure> {
+    task_failure(task, version, "lapsed", owner, now, "claim lapsed")
+}
+
+/// A claim takes an owner of any length, so the author is its first [`MAX_WORD_BYTES`].
+/// `None` for a task that no record can name: an old one whose id is too long. Either way
+/// the task must go on, or nobody could ever end or free it.
+fn task_failure(
+    task: &str,
+    version: i64,
+    kind: &str,
+    owner: &str,
+    now: i64,
+    summary: &str,
+) -> Option<Failure> {
+    let author = &owner[..owner.floor_char_boundary(MAX_WORD_BYTES)];
+    let id = task_failure_id(task, version, kind);
+    let failure = Failure::new(id, task, version, kind, author, now, summary);
+    check_failure(&failure).is_ok().then_some(failure)
+}
+
+/// A hash, since a task id may be too long for a part of an id or have characters that an
+/// id may not.
 fn task_failure_id(task: &str, claim_version: i64, kind: &str) -> String {
     const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;

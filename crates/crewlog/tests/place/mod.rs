@@ -1,9 +1,6 @@
 //! The databases that the snapshot and restore tests run on: Turso, plain and MVCC, and
 //! Postgres if `HARBORMASTER_TEST_PG_URL` is set, as in `pg_store.rs`.
 
-// Each integration test compiles its own copy of this module and uses only part of it.
-#![allow(dead_code)]
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 

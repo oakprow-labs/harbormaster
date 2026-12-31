@@ -474,6 +474,10 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, Error>> + Send;
     /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a
     /// new lease, if `version` is the expired claim's version. The version rises by one.
+    ///
+    /// The claim that ran out is recorded as a [`Failure`] of the kind `lapsed`, with it or
+    /// not at all (ADR 0190). [`assign_task`](Self::assign_task) and
+    /// [`cancel_task`](Self::cancel_task) do the same for such a claim.
     fn reclaim_expired(
         &self,
         id: &str,
@@ -510,6 +514,9 @@ pub trait Store {
     /// claim's version and its lease is live or absent. Any other outcome is
     /// `Error::Config`. A finished task cannot be claimed. A `done` one is final, and a
     /// `failed` one can be reopened with [`reopen_task`](Self::reopen_task).
+    ///
+    /// A claim that ends as `failed` is recorded as a [`Failure`] of that kind, with it or
+    /// not at all (ADR 0190). On Postgres that can give `Error::Busy`, as a claim can.
     fn finish_task(
         &self,
         id: &str,
@@ -537,7 +544,7 @@ pub trait Store {
     /// is finished, cancelled or does not exist. Anyone may assign a task.
     ///
     /// An `assignee` that `create_task` would refuse is `Error::Refused` with the code
-    /// `invalid`.
+    /// `invalid`. On Postgres this can give `Error::Busy`, as a claim can.
     fn assign_task(
         &self,
         id: &str,
@@ -554,7 +561,8 @@ pub trait Store {
     /// `expected_version` is the version the caller read. False means that nothing changed:
     /// the version is another one, the claim is live or has no lease, or the task is done,
     /// failed, cancelled or does not exist. Anyone may cancel a task, and
-    /// [`reopen_task`](Self::reopen_task) takes a cancellation back.
+    /// [`reopen_task`](Self::reopen_task) takes a cancellation back. On Postgres this can
+    /// give `Error::Busy`, as a claim can.
     fn cancel_task(
         &self,
         id: &str,
