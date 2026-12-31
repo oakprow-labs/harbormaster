@@ -334,6 +334,54 @@ fn a_line_over_the_limit_is_passed_over_and_counted() {
 }
 
 #[test]
+fn the_rest_of_a_long_line_is_taken_without_waiting_for_its_end() {
+    let logs = logs("long-rest");
+    let over = filler((16 << 20) + 100);
+    let (head, rest) = over.split_at((16 << 20) + 1);
+    let (middle, rest) = rest.split_at(5);
+    let (second, tail) = rest.split_at(5);
+    let log = logs.join("a/log.atif-e.jsonl");
+    put(&logs, "a", &format!("{META}{head}"));
+    let mut follow = open(&logs);
+    // The meta record, then the first part of the long line.
+    assert!(look(&mut follow).is_empty());
+    assert!(look(&mut follow).is_empty());
+
+    put(&logs, "a", middle);
+    assert!(look(&mut follow).is_empty());
+    put(&logs, "a", second);
+    assert!(look(&mut follow).is_empty());
+
+    // The rest of the long line was taken, so a new time does not open the log.
+    let file = OpenOptions::new().write(true).open(&log).unwrap();
+    file.set_modified(SystemTime::now() + Duration::from_secs(2))
+        .unwrap();
+    mode(&log, 0o000);
+    let waited = take(&mut follow);
+    assert!(waited.messages.is_empty(), "{:?}", waited.messages);
+
+    mode(&log, 0o600);
+    put(&logs, "a", tail);
+    assert_eq!(look(&mut follow), ["a log-incomplete"]);
+}
+
+#[test]
+fn a_line_of_the_limit_without_its_end_waits_for_it() {
+    let logs = logs("limit-line");
+    let line = filler(16 << 20);
+    let line = line.strip_suffix('\n').unwrap();
+    assert_eq!(line.len(), 16 << 20);
+    put(&logs, "a", &format!("{META}{line}"));
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+    assert!(look(&mut follow).is_empty());
+
+    put(&logs, "a", &format!("\n{}", failures("a", 0..4)));
+    assert!(look(&mut follow).is_empty());
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
 fn flags_that_cannot_be_written_are_printed_and_written_later() {
     let logs = logs("unwritable");
     put(
@@ -603,6 +651,95 @@ fn an_unfinished_line_rewritten_at_the_same_length_is_read() {
     let later = SystemTime::now() + Duration::from_secs(2);
     file.set_modified(later).unwrap();
 
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn an_unfinished_line_that_has_not_changed_is_waited_for() {
+    let logs = logs("waiting-same");
+    let begun = format!("{META}{}", failures("a", 0..3));
+    let last = failure("a", 3);
+    let log = logs.join("a/log.atif-e.jsonl");
+    put(&logs, "a", &format!("{begun}{}", "x".repeat(last.len())));
+    let old = fs::metadata(&log).unwrap().modified().unwrap();
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+    assert!(look(&mut follow).is_empty());
+
+    // Same length and time: the unfinished line is not read again.
+    fs::write(&log, format!("{begun}{last}")).unwrap();
+    let file = OpenOptions::new().write(true).open(&log).unwrap();
+    file.set_modified(old).unwrap();
+    assert!(look(&mut follow).is_empty());
+
+    // A newer time is looked at, even at the same length.
+    file.set_modified(old + Duration::from_secs(2)).unwrap();
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_waiting_line_that_grows_with_the_same_time_is_read() {
+    let logs = logs("waiting-grows");
+    let begun = format!("{META}{}", failures("a", 0..3));
+    let last = failure("a", 3);
+    let (head, tail) = last.split_at(last.len() / 2);
+    let log = logs.join("a/log.atif-e.jsonl");
+    put(&logs, "a", &format!("{begun}{head}"));
+    let old = fs::metadata(&log).unwrap().modified().unwrap();
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+    assert!(look(&mut follow).is_empty());
+
+    put(&logs, "a", tail);
+    let file = OpenOptions::new().write(true).open(&log).unwrap();
+    file.set_modified(old).unwrap();
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_waiting_line_that_was_read_clears_the_wait() {
+    let logs = logs("waiting-cleared");
+    let prefix = format!("{META}{}", failures("a", 0..3));
+    let line = filler(64);
+    let last = failure("a", 3);
+    let log = logs.join("a/log.atif-e.jsonl");
+    put(
+        &logs,
+        "a",
+        &format!("{prefix}{}", "x".repeat(line.len() + last.len())),
+    );
+    let old = fs::metadata(&log).unwrap().modified().unwrap();
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+    assert!(look(&mut follow).is_empty());
+
+    // Same length, new time: one whole line is read and an unfinished rest waits.
+    fs::write(&log, format!("{prefix}{line}{}", "x".repeat(last.len()))).unwrap();
+    let file = OpenOptions::new().write(true).open(&log).unwrap();
+    file.set_modified(old + Duration::from_secs(2)).unwrap();
+    assert!(look(&mut follow).is_empty());
+
+    // The old time and length are looked at again: the rest is a whole line now.
+    fs::write(&log, format!("{prefix}{line}{last}")).unwrap();
+    let file = OpenOptions::new().write(true).open(&log).unwrap();
+    file.set_modified(old).unwrap();
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_log_that_could_not_be_opened_is_tried_again_unchanged() {
+    let logs = logs("unopened");
+    let run = format!("{META}{}{}", failures("a", 0..4), end("a"));
+    put(&logs, "a", &run);
+    let log = logs.join("a/log.atif-e.jsonl");
+    mode(&log, 0o000);
+    let mut follow = open(&logs);
+    let refused = take(&mut follow);
+    assert_eq!(refused.messages, ["run a: cannot read its log"]);
+    assert!(refused.flags.is_empty(), "{:?}", refused.flags);
+
+    // Only the mode changes: the length and the time stay.
+    mode(&log, 0o600);
     assert_eq!(look(&mut follow), ["a repeat-failure"]);
 }
 
