@@ -250,7 +250,7 @@ printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 
 Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. There is no authentication yet, on loopback or off it.
 
-The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server writes a list reply in pieces as it makes them, but still holds all its rows in memory until the reply is written.
+The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server writes a list reply in pieces as it makes them, but still holds all its rows in memory until the reply is written. There is no time limit by default either: `Client::connect_with_limit(addr, Some(time))` bounds connecting, and `set_call_limit(Some(time))` bounds each call from sending its request until its reply is read. A timeout gives `Error::TimedOut`; `may_have_changed` is false when connecting failed and true when a call timed out after sending its request, and a timed-out call leaves the connection unusable.
 
 ## Back up
 ```

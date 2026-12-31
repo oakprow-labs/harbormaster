@@ -6,12 +6,14 @@
 //! later calls return [`Error::Interrupted`]. Connect again.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::timeout;
 
 /// What can go wrong talking to the server.
 #[derive(Debug)]
@@ -40,6 +42,17 @@ pub enum Error {
         /// The limit in bytes.
         limit: usize,
     },
+    /// The connection was not made, or a call did not finish, within the limit
+    /// set with [`Client::connect_with_limit`] or [`Client::set_call_limit`].
+    /// A call that timed out left its connection unusable; connect again.
+    TimedOut {
+        /// The limit that ran out.
+        limit: Duration,
+        /// Whether a request was sent and may have changed the board. This is
+        /// false for a connection that was not made, and true for a call that
+        /// timed out after sending its request.
+        may_have_changed: bool,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -53,6 +66,20 @@ impl std::fmt::Display for Error {
             Self::ReplyTooLarge { limit } => {
                 write!(f, "the reply is over the limit of {limit} bytes")
             }
+            Self::TimedOut {
+                limit,
+                may_have_changed: false,
+            } => write!(
+                f,
+                "no connection within {limit:?}; nothing was sent, so nothing changed"
+            ),
+            Self::TimedOut {
+                limit,
+                may_have_changed: true,
+            } => write!(
+                f,
+                "no reply within {limit:?}; the request was sent, so a change may have happened; connect again"
+            ),
         }
     }
 }
@@ -250,18 +277,39 @@ pub struct Client {
     writer: OwnedWriteHalf,
     awaiting_reply: bool,
     reply_limit: Option<usize>,
+    call_limit: Option<Duration>,
     shows_briefs: bool,
 }
 
 impl Client {
-    /// Connects to the server at `addr`.
+    /// Connects to the server at `addr`, with no limit on the time it takes.
     pub async fn connect(addr: SocketAddr) -> Result<Self, Error> {
-        let (r, w) = TcpStream::connect(addr).await?.into_split();
+        Self::connect_with_limit(addr, None).await
+    }
+
+    /// Connects to the server at `addr`, waiting at most `limit`; `None`, the
+    /// default, is no limit. A connection that is not made in time gives
+    /// [`Error::TimedOut`] with `may_have_changed` false: nothing was sent.
+    pub async fn connect_with_limit(
+        addr: SocketAddr,
+        limit: Option<Duration>,
+    ) -> Result<Self, Error> {
+        let stream = match limit {
+            Some(limit) => timeout(limit, TcpStream::connect(addr))
+                .await
+                .map_err(|_| Error::TimedOut {
+                    limit,
+                    may_have_changed: false,
+                })??,
+            None => TcpStream::connect(addr).await?,
+        };
+        let (r, w) = stream.into_split();
         Ok(Self {
             reader: BufReader::new(r),
             writer: w,
             awaiting_reply: false,
             reply_limit: None,
+            call_limit: None,
             shows_briefs: false,
         })
     }
@@ -271,6 +319,14 @@ impl Client {
     /// [`Error::ReplyTooLarge`].
     pub fn set_reply_limit(&mut self, limit: Option<usize>) {
         self.reply_limit = limit;
+    }
+
+    /// Sets the longest each call may take, from sending its request until its
+    /// reply is read; `None`, the default, is no limit. A call that runs over
+    /// gives [`Error::TimedOut`] with `may_have_changed` true, because its
+    /// request was sent, and leaves the connection unusable: connect again.
+    pub fn set_call_limit(&mut self, limit: Option<Duration>) {
+        self.call_limit = limit;
     }
 
     /// Says that this program shows a task's [`brief`](Task::brief) to whoever does the
@@ -294,10 +350,22 @@ impl Client {
             return Err(Error::Interrupted);
         }
         self.awaiting_reply = true;
-        let mut line = request.to_string();
-        line.push('\n');
-        self.writer.write_all(line.as_bytes()).await?;
-        let reply = self.read_reply().await?;
+        let limit = self.call_limit;
+        let exchange = async {
+            let mut line = request.to_string();
+            line.push('\n');
+            self.writer.write_all(line.as_bytes()).await?;
+            self.read_reply().await
+        };
+        let reply = match limit {
+            Some(limit) => timeout(limit, exchange)
+                .await
+                .map_err(|_| Error::TimedOut {
+                    limit,
+                    may_have_changed: true,
+                })?,
+            None => exchange.await,
+        }?;
         self.awaiting_reply = false;
         let value: Value =
             serde_json::from_str(&reply).map_err(|e| Error::Protocol(e.to_string()))?;
