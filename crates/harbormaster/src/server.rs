@@ -4,18 +4,18 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crewlog::{
-    DEFAULT_LEASE_SECS, Error, NewTask, Note, NoteFilter, NoteSummary, Repo, SnapshotRows, Store,
-    Task,
+    DEFAULT_LEASE_SECS, Error, NewTask, Note, NoteFilter, NoteSummary, Repo, Store, Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup, hint};
+use crate::spool::Spool;
+use crate::{Access, WriterQueue, hint};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -352,9 +352,8 @@ enum Reply {
     ListRecentNotes(Vec<NoteSummary>),
     ListTasks(Vec<Task>),
     ListRepos(Vec<Repo>),
-    /// The backup file itself, the only reply with more than one line. The board was
-    /// read at the given time.
-    Board(SnapshotRows, i64),
+    /// The backup file itself, the only reply with more than one line.
+    Backup(Spool),
 }
 
 async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
@@ -508,8 +507,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             return Ok(Reply::ListRepos(q.store().list_repos(now()).await?));
         }
         Request::Backup => {
-            let taken_at = now();
-            return Ok(Reply::Board(q.store().snapshot_rows().await?, taken_at));
+            return Ok(Reply::Backup(Spool::fill(q.store(), now()).await?));
         }
     }))
 }
@@ -521,11 +519,7 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
         Reply::ListRecentNotes(rows) => write_list(write, "notes", &rows, summary_json).await,
         Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
-        Reply::Board(rows, taken_at) => {
-            let mut write = BufWriter::new(write);
-            backup::stream(rows, taken_at, &mut write).await?;
-            write.flush().await
-        }
+        Reply::Backup(file) => file.send(write).await,
     }
 }
 

@@ -8,6 +8,7 @@ mod hint;
 pub mod plan;
 mod queue;
 mod server;
+mod spool;
 
 pub use access::Access;
 pub use queue::WriterQueue;

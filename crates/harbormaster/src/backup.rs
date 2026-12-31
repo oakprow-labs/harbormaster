@@ -6,11 +6,10 @@ use std::io::{self, BufRead, Read};
 use std::iter;
 
 use crewlog::{
-    Failure, FailureEvent, FailureFile, Lesson, Note, RepoLimit, SCHEMA_NUMBER, Snapshot,
-    SnapshotRow, SnapshotRows, Task, TaskEnd,
+    Failure, FailureEvent, FailureFile, Lesson, Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot,
+    SnapshotRow, Task, TaskEnd,
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// The number in the first line. A file with another number is refused.
 const FORMAT: i64 = 1;
@@ -394,16 +393,104 @@ impl Checksum {
     }
 }
 
+/// How many rows of each kind a backup has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Counts {
+    pub tasks: usize,
+    pub notes: usize,
+    pub repo_limits: usize,
+    pub task_ends: usize,
+    pub failures: usize,
+    pub failure_events: usize,
+    pub lessons: usize,
+}
+
+impl Counts {
+    fn add(&mut self, line: &Line) {
+        *match line {
+            Line::Backup(_) | Line::End(_) => return,
+            Line::Task(_) => &mut self.tasks,
+            Line::Note(_) => &mut self.notes,
+            Line::RepoLimit(_) => &mut self.repo_limits,
+            Line::TaskEnd(_) => &mut self.task_ends,
+            Line::Failure(_) => &mut self.failures,
+            Line::FailureEvent(_) => &mut self.failure_events,
+            Line::Lesson(_) => &mut self.lessons,
+        } += 1;
+    }
+}
+
+/// Makes the lines of a backup file one at a time, each with its newline.
+pub struct Writer {
+    sum: Checksum,
+    counts: Counts,
+}
+
+impl Writer {
+    /// The writer and the first line. `taken_at` is as in [`lines`].
+    pub fn start(taken_at: i64) -> io::Result<(Self, String)> {
+        let mut writer = Self {
+            sum: Checksum::new(),
+            counts: Counts::default(),
+        };
+        let first = writer.line(&Line::Backup(Header {
+            format: FORMAT,
+            schema: SCHEMA_NUMBER,
+            made_by: VERSION.into(),
+            taken_at,
+        }))?;
+        Ok((writer, first))
+    }
+
+    /// The line of the next row of the board.
+    pub fn row(&mut self, row: SnapshotRow) -> io::Result<String> {
+        let line = match &row {
+            SnapshotRow::Task { task, blocked_by } => {
+                Line::Task(TaskRow::new(task, blocked_by.clone()))
+            }
+            SnapshotRow::Note(n) => Line::Note(n.into()),
+            SnapshotRow::RepoLimit(l) => Line::RepoLimit(l.into()),
+            SnapshotRow::TaskEnd(e) => Line::TaskEnd(e.into()),
+            SnapshotRow::Failure(f) => Line::Failure(f.into()),
+            SnapshotRow::FailureEvent(e) => Line::FailureEvent(e.into()),
+            SnapshotRow::Lesson(l) => Line::Lesson(l.into()),
+            _ => return Err(io::Error::other("a backup has no line for this row")),
+        };
+        self.line(&line)
+    }
+
+    /// The last line, after all rows.
+    pub fn end(&self) -> io::Result<String> {
+        let counts = self.counts;
+        text(&Line::End(End {
+            tasks: counts.tasks,
+            notes: counts.notes,
+            repo_limits: counts.repo_limits,
+            task_ends: counts.task_ends,
+            failures: counts.failures,
+            failure_events: counts.failure_events,
+            lessons: counts.lessons,
+            checksum: self.sum.hex(),
+        }))
+    }
+
+    fn line(&mut self, line: &Line) -> io::Result<String> {
+        let text = text(line)?;
+        self.sum.add(text.as_bytes());
+        self.counts.add(line);
+        Ok(text)
+    }
+}
+
+fn text(line: &Line) -> io::Result<String> {
+    Ok(serde_json::to_string(line)? + "\n")
+}
+
 /// The lines of the file, each with its newline. `taken_at` is the time in Unix seconds just
 /// before the snapshot was read. A link is in the line of the task that waits, so one that is left of a
 /// task without a row is not in the file.
 pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Result<String>> {
-    let header = Line::Backup(Header {
-        format: FORMAT,
-        schema: SCHEMA_NUMBER,
-        made_by: VERSION.into(),
-        taken_at,
-    });
     let mut blockers: HashMap<_, Vec<_>> = HashMap::new();
     for link in &snapshot.links {
         let of_task = blockers.entry(link.task.as_str()).or_default();
@@ -423,39 +510,25 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
         .iter()
         .map(|e| Line::FailureEvent(e.into()));
     let lessons = snapshot.lessons.iter().map(|l| Line::Lesson(l.into()));
-    let mut before_end = iter::once(header)
-        .chain(tasks)
+    let mut rows = tasks
         .chain(notes)
         .chain(limits)
         .chain(ends)
         .chain(failures)
         .chain(events)
         .chain(lessons);
-    let mut sum = Checksum::new();
-    let mut ended = false;
+    let (mut writer, mut first) = match Writer::start(taken_at) {
+        Ok((writer, first)) => (Some(writer), Some(Ok(first))),
+        Err(e) => (None, Some(Err(e))),
+    };
     iter::from_fn(move || {
-        let line = match before_end.next() {
-            Some(line) => line,
-            None if ended => return None,
-            None => {
-                ended = true;
-                Line::End(End {
-                    tasks: snapshot.tasks.len(),
-                    notes: snapshot.notes.len(),
-                    repo_limits: snapshot.repo_limits.len(),
-                    task_ends: snapshot.task_ends.len(),
-                    failures: snapshot.failures.len(),
-                    failure_events: snapshot.failure_events.len(),
-                    lessons: snapshot.lessons.len(),
-                    checksum: sum.hex(),
-                })
-            }
-        };
-        let text = serde_json::to_string(&line).map(|json| json + "\n");
-        if let Ok(text) = &text {
-            sum.add(text.as_bytes());
+        if let Some(first) = first.take() {
+            return Some(first);
         }
-        Some(text.map_err(io::Error::from))
+        match rows.next() {
+            Some(line) => Some(writer.as_mut()?.line(&line)),
+            None => Some(writer.take()?.end()),
+        }
     })
 }
 
@@ -651,35 +724,63 @@ fn check_blockers(blocked_by: &[String], schema: i64) -> Result<(), String> {
     }
 }
 
-/// What a backup file holds, without its rows.
+/// Reads a whole backup file and checks it. Nothing of a file that fails a check is
+/// returned.
+pub fn read(input: impl BufRead) -> Result<Backup, Error> {
+    read_up_to(SCHEMA_NUMBER, input)
+}
+
+/// `read` for a version that knows the schema numbers up to `newest`.
+fn read_up_to(newest: i64, input: impl BufRead) -> Result<Backup, Error> {
+    let mut reader = Reader::with_newest(newest, input)?;
+    let mut snapshot = Snapshot::default();
+    while let Some(row) = reader.next_row()? {
+        match row {
+            SnapshotRow::Task { task, blocked_by } => {
+                let links = blocked_by.into_iter().map(|b| Link::new(&task.id, b));
+                snapshot.links.extend(links);
+                snapshot.tasks.push(task);
+            }
+            SnapshotRow::Note(n) => snapshot.notes.push(n),
+            SnapshotRow::RepoLimit(l) => snapshot.repo_limits.push(l),
+            SnapshotRow::TaskEnd(e) => snapshot.task_ends.push(e),
+            SnapshotRow::Failure(f) => snapshot.failures.push(f),
+            SnapshotRow::FailureEvent(e) => snapshot.failure_events.push(e),
+            SnapshotRow::Lesson(l) => snapshot.lessons.push(l),
+            _ => unreachable!("the reader makes no other row"),
+        }
+    }
+    let summary = reader.summary();
+    Ok(Backup {
+        made_by: summary.made_by,
+        taken_at: summary.taken_at,
+        snapshot,
+    })
+}
+
+/// What a backup file holds besides its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Summary {
+    /// The version of harbormaster that wrote the file.
     pub made_by: String,
+    /// Unix seconds, by the clock of the server that wrote the file.
     pub taken_at: i64,
-    pub schema: i64,
-    pub tasks: usize,
-    pub notes: usize,
-    pub repo_limits: usize,
-    pub task_ends: usize,
-    pub failures: usize,
-    pub failure_events: usize,
-    pub lessons: usize,
-    /// The latest time the file gives a task after a restore, or `taken_at` if later.
-    pub latest_time: i64,
-    /// Whether the rows are in the order of a snapshot, as this version writes them.
-    pub in_order: bool,
+    pub counts: Counts,
 }
 
-/// Reads the lines of a backup one at a time, checking each before it is given.
+/// Reads a backup file one row at a time and keeps only the ids, to find one that is
+/// repeated. A file is whole and good only if [`next_row`](Self::next_row) gets to `None`:
+/// that is when the counts, the checksum and the end are checked.
 pub struct Reader<R: BufRead> {
     input: R,
     line: Vec<u8>,
     number: usize,
-    done: bool,
+    schema: i64,
     made_by: String,
     taken_at: i64,
-    schema: i64,
+    sum: Checksum,
+    counts: Counts,
     task_ids: HashSet<String>,
     note_ids: HashSet<String>,
     limited: HashSet<String>,
@@ -687,23 +788,15 @@ pub struct Reader<R: BufRead> {
     failure_ids: HashSet<String>,
     event_ids: HashSet<String>,
     lesson_ids: HashSet<String>,
-    sum: Checksum,
-    tasks: usize,
-    notes: usize,
-    repo_limits: usize,
-    task_ends: usize,
-    failures: usize,
-    failure_events: usize,
-    lessons: usize,
+    done: bool,
 }
 
 impl<R: BufRead> Reader<R> {
-    /// A reader of the current format.
     pub fn new(input: R) -> Result<Self, Error> {
-        Self::new_up_to(SCHEMA_NUMBER, input)
+        Self::with_newest(SCHEMA_NUMBER, input)
     }
 
-    fn new_up_to(newest: i64, mut input: R) -> Result<Self, Error> {
+    fn with_newest(newest: i64, mut input: R) -> Result<Self, Error> {
         let mut line = Vec::new();
         let got = next_line(&mut input, &mut line);
         if !matches!(got, Err(Error::Io(_)))
@@ -731,14 +824,17 @@ impl<R: BufRead> Reader<R> {
         if header.taken_at > MAX_VERSION / 1000 {
             return Err(too_high(1, "taken_at"));
         }
+        let mut sum = Checksum::new();
+        sum.add(&line);
         Ok(Self {
             input,
             line,
             number: 1,
-            done: false,
+            schema: header.schema,
             made_by: header.made_by,
             taken_at: header.taken_at,
-            schema: header.schema,
+            sum,
+            counts: Counts::default(),
             task_ids: HashSet::new(),
             note_ids: HashSet::new(),
             limited: HashSet::new(),
@@ -746,423 +842,205 @@ impl<R: BufRead> Reader<R> {
             failure_ids: HashSet::new(),
             event_ids: HashSet::new(),
             lesson_ids: HashSet::new(),
-            sum: Checksum::new(),
-            tasks: 0,
-            notes: 0,
-            repo_limits: 0,
-            task_ends: 0,
-            failures: 0,
-            failure_events: 0,
-            lessons: 0,
+            done: false,
         })
     }
 
-    pub fn made_by(&self) -> &str {
-        &self.made_by
-    }
-
-    pub fn taken_at(&self) -> i64 {
-        self.taken_at
-    }
-
-    pub fn schema(&self) -> i64 {
-        self.schema
-    }
-
-    pub fn line_number(&self) -> usize {
-        self.number
-    }
-
-    fn step(&mut self) -> Option<Result<SnapshotRow, Error>> {
-        self.sum.add(&self.line);
-        if let Err(e) = next_line(&mut self.input, &mut self.line) {
-            return Some(Err(e));
+    /// The next row, or `None` after the last line has been checked.
+    pub fn next_row(&mut self) -> Result<Option<SnapshotRow>, Error> {
+        if self.done {
+            return Ok(None);
         }
         self.number += 1;
         let number = self.number;
-        let line = match parse(&self.line, number, &self.made_by) {
-            Ok(line) => line,
-            Err(e) => return Some(Err(e)),
-        };
-        match line {
-            Line::Backup(_) => Some(Err(Error::BadLine {
-                line: number,
-                reason: "a second `backup` line".into(),
-            })),
+        next_line(&mut self.input, &mut self.line)?;
+        let line = parse(&self.line, number, &self.made_by)?;
+        self.counts.add(&line);
+        let row = match line {
+            Line::Backup(_) => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: "a second `backup` line".into(),
+                });
+            }
             Line::Task(mut row) => {
                 if row.version > MAX_VERSION {
-                    return Some(Err(too_high(number, "version")));
+                    return Err(too_high(number, "version"));
                 }
                 let blocked_by = std::mem::take(&mut row.blocked_by);
-                if let Err(reason) = check_blockers(&blocked_by, self.schema) {
-                    return Some(Err(Error::BadLine {
-                        line: number,
-                        reason,
-                    }));
-                }
+                check_blockers(&blocked_by, self.schema).map_err(|reason| Error::BadLine {
+                    line: number,
+                    reason,
+                })?;
                 if !self.task_ids.insert(row.id.clone()) {
-                    return Some(Err(Error::RepeatedId {
+                    return Err(Error::RepeatedId {
                         line: number,
                         id: row.id,
-                    }));
+                    });
                 }
-                self.tasks += 1;
-                Some(Ok(SnapshotRow::Task {
+                SnapshotRow::Task {
                     task: row.into(),
                     blocked_by,
-                }))
+                }
             }
             Line::Note(row) => {
                 if !self.note_ids.insert(row.id.clone()) {
-                    return Some(Err(Error::RepeatedId {
+                    return Err(Error::RepeatedId {
                         line: number,
                         id: row.id,
-                    }));
+                    });
                 }
-                self.notes += 1;
-                Some(Ok(SnapshotRow::Note(row.into())))
+                SnapshotRow::Note(row.into())
             }
-            Line::RepoLimit(_) if self.schema < LIMITS_SCHEMA => Some(Err(Error::BadLine {
-                line: number,
-                reason: format!("a board with schema {} has no `repo_limit`", self.schema),
-            })),
-            Line::RepoLimit(row) if row.max_claims < 0 => Some(Err(Error::BadLine {
-                line: number,
-                reason: format!("`max_claims` must be 0 or more, not {}", row.max_claims),
-            })),
+            Line::RepoLimit(_) if self.schema < LIMITS_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `repo_limit`", self.schema),
+                });
+            }
+            Line::RepoLimit(row) if row.max_claims < 0 => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("`max_claims` must be 0 or more, not {}", row.max_claims),
+                });
+            }
             Line::RepoLimit(row) => {
                 if !self.limited.insert(row.repo.clone()) {
-                    return Some(Err(Error::BadLine {
+                    return Err(Error::BadLine {
                         line: number,
                         reason: format!("a second limit for the repo {:?}", row.repo),
-                    }));
+                    });
                 }
-                self.repo_limits += 1;
-                Some(Ok(SnapshotRow::RepoLimit(row.into())))
+                SnapshotRow::RepoLimit(row.into())
             }
-            Line::TaskEnd(_) if self.schema < ENDS_SCHEMA => Some(Err(Error::BadLine {
-                line: number,
-                reason: format!("a board with schema {} has no `task_end`", self.schema),
-            })),
+            Line::TaskEnd(_) if self.schema < ENDS_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `task_end`", self.schema),
+                });
+            }
             Line::TaskEnd(row) if row.version > MAX_VERSION => {
-                Some(Err(too_high(number, "version")))
+                return Err(too_high(number, "version"));
             }
             Line::TaskEnd(row) => {
                 if !self.ended.insert((row.task.clone(), row.version)) {
-                    return Some(Err(Error::BadLine {
+                    return Err(Error::BadLine {
                         line: number,
                         reason: format!(
                             "a second `task_end` for the task {:?} at version {}",
                             row.task, row.version
                         ),
-                    }));
+                    });
                 }
-                self.task_ends += 1;
-                Some(Ok(SnapshotRow::TaskEnd(row.into())))
+                SnapshotRow::TaskEnd(row.into())
             }
-            Line::Failure(_) if self.schema < FAILURES_SCHEMA => Some(Err(Error::BadLine {
-                line: number,
-                reason: format!("a board with schema {} has no `failure`", self.schema),
-            })),
+            Line::Failure(_) if self.schema < FAILURES_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `failure`", self.schema),
+                });
+            }
             Line::Failure(row) => {
                 let id = row.id.clone();
                 let failure: Failure = row.into();
-                if let Err(e) = crewlog::check_failure(&failure) {
-                    return Some(Err(Error::BadLine {
-                        line: number,
-                        reason: e.to_string(),
-                    }));
-                }
+                crewlog::check_failure(&failure).map_err(|e| Error::BadLine {
+                    line: number,
+                    reason: e.to_string(),
+                })?;
                 if !self.failure_ids.insert(id.clone()) {
-                    return Some(Err(Error::RepeatedId { line: number, id }));
+                    return Err(Error::RepeatedId { line: number, id });
                 }
-                self.failures += 1;
-                Some(Ok(SnapshotRow::Failure(failure)))
+                SnapshotRow::Failure(failure)
             }
-            Line::FailureEvent(_) if self.schema < FAILURES_SCHEMA => Some(Err(Error::BadLine {
-                line: number,
-                reason: format!("a board with schema {} has no `failure_event`", self.schema),
-            })),
+            Line::FailureEvent(_) if self.schema < FAILURES_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `failure_event`", self.schema),
+                });
+            }
             Line::FailureEvent(row) => {
                 let event: FailureEvent = row.into();
-                if let Err(e) = crewlog::check_failure_event(&event) {
-                    return Some(Err(Error::BadLine {
-                        line: number,
-                        reason: e.to_string(),
-                    }));
-                }
+                crewlog::check_failure_event(&event).map_err(|e| Error::BadLine {
+                    line: number,
+                    reason: e.to_string(),
+                })?;
                 if !self.event_ids.insert(event.id.clone()) {
-                    return Some(Err(Error::RepeatedId {
+                    return Err(Error::RepeatedId {
                         line: number,
                         id: event.id,
-                    }));
+                    });
                 }
-                self.failure_events += 1;
-                Some(Ok(SnapshotRow::FailureEvent(event)))
+                SnapshotRow::FailureEvent(event)
             }
-            Line::Lesson(_) if self.schema < FAILURES_SCHEMA => Some(Err(Error::BadLine {
-                line: number,
-                reason: format!("a board with schema {} has no `lesson`", self.schema),
-            })),
+            Line::Lesson(_) if self.schema < FAILURES_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `lesson`", self.schema),
+                });
+            }
             Line::Lesson(row) => {
                 let id = row.id.clone();
                 let lesson: Lesson = row.into();
-                if let Err(e) = crewlog::check_lesson(&lesson) {
-                    return Some(Err(Error::BadLine {
-                        line: number,
-                        reason: e.to_string(),
-                    }));
-                }
+                crewlog::check_lesson(&lesson).map_err(|e| Error::BadLine {
+                    line: number,
+                    reason: e.to_string(),
+                })?;
                 if !self.lesson_ids.insert(id.clone()) {
-                    return Some(Err(Error::RepeatedId { line: number, id }));
+                    return Err(Error::RepeatedId { line: number, id });
                 }
-                self.lessons += 1;
-                Some(Ok(SnapshotRow::Lesson(lesson)))
+                SnapshotRow::Lesson(lesson)
             }
             Line::End(end) => {
+                let counts = self.counts;
                 let stated = (end.tasks, end.notes);
-                let found = (self.tasks, self.notes);
+                let found = (counts.tasks, counts.notes);
                 if stated != found {
-                    return Some(Err(Error::Count { stated, found }));
+                    return Err(Error::Count { stated, found });
                 }
-                let (stated, found) = (end.repo_limits, self.repo_limits);
+                let (stated, found) = (end.repo_limits, counts.repo_limits);
                 if stated != found {
-                    return Some(Err(Error::RepoLimitCount { stated, found }));
+                    return Err(Error::RepoLimitCount { stated, found });
                 }
-                let (stated, found) = (end.task_ends, self.task_ends);
+                let (stated, found) = (end.task_ends, counts.task_ends);
                 if stated != found {
-                    return Some(Err(Error::TaskEndCount { stated, found }));
+                    return Err(Error::TaskEndCount { stated, found });
                 }
-                let (stated, found) = (end.failures, self.failures);
+                let (stated, found) = (end.failures, counts.failures);
                 if stated != found {
-                    return Some(Err(Error::FailureCount { stated, found }));
+                    return Err(Error::FailureCount { stated, found });
                 }
-                let (stated, found) = (end.failure_events, self.failure_events);
+                let (stated, found) = (end.failure_events, counts.failure_events);
                 if stated != found {
-                    return Some(Err(Error::FailureEventCount { stated, found }));
+                    return Err(Error::FailureEventCount { stated, found });
                 }
-                let (stated, found) = (end.lessons, self.lessons);
+                let (stated, found) = (end.lessons, counts.lessons);
                 if stated != found {
-                    return Some(Err(Error::LessonCount { stated, found }));
+                    return Err(Error::LessonCount { stated, found });
                 }
                 if end.checksum != self.sum.hex() {
-                    return Some(Err(Error::Checksum));
+                    return Err(Error::Checksum);
                 }
                 let mut rest = Vec::new();
-                if let Err(e) = (&mut self.input).take(1).read_to_end(&mut rest) {
-                    return Some(Err(e.into()));
-                }
+                (&mut self.input).take(1).read_to_end(&mut rest)?;
                 if !rest.is_empty() {
-                    return Some(Err(Error::AfterEnd));
+                    return Err(Error::AfterEnd);
                 }
-                None
+                self.done = true;
+                return Ok(None);
             }
-        }
-    }
-}
-
-impl<R: BufRead> Iterator for Reader<R> {
-    type Item = Result<SnapshotRow, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        let result = self.step();
-        if !matches!(result, Some(Ok(_))) {
-            self.done = true;
-        }
-        result
-    }
-}
-
-/// Reads a whole backup file and checks it. Nothing of a file that fails a check is
-/// returned.
-pub fn read(input: impl BufRead) -> Result<Backup, Error> {
-    read_up_to(SCHEMA_NUMBER, input)
-}
-
-/// `read` for a version that knows the schema numbers up to `newest`.
-fn read_up_to(newest: i64, input: impl BufRead) -> Result<Backup, Error> {
-    let reader = Reader::new_up_to(newest, input)?;
-    let made_by = reader.made_by.clone();
-    let taken_at = reader.taken_at;
-    let mut snapshot = Snapshot::default();
-    for row in reader {
-        row?.add_to(&mut snapshot);
-    }
-    Ok(Backup {
-        made_by,
-        taken_at,
-        snapshot,
-    })
-}
-
-/// Checks a whole backup file without keeping its rows.
-pub fn validate(input: impl BufRead) -> Result<Summary, Error> {
-    validate_up_to(SCHEMA_NUMBER, input)
-}
-
-/// The order in which a snapshot gives rows of each kind.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum RowKey {
-    Task(String),
-    Note(i64, String),
-    RepoLimit(String),
-    TaskEnd(String, i64),
-    Failure(String),
-    FailureEvent(String, i64, String, String, String, String),
-    Lesson(String),
-}
-
-fn validate_up_to(newest: i64, input: impl BufRead) -> Result<Summary, Error> {
-    let mut reader = Reader::new_up_to(newest, input)?;
-    let mut summary = Summary {
-        made_by: reader.made_by.clone(),
-        taken_at: reader.taken_at,
-        schema: reader.schema,
-        tasks: 0,
-        notes: 0,
-        repo_limits: 0,
-        task_ends: 0,
-        failures: 0,
-        failure_events: 0,
-        lessons: 0,
-        latest_time: reader.taken_at,
-        in_order: true,
-    };
-    let mut last: Option<RowKey> = None;
-    #[allow(clippy::while_let_on_iterator)]
-    while let Some(row) = reader.next() {
-        let row = row?;
-        if let Err(e) = row.check() {
-            return Err(Error::BadLine {
-                line: reader.line_number(),
-                reason: e.to_string(),
-            });
-        }
-        let key = match &row {
-            SnapshotRow::Task { task, blocked_by } => {
-                if !blocked_by.windows(2).all(|pair| pair[0] <= pair[1]) {
-                    summary.in_order = false;
-                }
-                RowKey::Task(task.id.clone())
-            }
-            SnapshotRow::Note(n) => RowKey::Note(n.ts, n.id.clone()),
-            SnapshotRow::RepoLimit(l) => RowKey::RepoLimit(l.repo.clone()),
-            SnapshotRow::TaskEnd(e) => RowKey::TaskEnd(e.task.clone(), e.version),
-            SnapshotRow::Failure(f) => RowKey::Failure(f.id.clone()),
-            SnapshotRow::FailureEvent(e) => RowKey::FailureEvent(
-                e.failure.clone(),
-                e.ts,
-                e.what.clone(),
-                e.author.clone(),
-                e.result.clone(),
-                e.id.clone(),
-            ),
-            SnapshotRow::Lesson(l) => RowKey::Lesson(l.id.clone()),
-            _ => unreachable!("a row this version does not know"),
         };
-        if last.as_ref().is_some_and(|prev| key < *prev) {
-            summary.in_order = false;
-        }
-        last = Some(key);
-        match row {
-            SnapshotRow::Task { task, .. } => {
-                summary.tasks += 1;
-                if task.state != "done" {
-                    summary.latest_time = summary
-                        .latest_time
-                        .max(task.version.saturating_add(1) / 1000);
-                }
-            }
-            SnapshotRow::Note(_) => summary.notes += 1,
-            SnapshotRow::RepoLimit(_) => summary.repo_limits += 1,
-            SnapshotRow::TaskEnd(_) => summary.task_ends += 1,
-            SnapshotRow::Failure(_) => summary.failures += 1,
-            SnapshotRow::FailureEvent(_) => summary.failure_events += 1,
-            SnapshotRow::Lesson(_) => summary.lessons += 1,
-            _ => unreachable!("a row this version does not know"),
+        self.sum.add(&self.line);
+        Ok(Some(row))
+    }
+
+    /// What has been read so far, so it is that of the file after the last row.
+    pub fn summary(&self) -> Summary {
+        Summary {
+            made_by: self.made_by.clone(),
+            taken_at: self.taken_at,
+            counts: self.counts,
         }
     }
-    Ok(summary)
-}
-
-async fn put_line<W: AsyncWrite + Unpin>(
-    write: &mut W,
-    sum: &mut Checksum,
-    line: &Line,
-) -> io::Result<()> {
-    let mut text = serde_json::to_string(line).map_err(io::Error::other)?;
-    text.push('\n');
-    sum.add(text.as_bytes());
-    write.write_all(text.as_bytes()).await
-}
-
-/// Writes a backup as rows arrive, in the same bytes as [`lines`].
-pub async fn stream(
-    mut rows: SnapshotRows,
-    taken_at: i64,
-    write: &mut (impl AsyncWrite + Unpin),
-) -> io::Result<()> {
-    let mut sum = Checksum::new();
-    let (mut tasks, mut notes, mut repo_limits, mut task_ends) = (0, 0, 0, 0);
-    let (mut failures, mut failure_events, mut lessons) = (0, 0, 0);
-    let header = Line::Backup(Header {
-        format: FORMAT,
-        schema: SCHEMA_NUMBER,
-        made_by: VERSION.into(),
-        taken_at,
-    });
-    put_line(write, &mut sum, &header).await?;
-    while let Some(row) = rows.next().await {
-        let row = row.map_err(|e| io::Error::other(e.to_string()))?;
-        let line = match row {
-            SnapshotRow::Task { task, blocked_by } => {
-                tasks += 1;
-                Line::Task(TaskRow::new(&task, blocked_by))
-            }
-            SnapshotRow::Note(n) => {
-                notes += 1;
-                Line::Note((&n).into())
-            }
-            SnapshotRow::RepoLimit(l) => {
-                repo_limits += 1;
-                Line::RepoLimit((&l).into())
-            }
-            SnapshotRow::TaskEnd(e) => {
-                task_ends += 1;
-                Line::TaskEnd((&e).into())
-            }
-            SnapshotRow::Failure(f) => {
-                failures += 1;
-                Line::Failure((&f).into())
-            }
-            SnapshotRow::FailureEvent(e) => {
-                failure_events += 1;
-                Line::FailureEvent((&e).into())
-            }
-            SnapshotRow::Lesson(l) => {
-                lessons += 1;
-                Line::Lesson((&l).into())
-            }
-            _ => unreachable!("a row this version does not know"),
-        };
-        put_line(write, &mut sum, &line).await?;
-    }
-    let end = Line::End(End {
-        tasks,
-        notes,
-        repo_limits,
-        task_ends,
-        failures,
-        failure_events,
-        lessons,
-        checksum: sum.hex(),
-    });
-    let mut text = serde_json::to_string(&end).map_err(io::Error::other)?;
-    text.push('\n');
-    write.write_all(text.as_bytes()).await
 }
 
 #[cfg(test)]

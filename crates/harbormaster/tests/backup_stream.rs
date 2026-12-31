@@ -1,61 +1,28 @@
-//! The backup stream: rows are read and written one at a time, in the same bytes as a
-//! whole-file backup.
+//! A backup file made and read row by row, with the same bytes as the whole of it at once.
 
 use std::io::{self, BufReader, Read};
-use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll};
+use std::sync::mpsc::channel;
 
 use crewlog::{
-    Failure, FailureEvent, FailureFile, Lesson, Link, Note, RepoLimit, Snapshot, Store, Task,
-    TaskEnd, connect,
+    Failure, FailureEvent, FailureFile, Lesson, Link, Note, RepoLimit, Snapshot, SnapshotRow,
+    Store, Task, TaskEnd, connect,
 };
-use harbormaster::backup;
-use tokio::io::AsyncWrite;
+use harbormaster::backup::{self, Error, Reader, Writer};
 
-#[derive(Default)]
-struct VecWriter(Vec<u8>);
-
-impl AsyncWrite for VecWriter {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        self.0.extend_from_slice(buf);
-        Poll::Ready(Ok(buf.len()))
-    }
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
+/// Gives at most one line at a time and counts them.
+struct OneLine<'a> {
+    left: &'a [u8],
+    lines: &'a mut usize,
 }
 
-/// A reader that hands out at most one line per read, and counts the reads.
-struct OneLine {
-    data: Vec<u8>,
-    pos: usize,
-    reads: Arc<AtomicUsize>,
-}
-
-impl Read for OneLine {
+impl Read for OneLine<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.pos >= self.data.len() || out.is_empty() {
-            return Ok(0);
-        }
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        let left = &self.data[self.pos..];
-        let end = left
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(left.len(), |i| i + 1);
-        let n = end.min(out.len());
-        out[..n].copy_from_slice(&left[..n]);
-        self.pos += n;
-        Ok(n)
+        let end = self.left.iter().position(|b| *b == b'\n');
+        let line = end.map_or(self.left.len(), |i| i + 1);
+        let read = (&self.left[..line]).read(out)?;
+        self.left = &self.left[read..];
+        *self.lines += usize::from(read > 0);
+        Ok(read)
     }
 }
 
@@ -89,81 +56,82 @@ fn board() -> Snapshot {
     board
 }
 
+fn file(board: &Snapshot) -> String {
+    backup::lines(board, 5).map(Result::unwrap).collect()
+}
+
 #[test]
 fn rows_are_read_before_the_whole_file_is_read() {
-    let file: String = backup::lines(&board(), 5).map(Result::unwrap).collect();
-    let total = file.lines().count();
-    let reads = Arc::new(AtomicUsize::new(0));
+    let file = file(&board());
+    let mut lines = 0;
     let input = OneLine {
-        data: file.into_bytes(),
-        pos: 0,
-        reads: Arc::clone(&reads),
+        left: file.as_bytes(),
+        lines: &mut lines,
     };
-    let mut reader = backup::Reader::new(BufReader::new(input)).unwrap();
-    let first = reader.next().unwrap().unwrap();
-    assert!(matches!(first, crewlog::SnapshotRow::Task { .. }));
-    let read = reads.load(Ordering::SeqCst);
-    assert!(
-        read < total,
-        "read {read} of {total} lines before the first row"
-    );
-    for row in reader {
-        row.unwrap();
+    let mut reader = Reader::new(BufReader::new(input)).unwrap();
+    let first = reader.next_row().unwrap().unwrap();
+    assert!(matches!(first, SnapshotRow::Task { .. }), "{first:?}");
+    drop(reader);
+    assert_eq!(lines, 2, "the first line and the first task");
+}
+
+/// So nobody may take a row for good before the reader has come to the end.
+#[test]
+fn damage_is_found_only_after_the_rows_were_given() {
+    let file = file(&board()).replacen("work", "walk", 1);
+    let mut reader = Reader::new(file.as_bytes()).unwrap();
+    for _ in 0..8 {
+        reader.next_row().unwrap().unwrap();
     }
+    for _ in 0..2 {
+        let end = reader.next_row();
+        assert!(end.is_err(), "{end:?}");
+    }
+}
+
+#[test]
+fn the_end_comes_again_and_again() {
+    let file = file(&board());
+    let mut reader = Reader::new(file.as_bytes()).unwrap();
+    while reader.next_row().unwrap().is_some() {}
+    assert!(reader.next_row().unwrap().is_none());
+    let counts = reader.summary().counts;
+    assert_eq!((counts.tasks, counts.notes), (2, 1));
+    assert_eq!((counts.repo_limits, counts.task_ends), (1, 1));
+    assert_eq!((counts.failures, counts.failure_events), (1, 1));
+    assert_eq!(counts.lessons, 1);
+}
+
+#[test]
+fn a_missing_row_is_an_error_of_the_last_line() {
+    let file = file(&board()).replacen("\"notes\":1", "\"notes\":2", 1);
+    let mut reader = Reader::new(file.as_bytes()).unwrap();
+    let error = loop {
+        match reader.next_row() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the file was taken for good"),
+            Err(e) => break e,
+        }
+    };
+    assert!(matches!(error, Error::Count { .. }), "{error:?}");
 }
 
 #[tokio::test]
 async fn streamed_rows_are_the_same_bytes_as_the_whole_file() {
     let db = connect("turso://:memory:").await.unwrap();
-    db.migrate().await.unwrap();
-    let board = board();
-    db.restore(&board, 5).await.unwrap();
-    let snapshot = db.snapshot().await.unwrap();
-    let expected: String = backup::lines(&snapshot, 77).map(Result::unwrap).collect();
-    let mut out = VecWriter::default();
-    let rows = db.snapshot_rows().await.unwrap();
-    backup::stream(rows, 77, &mut out).await.unwrap();
-    assert_eq!(String::from_utf8(out.0).unwrap(), expected);
-    let summary = backup::validate(expected.as_bytes()).unwrap();
-    assert_eq!((summary.tasks, summary.notes), (2, 1));
-    assert_eq!(
-        (summary.repo_limits, summary.task_ends, summary.failures),
-        (1, 1, 1)
-    );
-    assert_eq!((summary.failure_events, summary.lessons), (1, 1));
-}
+    db.restore(&board(), 5).await.unwrap();
+    let expected = file(&db.snapshot().await.unwrap());
 
-#[test]
-fn a_file_whose_rows_are_in_another_order_still_restores() {
-    let mut unsorted = Snapshot::default();
-    unsorted.tasks.push(Task::new("z", "work"));
-    unsorted.tasks.push(Task::new("a", "work"));
-    unsorted
-        .notes
-        .push(Note::new("n2", 1, "ann", "handoff", "later"));
-    unsorted
-        .notes
-        .push(Note::new("n1", 1, "ann", "handoff", "first"));
-    let file: String = backup::lines(&unsorted, 5).map(Result::unwrap).collect();
-    assert!(!backup::validate(file.as_bytes()).unwrap().in_order);
-    let sorted = board();
-    let sorted: String = backup::lines(&sorted, 5).map(Result::unwrap).collect();
-    assert!(backup::validate(sorted.as_bytes()).unwrap().in_order);
-
-    let dir = std::env::temp_dir().join(format!("hm_stream_order_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("board");
-    std::fs::write(&path, &file).unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_harbormaster"))
-        .args(["restore", path.to_str().unwrap(), "turso://:memory:"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let told = String::from_utf8(out.stdout).unwrap();
-    assert!(told.contains("2 tasks and 2 notes"), "{told}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let (given, taken) = channel();
+    let take = move |row| {
+        given.send(row).unwrap();
+        Ok(())
+    };
+    db.snapshot_rows(take).await.unwrap();
+    let (mut writer, mut text) = Writer::start(5).unwrap();
+    for row in taken {
+        text += &writer.row(row).unwrap();
+    }
+    text += &writer.end().unwrap();
+    assert_eq!(text, expected);
 }

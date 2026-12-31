@@ -166,8 +166,14 @@ struct Server {
 
 impl Server {
     fn start(url: &str) -> Self {
+        Self::start_with_temp(url, &std::env::temp_dir())
+    }
+
+    /// A server that makes its temporary files in `temp`.
+    fn start_with_temp(url: &str, temp: &Path) -> Self {
         let mut child = Command::new(PROGRAM)
             .args([url, "127.0.0.1:0"])
+            .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, temp)))
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -1556,6 +1562,147 @@ fn the_backup_request_answers_with_the_file_itself() {
     c.0.get_mut().shutdown(std::net::Shutdown::Write).unwrap();
     c.0.read_to_end(&mut rest).unwrap();
     assert!(rest.is_empty());
+}
+
+/// Clients that ask for a backup and then read nothing hold up nobody: when the first bytes
+/// are out, the server has let go of the connection or the thread that read the board. There
+/// are more of them than the store has of either.
+#[test]
+fn clients_that_do_not_read_their_backup_hold_up_nobody() {
+    let clients = 8 + std::thread::available_parallelism().unwrap().get();
+    for db in Database::all() {
+        let temp = Dir::new("temp");
+        let files = Dir::new("files");
+        let file = files.file("board");
+        // Much more than the system keeps on its way to a client.
+        write(&file, &large_board(8_000));
+        succeeds(&["restore", &file, &db.url]);
+        let server = Server::start_with_temp(&db.url, &temp.0);
+        let mut stalled = Vec::new();
+        for _ in 0..clients {
+            let mut c = Conn::open(&server.addr);
+            c.0.get_mut().write_all(b"{\"op\":\"backup\"}\n").unwrap();
+            stalled.push(c);
+        }
+        for c in &stalled {
+            c.0.get_ref().peek(&mut [0]).unwrap();
+        }
+        let mut c = Conn::open(&server.addr);
+        let found = c.ask(&json!({"op":"search_notes","keyword":"nowhere"}));
+        assert_eq!(found, json!({"notes":[]}), "{}", db.kind);
+        let task = c.ask(&json!({"op":"get_task","id":"t000001"}));
+        assert_eq!(task["task"]["id"], "t000001", "{}: {task}", db.kind);
+        // The files have no name, so nothing is left of them, whatever happens to the server.
+        #[cfg(unix)]
+        assert!(temp.names().is_empty(), "{}: {:?}", db.kind, temp.names());
+
+        let whole = stalled.pop().unwrap();
+        whole
+            .0
+            .get_ref()
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap();
+        let read = backup::read(whole.0).unwrap().snapshot;
+        assert_eq!(without_versions(read), large_board(8_000), "{}", db.kind);
+        drop(stalled);
+        let count = c.ask(&json!({"op":"count_notes"}));
+        assert_eq!(count, json!({"count":8000}), "{}", db.kind);
+    }
+}
+
+/// The error comes in place of the file, not after a part of it.
+#[test]
+fn a_backup_that_the_server_cannot_finish_says_why() {
+    let Some(db) = Database::new("postgres") else {
+        return;
+    };
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(50));
+    succeeds(&["restore", &file, &db.url]);
+    let schema = db.schema.as_ref().unwrap();
+    // The lessons are the last rows of a backup.
+    psql(
+        &std::env::var("HARBORMASTER_TEST_PG_URL").unwrap(),
+        &format!(
+            "INSERT INTO {schema}.lessons (id, failure, repo, paths, text, state, times_shown,
+             times_failed_after) VALUES ('l', 'f', 'r', 'no list', 't', 'active', 0, 0)"
+        ),
+    );
+    let server = Server::start(&db.url);
+    let error = fails(&["backup", &server.addr, &files.file("new")]);
+    assert!(
+        error.contains("the server refused: storage error"),
+        "{error}"
+    );
+    assert_eq!(files.names(), ["board"]);
+    let count = Conn::open(&server.addr).ask(&json!({"op":"count_notes"}));
+    assert_eq!(count, json!({"count":50}));
+}
+
+#[test]
+fn a_server_that_has_no_place_for_the_backup_says_so_and_works_on() {
+    let files = Dir::new("files");
+    let gone = files.0.join("gone");
+    let server = Server::start_with_temp("turso://:memory:", &gone);
+    let error = fails(&["backup", &server.addr, &files.file("new")]);
+    assert!(error.contains("cannot write the backup in"), "{error}");
+    assert!(error.contains(gone.to_str().unwrap()), "{error}");
+    assert!(files.names().is_empty(), "{:?}", files.names());
+    std::fs::create_dir(&gone).unwrap();
+    succeeds(&["backup", &server.addr, &files.file("new")]);
+}
+
+/// A backup that comes through a pipe can be read only once.
+#[cfg(unix)]
+#[test]
+fn a_backup_is_restored_from_a_pipe() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    let board = large_board(300);
+    write(&file, &board);
+    for db in Database::all() {
+        let out = Command::new("sh")
+            .args(["-c", "cat \"$1\" | \"$0\" restore /dev/stdin \"$2\""])
+            .args([PROGRAM, &file, &db.url])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}: {}", db.kind, said(&out));
+        assert_eq!(without_versions(db.board()), board, "{}", db.kind);
+    }
+}
+
+/// No program writes such a file, but nothing says that one is wrong.
+#[test]
+fn a_file_whose_rows_are_in_another_order_still_restores() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    let mut board = large_board(20);
+    board.tasks[3].state = "done".into();
+    board.links = vec![
+        crewlog::Link::new("t000007", "t000001"),
+        crewlog::Link::new("t000007", "t000002"),
+    ];
+    board.repo_limits = vec![RepoLimit::new("app", 1), RepoLimit::new("web", 2)];
+    let text: String = backup::lines(&board, 5).map(Result::unwrap).collect();
+    let mut lines: Vec<_> = text.lines().collect();
+    let last = lines.len() - 1;
+    lines[1..last].reverse();
+    let swapped = lines.join("\n") + "\n";
+    let swapped = swapped.replace("[\"t000001\",\"t000002\"]", "[\"t000002\",\"t000001\"]");
+    // FNV-1a, as ADR 0063 gives it, over all but the last line.
+    let end = swapped.trim_end().rfind('\n').unwrap() + 1;
+    let sum = swapped.as_bytes()[..end]
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| {
+            (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let old_sum = text.rsplit('"').nth(1).unwrap();
+    std::fs::write(&file, swapped.replace(old_sum, &format!("{sum:016x}"))).unwrap();
+    for db in Database::all() {
+        succeeds(&["restore", &file, &db.url]);
+        assert_eq!(without_versions(db.board()), board, "{}", db.kind);
+    }
 }
 
 /// Through the real server on every database; `server.rs` sends these requests on Turso only.
