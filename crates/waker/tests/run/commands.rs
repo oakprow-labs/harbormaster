@@ -187,8 +187,9 @@ async fn only_a_start_by_a_person_undoes_a_stop() {
     well(&start).await;
     let _program = Program::start(scene.server, &scene.text, &scene.state);
     scene.runs(1).await;
-    let said = refused(&start).await;
-    assert!(said.contains("another waker uses"), "{said}");
+    // Here the lock is really held, so there is nothing to try again for.
+    let (well, said) = command_once(&start).await;
+    assert!(!well && said.contains("another waker uses"), "{said}");
 }
 
 #[tokio::test]
