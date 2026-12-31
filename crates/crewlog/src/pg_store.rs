@@ -10,9 +10,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
-    NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot, Store,
-    Task, TaskEnd, failures, json, links, numbered_placeholders,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson, Link,
+    NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot,
+    Store, Task, TaskEnd, failures, json, links, numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -1790,6 +1790,16 @@ impl Store for PgStore {
             .await
             .map_err(backend)?;
         row.as_ref().map(failure).transpose().map_err(backend)
+    }
+
+    async fn list_recent_failures(&self, filter: &FailureFilter) -> Result<Vec<Failure>, Error> {
+        let (newest, texts, limit) = crate::recent_failures(filter, " COLLATE \"C\"")?;
+        let sql = numbered_placeholders(&format!("SELECT {FAILURE} FROM failures{newest}"));
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        for text in texts {
+            query = query.bind(text);
+        }
+        read_all(query.bind(limit), &self.pool, failure).await
     }
 
     async fn list_failures(&self) -> Result<Vec<Failure>, Error> {

@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::{Failure, FailureEvent, Lesson};
+use crate::{Failure, FailureEvent, FailureFilter, Lesson};
 
 /// An append-only note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -641,7 +641,14 @@ pub trait Store {
     /// or the failure is its own `parent`.
     fn insert_failure(&self, failure: &Failure) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_failure(&self, id: &str) -> impl Future<Output = Result<Option<Failure>, Error>> + Send;
-    /// Every failure, in the order of their ids' bytes.
+    /// The newest failures first, by `ts`, then by id in the order of its bytes. A limit
+    /// under 0 or over 200, or U+0000 in a filter, is `Error::Refused` with the code
+    /// `invalid`.
+    fn list_recent_failures(
+        &self,
+        filter: &FailureFilter,
+    ) -> impl Future<Output = Result<Vec<Failure>, Error>> + Send;
+    /// Every failure, in the order of their ids' bytes. It holds them all in memory.
     fn list_failures(&self) -> impl Future<Output = Result<Vec<Failure>, Error>> + Send;
     /// Appends an event to a failure. Sending the same one again changes nothing.
     ///

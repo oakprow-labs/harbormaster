@@ -21,6 +21,8 @@ pub const MAX_LESSON_TEXT_BYTES: usize = 1000;
 pub const MAX_LESSON_LINES: usize = 5;
 /// The most paths a lesson may name.
 pub const MAX_LESSON_PATHS: usize = 32;
+/// How the id of each record starts that the store makes itself (ADR 0190).
+pub const OWN_FAILURE_PREFIX: &str = "task-failure-";
 /// What can happen to a failure after it is recorded.
 pub const FAILURE_EVENTS: [&str; 5] = ["replayed", "rerun", "solved", "proof", "parked"];
 /// What a lesson can be. The first is what a new one is.
@@ -92,6 +94,17 @@ impl Failure {
             parent: None,
         }
     }
+}
+
+/// Which failures [`crate::Store::list_recent_failures`] gives. The default is the newest 20
+/// of all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailureFilter {
+    /// Only failures of the task with this id.
+    pub task: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
 }
 
 /// Something that happened to a failure after it was recorded. Events are only added.
@@ -390,7 +403,7 @@ fn task_failure_id(task: &str, claim_version: i64, kind: &str) -> String {
     feed(&claim_version.to_be_bytes());
     feed(&(kind.len() as u64).to_be_bytes());
     feed(kind.as_bytes());
-    format!("task-failure-{hash:032x}")
+    format!("{OWN_FAILURE_PREFIX}{hash:032x}")
 }
 
 /// What an insert refuses beyond [`check_failure`]. A restore takes a board as it is.

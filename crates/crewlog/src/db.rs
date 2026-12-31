@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{
-    CheckpointTask, Created, Error, Failure, FailureEvent, Lesson, NewTask, Note, NoteFilter,
-    NoteSummary, PgStore, Repo, Snapshot, Store, Task, TursoStore,
+    CheckpointTask, Created, Error, Failure, FailureEvent, FailureFilter, Lesson, NewTask, Note,
+    NoteFilter, NoteSummary, PgStore, Repo, Snapshot, Store, Task, TursoStore,
 };
 
 /// A store opened from a URL; see [`connect`].
@@ -333,6 +333,13 @@ impl Store for Db {
         match self {
             Db::Turso(s) => s.get_failure(id).await,
             Db::Postgres(s) => s.get_failure(id).await,
+        }
+    }
+
+    async fn list_recent_failures(&self, filter: &FailureFilter) -> Result<Vec<Failure>, Error> {
+        match self {
+            Db::Turso(s) => s.list_recent_failures(filter).await,
+            Db::Postgres(s) => s.list_recent_failures(filter).await,
         }
     }
 

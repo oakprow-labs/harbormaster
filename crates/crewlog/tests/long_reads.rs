@@ -82,6 +82,7 @@ async fn every_read_that_grows_with_the_board_leaves_the_callers_thread() {
     for board in Board::both("each") {
         let db = board.filled().await;
         let newest = Default::default();
+        let failures = Default::default();
         let left = [
             ("search", leaves_this_thread(|| db.search_notes("b")).await),
             (
@@ -93,6 +94,10 @@ async fn every_read_that_grows_with_the_board_leaves_the_callers_thread() {
             (
                 "newest notes",
                 leaves_this_thread(|| db.list_recent_notes(&newest)).await,
+            ),
+            (
+                "newest failures",
+                leaves_this_thread(|| db.list_recent_failures(&failures)).await,
             ),
             ("tasks", leaves_this_thread(|| db.list_tasks(None)).await),
             (

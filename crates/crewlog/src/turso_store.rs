@@ -13,9 +13,9 @@ use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
-    NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot, Store,
-    Task, TaskEnd, failures, json, links,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson, Link,
+    NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot,
+    Store, Task, TaskEnd, failures, json, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -1944,6 +1944,18 @@ impl Store for TursoStore {
     async fn get_failure(&self, id: &str) -> Result<Option<Failure>, Error> {
         tokio::task::yield_now().await;
         self.failure_by_id(id).await
+    }
+
+    /// Runs with the searches, as [`Store::list_recent_notes`] does.
+    async fn list_recent_failures(&self, filter: &FailureFilter) -> Result<Vec<Failure>, Error> {
+        let (newest, texts, limit) = crate::recent_failures(filter, "")?;
+        let mut params: Vec<_> = texts.into_iter().map(s).collect();
+        params.push(Value::Integer(limit));
+        let sql =
+            format!("SELECT {FAILURE} FROM failures WHERE id IN (SELECT id FROM failures{newest})");
+        let mut failures = self.rows_on(&self.searches, &sql, params, failure).await?;
+        failures.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
+        Ok(failures)
     }
 
     async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
