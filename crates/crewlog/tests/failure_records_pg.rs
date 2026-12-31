@@ -1,13 +1,16 @@
 //! Failure records on Postgres (ADR 0190): the transaction locks the task row, after the
 //! limit of its repo in a takeover, gives up after 5 seconds behind a lock, and leaves the
-//! held connection idle and holding its lock when it fails.
+//! held connection idle and holding its lock when it fails. Each test asks Postgres itself
+//! who waits for whom, so nothing here rests on how fast the machine is.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewlog::{Error, Failure, NewTask, Store};
+use sqlx::postgres::PgConnection;
 use sqlx::{AssertSqlSafe, Connection};
 
+// This test needs only part of it.
 #[allow(dead_code)]
 mod place;
 
@@ -19,8 +22,11 @@ const CHANGES: [&str; 4] = ["failed", "reclaimed", "assigned", "cancelled"];
 /// "HARB" in ASCII, the advisory lock of `PgStore::hold`; every version asks for the same.
 const LOCK_CLASS: i32 = 1_212_240_450;
 
-/// Longer than any wait for a lock in a failure record may take.
-const LONG: Duration = Duration::from_secs(20);
+/// The limit on a wait for a lock.
+const LIMIT: Duration = Duration::from_secs(5);
+
+/// Only for a wait that would never end.
+const LONG: Duration = Duration::from_secs(60);
 
 fn postgres_place(test: &str) -> Option<Place> {
     Place::all(test)
@@ -57,6 +63,33 @@ async fn change(
         "cancelled" => s.cancel_task(id, version, 130).await,
         other => unreachable!("{other}"),
     }
+}
+
+/// Waits until `waiting` other connections wait for a lock that `held` has.
+async fn wait_until_blocked(place: &Place, held: &mut PgConnection, waiting: i64) {
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(held)
+        .await
+        .unwrap();
+    let (url, schema) = url_and_schema(place);
+    let mut raw = place::pg_connection(url, schema).await;
+    let blocked = async {
+        loop {
+            let now: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+            if now == waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let seen = tokio::time::timeout(LONG, blocked).await;
+    seen.unwrap_or_else(|_| panic!("never {waiting} at once behind the lock"));
 }
 
 async fn timed<T>(future: impl std::future::Future<Output = T>) -> (T, Duration) {
@@ -142,13 +175,8 @@ async fn failure_record_changes_wait_for_the_task_row_not_the_whole_table() {
         .await
         .unwrap();
 
-    let asked = Instant::now();
+    // It would be `Busy` if it asked for one of the locked rows.
     assert!(change(&*s, "failed", "other", "ann", 1).await.unwrap());
-    assert!(
-        asked.elapsed() < Duration::from_secs(2),
-        "another task's row waited for the locked rows: {:?}",
-        asked.elapsed()
-    );
 
     let handles: Vec<_> = CHANGES
         .iter()
@@ -157,7 +185,7 @@ async fn failure_record_changes_wait_for_the_task_row_not_the_whole_table() {
             tokio::spawn(async move { change(&*s, how, how, "ann", 1).await })
         })
         .collect();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_until_blocked(&place, &mut held, 4).await;
     for (how, handle) in CHANGES.iter().zip(&handles) {
         assert!(!handle.is_finished(), "{how} did not wait for its task row");
         let task = s.get_task(how).await.unwrap().unwrap();
@@ -177,6 +205,45 @@ async fn failure_record_changes_wait_for_the_task_row_not_the_whole_table() {
     assert_eq!(other.len(), 1, "{failures:?}");
     assert_record(other[0], "other", 1, "failed", "ann", 120);
     for how in CHANGES {
+        assert_change_record(&failures, how);
+    }
+}
+
+/// A takeover, an assignment and a cancellation lock the task before they read whose claim it
+/// is. A claim that commits while they wait is the one they end, so it gets its record.
+#[tokio::test]
+async fn a_claim_that_commits_during_the_wait_for_its_row_is_recorded() {
+    const ENDS: [&str; 3] = ["reclaimed", "assigned", "cancelled"];
+    let Some(place) = postgres_place("failure_claim_in_wait") else {
+        return;
+    };
+    let s = Arc::new(place.store().await);
+    for how in ENDS {
+        s.insert_task(how, "work", 0).await.unwrap();
+    }
+
+    let (url, schema) = url_and_schema(&place);
+    let mut raw = place::pg_connection(url, schema).await;
+    let mut claiming = raw.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE tasks SET state = 'claimed', owner = 'ann', version = 1, lease_until = 130",
+    )
+    .execute(&mut *claiming)
+    .await
+    .unwrap();
+    let handles = ENDS.map(|how| {
+        let s = Arc::clone(&s);
+        tokio::spawn(async move { change(&*s, how, how, "ann", 1).await })
+    });
+    wait_until_blocked(&place, &mut claiming, 3).await;
+    claiming.commit().await.unwrap();
+
+    for (how, handle) in ENDS.iter().zip(handles) {
+        assert!(handle.await.unwrap().unwrap(), "{how}");
+    }
+    let failures = s.list_failures().await.unwrap();
+    assert_eq!(failures.len(), 3, "{failures:?}");
+    for how in ENDS {
         assert_change_record(&failures, how);
     }
 }
@@ -208,11 +275,7 @@ async fn a_takeover_locks_its_repo_limit_before_the_task_row() {
         let s = Arc::clone(&s);
         tokio::spawn(async move { s.reclaim_expired("late", "new", 1, 130, 30).await })
     };
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        !takeover.is_finished(),
-        "the takeover did not wait for the task row"
-    );
+    wait_until_blocked(&place, &mut held, 1).await;
     let mut probe = place::pg_connection(url, schema).await;
     let limit = format!("SELECT 1 FROM {schema}.repo_limits WHERE repo = 'web' FOR UPDATE NOWAIT");
     match sqlx::query(AssertSqlSafe(limit)).execute(&mut probe).await {
@@ -240,6 +303,20 @@ async fn failure_record_changes_give_up_after_five_seconds_behind_a_row_lock() {
     };
     let s = place.store().await;
     four_claimed(&s).await;
+    // Each record notes the limits of the transaction that writes it.
+    place
+        .sql(&[
+            "CREATE TABLE limits (lock_wait TEXT, idle TEXT)".into(),
+            "CREATE FUNCTION note_limits() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               INSERT INTO limits VALUES (current_setting('lock_timeout'),
+                 current_setting('idle_in_transaction_session_timeout'));
+               RETURN NEW; END $$"
+                .into(),
+            "CREATE TRIGGER note_limits BEFORE INSERT ON failures
+             FOR EACH ROW EXECUTE FUNCTION note_limits()"
+                .into(),
+        ])
+        .await;
 
     let (url, schema) = url_and_schema(&place);
     let mut raw = place::pg_connection(url, schema).await;
@@ -250,7 +327,6 @@ async fn failure_record_changes_give_up_after_five_seconds_behind_a_row_lock() {
         .await
         .unwrap();
 
-    let asked = Instant::now();
     let (failed, reclaimed, assigned, cancelled) = tokio::time::timeout(LONG, async {
         tokio::join!(
             timed(change(&s, "failed", "failed", "ann", 1)),
@@ -261,11 +337,6 @@ async fn failure_record_changes_give_up_after_five_seconds_behind_a_row_lock() {
     })
     .await
     .expect("a failure record change waits without end");
-    let waited = asked.elapsed();
-    assert!(
-        (Duration::from_secs(5)..Duration::from_secs(10)).contains(&waited),
-        "{waited:?}"
-    );
     for (how, (result, elapsed)) in [
         ("failed", failed),
         ("reclaimed", reclaimed),
@@ -276,10 +347,7 @@ async fn failure_record_changes_give_up_after_five_seconds_behind_a_row_lock() {
             matches!(result, Err(Error::Busy { attempts: 1 })),
             "{how}: {result:?}"
         );
-        assert!(
-            (Duration::from_secs(5)..Duration::from_secs(10)).contains(&elapsed),
-            "{how}: {elapsed:?}"
-        );
+        assert!(elapsed >= LIMIT, "{how}: {elapsed:?}");
         let task = s.get_task(how).await.unwrap().unwrap();
         assert_eq!(
             (task.state.as_str(), task.owner.as_deref(), task.version),
@@ -298,6 +366,11 @@ async fn failure_record_changes_give_up_after_five_seconds_behind_a_row_lock() {
     for how in CHANGES {
         assert_change_record(&failures, how);
     }
+    let limits: Vec<(String, String)> = sqlx::query_as("SELECT lock_wait, idle FROM limits")
+        .fetch_all(&mut raw)
+        .await
+        .unwrap();
+    assert_eq!(limits, vec![("5s".to_owned(), "3s".to_owned()); 4]);
 }
 
 /// A record that cannot be written rolls the task change back and leaves the held
@@ -374,10 +447,7 @@ async fn a_failure_record_change_that_times_out_keeps_the_held_connection() {
         matches!(result, Err(Error::Busy { attempts: 1 })),
         "{result:?}"
     );
-    assert!(
-        (Duration::from_secs(5)..Duration::from_secs(10)).contains(&elapsed),
-        "{elapsed:?}"
-    );
+    assert!(elapsed >= LIMIT, "{elapsed:?}");
     let task = s.get_task("t").await.unwrap().unwrap();
     assert_eq!(
         (task.state.as_str(), task.owner.as_deref(), task.version),
