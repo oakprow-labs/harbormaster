@@ -13,6 +13,7 @@ use harbormaster_client::{Client, NewTask, Note};
 use harbormaster_waker::config::Config;
 use harbormaster_waker::rules::SWITCH_TASK;
 use harbormaster_waker::run::{End, RunError, run};
+use harbormaster_waker::state_file::{StateError, StateFile};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -113,6 +114,8 @@ pub fn config(text: &str) -> Config {
 /// A waker that runs inside the test.
 pub struct Waker {
     said: Arc<Mutex<Vec<String>>>,
+    /// The error it ended with, if it did.
+    failed: Arc<Mutex<String>>,
     quit: oneshot::Sender<()>,
     ended: JoinHandle<Result<End, RunError>>,
 }
@@ -122,14 +125,32 @@ impl Waker {
         let said = Arc::new(Mutex::new(Vec::new()));
         let (quit, asked) = oneshot::channel::<()>();
         let (lines, folder) = (Arc::clone(&said), folder.0.clone());
+        let failed = Arc::new(Mutex::new(String::new()));
+        let error = Arc::clone(&failed);
         let ended = tokio::spawn(async move {
-            let say = |line: &str| lines.lock().unwrap().push(line.to_owned());
-            let asked = async {
+            let mut say = |line: &str| lines.lock().unwrap().push(line.to_owned());
+            let mut asked = std::pin::pin!(async {
                 let _ = asked.await;
+            });
+            let mut tries = 0;
+            let ended = loop {
+                match run(server, &config, &folder, &mut say, asked.as_mut()).await {
+                    Err(RunError::State(StateError::InUse)) if tries < LOCK_TRIES => tries += 1,
+                    ended => break ended,
+                }
+                tokio::time::sleep(LOCK_PAUSE).await;
             };
-            run(server, &config, &folder, say, asked).await
+            if let Err(cause) = &ended {
+                *error.lock().unwrap() = cause.to_string();
+            }
+            ended
         });
-        Self { said, quit, ended }
+        Self {
+            said,
+            failed,
+            quit,
+            ended,
+        }
     }
 
     /// Everything said so far.
@@ -140,9 +161,11 @@ impl Waker {
     /// Waits until a line with `text` was said `times` times.
     pub async fn says_times(&self, text: &str, times: usize) {
         let said = || self.said().matches(text).count() >= times;
-        if !is_in_time(said).await {
+        is_in_time(|| said() || self.ended.is_finished()).await;
+        if !said() {
+            let failed = self.failed.lock().unwrap();
             panic!(
-                "waited too long for {text:?} after:
+                "waited too long for {text:?}, or the waker ended ({failed}), after:
 {}",
                 self.said()
             );
@@ -162,6 +185,23 @@ impl Waker {
     pub async fn end(self) -> Result<End, RunError> {
         in_time("the end", self.ended).await.unwrap()
     }
+}
+
+/// How often to try again for a lock on the state file. A program that another test is just
+/// starting holds a copy of it for a moment after it was let go.
+pub const LOCK_TRIES: u32 = 500;
+pub const LOCK_PAUSE: Duration = Duration::from_millis(10);
+
+/// The state file in this folder, once no other test's program holds its lock.
+pub async fn state_file(folder: &Folder) -> StateFile {
+    let path = folder.0.join("state");
+    for _ in 0..LOCK_TRIES {
+        match StateFile::open(&path) {
+            Err(StateError::InUse) => tokio::time::sleep(LOCK_PAUSE).await,
+            opened => return opened.unwrap(),
+        }
+    }
+    StateFile::open(&path).unwrap()
 }
 
 /// The time limit of every wait. Only a failure reaches it.
