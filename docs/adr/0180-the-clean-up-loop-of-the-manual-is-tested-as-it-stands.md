@@ -9,7 +9,7 @@ Status: accepted, 2026-12-31.
 ## Decision
 
 - The test reads the loop from the page at run time, so the page and the test cannot drift apart.
-- It runs in a home folder made for the test and starts in a folder that must stay as it is. Before that it refuses a loop with any other path or any other `rm`.
+- It runs in a home folder made for the test. The two tests of what the loop removes start in a folder that must stay as it is. Before it runs, a check of the text refuses a loop that names another path or has another plain `rm`; it does not know every way to write one.
 - That the writer goes on is shown by an event it writes afterwards, not by waiting for a time.
 
 ## Rejected
