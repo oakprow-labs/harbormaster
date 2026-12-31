@@ -94,6 +94,49 @@ fn usage_note() -> Note {
     )
 }
 
+#[test]
+fn errors_are_printed_plainly() {
+    let second = Duration::from_secs(1);
+    let cases = [
+        (Error::Io(std::io::Error::other("boom")), "io: boom"),
+        (Error::Server("no".into()), "server: no"),
+        (
+            Error::Refused {
+                code: "invalid".into(),
+                message: "no".into(),
+            },
+            "server: no",
+        ),
+        (Error::Protocol("bad".into()), "protocol: bad"),
+        (Error::Closed, "the server closed the connection"),
+        (
+            Error::Interrupted,
+            "an earlier call was interrupted; connect again",
+        ),
+        (
+            Error::ReplyTooLarge { limit: 10 },
+            "the reply is over the limit of 10 bytes",
+        ),
+        (
+            Error::TimedOut {
+                limit: second,
+                may_have_changed: false,
+            },
+            "no connection within 1s; nothing was sent, so nothing changed",
+        ),
+        (
+            Error::TimedOut {
+                limit: second,
+                may_have_changed: true,
+            },
+            "no answer within 1s; the request may have reached the server, so a change may have happened: connect again and look before repeating it",
+        ),
+    ];
+    for (err, text) in cases {
+        assert_eq!(err.to_string(), text);
+    }
+}
+
 #[tokio::test]
 async fn notes_are_sent_and_read_as_documented() {
     let (mut c, server) = scripted(vec![
@@ -705,6 +748,20 @@ async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
     finish(c, server);
 }
 
+#[tokio::test]
+async fn a_lease_reply_without_its_grant_is_a_protocol_error() {
+    let leased =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
+    let (mut c, server) = scripted(vec![(leased, r#"{"lease_until":null}"#)]).await;
+    let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
+    assert!(
+        matches!(&got, Err(Error::Protocol(said)) if said.contains("claimed")),
+        "{got:?}"
+    );
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 /// The test above is a program that does not call `show_briefs`: it sends no new field.
 #[tokio::test]
 async fn a_program_that_shows_briefs_says_so_when_it_asks_for_a_task_and_only_then() {
@@ -1013,6 +1070,26 @@ async fn failures_are_sent_and_read() {
     finish(c, server);
 }
 
+#[test]
+fn a_new_failure_starts_without_a_time_or_links() {
+    let f = Failure::new("f1", "t1", 1, "test", "ann", "broke");
+    assert_eq!(f.ts, 0);
+    assert_eq!(f.start_commit, "");
+    assert_eq!(f.fingerprint, "");
+    assert!(f.files.is_empty());
+    assert_eq!(f.parent, None);
+}
+
+#[tokio::test]
+async fn a_failure_parent_is_sent() {
+    let report = r#"{"op":"report_failure","id":"f2","task":"t2","claim_version":3,"kind":"build","author":"bob","summary":"again","start_commit":"","fingerprint":"","files":[],"parent":"f1"}"#;
+    let (mut c, server) = scripted(vec![(report, r#"{"ok":true}"#)]).await;
+    let mut child = Failure::new("f2", "t2", 3, "build", "bob", "again");
+    child.parent = Some("f1".into());
+    c.report_failure(&child).await.unwrap();
+    finish(c, server);
+}
+
 #[tokio::test]
 async fn a_server_that_is_too_old_for_failures_is_an_error_and_the_connection_stays_open() {
     let (mut c, server) = scripted(vec![
@@ -1145,5 +1222,214 @@ async fn a_lesson_is_read_and_the_approved_ones_shown() {
     let err = c.show_lessons("web").await.unwrap_err();
     assert!(matches!(&err, Error::Server(_)), "{err:?}");
     assert!(c.is_usable());
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn an_error_that_is_not_a_string_still_carries_its_json_text() {
+    let count = r#"{"op":"count_notes"}"#;
+    let (mut c, server) = scripted(vec![
+        (count, r#"{"error":7}"#),
+        (count, r#"{"error":{"why":"no"}}"#),
+        (count, r#"{"count":1}"#),
+    ])
+    .await;
+    let err = c.count_notes().await.unwrap_err();
+    assert!(matches!(&err, Error::Server(m) if m == "7"), "{err:?}");
+    let err = c.count_notes().await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Server(m) if m == r#"{"why":"no"}"#),
+        "{err:?}"
+    );
+    assert!(c.is_usable());
+    assert_eq!(c.count_notes().await.unwrap(), 1);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_refused_lease_reply_is_checked_like_any_other() {
+    let leased =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
+    let (mut c, server) = scripted(vec![
+        (leased, r#"{"claimed":false,"lease_until":-1}"#),
+        (leased, r#"{"claimed":false,"lease_until":"1766275500"}"#),
+        (leased, r#"{"claimed":false,"lease_until":1766275500}"#),
+    ])
+    .await;
+    for case in 0..2 {
+        let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
+        assert!(
+            matches!(&got, Err(Error::Protocol(said)) if said.starts_with("`lease_until`: ")),
+            "case {case}: {got:?}"
+        );
+        assert!(c.is_usable());
+    }
+    let refused = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
+    assert_eq!((refused.granted, refused.lease_until), (false, None));
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_reply_missing_its_key_is_a_protocol_error_even_for_an_option() {
+    let get = r#"{"op":"get_note","id":"n1"}"#;
+    let (mut c, server) = scripted(vec![(get, r#"{}"#), (get, r#"{"note":null}"#)]).await;
+    let got = c.get_note("n1").await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    assert!(c.is_usable());
+    assert_eq!(c.get_note("n1").await.unwrap(), None);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_fenced_note_keeps_its_author_apart_from_the_claim_owner() {
+    let fenced = r#"{"op":"insert_note_fenced","id":"n2","ts":5,"author":"server/lead","kind":"observation","body":"...","task":"t1","owner":"pc/ann","version":1}"#;
+    let (mut c, server) = scripted(vec![(fenced, r#"{"written":true}"#)]).await;
+    let note = Note::new("n2", 5, "server/lead", "observation", "...");
+    assert!(
+        c.insert_note_fenced(&note, "t1", "pc/ann", 1)
+            .await
+            .unwrap()
+    );
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_reply_limit_of_usize_max_still_reads_the_reply() {
+    let mut c = raw(COUNT_REPLY).await;
+    c.set_reply_limit(Some(usize::MAX));
+    assert_eq!(c.count_notes().await.unwrap(), 1);
+    assert!(c.is_usable());
+}
+
+#[tokio::test]
+async fn a_failure_sends_all_of_its_files() {
+    let report = r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"ann","summary":"broke","start_commit":"","fingerprint":"","files":[{"name":"a.rs","hash":"h1","size":1},{"name":"b.rs","hash":"h2","size":2}],"parent":null}"#;
+    let (mut c, server) = scripted(vec![(report, r#"{"ok":true}"#)]).await;
+    let mut f = Failure::new("f1", "t1", 1, "test", "ann", "broke");
+    f.files = vec![
+        FailureFile::new("a.rs", "h1", 1),
+        FailureFile::new("b.rs", "h2", 2),
+    ];
+    c.report_failure(&f).await.unwrap();
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_lesson_sends_all_of_its_paths() {
+    let lesson = r#"{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["src/a.rs","src/b.rs"],"text":"check both","test":null}"#;
+    let (mut c, server) = scripted(vec![(lesson, r#"{"ok":true}"#)]).await;
+    let l = Lesson::new(
+        "l1",
+        "f1",
+        "web",
+        vec!["src/a.rs".into(), "src/b.rs".into()],
+        "check both",
+    );
+    c.propose_lesson(&l).await.unwrap();
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn an_empty_hint_is_still_the_servers_hint() {
+    let request = r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead"}"#;
+    let (mut c, server) = scripted(vec![(request, r#"{"created":true,"hint":""}"#)]).await;
+    let task = NewTask::new("t1", "x", "lead");
+    let made = c.create_task(&task).await.unwrap();
+    assert_eq!((made.created, made.hint.as_deref()), (true, Some("")));
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn an_empty_filter_string_is_still_sent() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"list_recent_notes","author":""}"#,
+            r#"{"notes":[]}"#,
+        ),
+        (r#"{"op":"list_recent_notes","kind":""}"#, r#"{"notes":[]}"#),
+        (r#"{"op":"list_failures","task":""}"#, r#"{"failures":[]}"#),
+        (
+            r#"{"op":"list_lessons","repo":"web","after":""}"#,
+            r#"{"lessons":[]}"#,
+        ),
+        (r#"{"op":"list_tasks","state":""}"#, r#"{"tasks":[]}"#),
+    ])
+    .await;
+    let mut notes = NoteFilter::default();
+    notes.author = Some(String::new());
+    assert_eq!(c.list_recent_notes(&notes).await.unwrap(), []);
+    let mut notes = NoteFilter::default();
+    notes.kind = Some(String::new());
+    assert_eq!(c.list_recent_notes(&notes).await.unwrap(), []);
+    let mut failures = FailureFilter::default();
+    failures.task = Some(String::new());
+    assert_eq!(c.list_failures(&failures).await.unwrap(), []);
+    let mut lessons = LessonFilter::new("web");
+    lessons.after = Some(String::new());
+    assert_eq!(c.list_lessons(&lessons).await.unwrap(), []);
+    assert_eq!(c.list_tasks(Some("")).await.unwrap(), []);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_lesson_filter_with_limit_zero_sends_it() {
+    let (mut c, server) = scripted(vec![(
+        r#"{"op":"list_lessons","repo":"web","limit":0}"#,
+        r#"{"lessons":[]}"#,
+    )])
+    .await;
+    let mut filter = LessonFilter::new("web");
+    filter.limit = Some(0);
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), []);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_new_task_sends_empty_optional_texts() {
+    let request = r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead","brief":"","repo":"","assignee":""}"#;
+    let (mut c, server) = scripted(vec![(request, r#"{"created":true}"#)]).await;
+    let mut task = NewTask::new("t1", "x", "lead");
+    task.brief = Some(String::new());
+    task.repo = Some(String::new());
+    task.assignee = Some(String::new());
+    assert!(c.create_task(&task).await.unwrap().created);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn the_bool_lease_calls_still_grant_without_a_lease_until() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#,
+            r#"{"claimed":true}"#,
+        ),
+        (
+            r#"{"op":"renew_lease","id":"t1","owner":"a","version":1,"ttl":60}"#,
+            r#"{"extended":true}"#,
+        ),
+        (
+            r#"{"op":"reclaim_expired","id":"t1","owner":"b","version":1,"ttl":60}"#,
+            r#"{"reclaimed":true}"#,
+        ),
+    ])
+    .await;
+    assert!(c.claim_task_leased("t1", "a", 0, 60).await.unwrap());
+    assert!(c.renew_lease("t1", "a", 1, 60).await.unwrap());
+    assert!(c.reclaim_expired("t1", "b", 1, 60).await.unwrap());
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn an_error_that_is_null_is_still_an_error() {
+    let count = r#"{"op":"count_notes"}"#;
+    let (mut c, server) = scripted(vec![
+        (count, r#"{"error":null}"#),
+        (count, r#"{"count":1}"#),
+    ])
+    .await;
+    let err = c.count_notes().await.unwrap_err();
+    assert!(matches!(&err, Error::Server(m) if m == "null"), "{err:?}");
+    assert!(c.is_usable());
+    assert_eq!(c.count_notes().await.unwrap(), 1);
     finish(c, server);
 }
