@@ -358,3 +358,39 @@ async fn without_a_file_no_lesson_is_shown() {
     BufReader::new(r).read_line(&mut line).await.unwrap();
     assert_eq!(line, "{\"lessons\":[]}\n");
 }
+
+/// A line has exactly the six fields that its writer chose. An extra field approves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_with_an_extra_field_approves_nothing() {
+    let board = Board::new("strict_extra").await;
+    let mut plain = lesson("l1", "check it");
+    plain.test = None;
+    board.propose(&plain).await;
+    let line = board.line("l1").await;
+    let mut extra: Value = serde_json::from_str(&line).unwrap();
+    extra["state"] = json!("active");
+    board.approve(extra.to_string());
+    assert_eq!(board.shown("web").await, [""; 0], "{extra}");
+    assert_eq!(board.times_shown("l1").await, 0);
+
+    board.approve(&line);
+    assert_eq!(board.shown("web").await, ["l1"]);
+}
+
+/// A missing `test` approves nothing even when the lesson names no test.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_without_test_approves_nothing() {
+    let board = Board::new("strict_test").await;
+    let mut plain = lesson("l1", "check it");
+    plain.test = None;
+    board.propose(&plain).await;
+    let line = board.line("l1").await;
+    let mut lacks: Value = serde_json::from_str(&line).unwrap();
+    lacks.as_object_mut().unwrap().remove("test");
+    board.approve(lacks.to_string());
+    assert_eq!(board.shown("web").await, [""; 0], "{lacks}");
+    assert_eq!(board.times_shown("l1").await, 0);
+
+    board.approve(&line);
+    assert_eq!(board.shown("web").await, ["l1"]);
+}

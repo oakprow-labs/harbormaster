@@ -15,7 +15,14 @@ pub async fn approve(addr: &str, id: &str) -> Result<(), Failure> {
     let mut reply = accepted(reply)?;
     let lesson = match reply.get_mut("lesson").map(Value::take) {
         Some(Value::Null) => return Err(format!("there is no lesson {}", word(id)).into()),
-        lesson => lesson.and_then(|lesson| serde_json::from_value::<Approval>(lesson).ok()),
+        lesson => lesson.and_then(|lesson| {
+            let lesson = lesson.as_object()?;
+            let mut chosen = serde_json::Map::new();
+            for key in ["id", "failure", "repo", "paths", "text", "test"] {
+                chosen.insert(key.into(), lesson.get(key)?.clone());
+            }
+            serde_json::from_value::<Approval>(serde_json::Value::Object(chosen)).ok()
+        }),
     };
     let lesson = lesson.ok_or_else(|| server.is_another())?;
     print("the line", &format!("{}\n", lesson.line()))?;

@@ -16,12 +16,14 @@ pub const MAX_BYTES: u64 = 1 << 20;
 /// A lesson as its writer sent it, which is one line of the file. A lesson with any other
 /// field is not the one that was approved.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Approval {
     id: String,
     failure: String,
     repo: String,
     paths: Vec<String>,
     text: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     test: Option<String>,
 }
 
