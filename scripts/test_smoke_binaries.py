@@ -60,6 +60,15 @@ class Smoke(unittest.TestCase):
         with self.assertRaisesRegex(sb.Failed, "answer"):
             self.run_fakes(mcp="import sys; sys.stdin.read()")
 
+    def test_windows_programs_end_in_exe(self):
+        folder = pathlib.Path("/x")
+        server, mcp = sb.programs(folder, windows=True)
+        self.assertEqual(server, folder / "harbormaster.exe")
+        self.assertEqual(mcp, folder / "harbormaster-mcp.exe")
+        server, mcp = sb.programs(folder, windows=False)
+        self.assertEqual(server, folder / "harbormaster")
+        self.assertEqual(mcp, folder / "harbormaster-mcp")
+
 
 if __name__ == "__main__":
     unittest.main()

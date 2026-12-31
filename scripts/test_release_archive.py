@@ -1,8 +1,10 @@
 import hashlib
+import json
 import pathlib
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 import release_archive as ra
 
@@ -44,13 +46,18 @@ class Archive(unittest.TestCase):
         (self.repo / "NOTICE").write_text("notice")
         for name in ra.PROGRAMS:
             (self.bin / name).write_text(name)
+            (self.bin / f"{name}.exe").write_text(name)
         self.third = self.root / "third.txt"
         self.third.write_text("third")
         self.std = self.root / "std.html"
         self.std.write_text("std")
 
-    def build(self):
-        return ra.build(self.repo, self.bin, self.third, self.std, self.out, TAG)
+    def build(self, platform=ra.PLATFORM):
+        return ra.build(self.repo, self.bin, self.third, self.std, self.out, TAG, platform=platform)
+
+    def mcp_config(self, readme):
+        line = next(line.strip() for line in readme.splitlines() if '"mcpServers"' in line)
+        return json.loads(line)["mcpServers"]["harbormaster"]
 
     def test_holds_the_programs_and_the_texts(self):
         archive = self.build()
@@ -73,12 +80,57 @@ class Archive(unittest.TestCase):
         )
         for part in ("v1.2.3-alpha.1", "AGPL-3.0-only", "glibc 2.34", "127.0.0.1:7878"):
             self.assertIn(part, readme)
+        self.assertEqual(self.mcp_config(readme)["command"], "/path/to/harbormaster-mcp")
 
     def test_the_checksum_file_is_that_of_the_archive(self):
         archive = self.build()
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         line = archive.with_name(archive.name + ".sha256").read_text()
         self.assertEqual(line, f"{digest}  {archive.name}\n")
+
+    def test_arm_linux_is_a_tar_gz_with_the_same_programs(self):
+        archive = self.build("aarch64-linux")
+        self.assertEqual(archive.name, "harbormaster-1.2.3-alpha.1-aarch64-linux.tar.gz")
+        top = "harbormaster-1.2.3-alpha.1-aarch64-linux"
+        with tarfile.open(archive) as tar:
+            names = {m.name for m in tar.getmembers() if m.isfile()}
+            readme = tar.extractfile(f"{top}/README.md").read().decode()
+        self.assertIn(f"{top}/harbormaster", names)
+        self.assertIn(f"{top}/harbormaster-mcp", names)
+        self.assertNotIn(f"{top}/harbormaster.exe", names)
+        for part in ("Linux on Arm", "glibc 2.34", "127.0.0.1:7878"):
+            self.assertIn(part, readme)
+        self.assertEqual(self.mcp_config(readme)["command"], "/path/to/harbormaster-mcp")
+
+    def test_windows_is_a_zip_with_exe_programs(self):
+        archive = self.build("x86_64-windows")
+        self.assertEqual(archive.name, "harbormaster-1.2.3-alpha.1-x86_64-windows.zip")
+        top = "harbormaster-1.2.3-alpha.1-x86_64-windows"
+        with zipfile.ZipFile(archive) as zip_file:
+            entries = {info.filename: info for info in zip_file.infolist() if not info.is_dir()}
+            readme = zip_file.read(f"{top}/README.md").decode()
+        self.assertEqual(
+            set(entries),
+            {
+                f"{top}/harbormaster.exe",
+                f"{top}/harbormaster-mcp.exe",
+                f"{top}/LICENSE",
+                f"{top}/NOTICE",
+                f"{top}/README.md",
+                f"{top}/THIRD-PARTY-LICENCES.txt",
+                f"{top}/RUST-STANDARD-LIBRARY-COPYRIGHT.html",
+            },
+        )
+        for name in ("harbormaster.exe", "harbormaster-mcp.exe"):
+            self.assertEqual((entries[f"{top}/{name}"].external_attr >> 16) & 0o777, 0o755)
+        for part in ("Windows", "harbormaster.exe", "harbormaster-mcp.exe", "127.0.0.1:7878", "New-Item"):
+            self.assertIn(part, readme)
+        self.assertNotIn("glibc", readme)
+        self.assertEqual(self.mcp_config(readme)["command"], "C:/path/to/harbormaster-mcp.exe")
+
+    def test_an_unknown_platform_is_refused(self):
+        with self.assertRaises(ra.Refused):
+            self.build("sparc-linux")
 
     def test_a_missing_file_fails(self):
         for missing in (self.bin / "harbormaster-mcp", self.third, self.std, self.repo / "NOTICE"):

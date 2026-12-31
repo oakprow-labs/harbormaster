@@ -12,10 +12,18 @@ import tempfile
 import threading
 
 BODY = "smoke test note"
+IS_WINDOWS = sys.platform == "win32"
 
 
 class Failed(Exception):
     pass
+
+
+def programs(bin_dir, windows=None):
+    if windows is None:
+        windows = IS_WINDOWS
+    suffix = ".exe" if windows else ""
+    return bin_dir / f"harbormaster{suffix}", bin_dir / f"harbormaster-mcp{suffix}"
 
 
 def listening_address(server, timeout):
@@ -73,17 +81,25 @@ def ask_mcp(program, address, timeout):
 
 
 def smoke(bin_dir, timeout=60):
+    server_program, mcp_program = programs(bin_dir)
     with tempfile.TemporaryDirectory() as tmp:
-        command = [bin_dir / "harbormaster", f"turso://{tmp}/smoke.db", "127.0.0.1:0"]
-        with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as server:
+        database = pathlib.Path(tmp) / "smoke.db"
+        command = [server_program, f"turso://{database}", "127.0.0.1:0"]
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0
+        with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, creationflags=flags) as server:
             try:
                 address = listening_address(server, timeout)
-                ask_mcp(bin_dir / "harbormaster-mcp", address, timeout)
-                server.send_signal(signal.SIGTERM)
+                ask_mcp(mcp_program, address, timeout)
+                if IS_WINDOWS:
+                    server.send_signal(signal.CTRL_BREAK_EVENT)
+                    stopped = "CTRL_BREAK_EVENT"
+                else:
+                    server.send_signal(signal.SIGTERM)
+                    stopped = "SIGTERM"
                 try:
                     status = server.wait(timeout)
                 except subprocess.TimeoutExpired:
-                    raise Failed("the server did not exit after SIGTERM") from None
+                    raise Failed(f"the server did not exit after {stopped}") from None
                 if status != 0:
                     raise Failed(f"the server ended with exit status {status}")
             finally:
