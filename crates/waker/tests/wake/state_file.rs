@@ -239,3 +239,15 @@ fn a_link_is_refused_and_a_new_file_is_private() {
     let mode = fs::metadata(folder.state()).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
 }
+
+/// A group is only noted while the session is running, so an old one never sticks.
+#[test]
+fn the_group_of_a_session_that_is_not_running_is_not_kept() {
+    let folder = Folder::new("group-not-running");
+    let file = StateFile::open(&folder.state()).unwrap();
+    let (mut waker, _) = full();
+    waker.state.run_in_group("pc/alice", 4321);
+    file.save(&waker.state).unwrap();
+    let written = fs::read_to_string(folder.state()).unwrap();
+    assert!(!written.contains("group"), "{written}");
+}

@@ -789,3 +789,15 @@ fn a_waker_that_was_stopped_stays_stopped_with_the_switch_on() {
     waker.state.resume();
     assert!(waker.look(&seen, 1001).is_some());
 }
+
+/// The starts of a session are capped, as only so many can matter to an hourly limit.
+#[test]
+fn only_so_many_starts_are_remembered() {
+    let mut waker = Waker::new(loose(""));
+    let seen = |n: i64| tasks(&[(&format!("t{n}"), "pc/alice", 0)]);
+    for n in 0..150 {
+        assert!(waker.runs(&seen(n), n * (HOUR + 1)), "{n}");
+    }
+    let kept = format!("{:?}", waker.state);
+    assert_eq!(kept.matches("StartedAt").count(), 100);
+}
