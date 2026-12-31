@@ -222,6 +222,33 @@ async fn each_call_has_the_whole_limit_and_the_time_between_calls_is_free() {
     fake.finish(c).await;
 }
 
+/// A call after one that used almost all of its limit still gets the whole limit.
+#[tokio::test(start_paused = true)]
+async fn a_call_after_the_first_ends_at_its_own_limit_and_is_sent_once() {
+    let first = vec![(LIMIT - MS, "{\"count\":1}\n")];
+    let mut fake = Fake::start(vec![first, vec![]]).await;
+    let mut c = Client::connect(fake.addr).await.unwrap();
+    c.set_call_limit(Some(LIMIT));
+
+    let call = count(c);
+    assert_eq!(fake.request().await, COUNT);
+    advance(LIMIT - MS).await;
+    let (mut c, got) = call.await.unwrap();
+    assert_eq!(got.unwrap(), 1);
+    assert!(c.is_usable());
+
+    advance(DAY).await;
+    let call = tokio::spawn(async move {
+        let got = c.finish_task("t1", "a", 1, "done").await;
+        (c, got)
+    });
+    assert!(fake.request().await.contains("finish_task"));
+    let (c, got) = ends_after(LIMIT, call).await;
+    assert_a_change_may_have_happened(&got, LIMIT);
+    assert!(!c.is_usable());
+    fake.finish(c).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_call_waits_as_long_as_it_takes_unless_a_limit_is_set() {
     for (connect_limit, set) in [
