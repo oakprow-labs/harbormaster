@@ -21,8 +21,9 @@ async fn command(args: &[&str]) -> (bool, String) {
     let mut tries = 0;
     loop {
         let (well, said) = command_once(args).await;
-        // A lock that this process has let go of, as in `LOCK_TRIES`.
-        if well || !said.contains(IN_USE) || tries == LOCK_TRIES {
+        // A lock that this process has let go of, as in `LOCK_TRIES`. `stop` is not tried
+        // again, as `stop --now` has to wait for the lock by itself.
+        if well || args[0] == "stop" || !said.contains(IN_USE) || tries == LOCK_TRIES {
             return (well, said);
         }
         tries += 1;
@@ -373,17 +374,10 @@ async fn a_run_without_a_known_group_is_neither_forgotten_nor_taken_as_over() {
     let said = refused(&["stop", "--now", &scene.addr(), scene.folder()]).await;
     assert!(said.contains("pc/alice: its run has to be ended"), "{said}");
     assert!(said.contains("not every run here is surely over"), "{said}");
+    // Unlocking also frees the copies that a program being started has of the lock.
+    held.unlock().unwrap();
     drop(held);
-    // A program that another test is just starting may hold the lock a moment longer.
-    let mut tries = 0;
-    while let (false, said) = command(&forget).await {
-        assert!(
-            said.contains("ended by hand") && tries < LOCK_TRIES,
-            "{said}"
-        );
-        tries += 1;
-        tokio::time::sleep(LOCK_PAUSE).await;
-    }
+    well(&forget).await;
 }
 
 /// The time of a healthy run does not fit either once somebody has set the clock.
