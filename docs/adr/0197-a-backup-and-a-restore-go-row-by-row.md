@@ -11,8 +11,10 @@ Two things must stay: a backup is one moment of the board while others write, so
 **Backup**
 - `Store::snapshot_rows(take)` reads the board in one transaction and gives each row to `take`, in the order of the file.
 - The server writes these rows to a temporary file and ends the transaction. Then it sends the file, however slow the client is. An error of the database or of the disk is still one error line in place of the file.
-- The temporary file can be read only by its owner. On Unix it loses its name as soon as it is open, and on Windows it goes away when it is closed, so none stays after a kill. It is in the system's directory for temporary files (`TMPDIR` on Unix), where Turso already puts the notes of a large board while it sorts them.
-- The rows are written where a slow disk holds up nobody: on Turso on the thread that reads them, and on Postgres 16 at a time on a thread for blocking work.
+- The temporary file can be read only by its owner. On Unix it loses its name as soon as it is open, and on Windows it goes away when it is closed. A kill on Unix between the opening and the loss of the name can leave an empty file. It is in the system's directory for temporary files (`TMPDIR` on Unix), where Turso already puts the notes of a large board while it sorts them.
+- The rows are written where a slow disk holds up nobody: on Turso on the thread that reads them, and on Postgres 16 at a time on threads of the store's own.
+- If the system gives no thread, the rows are written, and the file is sent, where that was asked for, as a long read does ([ADR 0089](0089-long-reads-on-their-own-threads.md)).
+- The links are read apart from the tasks, in the order of a board, and go to their tasks as these come. They are all in memory meanwhile, but they are only ids.
 
 **Restore**
 - `Store::restore_rows(rows, now)` reads its rows three times: to check them before anything is made in the database, to write them, and to compare them with what the database returns. The last two are inside the one transaction. An error or another row at any time keeps nothing.
@@ -30,6 +32,8 @@ Two things must stay: a backup is one moment of the board while others write, so
 - That, with a limit on how long a client may take: a slow link could then never get a large backup.
 - Reading the board in parts with a transaction for each: no longer one moment.
 - Comparing a sum over the rows of a restore instead of the rows, which any order of the file would allow: it is weaker, and needs its own list of every column.
+- Joining the tasks with their links in one query: the database then reads and sorts a brief once for each blocker. With 600 tasks of 100 blockers and a 32 KB brief each, a backup on Turso took 6.7 s.
+- `spawn_blocking` for the writing: it panics if the system gives no thread.
 - Reading each row back straight after its insert: twice the statements, and it does not see what a later row does to it.
 - A temporary file beside the database: with Postgres there is no such place.
 
@@ -52,6 +56,6 @@ Two things must stay: a backup is one moment of the board while others write, so
 - Ten clients that asked for a task or wrote a note while one or three backups ran waited as long as before: at the 95th percentile up to 20 ms on Turso and 1.4 ms on Postgres, 29 ms at worst.
 - Where the directory for temporary files is in memory (tmpfs), the backup is too, until the client has it. `TMPDIR` can name another one.
 
-Tests: `crewlog/tests/board_rows.rs` on Turso, MVCC and Postgres, with a source that fails or changes at each reading; `harbormaster/tests/backup_stream.rs`; and in `harbormaster/tests/commands.rs` clients that read nothing, an error at the last row, a missing temporary directory, a pipe and rows in another order. The tests measure no memory.
+Tests: `crewlog/tests/board_rows.rs` on Turso, MVCC and Postgres, with a source that fails or changes at each reading; `harbormaster/tests/backup_stream.rs`; and in `harbormaster/tests/commands.rs` clients that read nothing, an error at the last row, a missing temporary directory, a pipe and rows in another order. The tests measure no memory. No test covers that a Turso read is not tried again once rows were given out: a second try would write them twice.
 
 Revisit: a sign of life before the first line, if a backup comes near 60 seconds. It changes what the client accepts, not the file.
