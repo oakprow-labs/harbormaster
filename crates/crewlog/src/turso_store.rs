@@ -1242,15 +1242,12 @@ type ReadRow = fn(&Row) -> Result<SnapshotRow, turso::Error>;
 /// Gives `take` each row of the board in turn, until it gives an error.
 async fn each_row(conn: &Connection, take: Take<'_>) -> Work<()> {
     // Apart from the tasks: a join would read and sort a brief once for each blocker.
-    let mut links = fetch(conn, LINKS, vec![], link)
-        .await?
-        .into_iter()
-        .peekable();
+    let mut blockers = links::by_task(fetch(conn, LINKS, vec![], link).await?);
     let sql = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
     let mut rows = conn.query(&sql, ()).await?;
     while let Some(row) = rows.next().await? {
         let task = stored_task(&row)?;
-        let blocked_by = links::blockers_of(&mut links, &task.id);
+        let blocked_by = blockers.remove(&task.id).unwrap_or_default();
         if let Err(e) = take(SnapshotRow::Task { task, blocked_by }) {
             return Ok(Err(e));
         }

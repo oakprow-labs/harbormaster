@@ -12,6 +12,8 @@ use crewlog::{
 mod place;
 
 use place::Place;
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{AssertSqlSafe, ConnectOptions};
 
 const NOW: i64 = 1_767_000_000;
 
@@ -391,5 +393,55 @@ async fn a_link_without_a_task_goes_with_no_row() {
             }
         }
         assert_eq!(rows, rows_of(&expected), "{}", place.name());
+    }
+}
+
+/// Such a database gives the ids in the order of its own bytes, so U+0402 comes before U+00AB.
+#[tokio::test]
+async fn tasks_keep_their_blockers_in_a_database_with_another_encoding() {
+    for place in Place::all("encoding") {
+        let Place::Postgres { url, schema } = &place else {
+            continue;
+        };
+        let mut admin = place::pg_connection(url, "public").await;
+        let create =
+            format!("CREATE DATABASE {schema} ENCODING 'WIN1251' LOCALE 'C' TEMPLATE template0");
+        sqlx::query(AssertSqlSafe(create))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
+        let other = Place::Postgres {
+            url: options.database(schema).to_url_lossy().to_string(),
+            schema: "public".into(),
+        };
+        let s = other.store().await;
+        for id in ["base", "\u{402}", "\u{ab}", "\u{410}"] {
+            s.insert_task(id, "x", NOW).await.unwrap();
+        }
+        let link = |id| format!("INSERT INTO task_blockers VALUES ('{id}', 'base')");
+        other.sql(&["\u{ab}", "\u{410}"].map(link)).await;
+        let rows = read_rows(&s).await;
+        drop(s);
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {schema} WITH (FORCE)"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+
+        let blockers: Vec<_> = (rows.iter())
+            .map(|row| match row {
+                SnapshotRow::Task { task, blocked_by } => (task.id.as_str(), blocked_by.concat()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let expected = [
+            ("base", ""),
+            ("\u{402}", ""),
+            ("\u{ab}", "base"),
+            ("\u{410}", "base"),
+        ];
+        assert_eq!(blockers, expected.map(|(id, on)| (id, on.to_owned())));
     }
 }

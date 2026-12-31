@@ -14,12 +14,12 @@ Two things must stay: a backup is one moment of the board while others write, so
 - The temporary file can be read only by its owner. On Unix it loses its name as soon as it is open, and on Windows it goes away when it is closed. A kill on Unix between the opening and the loss of the name can leave an empty file. It is in the system's directory for temporary files (`TMPDIR` on Unix), where Turso already puts the notes of a large board while it sorts them.
 - The rows are written where a slow disk holds up nobody: on Turso on the thread that reads them, and on Postgres 16 at a time on threads of the store's own.
 - If the system gives no thread, the rows are written, and the file is sent, where that was asked for, as a long read does ([ADR 0089](0089-long-reads-on-their-own-threads.md)).
-- The links are read apart from the tasks, in the order of a board, and go to their tasks as these come. They are all in memory meanwhile, but they are only ids.
+- The links are read apart from the tasks, and each task gets its own by its id as it comes. They are all in memory meanwhile, but they are only ids.
 
 **Restore**
 - `Store::restore_rows(rows, now)` reads its rows three times: to check them before anything is made in the database, to write them, and to compare them with what the database returns. The last two are inside the one transaction. An error or another row at any time keeps nothing.
 - `harbormaster restore` reads the file once more before that, as it always did, to refuse a bad one before it opens the database. Each time the counts and the checksum are checked again, so a file that is changed meanwhile is refused.
-- The comparison needs the rows in the order of a board, which every file from `backup` has. A file in another order, and one that can be read only once, such as a pipe, is held in memory as before.
+- The comparison needs the rows in the order of a board, which a file from `backup` has, except perhaps one from a Postgres database that is not in UTF-8. A file in another order, and one that can be read only once, such as a pipe, is held in memory as before.
 
 `snapshot` and `restore` with a whole `Snapshot` stay.
 
@@ -33,6 +33,7 @@ Two things must stay: a backup is one moment of the board while others write, so
 - Reading the board in parts with a transaction for each: no longer one moment.
 - Comparing a sum over the rows of a restore instead of the rows, which any order of the file would allow: it is weaker, and needs its own list of every column.
 - Joining the tasks with their links in one query: the database then reads and sorts a brief once for each blocker. With 600 tasks of 100 blockers and a 32 KB brief each, a backup on Turso took 6.7 s in a debug build, and 0.6 s now.
+- Going through the tasks and the sorted links side by side: tried. A Postgres database in another encoding, such as WIN1251, sorts ids by its own bytes, and tasks lost their links without an error.
 - `spawn_blocking` for the writing: it panics if the system gives no thread.
 - Reading each row back straight after its insert: twice the statements, and it does not see what a later row does to it.
 - A temporary file beside the database: with Postgres there is no such place.

@@ -972,12 +972,12 @@ async fn each_row(conn: &mut PgConnection, out: &mut impl Take) -> Result<(), Er
     let mut some = Vec::with_capacity(GIVEN);
     // Apart from the tasks: a join would read and sort a brief once for each blocker.
     let links = read_all(sqlx::query(LINKS), &mut *conn, link).await?;
-    let mut links = links.into_iter().peekable();
+    let mut blockers = links::by_task(links);
     let sql = format!("SELECT {TASK}, brief FROM tasks ORDER BY id COLLATE \"C\"");
     let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&mut *conn);
     while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
         let task = stored_task(&row.map_err(backend)?).map_err(backend)?;
-        let blocked_by = links::blockers_of(&mut links, &task.id);
+        let blocked_by = blockers.remove(&task.id).unwrap_or_default();
         some.push(SnapshotRow::Task { task, blocked_by });
         if some.len() == GIVEN {
             out.take(std::mem::take(&mut some)).await?;
