@@ -604,7 +604,7 @@ fn note_list_sends_filters_and_says_when_the_server_is_too_old() {
             r#"{"op":"list_recent_notes"}"#,
             &format!(r#"{{"notes":[{SUMMARY}]}}"#),
         )],
-        &Says::Json(&format!("[{SUMMARY}]")),
+        &Says::Json(&format!(r#"{{"notes":[{SUMMARY}]}}"#)),
     );
     check_call(
         "note_list",
@@ -613,13 +613,13 @@ fn note_list_sends_filters_and_says_when_the_server_is_too_old() {
             r#"{"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}"#,
             r#"{"notes":[]}"#,
         )],
-        &Says::Json(r#"[]"#),
+        &Says::Json(r#"{"notes":[]}"#),
     );
     check_call(
         "note_list",
         r#"{"author":null,"kind":null,"limit":null}"#,
         &[(r#"{"op":"list_recent_notes"}"#, r#"{"notes":[]}"#)],
-        &Says::Json(r#"[]"#),
+        &Says::Json(r#"{"notes":[]}"#),
     );
     check_call(
         "note_list",
@@ -642,33 +642,56 @@ fn note_list_sends_filters_and_says_when_the_server_is_too_old() {
 }
 
 #[test]
-fn note_list_bounds_each_entry_and_the_whole_reply_and_says_what_was_cut() {
-    let long = "x".repeat(5000);
-    let row = json!({"id": long, "ts": 1, "author": long, "kind": long, "task": long,
-        "received_at": null, "body_start": long, "body_bytes": 5000});
-    let reply = json!({"notes": vec![row; 100]}).to_string();
-    let mut mcp = Mcp::start(&[&reply]);
-    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"note_list","arguments":{}}});
-    let answer = mcp.ask(&call.to_string());
-    mcp.finish();
-    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.len() <= 64 * 1024, "reply is {} bytes", text.len());
-    let rows = serde_json::from_str::<Value>(text).unwrap();
-    let rows = rows.as_array().unwrap();
-    assert!(!rows.is_empty() && rows.len() < 100, "{} rows", rows.len());
-    for row in rows {
-        assert_eq!(row["cut"], true, "{row}");
-        for field in ["id", "author", "kind", "task", "body_start"] {
-            assert!(
-                row[field].as_str().unwrap().chars().count() <= 200,
-                "{field} is not cut: {row}"
-            );
-        }
+fn a_long_list_of_notes_is_cut_and_says_how_many_are_missing() {
+    let quotes = |n: usize| "\"".repeat(n);
+    let notes: Vec<Value> = (0..200)
+        .map(|i| {
+            json!({"id": format!("{i:03}{}", quotes(1021)), "ts": i, "author": quotes(200),
+                "kind": quotes(200), "task": quotes(1024), "received_at": null,
+                "body_start": quotes(200), "body_bytes": 5000})
+        })
+        .collect();
+    let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": notes}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    let rows = got["notes"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert_eq!(got["omitted"], 200 - rows.len());
+    for (row, note) in rows.iter().zip(&notes) {
+        let mut whole = note.clone();
+        whole["cut"] = true.into();
+        assert_eq!(*row, whole);
     }
-    let last = rows.last().unwrap();
-    assert!(last["omitted"].as_u64().unwrap() > 0, "{last}");
-    assert!(text.contains("omitted") && text.contains("cut"));
+
+    // An old note can have ids and names of any length.
+    let long = "x".repeat(100_000);
+    let old = json!({"id": long, "ts": 1, "author": long, "kind": long, "task": long,
+        "received_at": null, "body_start": "b", "body_bytes": 1});
+    let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": [old]}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    assert_eq!(got["notes"][0]["cut"], true);
+    assert_eq!(got.get("omitted"), None);
+}
+
+#[test]
+fn a_note_in_a_list_says_when_there_is_more_of_it() {
+    for (author, bytes, cut) in [
+        (199, 400, None),
+        (200, 400, Some(true)),
+        (3, 401, Some(true)),
+        (3, 399, None),
+    ] {
+        let note = json!({"id": "n1", "ts": 1, "author": "a".repeat(author), "kind": "k",
+            "task": null, "received_at": null, "body_start": "é".repeat(200),
+            "body_bytes": bytes});
+        let (got, _) = shown("note_list", &json!({}), &json!({"notes": [note]}));
+        let row = &got["notes"][0];
+        assert_eq!(row["body_start"], "é".repeat(200));
+        assert_eq!(
+            row.get("cut").and_then(Value::as_bool),
+            cut,
+            "{author} {bytes}"
+        );
+    }
 }
 
 #[test]
@@ -1953,7 +1976,7 @@ fn a_tool_that_shows_what_others_recorded_says_that_it_is_no_instruction() {
     let mut mcp = Mcp::start(&[]);
     let reply = mcp.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
     mcp.finish();
-    for name in ["failure_list", "failure_get"] {
+    for name in ["note_list", "failure_list", "failure_get"] {
         let tools = reply["result"]["tools"].as_array().unwrap();
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         let says = tool["description"].as_str().unwrap();

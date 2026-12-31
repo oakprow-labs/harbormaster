@@ -222,7 +222,7 @@ async fn note_list_lists_the_newest_notes_with_filters_and_short_bodies() {
 
     let all = call(&mut m, tool("note_list", json!({}))).await;
     assert!(!is_error(&all), "{all}");
-    assert_eq!(text(&all).as_array().unwrap().len(), 2);
+    assert_eq!(text(&all)["notes"].as_array().unwrap().len(), 2);
 
     let one = call(
         &mut m,
@@ -233,7 +233,7 @@ async fn note_list_lists_the_newest_notes_with_filters_and_short_bodies() {
     )
     .await;
     let rows = text(&one);
-    let rows = rows.as_array().unwrap();
+    let rows = rows["notes"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["author"], "ann");
     assert_eq!(rows[0]["kind"], "decision");
@@ -247,7 +247,7 @@ async fn note_list_lists_the_newest_notes_with_filters_and_short_bodies() {
         json!({"kind":"other"}),
     ] {
         let r = call(&mut m, tool("note_list", args)).await;
-        assert_eq!(text(&r), json!([]), "{r}");
+        assert_eq!(text(&r), json!({"notes": []}), "{r}");
     }
     let bad = call(&mut m, tool("note_list", json!({"limit":201}))).await;
     assert!(is_error(&bad), "{bad}");
@@ -270,7 +270,7 @@ async fn note_list_says_when_the_server_cut_a_long_author_or_kind() {
     let listed = call(&mut m, tool("note_list", json!({}))).await;
     assert!(!is_error(&listed), "{listed}");
     let rows = text(&listed);
-    let rows = rows.as_array().unwrap();
+    let rows = rows["notes"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["author"], "a".repeat(200));
     assert_eq!(rows[0]["kind"], "a".repeat(200));
