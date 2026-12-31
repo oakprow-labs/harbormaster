@@ -7,6 +7,9 @@ use crate::client::{Server, accepted};
 use crate::commands::{Failure, print, warn};
 use crate::hint::word;
 
+/// What a line has of a lesson. The reply has its state and counts too.
+const FIELDS: [&str; 6] = ["id", "failure", "repo", "paths", "text", "test"];
+
 /// Prints the line that approves the lesson `id`. It changes nothing: a person adds the
 /// line to the file.
 pub async fn approve(addr: &str, id: &str) -> Result<(), Failure> {
@@ -15,13 +18,10 @@ pub async fn approve(addr: &str, id: &str) -> Result<(), Failure> {
     let mut reply = accepted(reply)?;
     let lesson = match reply.get_mut("lesson").map(Value::take) {
         Some(Value::Null) => return Err(format!("there is no lesson {}", word(id)).into()),
-        lesson => lesson.and_then(|lesson| {
-            let lesson = lesson.as_object()?;
-            let mut chosen = serde_json::Map::new();
-            for key in ["id", "failure", "repo", "paths", "text", "test"] {
-                chosen.insert(key.into(), lesson.get(key)?.clone());
-            }
-            serde_json::from_value::<Approval>(serde_json::Value::Object(chosen)).ok()
+        lesson => lesson.and_then(|mut lesson| {
+            let fields = lesson.as_object_mut()?;
+            fields.retain(|field, _| FIELDS.contains(&field.as_str()));
+            serde_json::from_value::<Approval>(lesson).ok()
         }),
     };
     let lesson = lesson.ok_or_else(|| server.is_another())?;

@@ -3033,6 +3033,33 @@ fn a_lesson_is_shown_once_its_line_is_added_to_the_file() {
     assert!(error.contains("is not a harbormaster server"), "{error}");
 }
 
+/// The line is made of the six fields that the writer chose. What else the server tells is left
+/// out, and a reply that lacks one of them gives no line.
+#[test]
+fn approve_lesson_prints_the_six_fields_and_no_line_without_one_of_them() {
+    let six = json!({"id":"l1","failure":"f1","repo":"web","paths":[],"text":"Wait.","test":null});
+    let ask = |lesson: &Value| {
+        let reply = format!("{}\n", json!({"lesson": lesson}));
+        scripted_server(vec![reply].leak())
+    };
+    let mut told = six.clone();
+    told["state"] = json!("new");
+    told["times_shown"] = json!(1);
+    told["later"] = json!("x");
+    let (line, _) = tells(&["approve-lesson", &ask(&told), "l1"]);
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), six);
+
+    for field in ["id", "failure", "repo", "paths", "text", "test"] {
+        let mut lacks = told.clone();
+        lacks.as_object_mut().unwrap().remove(field);
+        let error = fails(&["approve-lesson", &ask(&lacks), "l1"]);
+        assert!(
+            error.contains("is not a harbormaster server"),
+            "{field}: {error}"
+        );
+    }
+}
+
 /// A server must start all the same, and say why no lesson is shown.
 #[test]
 fn a_server_whose_file_of_lessons_cannot_be_used_says_so_at_the_start() {

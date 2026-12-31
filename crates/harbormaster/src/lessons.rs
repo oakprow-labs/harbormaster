@@ -23,6 +23,7 @@ pub struct Approval {
     repo: String,
     paths: Vec<String>,
     text: String,
+    // Otherwise a line without it would count as one with null.
     #[serde(deserialize_with = "Option::deserialize")]
     test: Option<String>,
 }
