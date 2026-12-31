@@ -199,6 +199,20 @@ async fn recent_notes_have_the_start_of_each_body_and_its_length() {
 }
 
 #[tokio::test]
+async fn a_recent_note_says_when_the_server_got_it_not_when_it_was_written() {
+    let mut c = start().await;
+    let before = unix_now();
+    c.ask(json!({"op":"insert_note","id":"n1","ts":5,"author":"a","kind":"k","body":"x"}))
+        .await;
+    let after = unix_now();
+    let r = c.ask(json!({"op":"list_recent_notes"})).await;
+    let note = &r["notes"][0];
+    assert_eq!(note["ts"], 5, "{r}");
+    let received = note["received_at"].as_i64().unwrap();
+    assert!((before..=after).contains(&received), "{r}");
+}
+
+#[tokio::test]
 async fn recent_notes_break_ties_by_id_and_keep_negative_times() {
     let mut c = start().await;
     for (id, ts, author, kind) in [
@@ -699,6 +713,43 @@ async fn a_line_at_the_limit_is_served_and_one_over_is_refused() {
 }
 
 #[tokio::test]
+async fn a_line_at_the_limit_with_crlf_is_served() {
+    let mut c = start().await;
+    let at = c
+        .raw(&format!("{}\r", count_request_of_length(LINE_LIMIT)))
+        .await;
+    assert_eq!(at["count"], 0);
+}
+
+#[tokio::test]
+async fn a_request_without_a_newline_before_the_peer_closes_is_served() {
+    let addr = serve(database().await).await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    write.write_all(b"{\"op\":\"count_notes\"}").await.unwrap();
+    write.shutdown().await.unwrap();
+    let mut reply = String::new();
+    BufReader::new(read).read_line(&mut reply).await.unwrap();
+    assert_eq!(reply, "{\"count\":0}\n");
+}
+
+#[tokio::test]
+async fn a_line_over_the_limit_without_a_newline_is_refused_as_too_long() {
+    let addr = serve(database().await).await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    write.write_all(&vec![b'x'; LINE_LIMIT + 2]).await.unwrap();
+    write.shutdown().await.unwrap();
+    let mut reply = String::new();
+    BufReader::new(read).read_line(&mut reply).await.unwrap();
+    let value: Value = serde_json::from_str(&reply).unwrap();
+    assert!(
+        value["error"].as_str().unwrap().contains("too long"),
+        "{value}"
+    );
+}
+
+#[tokio::test]
 async fn a_line_far_over_the_limit_is_refused_once_and_skipped() {
     let mut c = start().await;
     let huge = "x".repeat(3 * LINE_LIMIT);
@@ -734,6 +785,12 @@ async fn a_non_loopback_address_is_refused_before_any_bind_is_tried() {
         "a bind would have failed with address in use; got {e:?}"
     );
     drop(held);
+}
+
+#[tokio::test]
+async fn an_address_without_a_port_is_a_configuration_error() {
+    let e = bind_error("127.0.0.1").await;
+    assert!(matches!(e, crewlog::Error::Config(_)), "{e:?}");
 }
 
 #[tokio::test]
@@ -810,6 +867,25 @@ async fn tasks_are_listed_finished_and_released() {
     assert_eq!(r["tasks"][0]["version"], 2);
     let r = c.ask(json!({"op":"list_tasks","state":"done"})).await;
     assert_eq!(r["tasks"][0]["id"], "a");
+}
+
+#[tokio::test]
+async fn a_released_task_carries_the_servers_time() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let before = unix_now();
+    assert_eq!(
+        c.ask(json!({"op":"release_task","id":"t1","owner":"ann","version":1}))
+            .await,
+        json!({"released": true})
+    );
+    let after = unix_now();
+    let task = c.ask(json!({"op":"get_task","id":"t1"})).await["task"].take();
+    let changed = task["updated_at"].as_i64().unwrap();
+    assert!((before..=after).contains(&changed), "{task}");
 }
 
 #[tokio::test]
@@ -2628,6 +2704,22 @@ async fn the_newest_failures_are_listed_and_a_task_narrows_them() {
 }
 
 #[tokio::test]
+async fn a_reported_file_refuses_a_field_it_does_not_know() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    let mut request = report("f1", "t1");
+    request["files"] = json!([{"name":"a","hash":"h","size":1,"extra":2}]);
+    let r = c.ask(request).await;
+    let text = r["error"].as_str().unwrap_or_default();
+    assert!(
+        text.starts_with("bad request: ") && text.contains("unknown field `extra`"),
+        "{r}"
+    );
+    assert_eq!(r.get("code"), None, "{r}");
+}
+
+#[tokio::test]
 async fn failure_requests_refuse_a_missing_and_an_unknown_field() {
     let mut c = start().await;
     let get = json!({"op":"get_failure","id":"f1"});
@@ -2741,6 +2833,40 @@ async fn a_lesson_starts_as_new_and_sent_again_keeps_its_counts() {
     let mut lost = lesson("l2");
     lost["failure"] = "missing".into();
     assert_eq!(c.ask(lost).await["code"], "no_such_failure");
+}
+
+#[tokio::test]
+async fn a_proposed_lesson_keeps_the_test_it_names() {
+    let (_db, mut c) = with_failure().await;
+    let mut request = lesson("l1");
+    request["test"] = json!("login_waits");
+    assert_eq!(c.ask(request).await, json!({"ok": true}));
+    let got = c.ask(json!({"op":"get_lesson","id":"l1"})).await;
+    assert_eq!(got["lesson"]["test"], "login_waits", "{got}");
+    let listed = c.ask(json!({"op":"list_lessons","repo":"web"})).await;
+    assert_eq!(listed["lessons"][0]["test"], "login_waits", "{listed}");
+}
+
+#[tokio::test]
+async fn a_lesson_reply_keeps_how_often_it_failed_after() {
+    let (db, mut c) = with_failure().await;
+    let lesson = crewlog::Lesson::new("l1", "f1", "web", vec!["src/a.rs".into()], "check");
+    db.insert_lesson(&lesson).await.unwrap();
+    assert!(db.count_lesson_failed_after("l1").await.unwrap());
+    assert!(db.count_lesson_failed_after("l1").await.unwrap());
+    let got = c.ask(json!({"op":"get_lesson","id":"l1"})).await;
+    assert_eq!(got["lesson"]["times_failed_after"], 2, "{got}");
+    let listed = c.ask(json!({"op":"list_lessons","repo":"web"})).await;
+    assert_eq!(listed["lessons"][0]["times_failed_after"], 2, "{listed}");
+}
+
+#[tokio::test]
+async fn get_lesson_refuses_a_field_it_does_not_know() {
+    let (_db, mut c) = with_failure().await;
+    let r = c.ask(json!({"op":"get_lesson","id":"l1","extra":1})).await;
+    let text = r["error"].as_str().unwrap_or_default();
+    assert!(text.contains("unknown field `extra`"), "{r}");
+    assert_eq!(r.get("code"), None, "{r}");
 }
 
 /// The first request is the one docs/USAGE.md shows.

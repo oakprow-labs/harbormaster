@@ -233,6 +233,39 @@ async fn a_task_made_again_after_its_row_was_deleted_gets_a_second_failure() {
     }
 }
 
+/// A second failure whose generated id is taken gets the next number.
+#[tokio::test]
+async fn a_colliding_failure_id_takes_the_next_number() {
+    for place in Place::all("failure_collision_number") {
+        let name = place.name();
+        let s = place.store().await;
+        s.insert_task("t", "work", 0).await.unwrap();
+        let version = claim(&s, "t", "ann", 100, 30).await;
+        assert!(
+            s.finish_task("t", "ann", version, 120, "failed")
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        let first = s.list_failures().await.unwrap().remove(0).id;
+        place
+            .sql(&["DELETE FROM tasks WHERE id = 't'".into()])
+            .await;
+        s.insert_task("t", "work", 0).await.unwrap();
+        let version = claim(&s, "t", "bob", 200, 30).await;
+        assert!(
+            s.finish_task("t", "bob", version, 220, "failed")
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        let failures = s.list_failures().await.unwrap();
+        assert_eq!(failures.len(), 2, "{name}: {failures:?}");
+        assert_eq!(failures[0].id, first, "{name}");
+        assert_eq!(failures[1].id, format!("{first}-2"), "{name}");
+    }
+}
+
 async fn finish_failed<S: Store>(s: &S, id: &str, owner: &str, version: i64, now: i64) -> bool {
     loop {
         match s.finish_task(id, owner, version, now, "failed").await {

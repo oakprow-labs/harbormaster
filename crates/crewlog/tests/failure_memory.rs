@@ -448,6 +448,54 @@ async fn a_record_for_a_failure_that_is_not_there_is_refused() {
     }
 }
 
+/// A failure names its task and parent exactly, not as a pattern.
+#[tokio::test]
+async fn a_failure_needs_the_exact_id_of_its_task_and_parent() {
+    for place in Place::all("failure_exact_refs") {
+        let s = with_tasks(&place, &["T"]).await;
+        for task in ["t", "T%", "T_"] {
+            let mut f = failure("f");
+            f.task = task.into();
+            assert_code(s.insert_failure(&f).await, "no_such_task", &place);
+        }
+        let mut parent = failure("F");
+        parent.task = "T".into();
+        s.insert_failure(&parent).await.unwrap();
+        for parent_id in ["f", "F%", "F_"] {
+            let mut child = failure("c");
+            child.task = "T".into();
+            child.parent = Some(parent_id.into());
+            assert_code(s.insert_failure(&child).await, "no_such_failure", &place);
+        }
+        assert_eq!(
+            s.list_failures().await.unwrap(),
+            [parent],
+            "{}",
+            place.name()
+        );
+    }
+}
+
+/// Events and lessons name their failure exactly, not as a pattern.
+#[tokio::test]
+async fn events_and_lessons_need_the_exact_id_of_their_failure() {
+    for place in Place::all("failure_record_exact") {
+        let s = with_failure(&place).await;
+        for (i, failure_id) in ["F", "f%", "f_"].into_iter().enumerate() {
+            let e = event(&format!("e{i}"), failure_id);
+            assert_code(s.insert_failure_event(&e).await, "no_such_failure", &place);
+            let l = lesson(&format!("l{i}"), failure_id);
+            assert_code(s.insert_lesson(&l).await, "no_such_failure", &place);
+        }
+        let board = s.snapshot().await.unwrap();
+        assert!(
+            board.failure_events.is_empty() && board.lessons.is_empty(),
+            "{}",
+            place.name()
+        );
+    }
+}
+
 /// A backup is taken back as it is, even where a row was deleted by hand.
 #[tokio::test]
 async fn a_restore_keeps_records_of_a_failure_that_is_not_there() {
@@ -701,6 +749,35 @@ async fn each_count_of_a_lesson_rises_by_one_and_stops_at_the_largest() {
     }
 }
 
+/// A lesson's count changes only the lesson whose id is named, exactly.
+#[tokio::test]
+async fn a_lesson_count_needs_the_exact_id() {
+    for place in Place::all("failure_count_exact") {
+        let s = with_failure(&place).await;
+        let l = lesson("L", "f");
+        s.insert_lesson(&l).await.unwrap();
+        for id in ["l", "L%", "L_"] {
+            assert!(
+                !s.count_lesson_shown(id).await.unwrap(),
+                "{}: {id}",
+                place.name()
+            );
+            assert!(
+                !s.count_lesson_failed_after(id).await.unwrap(),
+                "{}: {id}",
+                place.name()
+            );
+        }
+        let stored = s.get_lesson("L").await.unwrap().unwrap();
+        assert_eq!(
+            (stored.times_shown, stored.times_failed_after),
+            (0, 0),
+            "{}",
+            place.name()
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_board_with_only_an_event_or_only_a_lesson_is_not_empty() {
     let mut only_event = Snapshot::default();
@@ -750,6 +827,36 @@ async fn the_events_have_an_index_on_their_failure() {
         place
             .sql(&["DROP INDEX failure_events_failure".into()])
             .await;
+    }
+}
+
+/// A failure and a lesson are read by their exact id, not as a pattern.
+#[tokio::test]
+async fn a_failure_and_a_lesson_are_read_by_their_exact_id() {
+    for place in Place::all("failure_exact_lookup") {
+        let s = with_tasks(&place, &["t"]).await;
+        let f = Failure::new("F", "t", 1, "test", "ann", 1, "broke");
+        s.insert_failure(&f).await.unwrap();
+        let l = Lesson::new("L", "F", "web", vec![], "text");
+        s.insert_lesson(&l).await.unwrap();
+        for id in ["f", "F%", "F_"] {
+            assert_eq!(
+                s.get_failure(id).await.unwrap(),
+                None,
+                "{}: {id}",
+                place.name()
+            );
+        }
+        for id in ["l", "L%", "L_"] {
+            assert_eq!(
+                s.get_lesson(id).await.unwrap(),
+                None,
+                "{}: {id}",
+                place.name()
+            );
+        }
+        assert_eq!(s.get_failure("F").await.unwrap(), Some(f));
+        assert_eq!(s.get_lesson("L").await.unwrap(), Some(l));
     }
 }
 
@@ -973,6 +1080,89 @@ fn ordered() -> Snapshot {
         same("4", "é", "parked", "a", "a"),
     ];
     board
+}
+
+/// Events of one failure are ordered by time first, then by id, and both the
+/// snapshot and the list of one failure use that order.
+#[tokio::test]
+async fn events_of_one_failure_are_ordered_by_time() {
+    for place in Place::all("event_time") {
+        let s = with_failure(&place).await;
+        let late = FailureEvent::new("a", "f", 20, "rerun", "ann", "ok");
+        let early = FailureEvent::new("z", "f", 10, "rerun", "ann", "ok");
+        s.insert_failure_event(&late).await.unwrap();
+        s.insert_failure_event(&early).await.unwrap();
+        let expected = [early.clone(), late.clone()];
+        assert_eq!(
+            s.list_failure_events("f").await.unwrap(),
+            expected,
+            "{}",
+            place.name()
+        );
+        assert_eq!(
+            s.snapshot().await.unwrap().failure_events,
+            expected,
+            "{}",
+            place.name()
+        );
+    }
+}
+
+#[tokio::test]
+async fn events_of_one_failure_of_one_time_are_ordered_by_id() {
+    for place in Place::all("event_id") {
+        let s = with_failure(&place).await;
+        for id in ["c", "a", "b"] {
+            let e = FailureEvent::new(id, "f", 10, "rerun", "ann", "ok");
+            s.insert_failure_event(&e).await.unwrap();
+        }
+        let ids: Vec<_> = s
+            .list_failure_events("f")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"], "{}", place.name());
+        let ids: Vec<_> = s
+            .snapshot()
+            .await
+            .unwrap()
+            .failure_events
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"], "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn events_are_listed_only_for_the_exact_id_of_their_failure() {
+    for place in Place::all("event_exact") {
+        let s = with_tasks(&place, &["t"]).await;
+        let failure = Failure::new("B", "t", 1, "test", "ann", 1, "broke");
+        s.insert_failure(&failure).await.unwrap();
+        let e = FailureEvent::new("e", "B", 2, "rerun", "ann", "ok");
+        s.insert_failure_event(&e).await.unwrap();
+        assert_eq_events(&s, "B", 1, &place).await;
+        for other in ["b", "B%", "B_"] {
+            assert_eq!(
+                s.list_failure_events(other).await.unwrap(),
+                [],
+                "{}: {other:?}",
+                place.name()
+            );
+        }
+    }
+}
+
+async fn assert_eq_events(s: &impl Store, id: &str, count: usize, place: &Place) {
+    assert_eq!(
+        s.list_failure_events(id).await.unwrap().len(),
+        count,
+        "{}: {id:?}",
+        place.name()
+    );
 }
 
 #[tokio::test]

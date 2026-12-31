@@ -322,6 +322,24 @@ async fn no_request_approves_a_lesson() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_approved_active_lesson_is_shown_and_a_parked_one_is_not() {
+    let board = Board::new("active").await;
+    let mut active = lesson("active", "check it");
+    active.state = "active".into();
+    board.propose(&active).await;
+    let mut parked = lesson("parked", "check it");
+    parked.state = "parked".into();
+    board.propose(&parked).await;
+    let lines = format!(
+        "{}{}",
+        board.line("active").await,
+        board.line("parked").await
+    );
+    board.approve(lines);
+    assert_eq!(board.shown("web").await, ["active"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_first_three_of_the_repo_in_the_file_are_shown_once_each() {
     let board = Board::new("order").await;
     for id in ["a", "b", "c", "d", "e"] {

@@ -305,6 +305,31 @@ async fn a_turso_upgrade_of_a_busy_file_keeps_every_row_and_can_run_again() {
     }
 }
 
+/// A table that was there before the upgrade must not make a busy file look done:
+/// the upgrade still reports Busy, even if the file is free by its next statement.
+#[tokio::test]
+async fn a_busy_upgrade_of_an_existing_table_is_still_busy() {
+    for file in TursoFile::both("busy_table") {
+        file.sql(&ALPHA_TURSO).await;
+        let s = file.store().await;
+        let db = turso::Builder::new_local(&file.path())
+            .build()
+            .await
+            .unwrap();
+        let holder = db.connect().unwrap();
+        holder.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+        let upgrading = tokio::spawn(async move { s.migrate().await });
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        holder.execute("ROLLBACK", ()).await.unwrap();
+        let result = upgrading.await.unwrap();
+        assert!(
+            matches!(result, Err(Error::Busy { attempts: 8 })),
+            "{result:?}"
+        );
+        file.store().await.migrate().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn turso_refuses_a_newer_number_and_changes_nothing() {
     for found in [CURRENT + 1, i64::MAX] {
