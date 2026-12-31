@@ -8,11 +8,12 @@ use std::path::Path;
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crewlog::{Error, SnapshotRow, Store};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::task::spawn_blocking;
+use tokio::sync::oneshot;
 
 use crate::backup;
 
@@ -79,15 +80,35 @@ impl Spool {
     }
 }
 
-/// Runs `work` on a thread where a slow disk holds up nobody else.
+/// Runs `work` on a thread where a slow disk holds up nobody else. If the system gives no
+/// thread, it runs here, as a long read of the store does (ADR 0089). `spawn_blocking` panics
+/// then.
 async fn aside<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    spawn_blocking(work).await.map_err(io::Error::other)?
+    let (answer, answered) = oneshot::channel();
+    // Shared, because a thread that does not start takes its closure with it.
+    let job = Arc::new(Mutex::new(Some(move || drop(answer.send(work())))));
+    let there = Arc::clone(&job);
+    if thread::Builder::new()
+        .spawn(move || run_once(&there))
+        .is_err()
+    {
+        run_once(&job);
+    }
+    answered.await.map_err(io::Error::other)?
 }
 
-fn lock(lines: &Mutex<Lines>) -> MutexGuard<'_, Lines> {
-    lines.lock().unwrap_or_else(PoisonError::into_inner)
+fn run_once(job: &Mutex<Option<impl FnOnce()>>) {
+    // Not under the lock while it runs.
+    let job = lock(job).take();
+    if let Some(job) = job {
+        job();
+    }
+}
+
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn cannot_write(e: io::Error) -> Error {
@@ -121,5 +142,20 @@ fn nameless(dir: &Path) -> io::Result<File> {
                 return Ok(file);
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// It holds the whole board.
+    #[test]
+    fn only_the_owner_can_read_the_temporary_file() {
+        let file = nameless(&temp_dir()).unwrap();
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

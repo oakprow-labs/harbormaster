@@ -2816,3 +2816,42 @@ fn imports_at_the_same_moment_all_succeed_and_write_one_note() {
         assert_eq!(notes(&mut c, "B-1"), ["Do it well."]);
     }
 }
+
+/// Longer than tokio keeps a thread for blocking work that has nothing to do.
+#[cfg(target_os = "linux")]
+const BLOCKING_THREADS_END: Duration = Duration::from_secs(12);
+
+/// `prlimit` sets the limit of the running server: with it, the server can start no thread.
+/// For root the limit does not count.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backup_comes_whole_from_a_server_that_gets_no_new_thread() {
+    let databases: Vec<_> = Database::all().collect();
+    let servers: Vec<_> = databases
+        .iter()
+        .map(|db| {
+            let file = db.dir.file("in.jsonl");
+            write(&file, &large_board(300));
+            succeeds(&["restore", &file, &db.url]);
+            Server::start(&db.url)
+        })
+        .collect();
+    std::thread::sleep(BLOCKING_THREADS_END);
+    for (db, server) in databases.iter().zip(&servers) {
+        let pid = server.child.id().to_string();
+        let limited = Command::new("prlimit")
+            .args(["--pid", &pid, "--nproc=1"])
+            .status()
+            .expect("run prlimit");
+        assert!(limited.success());
+        let out = db.dir.file("out.jsonl");
+        succeeds(&["backup", &server.addr, &out]);
+        let board = read(&out);
+        assert_eq!(
+            (board.tasks.len(), board.notes.len()),
+            (300, 300),
+            "{}",
+            db.kind
+        );
+    }
+}
