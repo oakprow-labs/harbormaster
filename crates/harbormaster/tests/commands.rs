@@ -661,17 +661,8 @@ fn an_existing_file_is_refused_before_the_server_is_asked() {
     let dir = Dir::new("exists-first");
     let file = dir.file("board");
     std::fs::write(&file, "mine").unwrap();
-    // Below the ports that the system hands out, so no other test's server or client gets
-    // it meanwhile. Looked at without binding it: a program that another test is just
-    // starting would keep a copy of that listener, which holds the port.
-    let closed = (0..5)
-        .map(|attempt| {
-            let port = 20_000 + (std::process::id() * 5 + attempt) % 10_000;
-            format!("127.0.0.1:{port}")
-        })
-        .find(|addr| TcpStream::connect(addr).is_err())
-        .expect("a port on which nothing listens");
-    let error = fails(&["backup", &closed, &file]);
+    // Nothing can listen on port 0.
+    let error = fails(&["backup", "127.0.0.1:0", &file]);
     assert!(error.contains("already exists"), "{error}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
 }
@@ -874,6 +865,26 @@ fn a_reply_that_is_not_a_whole_backup_leaves_no_file() {
     let error = fails(&["backup", &closed, &dir.file("board")]);
     assert!(error.contains(&format!("cannot reach {closed}")), "{error}");
     assert!(dir.names().is_empty());
+}
+
+/// Only somebody who changes the database by hand stores this state, which a restore refuses.
+/// So it is said while the board is still there, not when the backup is needed.
+#[test]
+fn a_board_that_no_restore_takes_is_not_backed_up() {
+    let dir = Dir::new("stored-waiting");
+    let mut board = large_board(1);
+    board.tasks[0].state = "waiting".into();
+    let sent: String = backup::lines(&board, 5).map(Result::unwrap).collect();
+    let error = fails(&[
+        "backup",
+        &fake_server(sent.into_bytes()),
+        &dir.file("board"),
+    ]);
+    assert!(
+        error.contains("line 2 of the backup: the state `waiting` is not stored"),
+        "{error}"
+    );
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
 }
 
 #[cfg(unix)]

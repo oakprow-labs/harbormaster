@@ -397,7 +397,7 @@ fn a_missing_row_is_noticed() {
         e.to_string(),
         "the backup should have 2 tasks and 2 notes, but has 1 and 2"
     );
-    for (tasks, notes) in [(1, 2), (3, 2), (2, 1), (2, 3)] {
+    for (tasks, notes) in [(0, 2), (1, 2), (3, 2), (2, 0), (2, 1), (2, 3)] {
         let e = read(sealed(&rows(), tasks, notes)).unwrap_err();
         assert!(matches!(e, Error::Count { .. }), "{e:?}");
     }
@@ -673,7 +673,7 @@ fn a_missing_record_is_noticed() {
     let file = with_ends_file();
     let mut rows: Vec<_> = file.lines().collect();
     rows.pop();
-    for stated in [1, 3] {
+    for stated in [0, 1, 3] {
         let counts = format!(r#""tasks":2,"notes":2,"repo_limits":2,"task_ends":{stated}"#);
         let e = read(sealed_with(&rows, &counts)).unwrap_err();
         assert!(
@@ -916,14 +916,14 @@ fn a_wrong_count_of_failure_memory_is_refused() {
         )
     };
     read(sealed_with(lines, &counts(2, 3, 1))).unwrap();
-    for stated in [1, 3] {
+    for stated in [0, 1, 3] {
         let e = read(sealed_with(lines, &counts(stated, 3, 1))).unwrap_err();
         assert!(
             matches!(e, Error::FailureCount { stated: s, found: 2 } if s == stated),
             "{e:?}"
         );
     }
-    for stated in [2, 4] {
+    for stated in [0, 2, 4] {
         let e = read(sealed_with(lines, &counts(2, stated, 1))).unwrap_err();
         assert!(
             matches!(e, Error::FailureEventCount { stated: s, found: 3 } if s == stated),

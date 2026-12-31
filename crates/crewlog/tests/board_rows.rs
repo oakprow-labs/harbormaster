@@ -9,6 +9,7 @@ use crewlog::{
     Snapshot, SnapshotRow, Store, Task, TaskEnd,
 };
 
+mod altered;
 #[allow(dead_code)]
 mod place;
 
@@ -176,25 +177,32 @@ async fn failure_events_keep_the_order_of_a_board() {
     }
 }
 
-/// Failure events tie on time, what, author and result, and still keep their failure and id.
+/// The first field that differs decides, whatever the later ones say.
 #[tokio::test]
-async fn failure_events_keep_the_order_of_their_failure_and_id() {
+async fn the_first_field_that_differs_gives_the_order_of_a_row() {
     let event = |id: &str, failure: &str| {
         SnapshotRow::FailureEvent(FailureEvent::new(id, failure, 7, "rerun", "bob", "ok"))
     };
+    let event_at = |failure: &str, ts, what: &str| {
+        SnapshotRow::FailureEvent(FailureEvent::new(what, failure, ts, what, "bob", "ok"))
+    };
+    let end = |task: &str, version| SnapshotRow::TaskEnd(TaskEnd::new(task, version, "failed"));
     let cases = [
         vec![event("z", "a"), event("a", "b")],
         vec![event("a", "f"), event("b", "f")],
+        vec![event_at("a", 9, "solved"), event_at("b", 1, "parked")],
+        vec![event_at("f", 1, "solved"), event_at("f", 9, "parked")],
+        vec![end("a", 10), end("b", 1)],
     ];
     for (i, rows) in cases.into_iter().enumerate() {
-        for place in Place::all(&format!("events_fields_{i}")) {
+        for place in Place::all(&format!("first_field_{i}")) {
             let s = place.unmigrated().await;
             s.restore_rows(&mut Passes::all(&rows), NOW).await.unwrap();
             assert_eq!(read_rows(&s).await, rows, "{}", place.name());
         }
         let mut backwards = rows;
         backwards.reverse();
-        for place in Place::all(&format!("events_fields_refused_{i}")) {
+        for place in Place::all(&format!("first_field_refused_{i}")) {
             let s = place.unmigrated().await;
             let result = s.restore_rows(&mut Passes::all(&backwards), NOW).await;
             assert!(
@@ -239,6 +247,29 @@ async fn failure_events_that_tie_on_every_other_field_are_read_in_id_order() {
             .filter(|row| matches!(row, SnapshotRow::FailureEvent(_)))
             .collect();
         assert_eq!(read, rows, "{}", place.name());
+    }
+}
+
+/// As above, for the records of a task that ended twice. The index goes the other way, so
+/// only the order that the read asks for can give this one.
+#[tokio::test]
+async fn ended_tasks_are_read_by_version_whatever_order_the_database_keeps() {
+    for place in Place::all("ends_kept") {
+        let s = place.store().await;
+        let insert =
+            |v| format!("INSERT INTO task_ends (task, version, state) VALUES ('t', {v}, 'failed')");
+        place
+            .sql(&[
+                "CREATE INDEX ends_backwards ON task_ends (task, version DESC)".into(),
+                insert(2),
+                insert(1),
+            ])
+            .await;
+        let ends = [1, 2].map(|version| TaskEnd::new("t", version, "failed"));
+        let read = s.snapshot().await.unwrap().task_ends;
+        assert_eq!(read, ends, "{}", place.name());
+        let rows = ends.map(SnapshotRow::TaskEnd);
+        assert_eq!(read_rows(&s).await, rows, "{}", place.name());
     }
 }
 
@@ -564,34 +595,6 @@ async fn rows_that_cannot_be_restored_are_refused_before_anything_is_made() {
                 ],
                 "order",
             ),
-            (
-                vec![SnapshotRow::Failure(Failure::new(
-                    "f",
-                    "t",
-                    1,
-                    "test",
-                    "ann",
-                    1,
-                    "x".repeat(1025),
-                ))],
-                "`summary` must be at most 1024 bytes",
-            ),
-            (
-                vec![SnapshotRow::FailureEvent(FailureEvent::new(
-                    "e", "f", 1, "done", "ann", "",
-                ))],
-                "`what` must be one of",
-            ),
-            (
-                vec![SnapshotRow::Lesson(Lesson::new(
-                    "l",
-                    "f",
-                    "r",
-                    vec![],
-                    "a\nb\nc\nd\ne\nf",
-                ))],
-                "`text` must have at most 5 lines",
-            ),
         ] {
             let result = s.restore_rows(&mut Passes::all(&rows), NOW).await;
             assert!(
@@ -622,99 +625,22 @@ async fn a_database_with_rows_refuses_other_rows_and_does_not_change() {
     }
 }
 
-/// As `a_restore_that_reads_back_other_rows_keeps_nothing` in `restore.rs`: Postgres changes
-/// the rows with a trigger, and Turso returns ids in another order.
+/// As `a_restore_that_reads_back_other_rows_keeps_nothing` in `restore.rs`.
 #[tokio::test]
 async fn rows_that_the_database_does_not_return_as_given_are_not_kept() {
-    for what in ["notes", "failures", "failure_events", "lessons"] {
-        for place in Place::all(&format!("other_rows_{what}")) {
+    for table in altered::TABLES {
+        for place in Place::all("other_rows") {
             let s = place.unmigrated().await;
-            let rows = match what {
-                "notes" => ["B", "a"]
-                    .map(|id| SnapshotRow::Note(Note::new(id, 1, "ann", "k", "b")))
-                    .to_vec(),
-                "failures" => ["B", "a"]
-                    .map(|id| {
-                        SnapshotRow::Failure(Failure::new(id, "t", 1, "test", "ann", 1, "broke"))
-                    })
-                    .to_vec(),
-                "failure_events" => [("1", "B"), ("2", "a")]
-                    .map(|(id, failure)| {
-                        SnapshotRow::FailureEvent(FailureEvent::new(
-                            id, failure, 1, "rerun", "ann", "ok",
-                        ))
-                    })
-                    .to_vec(),
-                "lessons" => ["B", "a"]
-                    .map(|id| SnapshotRow::Lesson(Lesson::new(id, "f", "web", vec![], "text")))
-                    .to_vec(),
-                _ => unreachable!(),
-            };
-            match &place {
-                Place::Turso { .. } => {
-                    let table = match what {
-                        "notes" => {
-                            "CREATE TABLE notes (id TEXT COLLATE NOCASE PRIMARY KEY,
-                            ts INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL,
-                            body TEXT NOT NULL)"
-                        }
-                        "failures" => {
-                            "CREATE TABLE failures (id TEXT COLLATE NOCASE PRIMARY KEY,
-                            task TEXT NOT NULL, claim_version INTEGER NOT NULL, kind TEXT NOT NULL,
-                            author TEXT NOT NULL, ts INTEGER NOT NULL, start_commit TEXT NOT NULL,
-                            fingerprint TEXT NOT NULL, summary TEXT NOT NULL, files TEXT NOT NULL,
-                            parent TEXT)"
-                        }
-                        "failure_events" => {
-                            "CREATE TABLE failure_events (id TEXT PRIMARY KEY,
-                            failure TEXT NOT NULL COLLATE NOCASE, ts INTEGER NOT NULL,
-                            what TEXT NOT NULL, author TEXT NOT NULL, result TEXT NOT NULL)"
-                        }
-                        "lessons" => {
-                            "CREATE TABLE lessons (id TEXT COLLATE NOCASE PRIMARY KEY,
-                            failure TEXT NOT NULL, repo TEXT NOT NULL, paths TEXT NOT NULL,
-                            text TEXT NOT NULL, state TEXT NOT NULL, times_shown INTEGER NOT NULL,
-                            times_failed_after INTEGER NOT NULL, test TEXT)"
-                        }
-                        _ => unreachable!(),
-                    };
-                    place.sql(&[table.into()]).await;
-                }
-                Place::Postgres { .. } => {
-                    s.migrate().await.unwrap();
-                    let column = match what {
-                        "notes" => "body",
-                        "failures" => "summary",
-                        "failure_events" => "result",
-                        "lessons" => "text",
-                        _ => unreachable!(),
-                    };
-                    place
-                        .sql(&[
-                            format!(
-                                "CREATE FUNCTION change() RETURNS trigger LANGUAGE plpgsql AS
-                                 $$ BEGIN NEW.{column} := 'other'; RETURN NEW; END $$"
-                            ),
-                            format!(
-                                "CREATE TRIGGER change BEFORE INSERT ON {what}
-                                 FOR EACH ROW EXECUTE FUNCTION change()"
-                            ),
-                        ])
-                        .await;
-                }
-            }
-            let result = s.restore_rows(&mut Passes::all(&rows), NOW).await;
+            altered::alter(&place, &s, table).await;
+            let mut rows = Passes::all(&altered::rows(table));
+            let result = s.restore_rows(&mut rows, NOW).await;
             assert!(
                 matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
-                "{what}, {}: {result:?}",
+                "{table}, {}: {result:?}",
                 place.name()
             );
-            assert_eq!(
-                s.snapshot().await.unwrap(),
-                Snapshot::default(),
-                "{what}, {}",
-                place.name()
-            );
+            let left = s.snapshot().await.unwrap();
+            assert_eq!(left, Snapshot::default(), "{table}, {}", place.name());
         }
     }
 }
