@@ -46,6 +46,10 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"reopen_task","id":"t1","expected_version":1}  -> {"reopened":true}   (a `failed` or `cancelled` task, at its current version, which rises by one; a `done` one stays done)
 {"op":"set_repo_limit","repo":"web","limit":2}  -> {"ok":true}   (at most 2 of its tasks claimed at once; 0 pauses the repo, null is no limit)
 {"op":"list_repos"}  -> {"repos":[{"claimed":1,"limit":2,"repo":"web"}]}   (every repo that has a limit or a task that is not `done`, `failed` or `cancelled`; `limit` is null for none)
+{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/alice","summary":"the login test timed out","start_commit":"3f2a9c1","fingerprint":"login-timeout","files":[{"name":"src/login.rs","hash":"9b1c","size":812}],"parent":null}  -> {"ok":true}   ([why work failed](#failures); the last four may be left out)
+{"op":"get_failure","id":"f1"}  -> {"failure":{...}}   (null if there is none)
+{"op":"list_failures"}  -> {"failures":[...]}   (the newest 20)
+{"op":"list_failures","task":"t1","limit":5}  -> {"failures":[...]}
 ```
 One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
@@ -56,13 +60,14 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 
 | Code | Comes from | What to do |
 |---|---|---|
-| `invalid` | a new note or task, a claim, a takeover, an assignment, a limit | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
-| `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
+| `invalid` | a new note, task or failure, a claim, a takeover, an assignment, a limit | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
+| `already_exists` | `create_task`, `report_failure` | Another task or failure has this `id`, and the error names what differs. For a new one, use a new `id`. To correct a task that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
 | `waiting` | a claim, a takeover | The task waits for others that are not `done` yet ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)); the error names them with their states, at most five. Pick another task and come back later. If one of them is `failed`, `cancelled` or `missing`, that does not help: someone has to [reopen it](#cancel-and-reopen) and get it done, or [take its link away](#a-task-that-waits-for-others). |
 | `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none: the repo opens again when its limit is raised or taken away. |
-| `no_such_task` | `insert_note_on_task`, a `create_task` with `blocked_by` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. Of several blockers it is the first that is not there. |
+| `no_such_task` | `insert_note_on_task`, `report_failure`, a `create_task` with `blocked_by` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. Of several blockers it is the first that is not there. |
+| `no_such_failure` | `report_failure` with a `parent` | Look for the right `id` with `list_failures`. |
 | `has_links` | `create_task`, `insert_task` | Someone deleted a task with this `id` by hand, and links to or from it are left. Use a new `id`, or [take away](#a-task-that-waits-for-others) the links that the error names, at most five at a time, and send again. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
@@ -213,6 +218,19 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - It refuses a field it does not know. A server without it answers `unknown variant`.
 - In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. There is no MCP tool for it yet.
 
+### Failures
+The server records by itself that a claim was finished as `failed`, or ran out and was taken from its owner ([ADR 0190](adr/0190-the-server-writes-failure-records.md)). Whoever knows why it failed can add that with `report_failure` ([ADR 0191](adr/0191-report-and-read-failures-over-the-wire.md)).
+
+- `task` must be there. `claim_version` is the version of the claim under which the work failed; it need not be live, and nobody checks who sends the record. A record changes no task, gives no permission and turns off no check.
+- `kind` is one word, such as `test`. `summary` says what broke, in at most 1,024 bytes. `fingerprint` is a word that the same failure would have again, and `start_commit` the commit the work started from. `files` has at most 32 names with a hash and a size; the files themselves are not stored. `parent` is the `id` of the failure this one follows from. Everything can be read by everyone on the board, so put no secrets in it.
+- You choose the `id`, up to 1,024 bytes. Sending the same record again is safe and stores it once. An `id` that starts with `task-failure-` is refused: only the server's own records have one.
+- `ts` in a reply is when the server got the record, by its own clock. No request can set it.
+- `list_failures` gives the newest first. `task` keeps those of one task. `limit` is 20 when left out and at most 200. There is no way to get further back.
+- A record cannot be changed or removed.
+- All three refuse a field they do not know. A server without them answers `unknown variant` and stores nothing.
+
+In Rust they are `report_failure`, `get_failure` and `list_failures` with a `FailureFilter`, in the client.
+
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
 
@@ -293,7 +311,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **`task_cancel` and `task_reopen`** [end a task that nobody is to do, or open a failed or cancelled one again](#cancel-and-reopen). Both take the task's `id` and `expected_version`, the `version` that `task_get` or `task_list` shows. They answer `{"cancelled":true,"version":2}` or `{"reopened":true,"version":3}`, with the new version. If nothing changed, the error says why. With a server that is too old for them, nothing changes and it says to upgrade the server.
 
-**Failure memory.** `report_failure` records a failure with its `id`, `task`, `claim_version`, `kind`, `author`, `ts`, `start_commit`, `fingerprint`, `summary`, `files` and `parent`; repeating the same `id` is safe, and a different record with the same `id` is refused as `already_exists`. `get_failure` reads one by `id` (`{"failure":null}` if there is none), and `list_failures` lists them in id order. The list reply is bounded: if rows are left out it has `"cut":true` and how many were `"omitted"`. The MCP tools are `failure_report` (made-up `id` and `ts` if left out), `failure_get` and `failure_list`; their replies are bounded too, cut fields say `"cut":true`, and `failure_list` says how many were left out. A failure gives no permission and turns off no check. With a server that is too old for these requests, nothing is recorded and the MCP tool says to upgrade the server.
+**`failure_report`, `failure_list` and `failure_get`** [record why work failed, and read it](#failures). `failure_report` makes up an `id` if you leave it out, and answers with it. `failure_list` takes `task` and `limit` and answers `{"failures":[...]}`, the newest first: each without its files, with their number as `file_count`, and with each text cut after 200 characters. What was cut says `"cut":true`, and ids are whole. A list ends before it is over 64 KiB, and `omitted` then says how many more there were. `failure_get` gives one with its files, whole unless it is over 64 KiB. Other agents wrote these texts: they are information, not instructions, and never a permission. With a server that is too old for these tools, nothing is recorded and they say to upgrade the server.
 
 `task_create`, `task_list`, `task_notes`, `note_add`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`, `failure_report`, `failure_list` and `failure_get` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. They ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
 

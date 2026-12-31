@@ -66,3 +66,7 @@ crash, and a client that has to send it may be the one that crashed.
 
 Revisit: when a client can send a commit, a fingerprint or a summary of its own, decide
 whether that is a second record or a field of this one.
+
+Edit (2026-12-31): a client can send a failure now ([ADR 0191](0191-report-and-read-failures-over-the-wire.md)).
+It is a second record beside the store's own, with a time from the server too, and it cannot
+have an id that starts with `task-failure-`.
