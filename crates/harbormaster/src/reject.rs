@@ -1,53 +1,41 @@
 //! The command `harbormaster reject-result` (ADR 0195).
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crewlog::Failure as Record;
 use serde_json::{Value, json};
 
 use crate::client::{Server, accepted};
-use crate::commands::{Failure, now, say};
+use crate::commands::{Failure, say};
+use crate::hint::word;
 
-/// Who the command records as the failure's author. The owner runs it; it asks for no name.
-const AUTHOR: &str = "owner";
-/// What the command records as the failure's kind.
-const KIND: &str = "rejected";
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-fn new_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!("rejected-{nanos:x}-{:x}-{n:x}", std::process::id())
-}
-
-/// Records a failure of kind `rejected` for `task`, with `summary`, on the server at `addr`.
+/// Records that a person rejects the result of `task`, with `summary` as the reason. The
+/// task stays as it is.
 pub async fn result(addr: &str, task: &str, summary: &str) -> Result<(), Failure> {
     let mut server = Server::reach(addr).await?;
-    let id = new_id();
-    let failure = Record::new(id.clone(), task, 0, KIND, AUTHOR, now(), summary);
-    let request = json!({
-        "op": "report_failure",
-        "id": failure.id,
-        "task": failure.task,
-        "claim_version": failure.claim_version,
-        "kind": failure.kind,
-        "author": failure.author,
-        "start_commit": failure.start_commit,
-        "fingerprint": failure.fingerprint,
-        "summary": failure.summary,
-        "files": [],
-        "parent": Value::Null,
-    });
-    let unsure = |e| format!("{e}; the failure may have been recorded; list_failures shows it");
-    let reply = server.ask(&request).await.map_err(unsure)?;
+    let reply = server.ask(&json!({"op": "get_task", "id": task})).await?;
     let reply = accepted(reply)?;
+    let version = match reply.get("task") {
+        Some(Value::Null) => return Err(format!("there is no task {}", word(task)).into()),
+        found => found.and_then(|task| task.get("version")?.as_i64()),
+    };
+    // A task that is done keeps the version of the claim that finished it.
+    let version = version.ok_or_else(|| server.is_another())?;
+    let id = new_id();
+    let request = json!({"op": "report_failure", "id": id, "task": task,
+        "claim_version": version, "kind": "rejected", "author": "person",
+        "start_commit": "", "fingerprint": "", "summary": summary, "files": [],
+        "parent": null});
+    let unsure = |e| format!("{e}; the failure may have been recorded; list_failures shows it");
+    let reply = accepted(server.ask(&request).await.map_err(unsure)?)?;
     if reply.get("ok") != Some(&Value::Bool(true)) {
         return Err(unsure("the server did not say ok".into()).into());
     }
-    say(&format!("rejected {task}: failure {id}"));
+    say(&format!("rejected {}: failure {id}", word(task)));
     Ok(())
+}
+
+fn new_id() -> String {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanos = since.map_or(0, |since| since.as_nanos());
+    format!("rejected-{nanos:x}-{:x}", std::process::id())
 }

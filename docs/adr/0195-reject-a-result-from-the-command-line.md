@@ -1,42 +1,32 @@
-# 195. Rejecting a result from the command line
+# 195. Reject a result from the command line
 
-Status: proposed, 2026-12-30. Adds to [ADR 0164](0164-failure-memory.md).
+Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md) and [ADR 0191](0191-report-and-read-failures-over-the-wire.md).
 
 ## Context
-
-An owner sometimes rejects the result of a task and wants that rejection kept with the
-failures. The server already has `report_failure` and the client has the connection code
-that the commands of a person use. The owner runs the command on the machine that can
-reach the server; it needs no new request or reply, so older clients are unaffected and an
-older server answers `unknown variant`.
+A task can be `done` and its result still be wrong. The person who sees that had no command
+to say so, and later sessions could not find out.
 
 ## Decision
-
-- `harbormaster reject-result <127.0.0.1:port> <task> <summary>` records one failure of
-  kind `rejected` through `report_failure`. `reject` is another name for the command.
-- The record has a new id `rejected-<nanos>-<process>-<counter>`, `claim_version` 0,
-  `author` `owner`, `ts` the command's clock, the given task and summary, and empty
-  `start_commit`, `fingerprint` and `files`, with no `parent`.
-- On success the command writes `rejected <task>: failure <id>` to stdout and exits 0.
-- An unknown task is the server's `no_such_task` refusal and writes nothing. A server that
-  is too old to know `report_failure` gives the common too-old message and writes nothing.
-  A broken connection after the request was sent says the failure may have been recorded.
-- The command changes no task. A failure record gives no permission and turns off no check.
+- `harbormaster reject-result <address> <task> <summary>` records a failure of the kind
+  `rejected` with the request `report_failure`, and prints its id. There is no new request.
+- `claim_version` is the version that the task has. A `done` task keeps the version of the claim
+  that finished it, so the record says whose result it was. The command reads the task first and
+  sends nothing if there is none.
+- `author` is `person`, since the server knows no names of people. The time is the server's.
+- The task does not change. If the answer is lost, the command says that the failure may have been
+  recorded.
 
 ## Rejected
-
-- A new request for rejections: `report_failure` already stores exactly this record, and a
-  new request would change the wire for no field that the command needs.
-- Changing the task state in the same command: the brief asks only to record the failure,
-  and a record is not permission to reopen or otherwise change a task.
-- Asking the owner for an author name: the command has no identity to take from the
-  machine, and `owner` says who ran it without pretending to name a person.
-- A deterministic id from the task and summary: two rejections of the same task with the
-  same words are two records, and a retry cannot tell them apart.
+- `owner` as the author: the owner of a task is the session that holds it, so the record would
+  read as if that session had written it.
+- 0 as the claim's version: nobody could tell which of several attempts was rejected.
+- A second name, `reject`: scripts would come to depend on both.
+- Opening the task again: a `done` task cannot be reopened, since tasks that waited for it may have
+  gone on ([ADR 0068](0068-a-task-can-be-cancelled.md)).
+- Refusing a task that is not `done`: a person may reject what a session has delivered before the
+  session has ended its claim.
 
 ## Consequences
-
-- Every run adds one permanent failure row when the task exists and the server knows
-  `report_failure`.
-- A connection lost after sending may have stored the record; the message says so, and
-  `list_failures` shows it.
+- Every run adds a record that nothing removes, also if it is the same one again.
+- Any client can send the same record, so `rejected` and `person` do not prove that a person did.
+- For a task that is not `done`, the version can be one that no claim had.

@@ -51,7 +51,9 @@ request to approve could come from the agent that wrote the lesson.
   person, the file keeps nobody out; it has to belong to a user that no agent runs as. The server
   checks only that not everybody can write it.
 - A claim of a task with a repo takes one more request, and up to 3 counts that are written to the
-  database.
+  database. On Turso, measured on one machine with a debug build, that request takes about 13 ms
+  with 3 lessons, and 20 ms if the file is as long as it may be. Lines of lessons that are gone
+  each cost a look into the database. The claim itself is as fast as before.
 - Anyone can send `show_lessons` and so raise the counts, as they can write anything else.
 - An approved lesson can still be wrong or harmful. The approval is only as good as the reading.
 - Whoever claims without `harbormaster-mcp` has to ask for the lessons and mark them.

@@ -50,12 +50,10 @@ fn main() {
         ["list-repos", _] => block_on(repos::list(text(1))),
         ["approve-lesson", _, _] => block_on(lesson::approve(text(1), text(2))),
         ["import-plan", _] => block_on(import::run(text(1))),
-        ["reject-result" | "reject", _, _, _] => {
-            block_on(reject::result(text(1), text(2), text(3)))
-        }
+        ["reject-result", _, _, _] => block_on(reject::result(text(1), text(2), text(3))),
         [
             "backup" | "restore" | "set-repo-limit" | "list-repos" | "approve-lesson"
-            | "import-plan" | "reject-result" | "reject",
+            | "import-plan" | "reject-result",
             ..,
         ]
         | []
