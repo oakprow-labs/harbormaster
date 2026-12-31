@@ -67,7 +67,8 @@ async fn the_output_that_is_kept_has_a_limit_and_a_file_in_the_folder() {
     let script = "echo first; head -c 3000000 /dev/zero; touch done";
     // Names that would leave the folder as a path, or that would share a file.
     let text = [r"pc/..", r"pc/a\b", "pc/a_b", "pc/A_b"]
-        .map(|name| shell(name, &work, script))
+        // One run for each, so that no second one writes to its file during the checks.
+        .map(|name| shell(name, &work, script) + "starts-per-task = 1\n")
         .concat();
     let waker = Waker::start(server, config(&text), &state);
     for (id, name) in [

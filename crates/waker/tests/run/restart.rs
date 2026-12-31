@@ -10,10 +10,10 @@ use harbormaster_client::Client;
 use harbormaster_waker::rules::{Board, SWITCH_TASK, decide};
 use harbormaster_waker::run::End;
 use harbormaster_waker::state::State;
-use harbormaster_waker::state_file::StateFile;
 
 use crate::place::{
-    Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, ping, shell, task, until,
+    Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, ping, shell, state_file, task,
+    until,
 };
 
 /// The program itself, which is ended if a test fails.
@@ -247,7 +247,7 @@ pub async fn leaves_its_number_to_another_program(scene: &mut Scene) -> Child {
     let mut other = Command::new("cat");
     other.stdin(Stdio::piped()).process_group(0);
     let other = other.spawn().unwrap();
-    let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+    let file = state_file(&scene.state).await;
     let mut state = file.load().unwrap();
     state.run_in_group("pc/alice", other.id());
     file.save(&state).unwrap();
@@ -272,7 +272,7 @@ pub async fn leaves_a_run_without_a_group(scene: &mut Scene) -> File {
 
 async fn write_start(scene: &mut Scene) {
     let config = config(&scene.text);
-    let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+    let file = state_file(&scene.state).await;
     let mut board = Board {
         switch_on: true,
         open_tasks: Vec::new(),

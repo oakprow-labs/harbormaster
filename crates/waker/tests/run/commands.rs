@@ -5,11 +5,11 @@ use std::process::Command;
 
 use harbormaster_client::Client;
 use harbormaster_waker::rules::SWITCH_TASK;
-use harbormaster_waker::state_file::StateFile;
 use serde_json::json;
 
 use crate::place::{
-    Folder, LEAVES_A_STUBBORN_ONE, Waker, board, config, is_running, server, task, until,
+    Folder, LEAVES_A_STUBBORN_ONE, LOCK_PAUSE, LOCK_TRIES, Waker, board, config, is_running,
+    server, state_file, task, until,
 };
 use crate::restart::{
     Program, Scene, WAITS, leaves_a_run_without_a_group, leaves_its_number_to_another_program,
@@ -18,6 +18,22 @@ use crate::scripted;
 
 /// Runs one command to its end: whether it went well, and all that it said.
 async fn command(args: &[&str]) -> (bool, String) {
+    let mut tries = 0;
+    loop {
+        let (well, said) = command_once(args).await;
+        // A lock that this process has let go of, as in `LOCK_TRIES`. `stop` is not tried
+        // again, as `stop --now` has to wait for the lock by itself.
+        if well || args[0] == "stop" || !said.contains(IN_USE) || tries == LOCK_TRIES {
+            return (well, said);
+        }
+        tries += 1;
+        tokio::time::sleep(LOCK_PAUSE).await;
+    }
+}
+
+const IN_USE: &str = "another waker uses this state file";
+
+async fn command_once(args: &[&str]) -> (bool, String) {
     let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
     let run = move || {
         let program = env!("CARGO_BIN_EXE_harbormaster-waker");
@@ -172,8 +188,9 @@ async fn only_a_start_by_a_person_undoes_a_stop() {
     well(&start).await;
     let _program = Program::start(scene.server, &scene.text, &scene.state);
     scene.runs(1).await;
-    let said = refused(&start).await;
-    assert!(said.contains("another waker uses"), "{said}");
+    // Here the lock is really held, so there is nothing to try again for.
+    let (well, said) = command_once(&start).await;
+    assert!(!well && said.contains("another waker uses"), "{said}");
 }
 
 #[tokio::test]
@@ -219,7 +236,7 @@ async fn stop_now_needs_no_waker_and_no_board() {
         let file = scene.work.0.join(name);
         until(name, || !is_running(&file)).await;
     }
-    let file = StateFile::open(&scene.state.0.join("state")).unwrap();
+    let file = state_file(&scene.state).await;
     assert!(file.load().unwrap().stopped());
 }
 
@@ -315,7 +332,7 @@ async fn stop_now_does_not_claim_more_than_the_process_groups() {
 #[tokio::test]
 async fn stop_now_asks_each_waker_that_takes_the_folder() {
     let (scene, folder) = (Scene::with("echo run >> runs").await, Folder::new());
-    let file = StateFile::open(&folder.0.join("state")).unwrap();
+    let file = state_file(&folder).await;
     let path = folder.0.to_str().unwrap();
     let args = ["stop", "--now", "127.0.0.1:9", path];
     let both = async {
@@ -357,6 +374,8 @@ async fn a_run_without_a_known_group_is_neither_forgotten_nor_taken_as_over() {
     let said = refused(&["stop", "--now", &scene.addr(), scene.folder()]).await;
     assert!(said.contains("pc/alice: its run has to be ended"), "{said}");
     assert!(said.contains("not every run here is surely over"), "{said}");
+    // Unlocking also frees the copies that a program being started has of the lock.
+    held.unlock().unwrap();
     drop(held);
     well(&forget).await;
 }
@@ -366,9 +385,17 @@ async fn a_run_without_a_known_group_is_neither_forgotten_nor_taken_as_over() {
 async fn a_status_beside_a_waker_does_not_tell_a_person_to_forget_a_run() {
     let mut scene = Scene::new().await;
     let mut other = leaves_its_number_to_another_program(&mut scene).await;
-    let _program = Program::start(scene.server, &scene.text, &scene.state);
+    let start = || Program::start(scene.server, &scene.text, &scene.state);
+    let mut program = start();
     until("the waker", || {
-        scene.state.read("said").contains("may be a run")
+        let ended = program.0.try_wait().unwrap();
+        let said = scene.state.read("said");
+        if let Some(status) = ended {
+            // It found a lock that this process has let go of, as in `LOCK_TRIES`.
+            assert!(said.trim_end().ends_with(IN_USE), "{status}: {said}");
+            program = start();
+        }
+        said.contains("may be a run")
     })
     .await;
     let status = scene.status().await;
