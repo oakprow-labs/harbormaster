@@ -1116,6 +1116,33 @@ async fn the_lessons_of_a_repo_are_listed_by_path_and_page_by_page() {
     }
 }
 
+/// A filter may ask for more paths than one lesson can name, and for some that none can.
+#[tokio::test]
+async fn a_lesson_filter_takes_any_paths_and_any_number_of_them() {
+    for place in Place::all("lessons_any_paths") {
+        let mut board = Snapshot::default();
+        for (id, paths) in [
+            ("a", vec![]),
+            ("b", vec!["last".into()]),
+            ("c", vec!["x".into()]),
+        ] {
+            board.lessons.push(Lesson::new(id, "f", "web", paths, "x"));
+        }
+        let s = place.store().await;
+        s.restore(&board, 1).await.unwrap();
+        let mut filter = LessonFilter::new("web");
+        filter.paths = (0..40).map(|i| format!("src/{i}.rs")).collect();
+        filter.paths.push("last".into());
+        let got = s.list_lessons_for(&filter).await.unwrap();
+        assert_eq!(got, board.lessons[..2], "{}", place.name());
+        for path in [String::new(), "a\0b".into(), "x".repeat(1025)] {
+            filter.paths = vec![path];
+            let got = s.list_lessons_for(&filter).await.unwrap();
+            assert_eq!(got, board.lessons[..1], "{}", place.name());
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_event_is_read_by_its_id() {
     for place in Place::all("event_by_id") {
