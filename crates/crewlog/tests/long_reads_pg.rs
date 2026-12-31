@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crewlog::{PgStore, Store};
+use crewlog::{FailureFilter, LessonFilter, PgStore, Store};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Executor};
 
@@ -62,6 +62,30 @@ async fn assert_in_turns<T, E: Debug>(
     );
 }
 
+/// Like [`assert_in_turns`], but the read reads `rows` rows and gives `shown` rows. It
+/// requires the first turn to have been given, which matters when `rows` is small.
+async fn assert_in_turns_showing<T, E: Debug>(
+    name: &str,
+    rows: usize,
+    shown: usize,
+    read: impl Future<Output = Result<T, E>>,
+    len: impl Fn(&T) -> usize,
+) {
+    let mut read = pin!(read);
+    let mut polls = 0;
+    let answer = poll_fn(|cx| {
+        polls += 1;
+        std::thread::sleep(Duration::from_millis(1));
+        read.as_mut().poll(cx)
+    });
+    assert_eq!(len(&answer.await.unwrap()), shown, "{name}");
+    eprintln!("{name}: {polls} polls for {rows} rows");
+    assert!(
+        (rows / 128 + 1..rows / 2).contains(&polls),
+        "{name}: {polls} polls for {rows} rows"
+    );
+}
+
 #[tokio::test]
 async fn a_read_of_many_rows_gives_way_between_them() {
     let Some((url, schema)) = url_and_schema() else {
@@ -99,6 +123,60 @@ async fn a_read_of_many_rows_gives_way_between_them() {
     assert_in_turns("snapshot_rows", 4 * ROWS, s.snapshot_rows(take), |()| {
         taken.load(Ordering::SeqCst)
     })
+    .await;
+
+    sql(&url, &format!("DROP SCHEMA {schema} CASCADE")).await;
+}
+
+#[tokio::test]
+async fn failure_memory_reads_give_way_between_rows() {
+    let Some((url, schema)) = url_and_schema() else {
+        return;
+    };
+    let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    s.migrate().await.unwrap();
+    let many = format!("generate_series(1, {ROWS}) i");
+    let fill = format!(
+        "SET search_path = {schema};
+         INSERT INTO failures (id, task, claim_version, kind, author, ts, start_commit,
+           fingerprint, summary, files, parent)
+           SELECT 'f' || i, 't1', 1, 'k', 'ann', i, '', '', 'x', '[]', NULL FROM {many};
+         INSERT INTO failure_events (id, failure, ts, what, author, result)
+           SELECT 'e' || i, 'f1', i, 'solved', 'ann', '' FROM {many};
+         INSERT INTO lessons (id, failure, repo, paths, text, state, times_shown,
+           times_failed_after, test)
+           SELECT 'l' || i, 'f1', 'web', '[\"a\"]', 'x', 'new', 0, 0, NULL FROM {many};"
+    );
+    sql(&url, &fill).await;
+
+    assert_in_turns("list_failures", ROWS, s.list_failures(), Vec::len).await;
+    assert_in_turns(
+        "list_failure_events",
+        ROWS,
+        s.list_failure_events("f1"),
+        Vec::len,
+    )
+    .await;
+    let mut recent = FailureFilter::default();
+    recent.limit = Some(200);
+    assert_in_turns_showing(
+        "list_recent_failures",
+        200,
+        200,
+        s.list_recent_failures(&recent),
+        Vec::len,
+    )
+    .await;
+    assert_in_turns("list_lessons", ROWS, s.list_lessons(), Vec::len).await;
+    let mut filter = LessonFilter::new("web");
+    filter.paths = vec!["missing".into()];
+    assert_in_turns_showing(
+        "list_lessons_for",
+        ROWS,
+        0,
+        s.list_lessons_for(&filter),
+        Vec::len,
+    )
     .await;
 
     sql(&url, &format!("DROP SCHEMA {schema} CASCADE")).await;

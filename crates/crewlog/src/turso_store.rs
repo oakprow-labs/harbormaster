@@ -2311,6 +2311,14 @@ mod tests {
         reads
     }
 
+    /// Polls `read` once, which must leave it waiting, and keeps it for later.
+    async fn begin_one<F: Future>(read: F) -> Pin<Box<F>> {
+        let mut read = Box::pin(read);
+        let polled = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx)));
+        assert!(polled.await.is_pending());
+        read
+    }
+
     #[test]
     fn a_read_that_never_ends_holds_up_no_other_request() {
         within_a_minute(async || {
@@ -2341,6 +2349,69 @@ mod tests {
                 let _lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
                 let got = s.list_recent_notes(&Default::default()).await.unwrap();
                 assert_eq!(got.len(), 1);
+            }
+        });
+    }
+
+    /// Failure memory follows the same split: the plain lists wait on the threads of the
+    /// lists, and the newest failures and the lessons of a repo on the threads of the
+    /// searches.
+    #[test]
+    fn failure_memory_lists_wait_on_the_right_kind_of_thread() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("failure-kinds").await {
+                s.insert_task("t", "work", 0).await.unwrap();
+                let failure = Failure::new("f", "t", 1, "k", "ann", 1, "x");
+                s.insert_failure(&failure).await.unwrap();
+                let event = FailureEvent::new("e", "f", 1, "solved", "ann", "");
+                s.insert_failure_event(&event).await.unwrap();
+                let lesson = Lesson::new("l", "f", "web", vec![], "text");
+                s.insert_lesson(&lesson).await.unwrap();
+
+                let recent_filter = FailureFilter {
+                    limit: Some(1),
+                    ..Default::default()
+                };
+                let mut lesson_filter = LessonFilter::new("web");
+                lesson_filter.limit = Some(1);
+
+                // With the searches busy, the plain lists answer and the search lists wait.
+                let searches = begin((0..100).map(|_| endless(&s, &s.searches))).await;
+                assert_eq!(
+                    s.list_failures().await.unwrap(),
+                    std::slice::from_ref(&failure)
+                );
+                assert_eq!(
+                    s.list_failure_events("f").await.unwrap(),
+                    std::slice::from_ref(&event)
+                );
+                assert_eq!(
+                    s.list_lessons().await.unwrap(),
+                    std::slice::from_ref(&lesson)
+                );
+                let recent = begin_one(s.list_recent_failures(&recent_filter)).await;
+                let lessons_for = begin_one(s.list_lessons_for(&lesson_filter)).await;
+                drop(searches);
+                assert_eq!(recent.await.unwrap(), std::slice::from_ref(&failure));
+                assert_eq!(lessons_for.await.unwrap(), std::slice::from_ref(&lesson));
+
+                // With the lists busy, the search lists answer and the plain lists wait.
+                let lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
+                assert_eq!(
+                    s.list_recent_failures(&recent_filter).await.unwrap(),
+                    std::slice::from_ref(&failure)
+                );
+                assert_eq!(
+                    s.list_lessons_for(&lesson_filter).await.unwrap(),
+                    std::slice::from_ref(&lesson)
+                );
+                let failures = begin_one(s.list_failures()).await;
+                let events = begin_one(s.list_failure_events("f")).await;
+                let lessons = begin_one(s.list_lessons()).await;
+                drop(lists);
+                assert_eq!(failures.await.unwrap(), std::slice::from_ref(&failure));
+                assert_eq!(events.await.unwrap(), std::slice::from_ref(&event));
+                assert_eq!(lessons.await.unwrap(), std::slice::from_ref(&lesson));
             }
         });
     }

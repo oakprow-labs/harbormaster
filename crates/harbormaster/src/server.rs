@@ -1250,6 +1250,56 @@ mod tests {
         }
     }
 
+    /// Failure and lesson lists are written in several turns too, not in one go.
+    #[tokio::test]
+    async fn failure_and_lesson_lists_are_written_in_several_turns() {
+        let failures: Vec<_> = (0..8)
+            .map(|i| Failure::new(format!("f{i}"), "t", 1, "k", "ann", i, "x".repeat(TURN)))
+            .collect();
+        let whole = json!({"failures": failures.iter().map(failure_json).collect::<Vec<_>>()});
+        let mut out = VecWriter::default();
+        let mut turns = 0;
+        {
+            let mut writing =
+                std::pin::pin!(write_list(&mut out, "failures", &failures, failure_json));
+            std::future::poll_fn(|cx| {
+                turns += 1;
+                writing.as_mut().poll(cx)
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(String::from_utf8(out.bytes).unwrap(), format!("{whole}\n"));
+        assert!(turns > 1, "the failure list was written in {turns} turn(s)");
+
+        let lessons: Vec<_> = (0..8)
+            .map(|i| {
+                Lesson::new(
+                    format!("l{i}"),
+                    "f",
+                    "web",
+                    vec!["a".repeat(TURN)],
+                    "x".repeat(TURN),
+                )
+            })
+            .collect();
+        let whole = json!({"lessons": lessons.iter().map(lesson_json).collect::<Vec<_>>()});
+        let mut out = VecWriter::default();
+        let mut turns = 0;
+        {
+            let mut writing =
+                std::pin::pin!(write_list(&mut out, "lessons", &lessons, lesson_json));
+            std::future::poll_fn(|cx| {
+                turns += 1;
+                writing.as_mut().poll(cx)
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(String::from_utf8(out.bytes).unwrap(), format!("{whole}\n"));
+        assert!(turns > 1, "the lesson list was written in {turns} turn(s)");
+    }
+
     /// A list is written as it is made, not only once every row is in memory.
     #[tokio::test]
     async fn a_list_is_written_before_all_its_rows_are_made() {

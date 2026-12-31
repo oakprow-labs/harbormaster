@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use crewlog::{Note, Snapshot, Store, Task, connect};
+use crewlog::{Failure, FailureFile, Lesson, Note, Snapshot, Store, Task, connect};
 use harbormaster::{Server, WriterQueue};
 use serde_json::{Value, json};
 
@@ -163,6 +163,123 @@ fn a_list_is_one_line_whatever_its_length() {
         text(json!({"op":"search_notes_pattern","pattern":"line%"})),
         notes
     );
+}
+
+/// Other requests are answered while a slow client reads none of a long list.
+fn others_are_answered_during_a_slow_reader(addr: SocketAddr, notes_before: i64) {
+    let mut other = Client::new(addr);
+    for i in 0..20 {
+        let task = other.ask(&json!({"op":"get_task","id":"t"}));
+        assert_eq!(task["task"]["title"], "work", "{task}");
+        let note = json!({"op":"insert_note_on_task","id":format!("s{i}"),"ts":0,
+            "author":"bob","kind":"k","body":"b","task":"t"});
+        assert_eq!(other.ask(&note), json!({"ok":true}));
+        assert_eq!(
+            other.ask(&json!({"op":"count_notes"}))["count"],
+            i + notes_before + 1
+        );
+        let tasks = other.ask(&json!({"op":"list_tasks"}));
+        assert_eq!(tasks["tasks"][0]["id"], "t", "{tasks}");
+    }
+}
+
+/// A board whose newest failures make a long reply.
+fn long_failure_board() -> Snapshot {
+    let mut board = Snapshot::default();
+    board.tasks.push(Task::new("t", "work"));
+    let files: Vec<_> = (0..32)
+        .map(|i| FailureFile::new(format!("{}{i:02}", "\"".repeat(1022)), "\"".repeat(200), 0))
+        .collect();
+    for i in 0..200 {
+        let mut failure =
+            Failure::new(format!("f{i:03}"), "t", 1, "k", "ann", i, "\"".repeat(1024));
+        failure.files = files.clone();
+        board.failures.push(failure);
+    }
+    board
+}
+
+/// A board whose lessons make a long reply.
+fn long_lesson_board() -> Snapshot {
+    let mut board = Snapshot::default();
+    board.tasks.push(Task::new("t", "work"));
+    board
+        .failures
+        .push(Failure::new("f", "t", 1, "k", "ann", 0, "x"));
+    let paths: Vec<_> = (0..32)
+        .map(|i| format!("{}{i:02}", "\"".repeat(1022)))
+        .collect();
+    for i in 0..200 {
+        let lesson = Lesson::new(
+            format!("l{i:03}"),
+            "f",
+            "web",
+            paths.clone(),
+            "\"".repeat(1000),
+        );
+        board.lessons.push(lesson);
+    }
+    board
+}
+
+/// Checks the whole slow reply is the long list of failures the board holds.
+fn check_long_failure_reply(mut slow: Client) {
+    let text = slow.line();
+    let reply: Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad slow reply: {e}: {text}"));
+    let failures = reply["failures"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no failures in the slow reply: {reply}"));
+    assert_eq!(failures.len(), 200, "{} failures", failures.len());
+    for (i, failure) in failures.iter().enumerate() {
+        let id = format!("f{:03}", 199 - i);
+        assert_eq!(failure["id"].as_str(), Some(id.as_str()), "{failure}");
+        assert_eq!(failure["summary"].as_str().unwrap().len(), 1024);
+        assert_eq!(failure["files"].as_array().unwrap().len(), 32);
+    }
+}
+
+/// Checks the whole slow reply is the long list of lessons the board holds.
+fn check_long_lesson_reply(mut slow: Client) {
+    let text = slow.line();
+    let reply: Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad slow reply: {e}: {text}"));
+    let lessons = reply["lessons"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no lessons in the slow reply: {reply}"));
+    assert_eq!(lessons.len(), 200, "{} lessons", lessons.len());
+    for (i, lesson) in lessons.iter().enumerate() {
+        let id = format!("l{i:03}");
+        assert_eq!(lesson["id"].as_str(), Some(id.as_str()), "{lesson}");
+        assert_eq!(lesson["text"].as_str().unwrap().len(), 1000);
+        assert_eq!(lesson["paths"].as_array().unwrap().len(), 32);
+    }
+}
+
+/// A client that asks for a long list of failures and reads none of it does not hold up
+/// others, and then gets the whole list.
+#[test]
+fn a_slow_reader_of_a_long_failure_list_does_not_hold_up_others() {
+    let (_folder, addr) = serve("slow-failures", "", &long_failure_board());
+    let mut slow = Client::new(addr);
+    slow.send(&json!({"op":"list_failures","limit":200}));
+    let first = slow.0.fill_buf().unwrap().to_vec();
+    assert!(!first.is_empty());
+    others_are_answered_during_a_slow_reader(addr, 0);
+    check_long_failure_reply(slow);
+}
+
+/// A client that asks for a long list of lessons and reads none of it does not hold up
+/// others, and then gets the whole list.
+#[test]
+fn a_slow_reader_of_a_long_lesson_list_does_not_hold_up_others() {
+    let (_folder, addr) = serve("slow-lessons", "", &long_lesson_board());
+    let mut slow = Client::new(addr);
+    slow.send(&json!({"op":"list_lessons","repo":"web","limit":200}));
+    let first = slow.0.fill_buf().unwrap().to_vec();
+    assert!(!first.is_empty());
+    others_are_answered_during_a_slow_reader(addr, 0);
+    check_long_lesson_reply(slow);
 }
 
 /// A client that asks for a long list and reads none of it does not hold up others.
