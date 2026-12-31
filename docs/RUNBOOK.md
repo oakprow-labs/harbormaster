@@ -147,6 +147,8 @@ sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormas
 
 It says how many tasks and notes it wrote, and how many repo limits, failures, failure events and lessons if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
 
+The server needs room for one backup in its directory for temporary files, `/tmp` unless `TMPDIR` in `/etc/harbormaster.env` names another. If `/tmp` is in memory (`findmnt /tmp` says `tmpfs`) and the board is large, name one on a disk. "cannot write the backup in ..." means that there is no room, or no right to write there.
+
 The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
 
 ### Check a backup

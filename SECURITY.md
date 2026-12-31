@@ -66,12 +66,13 @@ These are how harbormaster works today. They are not vulnerabilities to report:
   connect can use up its resources.
 - Not every size is bounded. The server reads request lines of at most 1 MiB,
   and `harbormaster-mcp` lines of at most 1 MiB from its standard input. But the server
-  reads and builds each reply in memory, however large the board is. The client library
+  reads each list and search into memory, however large the board is, and writes each backup
+  that somebody asks for to a temporary file of that size. The client library
   reads a reply of any length unless the caller sets `set_reply_limit`, and
   waits for it unless the caller puts a timeout around the call. The `harbormaster` commands
   that ask a server, and `harbormaster-mcp`, put no size limit on a reply, and
-  `harbormaster restore` puts no size limit on a backup file, which it reads into memory.
-  Running out of memory only because one of these is very large is not a report.
+  `harbormaster restore` puts no size limit on a backup file, most of which is in memory
+  when it goes into Turso. Running out of memory or disk only because one of these is very large is not a report.
 - Board text is not filtered. Whoever can write to the board can put text in
   front of the agents that read it, including text that tries to instruct them.
 - The database URL is on the server's command line, where local users can read
