@@ -703,7 +703,7 @@ mod unix {
     }
 
     #[test]
-    fn a_new_start_clears_left_over_from_a_failed_removal() {
+    fn a_removal_that_failed_is_not_finished_once_the_stream_is_there_again() {
         let folders = Folders::new("left-over-reset");
         folders.start("a", 1);
         fs::remove_file(folders.streams.join("a/stream.jsonl")).unwrap();
@@ -713,8 +713,7 @@ mod unix {
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(folders.raw("a"));
 
-        // A stream is there again before the next try: a new start must not
-        // carry left_over from the failed look.
+        // The stream is there again before the next try, so the run is followed.
         folders.start("a", 1);
         folders.end("a");
         assert!(look(&mut watch, LATEST_END + 310).is_empty());
