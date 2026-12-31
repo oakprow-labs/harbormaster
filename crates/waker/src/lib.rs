@@ -16,6 +16,8 @@ pub mod rules;
 pub mod run;
 pub mod state;
 pub mod state_file;
+#[cfg(unix)]
+mod streams;
 pub mod switch;
 #[cfg(unix)]
 mod waker;

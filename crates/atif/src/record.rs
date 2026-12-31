@@ -1,10 +1,10 @@
 //! The fields of a record that harbormaster uses. A field that is missing or
-//! has the wrong type reads as `None` or empty.
+//! has the wrong type reads as `None` or empty, and such a field is not written.
 
 use std::str::FromStr;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 /// A struct is read from an object only; serde would also take a list.
@@ -38,15 +38,23 @@ where
     })
 }
 
+/// Whether nothing is known of a field, so that it is not written.
+fn unknown<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 macro_rules! records {
     ($($(#[$doc:meta])* $name:ident {
         $($field:ident: $type:ty = $read:literal,)*
     })*) => {$(
         $(#[$doc])*
-        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
         #[serde(default)]
         pub struct $name {
-            $(#[serde(deserialize_with = $read)] pub $field: $type,)*
+            $(
+                #[serde(deserialize_with = $read, skip_serializing_if = "unknown")]
+                pub $field: $type,
+            )*
         }
     )*};
 }
@@ -137,6 +145,7 @@ records! {
     }
     FilePath {
         path: Option<String> = "lenient",
+        operation: Option<String> = "lenient",
     }
     FileMove {
         source: Option<String> = "lenient",

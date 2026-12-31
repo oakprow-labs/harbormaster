@@ -12,6 +12,8 @@ mod place;
 mod restart;
 #[cfg(unix)]
 mod scripted;
+#[cfg(unix)]
+mod streams;
 
 /// Without process groups a run could not be ended whole.
 #[cfg(not(unix))]

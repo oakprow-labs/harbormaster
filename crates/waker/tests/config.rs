@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use harbormaster_waker::config::{Config, Limits};
+use harbormaster_waker::config::{Config, Limits, Stream};
 
 const PROGRAM: &str = if cfg!(windows) {
     r"C:\bin\agent.exe"
@@ -233,4 +233,40 @@ fn one_session_of_a_machine_takes_its_tasks() {
         "line 4: another session has `machine-tasks = yes` for this machine"
     );
     assert!(Config::parse(&(session("pc/a") + &session("pc2/b"))).is_ok());
+}
+
+#[test]
+fn a_session_can_ask_for_its_stream_to_be_kept() {
+    let text = format!(
+        "streams = {PROGRAM}\n[pc/a]\nprogram = {PROGRAM}\nstream = claude\n\
+         [pc/b]\nprogram = {PROGRAM}\n"
+    );
+    let config = Config::parse(&text).unwrap();
+    assert_eq!(config.streams, Some(PathBuf::from(PROGRAM)));
+    assert_eq!(config.sessions[0].stream, Some(Stream::Claude));
+    assert_eq!(config.sessions[1].stream, None);
+    let without = Config::parse(&format!("[pc/a]\nprogram = {PROGRAM}")).unwrap();
+    assert_eq!((without.streams, without.sessions[0].stream), (None, None));
+}
+
+#[test]
+fn a_stream_needs_a_known_kind_and_a_whole_path_for_the_streams() {
+    let session = format!("[pc/a]\nprogram = {PROGRAM}\n");
+    assert_eq!(
+        error(&format!("{session}stream = claude")),
+        "line 1: \"pc/a\" has `stream`, which needs `streams` at the top"
+    );
+    assert_eq!(
+        error(&format!("streams = {PROGRAM}\n{session}stream = Claude")),
+        "line 4: `stream` is claude"
+    );
+    assert_eq!(
+        error(&format!("streams = raw\n{session}")),
+        "line 1: `streams` is a whole path, not \"raw\""
+    );
+    assert_eq!(
+        error_in_session(&format!("streams = {PROGRAM}")),
+        "line 3: \"streams\" is not a key that is known here"
+    );
+    assert!(Config::parse(&format!("streams = {PROGRAM}\n{session}")).is_ok());
 }

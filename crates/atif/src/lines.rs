@@ -1,5 +1,7 @@
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 
+const KEPT_BYTES: usize = 64 << 10;
+
 /// One line, and the byte position at which it starts.
 #[derive(Debug)]
 pub enum Line<'a> {
@@ -31,12 +33,36 @@ impl<R: Read> Lines<R> {
         }
     }
 
+    pub fn get_mut(&mut self) -> &mut R {
+        self.input.get_mut()
+    }
+
+    /// The last line, if it has not ended, as far as [`Lines::next_line`] has
+    /// read it.
+    pub fn unfinished(&self) -> Option<Line<'_>> {
+        (!self.ended && self.length > 0).then(|| self.current())
+    }
+
+    fn current(&self) -> Line<'_> {
+        let at = self.at;
+        if self.length > self.limit as u64 {
+            Line::TooLong { at }
+        } else {
+            Line::Whole {
+                at,
+                bytes: &self.line,
+            }
+        }
+    }
+
     /// `None` means that no further line has ended yet.
     pub fn next_line(&mut self) -> io::Result<Option<Line<'_>>> {
         if self.ended {
             self.at += self.length + 1;
             self.length = 0;
             self.line.clear();
+            // One long line must not stay taken for as long as this lives.
+            self.line.shrink_to(KEPT_BYTES);
             self.ended = false;
         }
         while !self.ended {
@@ -58,15 +84,7 @@ impl<R: Read> Lines<R> {
             self.ended = end.is_some();
             self.input.consume(used);
         }
-        let at = self.at;
-        Ok(Some(if self.length > self.limit as u64 {
-            Line::TooLong { at }
-        } else {
-            Line::Whole {
-                at,
-                bytes: &self.line,
-            }
-        }))
+        Ok(Some(self.current()))
     }
 }
 
@@ -81,5 +99,15 @@ mod tests {
             let _ = lines.next_line().unwrap();
             assert_eq!(lines.line.capacity(), 0);
         }
+    }
+
+    #[test]
+    fn a_long_line_does_not_stay_taken() {
+        let mut input = vec![b'a'; 1 << 20];
+        input.push(b'\n');
+        let mut lines = Lines::new(&input[..], 2 << 20);
+        let _ = lines.next_line().unwrap();
+        assert!(lines.next_line().unwrap().is_none());
+        assert!(lines.line.capacity() <= KEPT_BYTES);
     }
 }

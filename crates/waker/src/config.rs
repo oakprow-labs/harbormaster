@@ -12,6 +12,9 @@
 //!
 //! An `arg` line is one argument, spaces included: no shell ever reads it. A line that
 //! starts with `#` is a comment.
+//!
+//! `stream = claude` in a session's part keeps what its agent prints, in the folder that
+//! `streams` at the top names.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -29,6 +32,8 @@ pub struct Config {
     pub poll: Duration,
     /// How many runs all sessions together may have in any 60 minutes.
     pub runs_per_hour: u32,
+    /// Where the streams of the sessions that have one are kept.
+    pub streams: Option<PathBuf>,
     /// In the order of the file; at least one.
     pub sessions: Vec<Session>,
 }
@@ -43,6 +48,8 @@ pub struct Session {
     pub dir: Option<PathBuf>,
     /// Whether a task for the bare machine starts this session.
     pub machine_tasks: bool,
+    /// What its agent prints, if that is to be kept.
+    pub stream: Option<Stream>,
     pub limits: Limits,
 }
 
@@ -51,6 +58,14 @@ impl Session {
     pub fn machine(&self) -> &str {
         self.name.split('/').next().unwrap_or_default()
     }
+}
+
+/// The kind of what an agent prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Stream {
+    /// The line by line JSON of Claude Code.
+    Claude,
 }
 
 /// The limits of one session.
@@ -147,10 +162,16 @@ impl Config {
 
         let poll = general.number("poll-seconds", 2..=3600)?.unwrap_or(10);
         let runs_per_hour = general.number("runs-per-hour", 0..=1000)?.unwrap_or(20);
+        let streams = general.path("streams")?;
         general.nothing_left()?;
         let mut listed = Vec::new();
         for (line, name, keys) in sessions {
             let session = session(line, name, keys)?;
+            if session.stream.is_some() && streams.is_none() {
+                let name = shown(&session.name);
+                let message = format!("{name} has `stream`, which needs `streams` at the top");
+                return Err(ConfigError { line, message });
+            }
             if session.machine_tasks
                 && listed
                     .iter()
@@ -170,6 +191,7 @@ impl Config {
         Ok(Self {
             poll: Duration::from_secs(poll.into()),
             runs_per_hour,
+            streams,
             sessions: listed,
         })
     }
@@ -195,6 +217,14 @@ fn session(line: usize, name: String, mut keys: Keys) -> Result<Session, ConfigE
                 return Err(ConfigError { line, message });
             }
         },
+    };
+    let stream = match keys.take("stream") {
+        None => None,
+        Some((_, value)) if value == "claude" => Some(Stream::Claude),
+        Some((line, _)) => {
+            let message = "`stream` is claude".into();
+            return Err(ConfigError { line, message });
+        }
     };
     let usual = Limits::default();
     let limits = Limits {
@@ -222,6 +252,7 @@ fn session(line: usize, name: String, mut keys: Keys) -> Result<Session, ConfigE
         args,
         dir,
         machine_tasks,
+        stream,
         limits,
     })
 }

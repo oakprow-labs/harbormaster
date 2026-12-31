@@ -7,7 +7,7 @@ readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Reads ATIF 2 events logs of agent runs"
+description = "Reads and writes ATIF 2 events logs of agent runs"
 
 [lints]
 workspace = true
