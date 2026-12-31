@@ -4,7 +4,8 @@
 use std::fmt::Debug;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crewlog::{PgStore, Store};
@@ -86,6 +87,17 @@ async fn a_read_of_many_rows_gives_way_between_them() {
     // All five tables have to give way to reach this many polls.
     assert_in_turns("snapshot", 5 * ROWS, s.snapshot(), |b| {
         b.tasks.len() + b.notes.len() + b.links.len() + b.task_ends.len() + b.repo_limits.len()
+    })
+    .await;
+    // The links come with their tasks, and these have none.
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&taken);
+    let take = move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    };
+    assert_in_turns("snapshot_rows", 4 * ROWS, s.snapshot_rows(take), |()| {
+        taken.load(Ordering::SeqCst)
     })
     .await;
 

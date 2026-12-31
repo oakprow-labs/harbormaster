@@ -100,6 +100,10 @@ async fn every_read_that_grows_with_the_board_leaves_the_callers_thread() {
                 leaves_this_thread(|| db.list_tasks(Some("open"))).await,
             ),
             ("snapshot", leaves_this_thread(|| db.snapshot()).await),
+            (
+                "rows",
+                leaves_this_thread(|| db.snapshot_rows(|_| Ok(()))).await,
+            ),
         ];
         for (read, left) in left {
             assert!(left, "{}: {read}", board.name());

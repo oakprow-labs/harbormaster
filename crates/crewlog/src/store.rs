@@ -1,6 +1,5 @@
+use std::cmp::Ordering;
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{Failure, FailureEvent, Lesson};
 
@@ -294,13 +293,14 @@ pub struct Snapshot {
     pub lessons: Vec<Lesson>,
 }
 
-/// One row of a board as a backup carries it, in the order a snapshot gives them.
+/// A row of a board. Those of a whole board come in the order of its fields in [`Snapshot`],
+/// and those of one kind in the order that is given there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SnapshotRow {
-    /// A task and the ids of its blockers.
     Task {
         task: Task,
+        /// The ids of its blockers, in the order of their bytes.
         blocked_by: Vec<String>,
     },
     Note(Note),
@@ -311,9 +311,40 @@ pub enum SnapshotRow {
     Lesson(Lesson),
 }
 
+/// What decides the place of a row in a board.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Place<'a> {
+    Task(&'a str),
+    Note(i64, &'a str),
+    RepoLimit(&'a str),
+    TaskEnd(&'a str, i64),
+    Failure(&'a str),
+    FailureEvent(&'a str, i64, [&'a str; 4]),
+    Lesson(&'a str),
+}
+
 impl SnapshotRow {
-    /// Refuses what a restore refuses in this row.
-    pub fn check(&self) -> Result<(), Error> {
+    /// Whether this row comes before `other` in a board, or after it.
+    pub fn order(&self, other: &Self) -> Ordering {
+        self.place().cmp(&other.place())
+    }
+
+    fn place(&self) -> Place<'_> {
+        match self {
+            Self::Task { task, .. } => Place::Task(&task.id),
+            Self::Note(n) => Place::Note(n.ts, &n.id),
+            Self::RepoLimit(l) => Place::RepoLimit(&l.repo),
+            Self::TaskEnd(e) => Place::TaskEnd(&e.task, e.version),
+            Self::Failure(f) => Place::Failure(&f.id),
+            Self::FailureEvent(e) => {
+                Place::FailureEvent(&e.failure, e.ts, [&e.what, &e.author, &e.result, &e.id])
+            }
+            Self::Lesson(l) => Place::Lesson(&l.id),
+        }
+    }
+
+    /// Refuses what a restore refuses in this row, as `check_board` does for a board.
+    fn check(&self) -> Result<(), Error> {
         match self {
             Self::Task { task, .. } => crate::check_stored(task),
             Self::RepoLimit(l) => crate::check_limit(l.max_claims),
@@ -324,117 +355,72 @@ impl SnapshotRow {
         }
     }
 
-    /// The row as a restore at `now` stores it.
-    pub fn restored(self, now: i64) -> Self {
-        match self {
-            Self::Task {
-                mut task,
-                blocked_by,
-            } => {
-                if task.state != "done" {
-                    task.version = task.version.saturating_add(1).max(now.saturating_mul(1000));
-                }
-                Self::Task { task, blocked_by }
-            }
-            other => other,
+    /// The row as a restore at `now` stores it and as it is read back.
+    fn restored(mut self, now: i64) -> Self {
+        if let Self::Task { task, blocked_by } = &mut self {
+            raise_version(task, now);
+            blocked_by.sort();
         }
-    }
-
-    /// Adds this row to a board.
-    pub fn add_to(self, board: &mut Snapshot) {
-        match self {
-            Self::Task { task, blocked_by } => {
-                board
-                    .links
-                    .extend(blocked_by.into_iter().map(|b| Link::new(&task.id, b)));
-                board.tasks.push(task);
-            }
-            Self::Note(n) => board.notes.push(n),
-            Self::RepoLimit(l) => board.repo_limits.push(l),
-            Self::TaskEnd(e) => board.task_ends.push(e),
-            Self::Failure(f) => board.failures.push(f),
-            Self::FailureEvent(e) => board.failure_events.push(e),
-            Self::Lesson(l) => board.lessons.push(l),
-        }
+        self
     }
 }
 
-/// Rows of a board, streamed in the order of a snapshot.
-pub struct SnapshotRows {
-    rx: tokio::sync::mpsc::Receiver<Result<SnapshotRow, Error>>,
-    finished: Arc<AtomicBool>,
-}
-
-impl SnapshotRows {
-    pub(crate) fn from_channel(
-        rx: tokio::sync::mpsc::Receiver<Result<SnapshotRow, Error>>,
-        finished: Arc<AtomicBool>,
-    ) -> Self {
-        Self { rx, finished }
-    }
-
-    /// The next row, or `None` after the last. A database error comes as `Some(Err(_))`.
-    pub async fn next(&mut self) -> Option<Result<SnapshotRow, Error>> {
-        match self.rx.recv().await {
-            Some(row) => Some(row),
-            None if self.finished.load(Ordering::Acquire) => None,
-            None => Some(Err(Error::Backend(
-                "the database stopped before the snapshot ended".into(),
-            ))),
-        }
-    }
-}
-
-/// Where a streaming restore reads its rows, and how it starts again for the read-back.
+/// Where [`Store::restore_rows`] gets the rows of a board. It reads all of them several
+/// times. An error is the text of [`Error::Backend`].
 pub trait RestoreRows: Send {
+    /// The next row, or `None` after the last.
     fn next_row(&mut self) -> Result<Option<SnapshotRow>, String>;
+    /// Goes back to the first row.
     fn rewind(&mut self) -> Result<(), String>;
 }
 
-/// What a streaming restore expects next from its source.
-pub(crate) struct Expected<'a> {
+/// The rows of a restore as they are stored, from the first on.
+pub(crate) struct Restored<'a> {
     rows: &'a mut dyn RestoreRows,
     now: i64,
 }
 
-/// Checks every row of a source before the database is touched.
-pub(crate) fn check_source(rows: &mut dyn RestoreRows) -> Result<(), Error> {
-    rows.rewind().map_err(Error::Backend)?;
-    loop {
-        match rows.next_row() {
-            Ok(Some(row)) => row.check()?,
-            Ok(None) => return Ok(()),
-            Err(e) => return Err(Error::Backend(e)),
+impl<'a> Restored<'a> {
+    /// Refuses rows that cannot be restored. Nothing may be made in the database before.
+    pub(crate) fn checked(rows: &'a mut dyn RestoreRows, now: i64) -> Result<Self, Error> {
+        rows.rewind().map_err(Error::Backend)?;
+        let mut last: Option<SnapshotRow> = None;
+        while let Some(row) = rows.next_row().map_err(Error::Backend)? {
+            row.check()?;
+            if last.is_some_and(|last| last.order(&row).is_gt()) {
+                let message = "the rows are not in the order of a board";
+                return Err(crate::invalid(message.into()));
+            }
+            last = Some(row);
+        }
+        Ok(Self { rows, now })
+    }
+
+    pub(crate) fn rewind(&mut self) -> Result<(), Error> {
+        self.rows.rewind().map_err(Error::Backend)
+    }
+
+    pub(crate) fn next(&mut self) -> Result<Option<SnapshotRow>, Error> {
+        let row = self.rows.next_row().map_err(Error::Backend)?;
+        Ok(row.map(|row| row.restored(self.now)))
+    }
+
+    /// Compares the next row, or the end, with what the database gave.
+    pub(crate) fn expect(&mut self, stored: Option<&SnapshotRow>) -> Result<(), Error> {
+        if self.next()?.as_ref() == stored {
+            Ok(())
+        } else {
+            Err(crate::not_as_written())
         }
     }
 }
 
-impl<'a> Expected<'a> {
-    pub(crate) fn new(rows: &'a mut dyn RestoreRows, now: i64) -> Self {
-        Self { rows, now }
-    }
-
-    fn next(&mut self) -> Result<Option<SnapshotRow>, Error> {
-        Ok(self
-            .rows
-            .next_row()
-            .map_err(Error::Backend)?
-            .map(|row| row.restored(self.now)))
-    }
-
-    pub(crate) fn expect(&mut self, actual: SnapshotRow) -> Result<(), Error> {
-        match self.next()? {
-            Some(want) if want == actual => Ok(()),
-            _ => Err(crate::not_as_written()),
-        }
-    }
-
-    pub(crate) fn done(&mut self) -> Result<(), Error> {
-        if self.next()?.is_some() {
-            Err(crate::not_as_written())
-        } else {
-            Ok(())
-        }
+/// Makes every claim from before a restore at `now` count no longer.
+fn raise_version(t: &mut Task, now: i64) {
+    // A done task stays done, so no number was given after its last. A failed
+    // or cancelled one may have been reopened and claimed since the backup.
+    if t.state != "done" {
+        t.version = t.version.saturating_add(1).max(now.saturating_mul(1000));
     }
 }
 
@@ -443,11 +429,7 @@ impl Snapshot {
     pub(crate) fn restored(&self, now: i64) -> Self {
         let mut board = self.clone();
         for t in &mut board.tasks {
-            // A done task stays done, so no number was given after its last. A failed
-            // or cancelled one may have been reopened and claimed since the backup.
-            if t.state != "done" {
-                t.version = t.version.saturating_add(1).max(now.saturating_mul(1000));
-            }
+            raise_version(t, now);
         }
         board.tasks.sort_by(|a, b| a.id.cmp(&b.id));
         board
@@ -637,8 +619,18 @@ pub trait Store {
     /// Every row of the board with every column, read in one transaction (ADR 0063).
     /// All of it is held in memory, and the transaction is over when this returns.
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
-    /// The rows of a snapshot, one at a time, in the same order and from one transaction.
-    fn snapshot_rows(&self) -> impl Future<Output = Result<SnapshotRows, Error>> + Send;
+    /// Reads the board as [`snapshot`](Self::snapshot) does, but gives it to `take` row by
+    /// row, so that only a few rows are in memory. A link of a task that has no row is left
+    /// out. The transaction is open until `take` has had the last row, and it holds up
+    /// checkpoints and a connection or a thread of the store. So `take` must not wait for
+    /// something slow, such as a network; it runs where it may block for a moment.
+    ///
+    /// An error of `take` ends the read and comes back. After any error, `take` may have had
+    /// some of the rows.
+    fn snapshot_rows(
+        &self,
+        take: impl FnMut(SnapshotRow) -> Result<(), Error> + Send + 'static,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
     /// Puts `board` in an empty database, all of it or nothing, and makes the tables if
     /// they are missing. A database that has a task, a note, a limit, a link or a record of
     /// an ended task is left as it is and gives `Error::Refused` with the code `not_empty`
@@ -654,8 +646,9 @@ pub trait Store {
     /// On Postgres this takes the lock that `migrate` takes, with the same errors.
     fn restore(&self, board: &Snapshot, now: i64)
     -> impl Future<Output = Result<(), Error>> + Send;
-    /// [`restore`](Self::restore) from rows read one at a time. A damaged or changed
-    /// source leaves the database as it was.
+    /// [`restore`](Self::restore) of rows that are read one at a time, in the order of a
+    /// [`SnapshotRow`]. Rows that could not be restored or are in another order are refused
+    /// before anything is made. If `rows` gives an error or other rows later, nothing is kept.
     fn restore_rows(
         &self,
         rows: &mut dyn RestoreRows,
@@ -821,29 +814,4 @@ pub trait Store {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn snapshot_rows_that_stop_early_are_an_error() {
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
-        let finished = Arc::new(AtomicBool::new(false));
-        let mut rows = SnapshotRows::from_channel(rx, Arc::clone(&finished));
-        drop(tx);
-        assert!(matches!(rows.next().await, Some(Err(_))));
-
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
-        let finished = Arc::new(AtomicBool::new(false));
-        let mut rows = SnapshotRows::from_channel(rx, Arc::clone(&finished));
-        tx.send(Ok(SnapshotRow::Note(Note::new("n", 1, "a", "k", "b"))))
-            .await
-            .unwrap();
-        finished.store(true, Ordering::Release);
-        drop(tx);
-        assert!(matches!(rows.next().await, Some(Ok(_))));
-        assert!(rows.next().await.is_none());
-    }
 }

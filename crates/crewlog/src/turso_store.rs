@@ -5,18 +5,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{RwLock, RwLockReadGuard, mpsc, oneshot};
+use tokio::sync::{Mutex, RwLock, RwLockReadGuard, oneshot};
 use turso::transaction::{Transaction, TransactionBehavior};
-use turso::{Connection, Database, Row, Value};
+use turso::{Connection, Database, Row, Statement, Value};
 
 use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Expected, Failure, FailureEvent, INDEXES, Lesson, Link,
-    NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
-    RestoreRows, Snapshot, SnapshotRow, SnapshotRows, Store, Task, TaskEnd, check_source, failures,
-    json, links,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
+    NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, RestoreRows,
+    Restored, Snapshot, SnapshotRow, Store, Task, TaskEnd, failures, json, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -1203,322 +1202,150 @@ async fn check_empty(conn: &Connection) -> Result<Result<(), Error>, turso::Erro
     ]))
 }
 
+/// What reads every table but `tasks` and `task_blockers`, in the order of a board.
+fn other_rows() -> [String; 6] {
+    [
+        format!("SELECT {NOTE} FROM notes ORDER BY ts, id"),
+        "SELECT repo, max_claims FROM repo_limits ORDER BY repo".into(),
+        "SELECT task, version, state, owner, ended_at FROM task_ends ORDER BY task, version".into(),
+        format!("SELECT {FAILURE} FROM failures ORDER BY id"),
+        format!(
+            "SELECT {FAILURE_EVENT} FROM failure_events
+             ORDER BY failure, ts, what, author, result, id"
+        ),
+        format!("SELECT {LESSON} FROM lessons ORDER BY id"),
+    ]
+}
+
 async fn read_board(conn: &Connection) -> Result<Snapshot, turso::Error> {
     let tasks = format!("SELECT {TASK}, brief FROM tasks ORDER BY id");
-    let notes = format!("SELECT {NOTE} FROM notes ORDER BY ts, id");
-    let limits = "SELECT repo, max_claims FROM repo_limits ORDER BY repo";
     let links = "SELECT task, blocker FROM task_blockers ORDER BY task, blocker";
-    let ends = "SELECT task, version, state, owner, ended_at FROM task_ends
-         ORDER BY task, version";
-    let failures = format!("SELECT {FAILURE} FROM failures ORDER BY id");
-    let events = format!(
-        "SELECT {FAILURE_EVENT} FROM failure_events
-         ORDER BY failure, ts, what, author, result, id"
-    );
-    let lessons = format!("SELECT {LESSON} FROM lessons ORDER BY id");
+    let [notes, limits, ends, failures, events, lessons] = other_rows();
     Ok(Snapshot {
         tasks: fetch(conn, &tasks, vec![], stored_task).await?,
         notes: fetch(conn, &notes, vec![], note).await?,
-        repo_limits: fetch(conn, limits, vec![], repo_limit).await?,
+        repo_limits: fetch(conn, &limits, vec![], repo_limit).await?,
         links: fetch(conn, links, vec![], link).await?,
-        task_ends: fetch(conn, ends, vec![], task_end).await?,
+        task_ends: fetch(conn, &ends, vec![], task_end).await?,
         failures: fetch(conn, &failures, vec![], failure).await?,
         failure_events: fetch(conn, &events, vec![], failure_event).await?,
         lessons: fetch(conn, &lessons, vec![], lesson).await?,
     })
 }
 
-fn task_with_blocker(row: &Row) -> Result<(Task, Option<String>), turso::Error> {
-    let task = stored_task(row)?;
-    let blocker = nullable(row.get_value(12)?, text)?;
-    Ok((task, blocker))
-}
+type Take<'a> = &'a mut (dyn FnMut(SnapshotRow) -> Result<(), Error> + Send);
 
-async fn send_snapshot_rows(
-    conn: &Connection,
-    tx: &mpsc::Sender<Result<SnapshotRow, Error>>,
-) -> Result<bool, Error> {
-    let sql = "SELECT t.id, t.title, t.state, t.owner, t.version, t.lease_until,
-         t.repo, t.assignee, t.created_by, t.created_at, t.updated_at, t.brief, b.blocker
-         FROM tasks t LEFT JOIN task_blockers b ON b.task = t.id
-         ORDER BY t.id, b.blocker";
-    let mut rows = conn.query(sql, ()).await.map_err(backend)?;
-    let mut current: Option<(Task, Vec<String>)> = None;
-    while let Some(row) = rows.next().await.map_err(backend)? {
-        let (task, blocker) = task_with_blocker(&row).map_err(backend)?;
-        if let Some((cur, blockers)) = &mut current {
-            if cur.id == task.id {
-                if let Some(b) = blocker {
-                    blockers.push(b);
-                }
-                continue;
-            }
-            let (cur, blockers) = current.take().unwrap();
-            if tx
-                .send(Ok(SnapshotRow::Task {
-                    task: cur,
-                    blocked_by: blockers,
-                }))
-                .await
-                .is_err()
-            {
-                return Ok(false);
-            }
+type ReadRow = fn(&Row) -> Result<SnapshotRow, turso::Error>;
+
+/// Gives `take` each row of the board in turn, until it gives an error.
+async fn each_row(conn: &Connection, take: Take<'_>) -> Work<()> {
+    let sql = format!(
+        "SELECT {TASK}, brief, k.blocker FROM tasks
+         LEFT JOIN task_blockers k ON k.task = tasks.id ORDER BY id, k.blocker"
+    );
+    let mut rows = conn.query(&sql, ()).await?;
+    let mut last: Option<(Task, Vec<String>)> = None;
+    while let Some(row) = rows.next().await? {
+        let (task, blocker) = (stored_task(&row)?, nullable(row.get_value(12)?, text)?);
+        if let Some((_, blocked_by)) = last.as_mut().filter(|(t, _)| t.id == task.id) {
+            blocked_by.extend(blocker);
+        } else if let Some((task, blocked_by)) = last.replace((task, Vec::from_iter(blocker)))
+            && let Err(e) = take(SnapshotRow::Task { task, blocked_by })
+        {
+            return Ok(Err(e));
         }
-        current = Some((task, blocker.into_iter().collect()));
     }
-    if let Some((task, blocked_by)) = current
-        && tx
-            .send(Ok(SnapshotRow::Task { task, blocked_by }))
-            .await
-            .is_err()
+    if let Some((task, blocked_by)) = last
+        && let Err(e) = take(SnapshotRow::Task { task, blocked_by })
     {
-        return Ok(false);
+        return Ok(Err(e));
     }
-    let queries = [
-        format!("SELECT {NOTE} FROM notes ORDER BY ts, id"),
-        "SELECT repo, max_claims FROM repo_limits ORDER BY repo".into(),
-        "SELECT task, version, state, owner, ended_at FROM task_ends ORDER BY task, version".into(),
-        format!("SELECT {FAILURE} FROM failures ORDER BY id"),
-        format!(
-            "SELECT {FAILURE_EVENT} FROM failure_events
-             ORDER BY failure, ts, what, author, result, id"
-        ),
-        format!("SELECT {LESSON} FROM lessons ORDER BY id"),
+    let read: [ReadRow; 6] = [
+        |r| note(r).map(SnapshotRow::Note),
+        |r| repo_limit(r).map(SnapshotRow::RepoLimit),
+        |r| task_end(r).map(SnapshotRow::TaskEnd),
+        |r| failure(r).map(SnapshotRow::Failure),
+        |r| failure_event(r).map(SnapshotRow::FailureEvent),
+        |r| lesson(r).map(SnapshotRow::Lesson),
     ];
-    for (index, sql) in queries.iter().enumerate() {
-        let mut rows = conn.query(sql, ()).await.map_err(backend)?;
-        while let Some(row) = rows.next().await.map_err(backend)? {
-            let item = match index {
-                0 => SnapshotRow::Note(note(&row).map_err(backend)?),
-                1 => SnapshotRow::RepoLimit(repo_limit(&row).map_err(backend)?),
-                2 => SnapshotRow::TaskEnd(task_end(&row).map_err(backend)?),
-                3 => SnapshotRow::Failure(failure(&row).map_err(backend)?),
-                4 => SnapshotRow::FailureEvent(failure_event(&row).map_err(backend)?),
-                _ => SnapshotRow::Lesson(lesson(&row).map_err(backend)?),
-            };
-            if tx.send(Ok(item)).await.is_err() {
-                return Ok(false);
+    for (sql, read) in other_rows().iter().zip(read) {
+        let mut rows = conn.query(sql, ()).await?;
+        while let Some(row) = rows.next().await? {
+            if let Err(e) = take(read(&row)?) {
+                return Ok(Err(e));
             }
         }
     }
-    Ok(true)
+    Ok(Ok(()))
 }
 
-struct TursoInserts {
-    task: turso::Statement,
-    link: turso::Statement,
-    note: turso::Statement,
-    limit: turso::Statement,
-    end: turso::Statement,
-    failure: turso::Statement,
-    event: turso::Statement,
-    lesson: turso::Statement,
+/// The statements that write the rows of a board.
+struct Inserts {
+    task: Statement,
+    link: Statement,
+    note: Statement,
+    repo_limit: Statement,
+    task_end: Statement,
+    failure: Statement,
+    failure_event: Statement,
+    lesson: Statement,
 }
 
-impl TursoInserts {
+impl Inserts {
     async fn new(conn: &Connection) -> Result<Self, turso::Error> {
+        let task = format!(
+            "INSERT INTO tasks ({TASK}, brief)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        );
+        let note = format!("INSERT INTO notes ({NOTE}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+        let task_end = "INSERT INTO task_ends (task, version, state, owner, ended_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)";
+        let failure = format!(
+            "INSERT INTO failures ({FAILURE})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+        );
+        let event =
+            format!("INSERT INTO failure_events ({FAILURE_EVENT}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
+        let lesson =
+            format!("INSERT INTO lessons ({LESSON}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
         Ok(Self {
-            task: conn
-                .prepare_cached(format!(
-                    "INSERT INTO tasks ({TASK}, brief)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
-                ))
-                .await?,
+            task: conn.prepare(task).await?,
             link: conn
-                .prepare_cached("INSERT INTO task_blockers (task, blocker) VALUES (?1, ?2)")
+                .prepare("INSERT INTO task_blockers (task, blocker) VALUES (?1, ?2)")
                 .await?,
-            note: conn
-                .prepare_cached(format!(
-                    "INSERT INTO notes ({NOTE}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
-                ))
+            note: conn.prepare(note).await?,
+            repo_limit: conn
+                .prepare("INSERT INTO repo_limits (repo, max_claims) VALUES (?1, ?2)")
                 .await?,
-            limit: conn
-                .prepare_cached("INSERT INTO repo_limits (repo, max_claims) VALUES (?1, ?2)")
-                .await?,
-            end: conn
-                .prepare_cached(
-                    "INSERT INTO task_ends (task, version, state, owner, ended_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                )
-                .await?,
-            failure: conn
-                .prepare_cached(format!(
-                    "INSERT INTO failures ({FAILURE})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
-                ))
-                .await?,
-            event: conn
-                .prepare_cached(format!(
-                    "INSERT INTO failure_events ({FAILURE_EVENT})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-                ))
-                .await?,
-            lesson: conn
-                .prepare_cached(format!(
-                    "INSERT INTO lessons ({LESSON}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
-                ))
-                .await?,
+            task_end: conn.prepare(task_end).await?,
+            failure: conn.prepare(failure).await?,
+            failure_event: conn.prepare(event).await?,
+            lesson: conn.prepare(lesson).await?,
         })
     }
 
-    async fn insert(&mut self, row: &SnapshotRow) -> Result<(), turso::Error> {
+    async fn row(&mut self, row: &SnapshotRow) -> Result<(), turso::Error> {
         match row {
             SnapshotRow::Task { task, blocked_by } => {
-                self.task
-                    .execute(vec![
-                        s(&task.id),
-                        s(&task.title),
-                        s(&task.state),
-                        text_or_null(&task.owner),
-                        Value::Integer(task.version),
-                        int_or_null(task.lease_until),
-                        text_or_null(&task.repo),
-                        text_or_null(&task.assignee),
-                        text_or_null(&task.created_by),
-                        int_or_null(task.created_at),
-                        int_or_null(task.updated_at),
-                        text_or_null(&task.brief),
-                    ])
-                    .await?;
+                self.task(task).await?;
                 for blocker in blocked_by {
-                    self.link.execute(vec![s(&task.id), s(blocker)]).await?;
+                    self.link(&task.id, blocker).await?;
                 }
+                Ok(())
             }
-            SnapshotRow::Note(n) => {
-                self.note
-                    .execute(vec![
-                        s(&n.id),
-                        Value::Integer(n.ts),
-                        s(&n.author),
-                        s(&n.kind),
-                        s(&n.body),
-                        text_or_null(&n.task),
-                        int_or_null(n.received_at),
-                    ])
-                    .await?;
-            }
-            SnapshotRow::RepoLimit(l) => {
-                self.limit
-                    .execute(vec![s(&l.repo), Value::Integer(l.max_claims)])
-                    .await?;
-            }
-            SnapshotRow::TaskEnd(e) => {
-                self.end
-                    .execute(vec![
-                        s(&e.task),
-                        Value::Integer(e.version),
-                        s(&e.state),
-                        text_or_null(&e.owner),
-                        int_or_null(e.ended_at),
-                    ])
-                    .await?;
-            }
-            SnapshotRow::Failure(f) => {
-                self.failure.execute(failure_row(f)).await?;
-            }
+            SnapshotRow::Note(n) => self.note(n).await,
+            SnapshotRow::RepoLimit(l) => self.repo_limit(l).await,
+            SnapshotRow::TaskEnd(e) => self.task_end(e).await,
+            SnapshotRow::Failure(f) => self.failure.execute(failure_row(f)).await.map(drop),
             SnapshotRow::FailureEvent(e) => {
-                self.event.execute(failure_event_row(e)).await?;
+                let row = failure_event_row(e);
+                self.failure_event.execute(row).await.map(drop)
             }
-            SnapshotRow::Lesson(l) => {
-                self.lesson.execute(lesson_row(l)).await?;
-            }
+            SnapshotRow::Lesson(l) => self.lesson.execute(lesson_row(l)).await.map(drop),
         }
-        Ok(())
     }
-}
 
-async fn check_rows(conn: &Connection, rows: &mut dyn RestoreRows, now: i64) -> Work<()> {
-    let mut expected = Expected::new(rows, now);
-    let sql = "SELECT t.id, t.title, t.state, t.owner, t.version, t.lease_until,
-         t.repo, t.assignee, t.created_by, t.created_at, t.updated_at, t.brief, b.blocker
-         FROM tasks t LEFT JOIN task_blockers b ON b.task = t.id
-         ORDER BY t.id, b.blocker";
-    let mut got = conn.query(sql, ()).await?;
-    let mut current: Option<(Task, Vec<String>)> = None;
-    while let Some(row) = got.next().await? {
-        let (task, blocker) = task_with_blocker(&row)?;
-        if let Some((cur, blockers)) = &mut current {
-            if cur.id == task.id {
-                if let Some(b) = blocker {
-                    blockers.push(b);
-                }
-                continue;
-            }
-            let (cur, blockers) = current.take().unwrap();
-            if let Err(e) = expected.expect(SnapshotRow::Task {
-                task: cur,
-                blocked_by: blockers,
-            }) {
-                return Ok(Err(e));
-            }
-        }
-        current = Some((task, blocker.into_iter().collect()));
-    }
-    if let Some((task, blocked_by)) = current
-        && let Err(e) = expected.expect(SnapshotRow::Task { task, blocked_by })
-    {
-        return Ok(Err(e));
-    }
-    let queries = [
-        format!("SELECT {NOTE} FROM notes ORDER BY ts, id"),
-        "SELECT repo, max_claims FROM repo_limits ORDER BY repo".into(),
-        "SELECT task, version, state, owner, ended_at FROM task_ends ORDER BY task, version".into(),
-        format!("SELECT {FAILURE} FROM failures ORDER BY id"),
-        format!(
-            "SELECT {FAILURE_EVENT} FROM failure_events
-             ORDER BY failure, ts, what, author, result, id"
-        ),
-        format!("SELECT {LESSON} FROM lessons ORDER BY id"),
-    ];
-    for (index, sql) in queries.iter().enumerate() {
-        let mut got = conn.query(sql, ()).await?;
-        while let Some(row) = got.next().await? {
-            let item = match index {
-                0 => SnapshotRow::Note(note(&row)?),
-                1 => SnapshotRow::RepoLimit(repo_limit(&row)?),
-                2 => SnapshotRow::TaskEnd(task_end(&row)?),
-                3 => SnapshotRow::Failure(failure(&row)?),
-                4 => SnapshotRow::FailureEvent(failure_event(&row)?),
-                _ => SnapshotRow::Lesson(lesson(&row)?),
-            };
-            if let Err(e) = expected.expect(item) {
-                return Ok(Err(e));
-            }
-        }
-    }
-    Ok(expected.done())
-}
-
-async fn fill_rows(conn: &Connection, rows: &mut dyn RestoreRows, now: i64) -> Work<()> {
-    if let Err(e) = check_empty(conn).await? {
-        return Ok(Err(e));
-    }
-    let mut inserts = TursoInserts::new(conn).await?;
-    loop {
-        let row = match rows.next_row() {
-            Ok(Some(row)) => row,
-            Ok(None) => break,
-            Err(e) => return Ok(Err(Error::Backend(e))),
-        };
-        if let Err(e) = row.check() {
-            return Ok(Err(e));
-        }
-        inserts.insert(&row.restored(now)).await?;
-    }
-    if let Err(e) = rows.rewind() {
-        return Ok(Err(Error::Backend(e)));
-    }
-    check_rows(conn, rows, now).await
-}
-
-async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::Error> {
-    let sql = format!(
-        "INSERT INTO tasks ({TASK}, brief)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
-    );
-    let mut insert = conn.prepare(sql).await?;
-    for t in &board.tasks {
+    async fn task(&mut self, t: &Task) -> Result<(), turso::Error> {
         let row = vec![
             s(&t.id),
             s(&t.title),
@@ -1533,11 +1360,14 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
             int_or_null(t.updated_at),
             text_or_null(&t.brief),
         ];
-        insert.execute(row).await?;
+        self.task.execute(row).await.map(drop)
     }
-    let sql = format!("INSERT INTO notes ({NOTE}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
-    let mut insert = conn.prepare(sql).await?;
-    for n in &board.notes {
+
+    async fn link(&mut self, task: &str, blocker: &str) -> Result<(), turso::Error> {
+        self.link.execute(vec![s(task), s(blocker)]).await.map(drop)
+    }
+
+    async fn note(&mut self, n: &Note) -> Result<(), turso::Error> {
         let row = vec![
             s(&n.id),
             Value::Integer(n.ts),
@@ -1547,23 +1377,15 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
             text_or_null(&n.task),
             int_or_null(n.received_at),
         ];
-        insert.execute(row).await?;
+        self.note.execute(row).await.map(drop)
     }
-    let sql = "INSERT INTO repo_limits (repo, max_claims) VALUES (?1, ?2)";
-    let mut insert = conn.prepare(sql).await?;
-    for l in &board.repo_limits {
+
+    async fn repo_limit(&mut self, l: &RepoLimit) -> Result<(), turso::Error> {
         let row = vec![s(&l.repo), Value::Integer(l.max_claims)];
-        insert.execute(row).await?;
+        self.repo_limit.execute(row).await.map(drop)
     }
-    let sql = "INSERT INTO task_blockers (task, blocker) VALUES (?1, ?2)";
-    let mut insert = conn.prepare(sql).await?;
-    for l in &board.links {
-        insert.execute(vec![s(&l.task), s(&l.blocker)]).await?;
-    }
-    let sql = "INSERT INTO task_ends (task, version, state, owner, ended_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)";
-    let mut insert = conn.prepare(sql).await?;
-    for e in &board.task_ends {
+
+    async fn task_end(&mut self, e: &TaskEnd) -> Result<(), turso::Error> {
         let row = vec![
             s(&e.task),
             Value::Integer(e.version),
@@ -1571,28 +1393,61 @@ async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::E
             text_or_null(&e.owner),
             int_or_null(e.ended_at),
         ];
-        insert.execute(row).await?;
+        self.task_end.execute(row).await.map(drop)
     }
-    let sql = format!(
-        "INSERT INTO failures ({FAILURE})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
-    );
-    let mut insert = conn.prepare(&sql).await?;
+}
+
+async fn write_board(conn: &Connection, board: &Snapshot) -> Result<(), turso::Error> {
+    let mut insert = Inserts::new(conn).await?;
+    for t in &board.tasks {
+        insert.task(t).await?;
+    }
+    for n in &board.notes {
+        insert.note(n).await?;
+    }
+    for l in &board.repo_limits {
+        insert.repo_limit(l).await?;
+    }
+    for l in &board.links {
+        insert.link(&l.task, &l.blocker).await?;
+    }
+    for e in &board.task_ends {
+        insert.task_end(e).await?;
+    }
     for f in &board.failures {
-        insert.execute(failure_row(f)).await?;
+        insert.failure.execute(failure_row(f)).await?;
     }
-    let sql =
-        format!("INSERT INTO failure_events ({FAILURE_EVENT}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
-    let mut insert = conn.prepare(&sql).await?;
     for e in &board.failure_events {
-        insert.execute(failure_event_row(e)).await?;
+        insert.failure_event.execute(failure_event_row(e)).await?;
     }
-    let sql = format!("INSERT INTO lessons ({LESSON}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
-    let mut insert = conn.prepare(&sql).await?;
     for l in &board.lessons {
-        insert.execute(lesson_row(l)).await?;
+        insert.lesson.execute(lesson_row(l)).await?;
     }
     Ok(())
+}
+
+/// `fill` with rows that are read one at a time.
+async fn fill_rows(conn: &Connection, rows: &mut Restored<'_>) -> Work<()> {
+    if let Err(e) = check_empty(conn).await? {
+        return Ok(Err(e));
+    }
+    if let Err(e) = rows.rewind() {
+        return Ok(Err(e));
+    }
+    let mut insert = Inserts::new(conn).await?;
+    loop {
+        match rows.next() {
+            Ok(Some(row)) => insert.row(&row).await?,
+            Ok(None) => break,
+            Err(e) => return Ok(Err(e)),
+        }
+    }
+    drop(insert);
+    if let Err(e) = rows.rewind() {
+        return Ok(Err(e));
+    }
+    let same = each_row(conn, &mut |stored| rows.expect(Some(&stored))).await?;
+    Ok(same.and_then(|()| rows.expect(None)))
 }
 
 /// Fills an empty database with `board` and reads it back.
@@ -1849,50 +1704,33 @@ impl Store for TursoStore {
         .await?
     }
 
-    async fn snapshot_rows(&self) -> Result<SnapshotRows, Error> {
-        let (row_tx, row_rx) = mpsc::channel(8);
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let finished = Arc::new(AtomicBool::new(false));
-        let db = self.db.clone();
-        let turn = match self.is_mvcc() {
-            true => Some(Arc::clone(&self.turns).read_owned().await),
-            false => None,
-        };
-        let progress = row_tx.clone();
-        let gone = move || progress.is_closed();
-        let done = Arc::clone(&finished);
-        self.searches.run(Box::new(move || {
-            let mut ready = Some(ready_tx);
-            let outcome: Result<(), Error> = readers::block_on(async {
-                let _turn = turn;
-                let mut conn = db.connect().map_err(backend)?;
-                conn.set_progress_handler(LOOK_EVERY, Some(gone))
-                    .map_err(backend)?;
-                let tx = conn.transaction().await.map_err(backend)?;
-                schema::check_current(&STEPS, schema_number(&tx).await.map_err(backend)?)?;
-                if let Some(r) = ready.take() {
-                    let _ = r.send(Ok(()));
+    async fn snapshot_rows(
+        &self,
+        take: impl FnMut(SnapshotRow) -> Result<(), Error> + Send + 'static,
+    ) -> Result<(), Error> {
+        // The next attempt needs `take` too, but only if it has had no row.
+        let take = Arc::new(Mutex::new((take, false)));
+        self.retrying(|| {
+            let take = Arc::clone(&take);
+            self.aside(&self.searches, async move |mut conn| {
+                let tx = conn.transaction().await?;
+                if let Err(e) = schema::check_current(&STEPS, schema_number(&tx).await?) {
+                    return Ok(Err(e));
                 }
-                let keep = send_snapshot_rows(&tx, &row_tx).await?;
-                if keep {
-                    tx.commit().await.map_err(backend)?;
+                let mut take = take.lock().await;
+                let (take, started) = &mut *take;
+                let read = each_row(&tx, &mut |row| {
+                    *started = true;
+                    take(row)
+                })
+                .await;
+                match read {
+                    Err(e) if *started => Ok(Err(backend(e))),
+                    read => read,
                 }
-                Ok(())
-            });
-            if let Err(e) = outcome {
-                if let Some(r) = ready.take() {
-                    let _ = r.send(Err(e));
-                } else {
-                    let _ = readers::block_on(row_tx.send(Err(e)));
-                }
-            }
-            done.store(true, Ordering::Release);
-        }));
-        match ready_rx.await {
-            Ok(Ok(())) => Ok(SnapshotRows::from_channel(row_rx, finished)),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(Error::Backend("the database panicked in a snapshot".into())),
-        }
+            })
+        })
+        .await?
     }
 
     async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
@@ -1914,40 +1752,20 @@ impl Store for TursoStore {
     }
 
     async fn restore_rows(&self, rows: &mut dyn RestoreRows, now: i64) -> Result<(), Error> {
+        let rows = Mutex::new(Restored::checked(rows, now)?);
         // Before `migrate`, so that a database with rows is not upgraded either.
         self.reading(|| async { check_empty(&self.db.connect()?).await })
             .await??;
-        check_source(rows)?;
         self.migrate().await?;
-        tokio::task::yield_now().await;
-        let mut backoff = FIRST_BACKOFF;
-        for attempt in 1..=MAX_ATTEMPTS {
-            rows.rewind().map_err(Error::Backend)?;
-            let turn = self.turns.read().await;
-            let outcome: Work<()> = async {
-                let mut conn = self.db.connect()?;
-                let tx = conn
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .await?;
-                let filled = fill_rows(&tx, rows, now).await;
-                end(tx, filled).await
-            }
-            .await;
-            drop(turn);
-            match outcome {
-                Ok(Ok(())) => return Ok(()),
-                Ok(Err(e)) => return Err(e),
-                Err(e) if is_retryable(&e) => {
-                    if attempt == MAX_ATTEMPTS {
-                        return Err(Error::Busy { attempts: attempt });
-                    }
-                    tokio::time::sleep(backoff).await;
-                    backoff *= 2;
-                }
-                Err(e) => return Err(backend(e)),
-            }
-        }
-        unreachable!("the loop returns on its last attempt")
+        self.writing(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let filled = fill_rows(&tx, &mut *rows.lock().await).await;
+            end(tx, filled).await
+        })
+        .await?
     }
 
     async fn finish_task(
