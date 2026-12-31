@@ -761,6 +761,32 @@ impl Client {
         self.field(request, "lessons").await
     }
 
+    /// One lesson by id, or `None` if there is none.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn get_lesson(&mut self, id: &str) -> Result<Option<Lesson>, Error> {
+        self.field(json!({"op": "get_lesson", "id": id}), "lesson")
+            .await
+    }
+
+    /// Up to `limit` live lessons of `repo` that apply to any of `paths`, in id order.
+    /// A lesson is live only while the server host's approval file holds its id and a hash
+    /// of its text. Each returned lesson is counted as shown.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn list_live_lessons(
+        &mut self,
+        repo: &str,
+        paths: &[String],
+        limit: i64,
+    ) -> Result<Vec<Lesson>, Error> {
+        self.field(
+            json!({"op": "list_live_lessons", "repo": repo, "paths": paths, "limit": limit}),
+            "lessons",
+        )
+        .await
+    }
+
     /// Makes an open task, with its brief if it has one.
     ///
     /// Asking again is safe, for example after a connection that broke before the reply.

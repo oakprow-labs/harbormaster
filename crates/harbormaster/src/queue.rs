@@ -25,6 +25,7 @@ enum Job {
     Failure(Failure, Reply<()>),
     FailureEvent(FailureEvent, Reply<()>),
     Lesson(Lesson, Reply<()>),
+    LessonShown(String, Reply<bool>),
     #[cfg(test)]
     Crash(oneshot::Receiver<()>),
 }
@@ -144,6 +145,7 @@ impl WriterQueue {
                     Job::Failure(f, r) => answer(r, insert_failure(&worker, f)).await,
                     Job::FailureEvent(e, r) => answer(r, insert_failure_event(&worker, e)).await,
                     Job::Lesson(l, r) => answer(r, worker.insert_lesson(&l)).await,
+                    Job::LessonShown(id, r) => answer(r, worker.count_lesson_shown(&id)).await,
                     #[cfg(test)]
                     Job::Crash(when) => {
                         let _ = when.await;
@@ -379,5 +381,9 @@ impl WriterQueue {
 
     pub async fn insert_lesson(&self, lesson: &Lesson) -> Result<(), Error> {
         self.submit(|r| Job::Lesson(lesson.clone(), r)).await
+    }
+
+    pub async fn count_lesson_shown(&self, id: &str) -> Result<bool, Error> {
+        self.submit(|r| Job::LessonShown(id.to_owned(), r)).await
     }
 }

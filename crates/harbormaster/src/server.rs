@@ -1,6 +1,7 @@
 use std::fmt::Display;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crewlog::{
@@ -16,7 +17,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup, hint};
+use crate::{Access, WriterQueue, backup, hint, lessons};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -111,6 +112,8 @@ enum Request {
     AddFailureEvent(AddFailureEvent),
     ProposeLesson(ProposeLesson),
     ListLessons(ListLessons),
+    GetLesson(GetLesson),
+    ListLiveLessons(LiveLessons),
     Backup,
 }
 
@@ -315,6 +318,24 @@ struct ListLessons {
     limit: Option<i64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetLesson {
+    id: String,
+}
+
+/// Live lessons of one repo and paths, up to `limit` (3 when left out), each counted as
+/// shown.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveLessons {
+    repo: String,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -486,7 +507,11 @@ enum Reply {
     Board(Snapshot, i64),
 }
 
-async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
+async fn handle(
+    q: &WriterQueue,
+    req: Request,
+    lessons_file: Option<&Path>,
+) -> Result<Reply, Error> {
     Ok(Reply::Line(match req {
         Request::InsertNote {
             id,
@@ -669,6 +694,41 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
                 q.store().list_lessons_for(&filter).await?,
             ));
         }
+        Request::GetLesson(GetLesson { id }) => {
+            json!({"lesson": q.store().get_lesson(&id).await?.as_ref().map(lesson_json)})
+        }
+        Request::ListLiveLessons(l) => {
+            let limit = l.limit.unwrap_or(3);
+            if limit < 0 {
+                return Err(Error::Refused {
+                    code: "invalid".into(),
+                    message: format!("`limit` must be 0 or more, not {limit}"),
+                });
+            }
+            let approvals = lessons_file.map(lessons::approvals_in).unwrap_or_default();
+            let all = q.store().list_lessons().await?;
+            let paths = l.paths.as_deref();
+            let take = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut shown = Vec::new();
+            for mut lesson in all
+                .into_iter()
+                .filter(|lesson| {
+                    let paths = paths.unwrap_or_default();
+                    lesson.repo == l.repo
+                        && (paths.is_empty()
+                            || lesson.paths.is_empty()
+                            || lesson.paths.iter().any(|p| paths.contains(p)))
+                        && lessons::is_live(lesson, &approvals)
+                })
+                .take(take)
+            {
+                if q.count_lesson_shown(&lesson.id).await? {
+                    lesson.times_shown = lesson.times_shown.saturating_add(1);
+                    shown.push(lesson);
+                }
+            }
+            return Ok(Reply::ListLessons(shown));
+        }
         Request::Backup => {
             let taken_at = now();
             return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
@@ -697,10 +757,10 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
 
 /// The reply to `line`, and whether to close the connection after it: a line
 /// that is neither empty nor JSON means the peer speaks another protocol.
-async fn answer(q: &WriterQueue, line: &str) -> (Reply, bool) {
+async fn answer(q: &WriterQueue, line: &str, lessons_file: Option<&Path>) -> (Reply, bool) {
     match serde_json::from_str::<Request>(line) {
         Ok(req) => {
-            let reply = handle(q, req).await;
+            let reply = handle(q, req, lessons_file).await;
             (reply.unwrap_or_else(|e| Reply::Line(error_json(&e))), false)
         }
         Err(e) => {
@@ -787,7 +847,12 @@ fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
     }
 }
 
-async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver<()>) {
+async fn connection(
+    q: WriterQueue,
+    stream: TcpStream,
+    mut stop: watch::Receiver<()>,
+    lessons_file: Option<PathBuf>,
+) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     loop {
@@ -807,7 +872,7 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
                 let error = format!("bad request: request line is not UTF-8: {e}");
                 (Reply::Line(json!({"error": error})), true)
             }
-            Line::Text(text) => answer(&q, &text).await,
+            Line::Text(text) => answer(&q, &text, lessons_file.as_deref()).await,
         };
         if send(reply, &mut write).await.is_err() {
             return;
@@ -843,6 +908,7 @@ pub struct Server {
     addr: SocketAddr,
     queue: WriterQueue,
     access: Access,
+    lessons_file: Option<PathBuf>,
 }
 
 impl Server {
@@ -893,7 +959,15 @@ impl Server {
             addr: bound,
             queue,
             access,
+            lessons_file: lessons::path_from_env(),
         })
+    }
+
+    /// Overrides the approval file named by `HARBORMASTER_LESSONS`, for tests and callers
+    /// that already know its path.
+    pub fn with_lessons_file(mut self, path: Option<PathBuf>) -> Self {
+        self.lessons_file = path;
+        self
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -912,6 +986,7 @@ impl Server {
             listener,
             queue,
             access,
+            lessons_file,
             ..
         } = self;
         let (stop, stopping) = watch::channel(());
@@ -921,7 +996,12 @@ impl Server {
                 accepted = accept(&listener) => match accepted {
                     Ok((stream, peer)) => {
                         if access.permits(peer.ip()) {
-                            tokio::spawn(connection(queue.clone(), stream, stopping.clone()));
+                            tokio::spawn(connection(
+                                queue.clone(),
+                                stream,
+                                stopping.clone(),
+                                lessons_file.clone(),
+                            ));
                         }
                     }
                     Err(e) => {
@@ -1088,7 +1168,7 @@ mod tests {
             r#"{"op":"propose_lesson","id":"l","failure":"there","repo":"web","paths":[],"text":"x"}"#
                 .into(),
         ] {
-            let (Reply::Line(reply), _) = answer(&q, &write).await else {
+            let (Reply::Line(reply), _) = answer(&q, &write, None).await else {
                 panic!("{write}: a backup");
             };
             let stopped = json!({"error": "storage error: the writer queue has stopped"});
@@ -1191,7 +1271,7 @@ mod tests {
     async fn a_new_task_has_no_hint_if_the_list_of_repos_cannot_be_read() {
         async fn create(q: &WriterQueue, id: &str) -> Value {
             let task = json!({"op":"create_task","id":id,"title":"x","created_by":"ann","repo":id});
-            let (Reply::Line(reply), _) = answer(q, &task.to_string()).await else {
+            let (Reply::Line(reply), _) = answer(q, &task.to_string(), None).await else {
                 panic!("a backup");
             };
             reply

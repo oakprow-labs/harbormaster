@@ -159,6 +159,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `get_failure(id)`, `list_failures()`, `get_lesson(id)`, `list_lessons()`: lists are in id order. `list_failure_events(failure)`: by `ts`, then `what`, `author`, `result` and `id`.
 - `get_failure_event(id)`; `list_lessons_for(&LessonFilter) -> Vec<Lesson>`: the lessons of one `repo` in id order, optionally only those that name one of `paths` or none at all, and only those after the id `after`. `limit` is as in `list_recent_notes` ([ADR 0193](adr/0193-send-failure-events-and-lessons.md)).
 - `count_lesson_shown(id) -> bool`, `count_lesson_failed_after(id) -> bool`: add one to the count, up to the largest integer; false if there is no such lesson. A repeated call counts again. No call changes a lesson's state yet.
+- The server keeps `HARBORMASTER_LESSONS` as the approval file on its host (ADR 0194): a lesson is live only while its id and the SHA-256 of its text are in that file. `harbormaster approve-lesson` prints a line to add, and removing a line retires the lesson. `list_live_lessons` returns up to `limit` (3 by default) live lessons of a repo and paths and counts each as shown; `harbormaster-mcp` puts up to 3 of them in the `task_claim` reply as `lessons`.
 
 `connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
 

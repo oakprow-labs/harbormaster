@@ -138,7 +138,7 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"author": {"type": "string", "description": "only notes of exactly this author"}, "kind": {"type": "string", "description": "only notes of exactly this kind, for example decision"}, "limit": limit}), &[])},
         {"name": "task_create", "description": "Create an open task; returns its id. Say in `brief` what to do: it cannot be changed later.",
          "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web; if the reply has a `hint`, check the spelling"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "blocked_by": {"type": "array", "items": {"type": "string"}, "description": "ids of existing tasks, at most 100; it cannot be claimed until all are done. No link can be added later"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
-        {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its brief (what to do) and how many notes task_notes will show.",
+        {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its brief, up to 3 lessons, and how many notes there are.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
@@ -479,6 +479,12 @@ fn task_json(t: &Task) -> Value {
     task
 }
 
+fn lesson_json(l: &Lesson) -> Value {
+    json!({"id": l.id, "failure": l.failure, "repo": l.repo, "paths": l.paths,
+        "text": l.text, "test": l.test, "state": l.state,
+        "times_shown": l.times_shown, "times_failed_after": l.times_failed_after})
+}
+
 /// Why a task that a claim or takeover did not get is not available.
 fn why_refused(t: &Task) -> String {
     let id = shown_id(&t.id);
@@ -683,6 +689,14 @@ impl McpServer {
         {
             let deadline = deadline.min(Instant::now() + NOTES_LIMIT);
             claim["notes"] = json!(Self::count_notes(&mut client, args, deadline).await);
+        }
+        if name == "task_claim"
+            && let Ok(claim) = &mut outcome
+        {
+            let repo = claim.get("repo").and_then(Value::as_str).map(str::to_owned);
+            let deadline = deadline.min(Instant::now() + NOTES_LIMIT);
+            let shown = Self::live_lessons(&mut client, repo.as_deref(), deadline).await;
+            claim["lessons"] = json!(shown);
         }
         self.client = Some(client).filter(Client::is_usable);
         outcome
@@ -1140,6 +1154,24 @@ impl McpServer {
         let id = str_arg(args, "id").ok()?;
         let notes = timeout_at(deadline, client.list_notes(&id)).await.ok()?;
         notes.ok().map(|notes| notes.len())
+    }
+
+    /// Up to 3 live lessons for `repo`, for the reply to a claim; `None` if that is not
+    /// known by `deadline`. A task with no repo has no lessons. It cannot fail: the claim
+    /// already stands.
+    async fn live_lessons(
+        client: &mut Client,
+        repo: Option<&str>,
+        deadline: Instant,
+    ) -> Option<Vec<Value>> {
+        let Some(repo) = repo else {
+            return Some(Vec::new());
+        };
+        let lessons = timeout_at(deadline, client.list_live_lessons(repo, &[], 3))
+            .await
+            .ok()?
+            .ok()?;
+        Some(lessons.iter().take(3).map(lesson_json).collect())
     }
 
     /// Claims an open task, or asks the server to take over a leased one. Whether a

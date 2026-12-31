@@ -1605,3 +1605,130 @@ async fn lesson_propose_adds_a_new_lesson_and_never_changes_the_failure_or_task(
     assert_eq!(before_failure, after_failure);
     assert_eq!(before_task, after_task);
 }
+
+/// Lessons are shown at claim only while their id and a hash of their text are in the
+/// approval file; each showing is counted, and removing a line retires the lesson.
+#[tokio::test]
+async fn task_claim_shows_up_to_three_approved_unedited_lessons_and_counts_each() {
+    let db = database().await;
+    let path = std::env::temp_dir().join(format!(
+        "harbormaster-mcp-lessons-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    // l1, l2 and l3 are approved for their stored text. l4 is unapproved. l5 is
+    // approved for another text, as if the lesson had been edited after approval.
+    std::fs::write(
+        &path,
+        "l1 fbd159b6b66184bf011eab37fd92eb76499a55c0f59a70b19835a3eae433d02c\n\
+         l2 16367aacb67a4a017c8da8ab95682ccb390863780f7114dda0a0e0c55644c7c4\n\
+         l3 b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927\n\
+         l5 1fb9f4097256db2d7b1e13aff79cee44339891a31c556b9cf6093885773b3618\n",
+    )
+    .unwrap();
+    let server = Server::bind("127.0.0.1:0", WriterQueue::new(Arc::clone(&db)))
+        .await
+        .unwrap()
+        .with_lessons_file(Some(path.clone()));
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    let mut m = McpServer::connect(addr).await.unwrap();
+    for id in ["t1", "t2"] {
+        let made = call(
+            &mut m,
+            tool(
+                "task_create",
+                json!({"id": id, "title": "x", "repo": "web", "created_by": "pc/lead"}),
+            ),
+        )
+        .await;
+        assert!(!is_error(&made), "{made}");
+    }
+    let report = call(
+        &mut m,
+        tool(
+            "failure_report",
+            json!({"id":"f1","task":"t1","claim_version":1,"kind":"failed",
+                "author":"pc/a","summary":"broke"}),
+        ),
+    )
+    .await;
+    assert!(!is_error(&report), "{report}");
+    for (id, text) in [
+        ("l1", "check it"),
+        ("l2", "second"),
+        ("l3", "third"),
+        ("l4", "fourth"),
+        ("l5", "original"),
+    ] {
+        let made = call(
+            &mut m,
+            tool(
+                "lesson_propose",
+                json!({"id":id,"failure":"f1","repo":"web","paths":[],"text":text}),
+            ),
+        )
+        .await;
+        assert!(!is_error(&made), "{made}");
+    }
+
+    let claimed = call(
+        &mut m,
+        tool("task_claim", json!({"id":"t1","owner":"pc/a"})),
+    )
+    .await;
+    assert!(!is_error(&claimed), "{claimed}");
+    let got = text(&claimed);
+    let ids: Vec<&str> = got["lessons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["l1", "l2", "l3"], "{got}");
+    let texts: Vec<&str> = got["lessons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["check it", "second", "third"]);
+    for (id, shown) in [("l1", 1), ("l2", 1), ("l3", 1), ("l4", 0), ("l5", 0)] {
+        assert_eq!(
+            db.get_lesson(id).await.unwrap().unwrap().times_shown,
+            shown,
+            "{id}"
+        );
+    }
+
+    // Removing l1's line retires it; the next claim shows the remaining two and counts
+    // another showing for each.
+    std::fs::write(
+        &path,
+        "l2 16367aacb67a4a017c8da8ab95682ccb390863780f7114dda0a0e0c55644c7c4\n\
+         l3 b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927\n\
+         l5 1fb9f4097256db2d7b1e13aff79cee44339891a31c556b9cf6093885773b3618\n",
+    )
+    .unwrap();
+    let claimed = call(
+        &mut m,
+        tool("task_claim", json!({"id":"t2","owner":"pc/b"})),
+    )
+    .await;
+    assert!(!is_error(&claimed), "{claimed}");
+    let got = text(&claimed);
+    let ids: Vec<&str> = got["lessons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["l2", "l3"], "{got}");
+    assert_eq!(db.get_lesson("l1").await.unwrap().unwrap().times_shown, 1);
+    assert_eq!(db.get_lesson("l2").await.unwrap().unwrap().times_shown, 2);
+    assert_eq!(db.get_lesson("l3").await.unwrap().unwrap().times_shown, 2);
+    assert_eq!(db.get_lesson("l4").await.unwrap().unwrap().times_shown, 0);
+    assert_eq!(db.get_lesson("l5").await.unwrap().unwrap().times_shown, 0);
+
+    let _ = std::fs::remove_file(&path);
+}

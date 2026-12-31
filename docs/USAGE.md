@@ -247,6 +247,8 @@ In Rust they are `report_failure`, `get_failure` and `list_failures` with a `Fai
 
 In Rust they are `add_failure_event`, `propose_lesson` and `list_lessons` with a `LessonFilter`, in the client.
 
+**Approved lessons.** A lesson is live only while its id and the SHA-256 of its text are in the file named by `HARBORMASTER_LESSONS` on the server host. Run `harbormaster approve-lesson <127.0.0.1:port> <lesson-id>` (or give the database URL in place of the address) to print the line to add to that file. Add it to the file, and remove it to retire the lesson; the server reads the file on each claim. An unapproved lesson and a lesson whose text changed since its line was written are never sent. Each showing increments the lesson's `times_shown`.
+
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
 

@@ -1339,6 +1339,9 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["set-repo-limit", "127.0.0.1:1", "web", "1", "more"],
         &["list-repos"],
         &["list-repos", "127.0.0.1:1", "more"],
+        &["approve-lesson"],
+        &["approve-lesson", "127.0.0.1:1"],
+        &["approve-lesson", "127.0.0.1:1", "l1", "more"],
         &["import-plan"],
         &["import-plan", "127.0.0.1:1", "more"],
         &["import"],
@@ -1353,6 +1356,7 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
             "harbormaster restore <",
             "harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>\n",
             "harbormaster list-repos <127.0.0.1:port>\n",
+            "harbormaster approve-lesson <127.0.0.1:port> <lesson-id>\n",
             "harbormaster import-plan <127.0.0.1:port>\n",
         ] {
             assert!(said(&out).contains(line), "{}", said(&out));

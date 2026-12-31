@@ -2,6 +2,7 @@ mod client;
 mod commands;
 mod hint;
 mod import;
+mod lesson;
 mod repos;
 #[cfg(unix)]
 mod signal_mask;
@@ -22,6 +23,7 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster restore <file> <database-url>
        harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
        harbormaster list-repos <127.0.0.1:port>
+       harbormaster approve-lesson <127.0.0.1:port> <lesson-id>
        harbormaster import-plan <127.0.0.1:port>";
 
 fn main() {
@@ -44,9 +46,11 @@ fn main() {
             }
         }
         ["list-repos", _] => block_on(repos::list(text(1))),
+        ["approve-lesson" | "lesson-approve", _, _] => block_on(lesson::approve(text(1), text(2))),
         ["import-plan", _] => block_on(import::run(text(1))),
         [
-            "backup" | "restore" | "set-repo-limit" | "list-repos" | "import-plan",
+            "backup" | "restore" | "set-repo-limit" | "list-repos" | "approve-lesson"
+            | "lesson-approve" | "import-plan",
             ..,
         ]
         | []
