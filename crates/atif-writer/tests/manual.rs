@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -100,26 +100,42 @@ fn raw_output_loop() -> String {
             block.push(line);
         }
         let script = block.join("\n");
-        if script.contains("for run in *") && script.contains("rm -r --") {
+        if script.contains("for run in *") {
             return script;
         }
     }
     panic!("the manual has no loop that removes raw output");
 }
 
-fn run_raw_output_loop(home: &Path) {
+/// Refuses a loop that names any path but the two folders under the home
+/// folder, or that removes anything but a run by its name.
+fn check_stays_in_home(script: &str) {
+    let rest = script
+        .replace("~/.local/state/harbormaster-streams &&\n", "")
+        .replace(
+            "~/.local/state/harbormaster-logs/\"$run\"/log.atif-e.jsonl",
+            "",
+        )
+        .replace("2>/dev/null", "")
+        .replacen("rm -r -- \"$run\";", "", 1);
+    for other in ["/", "~", "..", "HOME", "rm "] {
+        assert!(!rest.contains(other), "not run, it has {other:?}: {script}");
+    }
+}
+
+/// Runs the loop with `home` as the home folder, started in `start`. True if
+/// it succeeds.
+fn run_raw_output_loop(home: &Path, start: &Path) -> bool {
     let script = raw_output_loop();
-    let output = Command::new("sh")
+    check_stays_in_home(&script);
+    Command::new("sh")
         .arg("-c")
         .arg(script)
         .env("HOME", home)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        .current_dir(start)
+        .status()
+        .unwrap()
+        .success()
 }
 
 fn raw_run(streams: &Path, run: &str) -> PathBuf {
@@ -149,6 +165,16 @@ fn write_log(logs: &Path, run: &str, events: &[(&str, &str)]) {
     fs::write(folder.join("log.atif-e.jsonl"), bytes).unwrap();
 }
 
+/// Waits until the log has this event and ends with a whole line.
+fn wait_for_event(log: &Path, id: &str) {
+    let event = format!(r#""event_id":"{id}""#);
+    let started = Instant::now();
+    while !fs::read_to_string(log).is_ok_and(|log| log.ends_with('\n') && log.contains(&event)) {
+        assert!(started.elapsed() < Duration::from_secs(60), "{log:?}: {id}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn the_raw_output_loop_removes_only_ended_runs() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("manual-raw-loop");
@@ -164,7 +190,21 @@ fn the_raw_output_loop_removes_only_ended_runs() {
     let one_line = raw_run(&streams, "one-line");
     write_log(&logs, "one-line", &[("one-line", "end")]);
 
-    // Everything else stays.
+    let dash = raw_run(&streams, "-dash");
+    write_log(&logs, "-dash", &[("-dash", "end")]);
+    // Its name is made of the names of two runs that stay.
+    let spaced = raw_run(&streams, "going cut");
+    write_log(&logs, "going cut", &[("going cut", "end")]);
+    // Of a link only the link goes.
+    let elsewhere = private(root.join("elsewhere"));
+    let linked = raw_run(&elsewhere, "linked");
+    let link = streams.join("link");
+    symlink(&linked, &link).unwrap();
+    write_log(&logs, "link", &[("link", "end")]);
+
+    // Everything else stays, also a folder with the name of an ended run in the
+    // folder where the loop is started.
+    let same_name = raw_run(&elsewhere, "ended");
     let going = raw_run(&streams, "going");
     write_log(&logs, "going", &[("going", "begin")]);
     let cut = raw_run(&streams, "cut");
@@ -212,10 +252,13 @@ fn the_raw_output_loop_removes_only_ended_runs() {
     fs::create_dir_all(other_log.parent().unwrap()).unwrap();
     fs::write(&other_log, "kept").unwrap();
 
-    run_raw_output_loop(&home);
+    assert!(run_raw_output_loop(&home, &elsewhere));
 
-    for gone in [&ended, &one_line] {
-        assert!(!gone.exists(), "{gone:?}");
+    for gone in [&ended, &one_line, &dash, &spaced, &link] {
+        assert!(fs::symlink_metadata(gone).is_err(), "{gone:?}");
+    }
+    for kept in [&linked, &same_name] {
+        assert!(kept.join("stream.jsonl").exists(), "{kept:?}");
     }
     for kept in [
         &going,
@@ -246,6 +289,21 @@ fn the_raw_output_loop_removes_only_ended_runs() {
 }
 
 #[test]
+fn the_raw_output_loop_removes_nothing_without_the_streams_folder() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("manual-raw-none");
+    let _ = fs::remove_dir_all(&root);
+    let home = private(root.join("home"));
+    let logs = private(home.join(".local/state/harbormaster-logs"));
+    write_log(&logs, "ended", &[("ended", "end")]);
+    let elsewhere = private(root.join("elsewhere"));
+    let same_name = raw_run(&elsewhere, "ended");
+
+    assert!(!run_raw_output_loop(&home, &elsewhere));
+
+    assert!(same_name.join("stream.jsonl").exists());
+}
+
+#[test]
 fn the_raw_output_loop_works_while_the_writer_runs() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("manual-raw-live");
     let _ = fs::remove_dir_all(&root);
@@ -259,6 +317,11 @@ fn the_raw_output_loop_works_while_the_writer_runs() {
 
     let ended = "pc_alice-0123456789abcdef0123456789abcdef-1767220000";
     let going = "pc_alice-fedcba9876543210fedcba9876543210-1767220001";
+    let end = End {
+        outcome: Outcome::Completed,
+        cut: false,
+    };
+    let end = end.to_json().unwrap();
     for (run, over) in [(ended, true), (going, false)] {
         let raw = raw_run(&streams, run);
         fs::write(raw.join("stream.jsonl"), line).unwrap();
@@ -274,11 +337,7 @@ fn the_raw_output_loop_works_while_the_writer_runs() {
         };
         fs::write(raw.join("about.json"), about.to_json().unwrap()).unwrap();
         if over {
-            let end = End {
-                outcome: Outcome::Completed,
-                cut: false,
-            };
-            fs::write(raw.join("end.json"), end.to_json().unwrap()).unwrap();
+            fs::write(raw.join("end.json"), &end).unwrap();
         } else {
             fs::remove_file(raw.join("end.json")).unwrap();
         }
@@ -293,23 +352,16 @@ fn the_raw_output_loop_works_while_the_writer_runs() {
     );
     let ended_log = logs.join(ended).join("log.atif-e.jsonl");
     let going_log = logs.join(going).join("log.atif-e.jsonl");
-    let started = Instant::now();
-    while !(fs::read_to_string(&ended_log)
-        .is_ok_and(|log| log.ends_with('\n') && log.contains(r#""event_id":"end""#))
-        && fs::read_to_string(&going_log)
-            .is_ok_and(|log| log.ends_with('\n') && log.contains(r#""event_id":"begin""#)))
-    {
-        assert!(started.elapsed() < Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_event(&ended_log, "end");
+    wait_for_event(&going_log, "begin");
 
-    run_raw_output_loop(&home);
+    assert!(run_raw_output_loop(&home, &root));
 
     assert!(!streams.join(ended).exists());
-    assert!(streams.join(going).exists());
+    assert!(streams.join(going).join("stream.jsonl").exists());
+    // The writer still follows the other run, and the log stays.
+    fs::write(streams.join(going).join("end.json"), &end).unwrap();
+    wait_for_event(&going_log, "end");
     assert!(ended_log.exists());
-    assert!(going_log.exists());
-    std::thread::sleep(Duration::from_millis(200));
     assert!(writer.0.try_wait().unwrap().is_none());
-    drop(writer);
 }
