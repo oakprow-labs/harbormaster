@@ -674,6 +674,23 @@ fn the_oldest_pings_are_forgotten_and_stay_too_old() {
     assert!(waker.runs(&seen, 1006));
 }
 
+/// A note from before the server kept the time of arrival is older than every note that has one.
+#[test]
+fn a_ping_with_no_arrival_is_forgotten_with_the_old_pings() {
+    let mut waker = Waker {
+        config: loose(""),
+        state: State::default(),
+    };
+    let ping = |n: i64| note(&format!("n{n}"), "x", "", n, &format!("@pc/alice {n}"));
+    let mut seen = pings((0..=REMEMBERED_PINGS as i64).map(ping).collect());
+    seen.notes[0].received_at = None;
+    assert_eq!(waker.look(&seen, 1000), None);
+
+    let later = pings(vec![note("again", "x", "", 9000, "@pc/alice 0")]);
+    let start = waker.look(&later, 1001).unwrap();
+    assert_eq!(start.note.as_deref(), Some("again"));
+}
+
 /// With more pings than are remembered, the last copy of a text counts, not the first.
 #[test]
 fn a_copy_of_a_forgotten_ping_that_was_there_too_starts_nobody() {
@@ -835,6 +852,19 @@ fn the_failure_limit_is_named_before_the_wait_after_a_failure() {
     assert!(waker.look(&seen, now).is_some());
     waker.state.run_ended("pc/alice", false, now);
     assert_eq!(waker.causes(&seen, now + 1), [Cause::Failures]);
+}
+
+#[test]
+fn tasks_to_count_collects_tasks_for_every_listed_session() {
+    let waker = Waker::new(config("", &[("pc/alice", ""), ("pc/bob", "")]));
+    let notes = vec![
+        note("n1", "x", "t1", 90, "@pc/alice look"),
+        note("n2", "x", "t2", 91, "@pc/bob look"),
+    ];
+    assert_eq!(
+        Vec::from_iter(tasks_to_count(&waker.config, &waker.state, &notes)),
+        ["t1", "t2"]
+    );
 }
 
 #[test]
