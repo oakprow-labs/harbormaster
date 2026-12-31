@@ -319,6 +319,13 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 
 The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server writes a list reply in pieces as it makes them, but still holds all its rows in memory until the reply is written.
 
+The crate waits without end for a server that is silent, unless you set a time limit ([ADR 0196](adr/0196-client-time-limits.md)). `Client::connect_with_limit(addr, Some(time))` is for connecting, and `set_call_limit(Some(time))` for each call, from sending its request until its whole reply is read. Both give `Error::TimedOut`:
+
+- `may_have_changed` is false: there was no connection and nothing was sent. It is safe to try again.
+- `may_have_changed` is true: a call ran over. The server may have done what was asked, or may still do it. The crate sends nothing again. Connect again, and look at the board before you repeat a write. If a claim ran over and the task is now held under your name, do not work on it unless you know that no other session uses that name.
+
+The limit also ends a healthy call that is slow, such as a long list or a write that waits for others. `harbormaster-mcp` gives a tool call 30 seconds. Before a call that may take longer, set a longer limit or `None`.
+
 ## Back up
 ```
 harbormaster backup 127.0.0.1:7878 board-2026-12-23.backup

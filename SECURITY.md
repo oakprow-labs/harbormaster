@@ -70,7 +70,8 @@ These are how harbormaster works today. They are not vulnerabilities to report:
   and `harbormaster-mcp` lines of at most 1 MiB from its standard input. But the server
   reads and builds each reply in memory, however large the board is. The client library
   reads a reply of any length unless the caller sets `set_reply_limit`, and
-  waits for it unless the caller puts a timeout around the call. The `harbormaster` commands
+  waits for it unless the caller sets a limit with `connect_with_limit` or
+  `set_call_limit` (or puts a timeout around the call). The `harbormaster` commands
   that ask a server, and `harbormaster-mcp`, put no size limit on a reply, and
   `harbormaster restore` puts no size limit on a backup file, which it reads into memory.
   Running out of memory only because one of these is very large is not a report.
