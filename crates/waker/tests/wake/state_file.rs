@@ -251,3 +251,31 @@ fn the_group_of_a_session_that_is_not_running_is_not_kept() {
     let written = fs::read_to_string(folder.state()).unwrap();
     assert!(!written.contains("group"), "{written}");
 }
+
+/// A link to a state that is there is not read: only a plain file is the state.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_state_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let folder = Folder::new("link-to-state");
+    let file = StateFile::open(&folder.state()).unwrap();
+    file.save(&full().0.state).unwrap();
+    let real = folder.0.join("real");
+    fs::rename(folder.state(), &real).unwrap();
+    symlink(&real, folder.state()).unwrap();
+    assert!(matches!(file.load(), Err(StateError::Io(_))));
+}
+
+/// A changed body is damaged, not a state from another version.
+#[test]
+fn a_changed_body_is_damaged() {
+    let folder = Folder::new("changed-body");
+    let file = StateFile::open(&folder.state()).unwrap();
+    file.save(&full().0.state).unwrap();
+    let text = fs::read_to_string(folder.state()).unwrap();
+    let changed = text.replacen("\"failed_at\":1001", "\"failed_at\":1002", 1);
+    assert_ne!(changed, text);
+    fs::write(folder.state(), changed).unwrap();
+    assert!(matches!(file.load(), Err(StateError::Damaged)));
+}
