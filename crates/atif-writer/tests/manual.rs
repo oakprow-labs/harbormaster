@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use harbormaster_atif::{About, End, Event, Outcome, Writer};
+use harbormaster_atif::{About, Action, End, Event, Outcome, Writer};
 use serde_json::json;
 
 /// The manual without its line breaks and bold marks.
@@ -165,6 +165,27 @@ fn write_log(logs: &Path, run: &str, events: &[(&str, &str)]) {
     fs::write(folder.join("log.atif-e.jsonl"), bytes).unwrap();
 }
 
+/// A log whose last line is a tool call with an end event among its arguments.
+fn write_log_of_a_quoted_end(logs: &Path, run: &str) {
+    write_log(logs, run, &[]);
+    let arguments = json!({"event": {"event_id": "end", "x": 1}});
+    let call = Event {
+        event_id: Some("b1".to_owned()),
+        timestamp: Some("2026-12-31T00:00:00.000Z".to_owned()),
+        action: Some(Action {
+            arguments: arguments.as_object().cloned(),
+            ..Action::default()
+        }),
+        ..Event::default()
+    };
+    let mut bytes = Vec::new();
+    let mut writer = Writer::new(&mut bytes, "2026-12-31T00:00:00.000Z").unwrap();
+    writer.event(run, &call).unwrap();
+    let line = String::from_utf8_lossy(&bytes);
+    assert!(line.contains(r#"{"event":{"event_id":"end","#), "{line}");
+    fs::write(logs.join(run).join("log.atif-e.jsonl"), bytes).unwrap();
+}
+
 /// Waits until the log has this event and ends with a whole line.
 fn wait_for_event(log: &Path, id: &str) {
     let event = format!(r#""event_id":"{id}""#);
@@ -229,6 +250,8 @@ fn the_raw_output_loop_removes_only_ended_runs() {
     write_log(&logs, "other", &[("another", "begin"), ("another", "end")]);
     let similar = raw_run(&streams, "similar");
     write_log(&logs, "similar", &[("similar-more", "end")]);
+    let quoted = raw_run(&streams, "quoted");
+    write_log_of_a_quoted_end(&logs, "quoted");
     let no_log = raw_run(&streams, "no-log");
     let empty = raw_run(&streams, "empty-log");
     write_log(&logs, "empty-log", &[]);
@@ -267,6 +290,7 @@ fn the_raw_output_loop_removes_only_ended_runs() {
         &followed,
         &other,
         &similar,
+        &quoted,
         &no_log,
         &empty,
         &junk,

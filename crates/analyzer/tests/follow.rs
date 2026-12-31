@@ -338,7 +338,8 @@ fn the_rest_of_a_long_line_is_taken_without_waiting_for_its_end() {
     let logs = logs("long-rest");
     let over = filler((16 << 20) + 100);
     let (head, rest) = over.split_at((16 << 20) + 1);
-    let (middle, tail) = rest.split_at(5);
+    let (middle, rest) = rest.split_at(5);
+    let (second, tail) = rest.split_at(5);
     let log = logs.join("a/log.atif-e.jsonl");
     put(&logs, "a", &format!("{META}{head}"));
     let mut follow = open(&logs);
@@ -347,6 +348,8 @@ fn the_rest_of_a_long_line_is_taken_without_waiting_for_its_end() {
     assert!(look(&mut follow).is_empty());
 
     put(&logs, "a", middle);
+    assert!(look(&mut follow).is_empty());
+    put(&logs, "a", second);
     assert!(look(&mut follow).is_empty());
 
     // The rest of the long line was taken, so a new time does not open the log.
@@ -720,6 +723,23 @@ fn a_waiting_line_that_was_read_clears_the_wait() {
     fs::write(&log, format!("{prefix}{line}{last}")).unwrap();
     let file = OpenOptions::new().write(true).open(&log).unwrap();
     file.set_modified(old).unwrap();
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_log_that_could_not_be_opened_is_tried_again_unchanged() {
+    let logs = logs("unopened");
+    let run = format!("{META}{}{}", failures("a", 0..4), end("a"));
+    put(&logs, "a", &run);
+    let log = logs.join("a/log.atif-e.jsonl");
+    mode(&log, 0o000);
+    let mut follow = open(&logs);
+    let refused = take(&mut follow);
+    assert_eq!(refused.messages, ["run a: cannot read its log"]);
+    assert!(refused.flags.is_empty(), "{:?}", refused.flags);
+
+    // Only the mode changes: the length and the time stay.
+    mode(&log, 0o600);
     assert_eq!(look(&mut follow), ["a repeat-failure"]);
 }
 
