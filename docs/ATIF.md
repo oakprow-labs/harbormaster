@@ -66,7 +66,7 @@ It removes a run only if the last line of its log ends the run. The logs stay, a
 ## Set it up
 You need a waker that works, as [WAKER.md](WAKER.md) says, on Linux or macOS. **This has only been run on Linux, with a script in the place of Claude Code.**
 
-1. Build the two programs from the same commit as the waker. They are not on crates.io:
+1. Build the two programs from the same commit as the waker. They are not on crates.io. For the released version, write `--tag v0.2.0-alpha.3` in place of `--rev COMMIT`:
 
    ```sh
    cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-atif-writer harbormaster-analyzer

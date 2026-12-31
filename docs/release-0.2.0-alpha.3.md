@@ -18,7 +18,7 @@ Crates: `crewlog`, `harbormaster`, `harbormaster-client`, `harbormaster-mcp`, ea
 The waker, the two log programs and the dashboard are not on crates.io and not on the release page. Build them from this release:
 
 ```
-cargo install --locked --git https://github.com/oakprow-labs/harbormaster --tag v0.2.0-alpha.3 harbormaster-waker harbormaster-atif-writer harbormaster-analyzer
+cargo install --locked --git https://github.com/oakprow-labs/harbormaster --tag v0.2.0-alpha.3 harbormaster-dashboard harbormaster-waker harbormaster-atif-writer harbormaster-analyzer
 ```
 
 The waker and the log programs are optional. **If you let the waker keep what agents print, that raw output holds their secrets, unmasked** ([ATIF.md](ATIF.md#the-raw-output)). Raw output and logs are deleted by age and size, so copy what you want to keep.
@@ -39,11 +39,14 @@ The waker and the log programs are optional. **If you let the waker keep what ag
 Keep this order.
 
 1. **Stop the sessions**, every `harbormaster-mcp` and every other program that writes to the board. Leave the server running.
-2. **Back up first,** with the old programs:
+2. **Back up first,** with the old programs. With the set-up of the [RUNBOOK](RUNBOOK.md):
 
    ```
-   harbormaster backup 127.0.0.1:7878 before-alpha.3.backup
+   sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
+   sudo -u harbormaster harbormaster backup 127.0.0.1:7878 /var/backups/harbormaster/before-alpha.3.backup
    ```
+
+   Change the address to your server's. Without that set-up, leave out `sudo` and choose your own path. The user who would run a restore has to be able to read the file.
 
    Go on only if it says `backed up ...`. Keep this file: it is the only way back, and a backup taken after the upgrade is not one.
 3. **Stop every older server** on the database, and the dashboard. Check that none is left on any machine, and that no service starts one again.
@@ -59,16 +62,23 @@ Keep this order.
    ```
    printf '{"op":"count_notes"}\n' | timeout 2 nc 127.0.0.1 7878
    ```
+
+   Look at the reply, not the exit status.
 6. **Copy the skill again**, if you use it: [`skills/harbormaster/SKILL.md`](../skills/harbormaster/SKILL.md) to `.claude/skills/harbormaster/` in each project. Do this only after step 4: the new skill names tools that an older `harbormaster-mcp` does not have.
 7. **Start the sessions**, and take a backup with the new version. Look at the tasks that have an `assignee`: each is now kept for that name.
 
 **To go back**, what was written after the upgrade is lost:
 
-1. Stop the sessions, every `harbormaster-mcp` and the server.
-2. Install `0.2.0-alpha.2` of both programs again on every machine, and copy [its skill](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/skills/harbormaster/SKILL.md) back.
-3. Move the upgraded database away, but do not delete it yet. For Turso, move its `-wal` and `.db-log` files with it.
-4. With the old `harbormaster`, restore the backup from step 2 of the upgrade into a new, empty database. The commands for Turso and Postgres are in [RUNBOOK.md](RUNBOOK.md#restore).
-5. Start the old server on that database, then the sessions. Claims from before the restore no longer count.
+1. Stop the sessions, every `harbormaster-mcp`, the waker, the dashboard and the server. Check that no service starts one of them again. `0.2.0-alpha.2` has no waker, and this one was not tried with an older server.
+2. Install the old programs again on every machine:
+
+   ```
+   cargo install --locked harbormaster@0.2.0-alpha.2 harbormaster-mcp@0.2.0-alpha.2
+   ```
+
+   There are no ready-made programs of that version. Replace every copy in another place too, such as the server in `/usr/local/bin`. Copy [its skill](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/skills/harbormaster/SKILL.md) back. If you use the dashboard, build it again with `--tag v0.2.0-alpha.2`.
+3. Move the upgraded database away, but do not delete it yet, and restore the backup from step 2 of the upgrade into a new, empty one. For Turso, move its `-wal` and `.db-log` files with it. The commands are in step 3 of [Restore in the RUNBOOK of 0.2.0-alpha.2](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/RUNBOOK.md#restore), where `NAME` is `before-alpha.3`. **Skip its step 2:** the old server refuses the upgraded database, and the old `restore` refuses a backup taken with this version.
+4. Start the old server on the new database, then the sessions. Claims from before the restore no longer count, but a task can still show as claimed by its old owner until the lease ends. To free it at once, see [Free a stuck claim](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/RUNBOOK.md#free-a-stuck-claim), with the `version` that `list_tasks` shows now.
 
 ## Upgrade from 0.2.0-alpha.1 or 0.1.0-alpha.1
 You do not need the versions in between. Read what broke in [0.2.0-alpha.1](release-0.2.0-alpha.1.md#what-breaks) (from `0.1.0-alpha.1`) and in [0.2.0-alpha.2](release-0.2.0-alpha.2.md#what-breaks). These versions have no `harbormaster backup`: follow the [steps of 0.2.0-alpha.2](release-0.2.0-alpha.2.md#upgrade-from-020-alpha1), installing `0.2.0-alpha.3` in place of `0.2.0-alpha.2`, and from `0.1.0-alpha.1` also the [additions for it](release-0.2.0-alpha.2.md#upgrade-from-010-alpha1). To go back to one of them, restore the copy or dump from before the upgrade with the database's own way, not with `harbormaster restore`.
@@ -128,13 +138,15 @@ RUN-1-RESULT
 - **Found:** no violation, over about 960,000 to 975,000 requests on each. At the end each database, read without harbormaster, had the notes and tasks that the clients' record says it should. Both Turso files passed SQLite's integrity check. 274 to 276 backups on each were checked, and 47 restores made on each.
 - **Memory** ended at 65 to 113 MiB. Open files and threads stayed level.
 - **Messages from the servers:** only the checkpoint one, 5 times on Turso and 14 times with `?mvcc`.
-- **Slowest reply:** 3.64 s.
+- **Slowest small request:** 3.7 s (a read of one task, on Turso). In the worst hour, 99% of backups took up to about 17.5 s on Turso, 10.8 s on Postgres and 4.2 s with `?mvcc`.
+- **Not judged on Postgres:** how long small requests waited beside long reads. Too few of them ran at the same time to say.
 
 **What changed since that commit**, so that this run did not cover it:
 
 - Long lists and backups on Postgres give way to other requests ([#154](https://github.com/oakprow-labs/harbormaster/pull/154)). The second 12-hour run on Postgres above had this.
 - Long list and search replies are written in pieces, and Nagle's algorithm is off ([#158](https://github.com/oakprow-labs/harbormaster/pull/158)).
-- The command line, `restore` through links ([#159](https://github.com/oakprow-labs/harbormaster/pull/159)), broken input, lost connections and `harbormaster-mcp` ([#160](https://github.com/oakprow-labs/harbormaster/pull/160)), keyword search on Turso, opening a database and the write queue ([#161](https://github.com/oakprow-labs/harbormaster/pull/161)).
+- The skill text ([#153](https://github.com/oakprow-labs/harbormaster/pull/153)).
+- The command line, `restore` through links ([#159](https://github.com/oakprow-labs/harbormaster/pull/159)), broken input, lost connections, `harbormaster-mcp` and the dashboard ([#160](https://github.com/oakprow-labs/harbormaster/pull/160)), keyword search on Turso, opening a database and the write queue ([#161](https://github.com/oakprow-labs/harbormaster/pull/161)).
 - The waker and the log programs, which are new and separate from the server.
 - The tables and the schema number did not change.
 

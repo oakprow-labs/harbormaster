@@ -277,7 +277,7 @@ Copying all three after a clean stop does no harm. To restore, stop the server, 
 ## 6. Upgrades
 **From `0.2.0-alpha.2` to `0.2.0-alpha.3` the database goes from schema number 2 to 6, one way.** Back up first, and stop every older server before you start the new one.
 
-Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.3.md) list what breaks. A backup from before the upgrade is the only way back: `0.2.0-alpha.2` refuses the upgraded database. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
+Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.3.md) list what breaks. A backup from before the upgrade is the only way back: `0.2.0-alpha.2` refuses the upgraded database. To go back, follow the release notes, not "Restore" alone. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 

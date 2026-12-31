@@ -17,7 +17,7 @@ A session's own note does not start it. The same text again, by the same author 
 When the waker looks for the first time for a session, the pings that are already there count as handled. Open tasks still start it.
 
 ## Set it up
-1. Build it on the machine with the agents, from the same commit as the server. It is not on crates.io:
+1. Build it on the machine with the agents, from the same commit as the server. It is not on crates.io. For the released version, write `--tag v0.2.0-alpha.3` in place of `--rev COMMIT`:
 
    ```sh
    cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-waker
