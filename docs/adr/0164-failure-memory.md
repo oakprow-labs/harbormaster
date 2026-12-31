@@ -109,3 +109,8 @@ Revisit: when a server request records failures, decide on the arrival time befo
 schema 7 is released, and add a list of lessons by repo; when lessons are shown and
 tracked, add a call for the state. The arrival time would add a stored column, and so
 would anything else that the request or the tracking needs to keep.
+
+Edit (2026-12-31): [ADR 0190](0190-the-server-writes-failure-records.md) has the store
+record a failed finish and a claim that ran out. The `ts` of such a record is the server's
+own time, so it needs no arrival time and no column is added. The arrival time stays open
+for failures that a client sends, and is still to be decided before schema 7 is released.
