@@ -5,6 +5,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 import release_archive as ra
 
@@ -88,6 +89,15 @@ class Archive(unittest.TestCase):
         line = archive.with_name(archive.name + ".sha256").read_text()
         self.assertEqual(line, f"{digest}  {archive.name}\n")
 
+    def test_the_checksum_line_ends_in_a_plain_newline_on_every_system(self):
+        def as_on_windows(path, data, encoding=None, errors=None, newline=None):
+            with path.open("w", encoding=encoding, errors=errors, newline=newline or "\r\n") as file:
+                return file.write(data)
+
+        with mock.patch.object(pathlib.Path, "write_text", as_on_windows):
+            archive = self.build("x86_64-windows")
+        self.assertNotIn(b"\r", archive.with_name(archive.name + ".sha256").read_bytes())
+
     def test_arm_linux_is_a_tar_gz_with_the_same_programs(self):
         archive = self.build("aarch64-linux")
         self.assertEqual(archive.name, "harbormaster-1.2.3-alpha.1-aarch64-linux.tar.gz")
@@ -123,10 +133,18 @@ class Archive(unittest.TestCase):
         )
         for name in ("harbormaster.exe", "harbormaster-mcp.exe"):
             self.assertEqual((entries[f"{top}/{name}"].external_attr >> 16) & 0o777, 0o755)
-        for part in ("Windows", "harbormaster.exe", "harbormaster-mcp.exe", "127.0.0.1:7878", "New-Item"):
+        for part in ("Windows", "harbormaster.exe", "harbormaster-mcp.exe", "127.0.0.1:7878", "New-Item",
+                     "64-bit Windows 10", "not signed"):
             self.assertIn(part, readme)
         self.assertNotIn("glibc", readme)
         self.assertEqual(self.mcp_config(readme)["command"], "C:/path/to/harbormaster-mcp.exe")
+
+    def test_a_windows_program_that_needs_the_visual_c_runtime_is_refused(self):
+        for library in (b"VCRUNTIME140.dll", b"vcruntime140_1.dll", b"MSVCP140.dll"):
+            with self.subTest(library):
+                (self.bin / "harbormaster-mcp.exe").write_bytes(b"MZ\0" + library + b"\0")
+                with self.assertRaisesRegex(ra.Refused, "harbormaster-mcp.exe"):
+                    self.build("x86_64-windows")
 
     def test_an_unknown_platform_is_refused(self):
         with self.assertRaises(ra.Refused):

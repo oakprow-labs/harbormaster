@@ -6,6 +6,7 @@ import hashlib
 import io
 import os
 import pathlib
+import re
 import stat
 import sys
 import tarfile
@@ -15,6 +16,9 @@ import zipfile
 PROGRAMS = ("harbormaster", "harbormaster-mcp")
 PLATFORM = "x86_64-linux"
 GLIBC = "2.34"
+
+# Windows does not come with these. The build links them in with crt-static instead.
+VISUAL_C_RUNTIME = re.compile(rb"(?:vcruntime|msvcp)[0-9_]+\.dll", re.IGNORECASE)
 
 PLATFORMS = {
     "x86_64-linux": {
@@ -39,7 +43,7 @@ PLATFORMS = {
 
 README = """# harbormaster {version} for {title}
 
-{needs_glibc}Start the server on loopback:
+{needs}Start the server on loopback:
 
     {run}
 
@@ -93,7 +97,10 @@ def platform_readme(spec, version, docs, source):
         run = "./harbormaster turso://./crew.db 127.0.0.1:7878"
         mcp = '{"mcpServers": {"harbormaster": {"command": "/path/to/harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}'
     else:
-        needs = "In PowerShell.\n\n"
+        needs = (
+            "Needs 64-bit Windows 10 or newer. The programs are not signed, so Windows may warn about them.\n"
+            "The commands are for PowerShell.\n\n"
+        )
         run = (
             'New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\\harbormaster"\n'
             '    .\\harbormaster.exe "turso://$env:LOCALAPPDATA\\harbormaster\\crew.db" 127.0.0.1:7878'
@@ -102,7 +109,7 @@ def platform_readme(spec, version, docs, source):
     return README.format(
         version=version,
         title=spec["title"],
-        needs_glibc=needs,
+        needs=needs,
         run=run,
         mcp=mcp,
         docs=docs,
@@ -151,6 +158,9 @@ def build(repo, bin_dir, third_party, std_copyright, out_dir, env, platform=PLAT
     if missing:
         raise Refused(f"missing: {', '.join(missing)}")
     contents = [(entry, path.read_bytes(), mode) for entry, path, mode in files]
+    for entry, data, _ in contents:
+        if entry.endswith(".exe") and (library := VISUAL_C_RUNTIME.search(data)):
+            raise Refused(f"{entry} needs {library[0].decode()}; build it with -C target-feature=+crt-static")
     contents.append(("README.md", readme.encode(), 0o644))
     archive = out_dir / f"{name}.{spec['archive']}"
     if spec["archive"] == "zip":
@@ -158,7 +168,8 @@ def build(repo, bin_dir, third_party, std_copyright, out_dir, env, platform=PLAT
     else:
         write_tar(archive, name, contents)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n")
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{digest}  {archive.name}\n", newline="\n")
     return archive
 
 
