@@ -1,0 +1,471 @@
+//! A server with a list of tokens serves a connection only after its first line has shown
+//! one of them. Postgres is tried too if `HARBORMASTER_TEST_PG_URL` is set.
+
+use std::net::SocketAddr;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use crewlog::{Db, Error, Store, connect};
+use harbormaster::{Access, Server, Tokens, WriterQueue};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+
+const PC: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const PC_NEXT: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const HUB: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+const WRONG: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+
+fn entry(machine: &str, token: &str) -> String {
+    Tokens::entry(machine, token).unwrap()
+}
+
+fn list() -> String {
+    [entry("pc", PC), entry("pc", PC_NEXT), entry("hub", HUB)].join(",")
+}
+
+fn access() -> Access {
+    Access::default().with_tokens(Tokens::parse(&list()).unwrap())
+}
+
+async fn database() -> Arc<Db> {
+    let db = connect("turso://:memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    Arc::new(db)
+}
+
+async fn serve_with(db: Arc<Db>, access: Access) -> SocketAddr {
+    let server = Server::bind_with("127.0.0.1:0", WriterQueue::new(db), access)
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    addr
+}
+
+async fn serve() -> (SocketAddr, Arc<Db>) {
+    let db = database().await;
+    (serve_with(Arc::clone(&db), access()).await, db)
+}
+
+struct Client(TcpStream);
+
+impl Client {
+    async fn connect(addr: SocketAddr) -> Self {
+        Self(TcpStream::connect(addr).await.unwrap())
+    }
+
+    async fn send(&mut self, bytes: &[u8]) {
+        self.0.write_all(bytes).await.unwrap();
+    }
+
+    /// The next line, or `None` once the server has closed.
+    async fn line(&mut self) -> Option<String> {
+        let mut line = Vec::new();
+        loop {
+            let byte = timeout(Duration::from_secs(20), self.0.read_u8())
+                .await
+                .expect("no answer and no close");
+            match byte {
+                Ok(b'\n') => return Some(String::from_utf8(line).unwrap()),
+                Ok(byte) => line.push(byte),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    async fn reply(&mut self) -> Value {
+        serde_json::from_str(&self.line().await.expect("closed")).unwrap()
+    }
+
+    async fn ask(&mut self, req: &Value) -> Value {
+        self.send(format!("{req}\n").as_bytes()).await;
+        self.reply().await
+    }
+}
+
+fn hello(token: &str) -> Value {
+    json!({"op":"authenticate","token":token})
+}
+
+/// The one answer to a connection that has shown no token.
+fn refusal() -> Value {
+    json!({"code":"unauthorized","error":"this server needs a token: upgrade this program and \
+        set HARBORMASTER_TOKEN_FILE to the file that holds its token"})
+}
+
+/// The reply to `first`, after which the server must close.
+async fn refused(addr: SocketAddr, first: &[u8]) -> Value {
+    let mut client = Client::connect(addr).await;
+    client.send(first).await;
+    let reply = client.reply().await;
+    assert_eq!(client.line().await, None, "the connection stayed open");
+    reply
+}
+
+#[tokio::test]
+async fn each_token_of_the_list_names_its_machine_and_is_then_served() {
+    let (addr, _db) = serve().await;
+    for (token, machine) in [(PC, "pc"), (PC_NEXT, "pc"), (HUB, "hub")] {
+        let mut client = Client::connect(addr).await;
+        let reply = client.ask(&hello(token)).await;
+        assert_eq!(reply, json!({"ok":true,"machine":machine}));
+        let reply = client.ask(&json!({"op":"count_notes"})).await;
+        assert_eq!(reply, json!({"count":0}));
+    }
+}
+
+#[tokio::test]
+async fn requests_sent_with_the_token_are_answered_in_turn() {
+    let (addr, _db) = serve().await;
+    let mut client = Client::connect(addr).await;
+    let both = format!("{}\r\n{}\n", hello(PC), json!({"op":"count_notes"}));
+    client.send(both.as_bytes()).await;
+    assert_eq!(client.reply().await, json!({"ok":true,"machine":"pc"}));
+    assert_eq!(client.reply().await, json!({"count":0}));
+}
+
+#[tokio::test]
+async fn anything_else_first_gets_one_answer_and_is_closed() {
+    let (addr, db) = serve().await;
+    let write = json!({"op":"insert_task","id":"t","title":"x"}).to_string();
+    let firsts: Vec<Vec<u8>> = [
+        write.clone(),
+        json!({"op":"count_notes"}).to_string(),
+        json!({"op":"backup"}).to_string(),
+        String::new(),
+        "GET / HTTP/1.1".into(),
+        format!("\"{PC}\""),
+        PC.into(),
+        hello(WRONG).to_string(),
+        hello("").to_string(),
+        hello(&PC[..63]).to_string(),
+        hello(&format!("{PC} ")).to_string(),
+        hello(&entry("pc", PC)).to_string(),
+        json!({"op":"authenticate"}).to_string(),
+        json!({"op":"authenticate","token":7}).to_string(),
+        json!({"op":"authenticate","token":PC,"more":1}).to_string(),
+        json!({"op":PC,"token":PC}).to_string(),
+        json!(["authenticate", PC]).to_string(),
+        format!("{}{}", hello(PC), hello(PC)),
+    ]
+    .into_iter()
+    .map(String::into_bytes)
+    .chain([b"\xff\xfe".to_vec()])
+    .collect();
+    for first in firsts {
+        let mut sent = first.clone();
+        sent.push(b'\n');
+        sent.extend_from_slice(format!("{write}\n").as_bytes());
+        let reply = refused(addr, &sent).await;
+        assert_eq!(reply, refusal(), "{}", String::from_utf8_lossy(&first));
+    }
+    assert!(db.get_task("t").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_token_without_its_newline_is_refused() {
+    let (addr, _db) = serve().await;
+    let mut client = Client::connect(addr).await;
+    client.send(hello(PC).to_string().as_bytes()).await;
+    client.0.shutdown().await.unwrap();
+    assert_eq!(client.reply().await, refusal());
+}
+
+/// An `authenticate` line of exactly `bytes` bytes, its newline included.
+fn padded(bytes: usize) -> Vec<u8> {
+    let mut line = hello(PC).to_string().into_bytes();
+    line.resize(bytes - 1, b' ');
+    line.push(b'\n');
+    line
+}
+
+#[tokio::test]
+async fn the_first_line_may_be_8_kib_with_its_newline_and_not_one_byte_more() {
+    let (addr, _db) = serve().await;
+    for bytes in [8191, 8192] {
+        let mut client = Client::connect(addr).await;
+        client.send(&padded(bytes)).await;
+        assert_eq!(client.reply().await["machine"], "pc", "{bytes}");
+    }
+    assert_eq!(refused(addr, &padded(8193)).await, refusal());
+
+    // Without a newline, the answer must not wait for the time limit.
+    for bytes in [8192, 8193] {
+        let since = Instant::now();
+        assert_eq!(
+            refused(addr, &vec![b' '; bytes]).await,
+            refusal(),
+            "{bytes}"
+        );
+        assert!(since.elapsed() < Duration::from_secs(4), "{bytes}");
+    }
+}
+
+#[tokio::test]
+async fn after_the_token_a_line_may_be_as_long_as_ever() {
+    let (addr, db) = serve().await;
+    let mut client = Client::connect(addr).await;
+    client.ask(&hello(PC)).await;
+    let body = "b".repeat(100_000);
+    let note = json!({"op":"insert_note","id":"n","ts":1,"author":"pc","kind":"k","body":body});
+    assert_eq!(client.ask(&note).await, json!({"ok":true}));
+    assert_eq!(db.count_notes().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_second_authenticate_changes_nothing() {
+    let (addr, _db) = serve().await;
+    let mut client = Client::connect(addr).await;
+    client.ask(&hello(PC)).await;
+    for token in [PC, HUB, WRONG] {
+        let reply = client.ask(&hello(token)).await;
+        let error = "bad request: this connection has already authenticated";
+        assert_eq!(reply, json!({"error": error}));
+    }
+    assert_eq!(client.ask(&json!({"op":"count_notes"})).await["count"], 0);
+}
+
+/// Five seconds in all, so neither silence nor one byte at a time holds a connection.
+#[tokio::test]
+async fn a_client_that_is_silent_or_slow_is_closed_after_5_seconds() {
+    let (addr, _db) = serve().await;
+    let silent = async {
+        let since = Instant::now();
+        assert_eq!(refused(addr, b"").await, refusal());
+        since.elapsed()
+    };
+    let slow = async {
+        let since = Instant::now();
+        let (mut read, mut write) = TcpStream::connect(addr).await.unwrap().into_split();
+        let trickle = async {
+            for byte in padded(200) {
+                if write.write_all(&[byte]).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let mut said = String::new();
+        tokio::select! {
+            () = trickle => {}
+            _ = timeout(Duration::from_secs(15), read.read_to_string(&mut said)) => {}
+        }
+        assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), refusal());
+        since.elapsed()
+    };
+    let (silent, slow) = tokio::join!(silent, slow);
+    for took in [silent, slow] {
+        assert!(took >= Duration::from_millis(4900), "{took:?}");
+        assert!(took < Duration::from_secs(9), "{took:?}");
+    }
+}
+
+#[tokio::test]
+async fn many_silent_clients_do_not_keep_out_a_good_one() {
+    let (addr, db) = serve().await;
+    let mut waiting = Vec::new();
+    for i in 0..300 {
+        let mut client = Client::connect(addr).await;
+        if i % 3 == 1 {
+            client.send(b"{\"op\":").await;
+        }
+        waiting.push(client);
+    }
+    let since = Instant::now();
+    let mut good = Client::connect(addr).await;
+    assert_eq!(good.ask(&hello(HUB)).await["machine"], "hub");
+    let task = json!({"op":"insert_task","id":"t","title":"x"});
+    assert_eq!(good.ask(&task).await, json!({"ok":true}));
+    assert!(since.elapsed() < Duration::from_secs(4), "it had to wait");
+    assert!(db.get_task("t").await.unwrap().is_some());
+    for mut client in waiting {
+        assert_eq!(client.reply().await, refusal());
+        assert_eq!(client.line().await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_server_does_not_wait_for_a_token() {
+    let db = database().await;
+    let server = Server::bind_with("127.0.0.1:0", WriterQueue::new(db), access())
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    let serving = tokio::spawn(server.serve());
+    let mut client = Client::connect(addr).await;
+    let mut other = Client::connect(addr).await;
+    other.ask(&hello(PC)).await;
+    serving.abort();
+    let since = Instant::now();
+    assert_eq!(client.line().await, None);
+    assert!(since.elapsed() < Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn a_server_without_a_list_answers_that_it_knows_no_machine() {
+    let addr = serve_with(database().await, Access::default()).await;
+    let mut client = Client::connect(addr).await;
+    for req in [
+        hello(PC),
+        hello(""),
+        json!({"op":"authenticate"}),
+        json!({"op":"authenticate","token":7}),
+    ] {
+        let reply = client.ask(&req).await;
+        assert_eq!(reply, json!({"ok":true,"machine":null}), "{req}");
+    }
+    assert_eq!(client.ask(&json!({"op":"count_notes"})).await["count"], 0);
+}
+
+#[test]
+fn the_entry_of_a_machine_is_its_name_and_the_sha_256_of_the_token() {
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(entry("pc", "abc"), format!("pc={abc}"));
+    for list in [
+        format!("pc={abc}"),
+        format!("pc={}", abc.to_uppercase()),
+        format!(" pc={abc} , hub={}\n", abc.replace('b', "c")),
+    ] {
+        assert!(Tokens::parse(&list).is_ok(), "{list:?}");
+    }
+}
+
+#[test]
+fn an_empty_or_broken_list_is_refused_without_repeating_it() {
+    let good = entry("pc", PC);
+    let hash = &good["pc=".len()..];
+    let token_of = |machine: &str| format!("{machine}={hash}");
+    let mut bad: Vec<String> = ["", " ", ",", "pc", "pc=", "=", "pc=abc"]
+        .map(String::from)
+        .to_vec();
+    bad.extend([
+        format!("={hash}"),
+        hash.to_owned(),
+        format!("{hash}=pc"),
+        format!("pc={}", &hash[1..]),
+        format!("pc={hash}0"),
+        format!("pc={}g", &hash[1..]),
+        format!("pc=+{}", &hash[1..]),
+        format!("pc={}é", &hash[2..]),
+        format!("pc = {hash}"),
+        format!("{good},"),
+        format!("{good},,{}", entry("hub", HUB)),
+        format!("{good} {}", entry("hub", HUB)),
+        format!("{good};{}", entry("hub", HUB)),
+        format!("{good},{good}"),
+        format!("{good},{}", token_of("hub")),
+        format!("{good},{},{}", entry("pc", PC_NEXT), entry("pc", HUB)),
+        token_of("a/b"),
+        token_of("pc/"),
+        token_of("p c"),
+        token_of("p\u{7}c"),
+        token_of("harbormaster"),
+        token_of("person"),
+        token_of("harbormaster-waker"),
+    ]);
+    for list in bad {
+        let Err(Error::Config(said)) = Tokens::parse(&list) else {
+            panic!("{list:?} was taken");
+        };
+        assert!(!said.contains(&hash[8..24]), "{said}");
+        assert!(!said.contains("harbormaster-waker"), "{said}");
+    }
+    for machine in ["", "a/b", "a=b", "a,b", "a b", "person"] {
+        assert!(Tokens::entry(machine, PC).is_err(), "{machine:?}");
+    }
+}
+
+#[test]
+fn neither_the_list_nor_who_is_served_prints_a_hash() {
+    let tokens = Tokens::parse(&list()).unwrap();
+    let hash = entry("pc", PC)["pc=".len()..].to_owned();
+    for said in [format!("{tokens:?}"), format!("{:?}", access())] {
+        assert!(!said.contains(&hash[..8]), "{said}");
+        assert!(said.contains("hub"), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn a_mesh_address_needs_a_list_of_tokens_as_well_as_of_peers() {
+    let peers = Access::default().allow("10.0.0.0/8").unwrap();
+    let queue = WriterQueue::new(database().await);
+    let e = Server::bind_with("10.255.255.254:0", queue.clone(), peers.clone())
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    let Error::Config(said) = e else {
+        panic!("{e:?}");
+    };
+    assert!(said.contains("HARBORMASTER_TOKENS"), "{said}");
+
+    let both = peers.with_tokens(Tokens::parse(&list()).unwrap());
+    let bound = Server::bind_with("10.255.255.254:0", queue.clone(), both).await;
+    assert!(!matches!(bound, Err(Error::Config(_))));
+
+    let alone = access();
+    let e = Server::bind_with("10.255.255.254:0", queue.clone(), alone)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(e.to_string().contains("name the peers"), "{e}");
+
+    let loopback = Access::default().allow("127.0.0.0/8").unwrap();
+    assert!(
+        Server::bind_with("127.0.0.1:0", queue, loopback)
+            .await
+            .is_ok()
+    );
+}
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+fn psql(base: &str, sql: &str) {
+    let psql = std::env::var("HARBORMASTER_TEST_PSQL").unwrap_or_else(|_| "psql".into());
+    let out = Command::new(psql)
+        .args([base, "-qAt", "-v", "ON_ERROR_STOP=1", "-c", sql])
+        .output()
+        .expect("run psql");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "psql: {said}");
+}
+
+#[tokio::test]
+async fn on_postgres_a_caller_without_a_token_changes_nothing() {
+    let Ok(base) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+        assert!(
+            std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+            "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+        );
+        return;
+    };
+    let schema = format!(
+        "hm_token_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    );
+    psql(&base, &format!("CREATE SCHEMA {schema}"));
+    let sep = if base.contains('?') { '&' } else { '?' };
+    let url = format!("{base}{sep}options=-csearch_path%3D{schema}");
+    let db = connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    let db = Arc::new(db);
+    let addr = serve_with(Arc::clone(&db), access()).await;
+    let write = json!({"op":"insert_task","id":"t","title":"x"});
+    let before = db.snapshot().await.unwrap();
+    assert_eq!(
+        refused(addr, format!("{write}\n").as_bytes()).await,
+        refusal()
+    );
+    let both = format!("{}\n{write}\n", hello(WRONG));
+    assert_eq!(refused(addr, both.as_bytes()).await, refusal());
+    assert_eq!(db.snapshot().await.unwrap(), before);
+    let mut client = Client::connect(addr).await;
+    assert_eq!(client.ask(&hello(PC)).await["machine"], "pc");
+    assert_eq!(client.ask(&write).await, json!({"ok":true}));
+    psql(&base, &format!("DROP SCHEMA {schema} CASCADE"));
+}
