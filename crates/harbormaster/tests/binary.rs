@@ -36,7 +36,8 @@ mod shutdown {
 
     struct Running {
         server: Server,
-        stderr: BufReader<std::process::ChildStderr>,
+        /// `None` if the caller of `spawn` sent the error output elsewhere.
+        stderr: Option<BufReader<std::process::ChildStderr>>,
         addr: String,
         path: String,
         #[cfg(windows)]
@@ -149,7 +150,7 @@ while ($line = [Console]::In.ReadLine()) {
             let keys = Keys::ready(&path);
             let mut child = command.spawn().unwrap();
             Self {
-                stderr: BufReader::new(child.stderr.take().unwrap()),
+                stderr: child.stderr.take().map(BufReader::new),
                 server: Server(child),
                 addr: String::new(),
                 path,
@@ -160,7 +161,7 @@ while ($line = [Console]::In.ReadLine()) {
 
         fn listening(mut self) -> Self {
             let mut line = String::new();
-            self.stderr.read_line(&mut line).unwrap();
+            self.stderr.as_mut().unwrap().read_line(&mut line).unwrap();
             self.addr = line.trim().rsplit(' ').next().unwrap().to_owned();
             self
         }
@@ -198,7 +199,9 @@ while ($line = [Console]::In.ReadLine()) {
                     let threads = hang::report(self.server.0.id());
                     let _ = self.server.0.kill();
                     let mut log = String::new();
-                    let _ = self.stderr.read_to_string(&mut log);
+                    if let Some(stderr) = &mut self.stderr {
+                        let _ = stderr.read_to_string(&mut log);
+                    }
                     panic!(
                         "the server at {:?} did not exit. It said since: {log}\n{threads}",
                         self.addr
@@ -208,16 +211,98 @@ while ($line = [Console]::In.ReadLine()) {
                 waited += 1;
             };
             let mut log = String::new();
-            self.stderr.read_to_string(&mut log).unwrap();
+            if let Some(stderr) = &mut self.stderr {
+                stderr.read_to_string(&mut log).unwrap();
+            }
             assert_eq!(status.code(), Some(0), "{status}: {log}");
             log
         }
 
         fn remove(&self) {
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", self.path));
+            remove_database(&self.path);
+        }
+    }
+
+    fn remove_database(path: &str) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{suffix}"));
+        }
+    }
+
+    /// Removes a database also when the test fails. Declare it before the server, so that
+    /// the server is gone first.
+    #[cfg(unix)]
+    struct Cleanup(String);
+
+    #[cfg(unix)]
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            remove_database(&self.0);
+        }
+    }
+
+    /// Starts a server that nobody can hear, at a port that was free a moment ago: it cannot
+    /// say which port it took. `None` if another process took the port in between.
+    #[cfg(unix)]
+    async fn start_unheard(path: &str) -> Option<Running> {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = free.local_addr().unwrap().to_string();
+        drop(free);
+        let (log, reader) = UnixStream::pair().unwrap();
+        drop(reader);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
+        command
+            .args([&format!("turso://{path}"), &addr])
+            .env("HARBORMASTER_CHECKPOINT_SECS", "3600")
+            .stderr(Stdio::from(OwnedFd::from(log)));
+        let mut running = Running::spawn(path.to_owned(), command);
+        running.addr = addr;
+        for _ in 0..500 {
+            let exited = running.server.0.try_wait().unwrap();
+            if let Some(status) = exited {
+                // Status 1 is a failed start, such as a port in use.
+                assert_eq!(status.code(), Some(1), "{status}");
+                return None;
+            }
+            if TcpStream::connect(&running.addr).await.is_ok() {
+                return Some(running);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the server did not listen");
+    }
+
+    /// A log collector that died before the server began to listen must not stop it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_whose_log_pipe_is_closed_still_starts_and_stops_cleanly() {
+        let path = Running::database("nolog");
+        let _cleanup = Cleanup(path.clone());
+        let mut started = None;
+        for _ in 0..5 {
+            started = start_unheard(&path).await;
+            if started.is_some() {
+                break;
             }
         }
+        let mut running = started.expect("the server exited before it listened");
+
+        let (mut reader, mut writer) = running.connect().await;
+        writer
+            .write_all(b"{\"op\":\"count_notes\"}\n")
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        let read = timeout(Duration::from_secs(5), reader.read_line(&mut reply)).await;
+        read.expect("no reply").unwrap();
+        assert_eq!(reply, "{\"count\":0}\n");
+        drop((reader, writer));
+
+        running.ask_to_stop();
+        running.assert_clean_exit().await;
     }
 
     async fn insert(

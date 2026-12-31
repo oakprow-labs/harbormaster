@@ -130,3 +130,5 @@ Edit (2026-12-24): a board also has the links between its tasks, with schema num
 Edit (2026-12-25): with schema number 5 a task can be `cancelled` ([ADR 0068](0068-a-task-can-be-cancelled.md)). The file has no new kind of line for it: the word is in the `state` of a task line. A build that does not know number 5, `0.2.0-alpha.2` among them, refuses a file with schema 5.
 
 Edit (2026-12-25): a restore now raises the version of every task that is not `done`, because a `failed` task can be reopened and claimed again ([ADR 0068](0068-a-task-can-be-cancelled.md)). With schema number 6 the file also has a `task_end` line for each record of an ended task, after the `repo_limit` lines, and `end` counts them as `task_ends`. Files with an older schema have none and are still read; one with such a line is refused. A database that has only records is not empty.
+
+Edit (2026-12-29): where the path is a link that leads to a database, or to where one is to be, `<path>` in `<path>.restoring` is the place the link leads to, so the directory and its lock lie beside the database and not beside the link.

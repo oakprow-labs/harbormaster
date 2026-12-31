@@ -879,6 +879,64 @@ fn a_new_turso_file_beside_an_old_log_is_refused() {
     }
 }
 
+/// A link to a database that is not there yet is a normal way to set one up (ADR 0084).
+#[cfg(unix)]
+#[test]
+fn a_new_database_behind_a_link_is_restored_where_the_link_leads() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    let board = large_board(3);
+    write(&file, &board);
+    for (kind, option) in [("turso", ""), ("mvcc", "?mvcc")] {
+        let dir = Dir::new(&format!("link-{kind}"));
+        let link = dir.file("link.db");
+        std::os::unix::fs::symlink("crew.db", &link).unwrap();
+        let url = format!("turso://{link}{option}");
+        succeeds(&["restore", &file, &url]);
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let restored = run(async {
+            let db = connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            db.snapshot().await.unwrap()
+        });
+        assert_eq!(without_versions(restored), board, "{kind}");
+        let left = dir.names();
+        assert!(left.contains(&"crew.db".to_owned()), "{kind}: {left:?}");
+        assert!(
+            !left.iter().any(|name| name.ends_with(".restoring")),
+            "{kind}: {left:?}"
+        );
+    }
+}
+
+/// Through a link to a missing database, the WAL would lie beside the link and the other
+/// log beside the database.
+#[cfg(unix)]
+#[test]
+fn a_restore_through_a_link_is_refused_beside_an_old_log() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for (old, option) in [
+        ("link.db-wal", ""),
+        ("link.db-wal", "?mvcc"),
+        ("crew.db-log", "?mvcc"),
+    ] {
+        let dir = Dir::new("old-log-link");
+        let link = dir.file("link.db");
+        std::os::unix::fs::symlink("crew.db", &link).unwrap();
+        std::fs::write(dir.file(old), "old").unwrap();
+        let url = format!("turso://{link}{option}");
+        let error = fails(&["restore", &file, &url]);
+        assert!(error.contains(&dir.file(old)), "{error}");
+        let mut before = [old, "link.db"];
+        before.sort_unstable();
+        assert_eq!(dir.names(), before);
+        std::fs::remove_file(dir.file(old)).unwrap();
+        succeeds(&["restore", &file, &url]);
+    }
+}
+
 /// The server that made the file may have given out numbers by a clock that is ahead.
 #[test]
 fn a_restore_counts_from_the_later_of_two_clocks() {
@@ -941,6 +999,41 @@ fn a_backup_says_when_it_was_taken() {
     succeeds(&["backup", &server.addr, &dir.file("board")]);
     let taken_at = read_backup(&dir.file("board")).taken_at;
     assert!((before..=now()).contains(&taken_at), "{taken_at}");
+}
+
+/// A file name on Linux need not be UTF-8 (macOS refuses such a name). Both commands take
+/// paths, so neither may panic while reading the arguments.
+#[cfg(target_os = "linux")]
+#[test]
+fn backup_and_restore_take_a_path_that_is_not_utf8() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let dir = Dir::new("not-utf8");
+    let file = dir.0.join(OsString::from_vec(b"board-\xff".to_vec()));
+    let server = Server::start("turso://:memory:");
+    let mut c = Conn::open(&server.addr);
+    c.ask(&json!({"op":"insert_task","id":"t","title":"work"}));
+
+    let out = Command::new(PROGRAM)
+        .arg("backup")
+        .arg(&server.addr)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "backup: {}", said(&out));
+    let backup = backup::read(BufReader::new(std::fs::File::open(&file).unwrap())).unwrap();
+    assert_eq!(backup.snapshot.tasks.len(), 1);
+
+    let db = Database::new("turso").unwrap();
+    let out = Command::new(PROGRAM)
+        .arg("restore")
+        .arg(&file)
+        .arg(&db.url)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "restore: {}", said(&out));
+    assert_eq!(db.board().tasks.len(), 1);
 }
 
 /// What a restore into a new Turso file leaves when it is killed. With `?mvcc` that can
@@ -1107,6 +1200,7 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["list-repos"],
         &["list-repos", "127.0.0.1:1", "more"],
         &["turso://:memory:"],
+        &["turso://:memory:", "not-an-address", "more"],
     ] {
         let out = harbormaster(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
@@ -1120,6 +1214,75 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         }
     }
     assert!(dir.names().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wrong_command_line_exits_2_when_nobody_reads_the_error() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let (log, reader) = UnixStream::pair().unwrap();
+    drop(reader);
+    let status = Command::new(PROGRAM)
+        .stderr(Stdio::from(OwnedFd::from(log)))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2), "{status}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_command_line_is_refused_with_usage() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    for args in [
+        vec![OsStr::from_bytes(b"\xff")],
+        vec![
+            OsStr::from_bytes(b"turso://:memory:"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+        ],
+        vec![OsStr::from_bytes(b"\xff"), OsStr::new("127.0.0.1:0")],
+        vec![
+            OsStr::new("set-repo-limit"),
+            OsStr::new("127.0.0.1:1"),
+            OsStr::new("web"),
+            OsStr::from_bytes(b"\xff"),
+        ],
+        vec![
+            OsStr::new("set-repo-limit"),
+            OsStr::new("127.0.0.1:1"),
+            OsStr::from_bytes(b"we\xff"),
+            OsStr::new("1"),
+        ],
+        vec![
+            OsStr::new("set-repo-limit"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+            OsStr::new("web"),
+            OsStr::new("1"),
+        ],
+        vec![
+            OsStr::new("list-repos"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+        ],
+        vec![
+            OsStr::new("backup"),
+            OsStr::from_bytes(b"127.0.0.1:\xff"),
+            OsStr::new("never-written"),
+        ],
+    ] {
+        let out = Command::new(PROGRAM)
+            .args(args.iter().copied())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
+        assert!(
+            said(&out).contains("usage: harbormaster "),
+            "{args:?}: {}",
+            said(&out)
+        );
+    }
 }
 
 /// Wherever the kill comes, the database is empty or has the whole board, and an empty
@@ -1462,6 +1625,14 @@ fn an_odd_name_is_one_word_on_one_line_of_the_list() {
         ("a\u{200b}", r#""a\u{200b}""#),
         ("e\u{301}", r#""e\u{301}""#),
         ("it's", "it's"),
+        ("web\u{2800}", r#""web\u{2800}""#),
+        ("web\u{303f}", r#""web\u{303f}""#),
+        ("web\u{3164}", r#""web\u{3164}""#),
+        ("web\u{13441}", r#""web\u{13441}""#),
+        ("web\u{13442}", r#""web\u{13442}""#),
+        ("web\u{1d159}", r#""web\u{1d159}""#),
+        ("web\u{1da7f}", r#""web\u{1da7f}""#),
+        ("web\u{1da80}", r#""web\u{1da80}""#),
         ("\u{e9}", "\u{e9}"),
     ];
     for (name, _) in names {
@@ -1474,6 +1645,39 @@ fn an_odd_name_is_one_word_on_one_line_of_the_list() {
     let (told, _) = tells(&["list-repos", &server.addr]);
     let lines = names.map(|(_, word)| format!("{word} limit 1 claimed 0"));
     assert_eq!(told.lines().collect::<Vec<_>>(), lines);
+}
+
+/// A blank glyph looks like no character at all, so a name with one must show the escape.
+#[test]
+fn a_blank_name_shows_the_escape_in_the_list_and_the_hint() {
+    let dir = Dir::new("blank");
+    let mut board = Snapshot::default();
+    for name in ["web", "web\u{2800}", "web\u{303f}", "web\u{1d159}"] {
+        board.repo_limits.push(RepoLimit::new(name, 1));
+    }
+    write(&dir.file("board"), &board);
+    let url = format!("turso://{}", dir.file("crew.db"));
+    succeeds(&["restore", &dir.file("board"), &url]);
+    let server = Server::start(&url);
+    let (told, _) = tells(&["list-repos", &server.addr]);
+    assert_eq!(
+        told.lines().collect::<Vec<_>>(),
+        [
+            "web limit 1 claimed 0",
+            r#""web\u{2800}" limit 1 claimed 0"#,
+            r#""web\u{303f}" limit 1 claimed 0"#,
+            r#""web\u{1d159}" limit 1 claimed 0"#,
+        ]
+    );
+    let (_, warned) = tells(&["set-repo-limit", &server.addr, "wbe", "none"]);
+    assert_eq!(
+        warned,
+        concat!(
+            "harbormaster: is wbe spelled right? It had no limit and has no unfinished task. ",
+            "The repos that have either: web, \"web\\u{2800}\", \"web\\u{303f}\", ",
+            "\"web\\u{1d159}\"\n"
+        )
+    );
 }
 
 /// Answers each line of one connection with the next of `replies`, then closes it.
@@ -1571,6 +1775,41 @@ fn a_connection_that_is_reset_and_a_reply_that_is_no_text_are_said_as_such() {
     let error = fails(&["set-repo-limit", &addr, "web", "1"]);
     assert!(error.starts_with(reset), "{error}");
     assert!(error.contains("; the limit may be set"), "{error}");
+}
+
+/// A reset can also meet `backup` before its request has left, not only while it reads. The
+/// server cannot choose which, so this is a best effort and the command runs many times.
+#[cfg(unix)]
+#[test]
+fn a_connection_that_is_reset_before_the_backup_request_leaves_is_said_as_such() {
+    let dir = Dir::new("reset-before");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let attempts = 60;
+    let server = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        for _ in 0..attempts {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let socket = tokio::net::TcpStream::from_std(socket).unwrap();
+            socket.set_zero_linger().unwrap();
+        }
+    });
+    let reset = "harbormaster: the connection to the server broke: ";
+    for i in 0..attempts {
+        let file = dir.file(&format!("board{i}"));
+        let error = fails(&["backup", &addr, &file]);
+        assert!(
+            error.starts_with(reset) || error.contains(&format!("cannot reach {addr}")),
+            "{error}"
+        );
+    }
+    server.join().unwrap();
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
 }
 
 /// Whatever else comes back, the command does not say that the limit is set.
