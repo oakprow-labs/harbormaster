@@ -1,10 +1,12 @@
 //! `Store::restore`: a board comes back whole in an empty database or not at all, and no
-//! claim from before it still counts. Each test runs on every database in `place`.
+//! claim from before it still counts. Each test runs on every database in `place`. The rules
+//! on which database takes a board run for `Store::restore_rows` too.
 
 use std::time::{Duration, Instant};
 
 use crewlog::{
-    Error, Link, NewTask, Note, PgStore, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task,
+    Error, Link, NewTask, Note, PgStore, RepoLimit, RestoreRows, SCHEMA_NUMBER, Snapshot,
+    SnapshotRow, Store, Task,
 };
 
 mod place;
@@ -80,6 +82,11 @@ fn restored(mut board: Snapshot) -> Snapshot {
             t.version = RAISED;
         }
     }
+    sorted(board)
+}
+
+/// `board` in the order of a snapshot.
+fn sorted(mut board: Snapshot) -> Snapshot {
     board.tasks.sort_by(|a, b| a.id.cmp(&b.id));
     board
         .notes
@@ -89,6 +96,73 @@ fn restored(mut board: Snapshot) -> Snapshot {
         .links
         .sort_by(|a, b| (&a.task, &a.blocker).cmp(&(&b.task, &b.blocker)));
     board
+}
+
+/// The two ways into a database: a whole board, and row by row as `harbormaster restore`
+/// takes it.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Whole,
+    Rows,
+}
+
+const WAYS: [Way; 2] = [Way::Whole, Way::Rows];
+
+/// The tasks, notes and limits of a board. A link goes with its task, so one without a task
+/// is left out.
+struct Rows {
+    rows: Vec<SnapshotRow>,
+    next: usize,
+}
+
+impl Rows {
+    fn of(board: &Snapshot) -> Self {
+        let board = sorted(board.clone());
+        let links = &board.links;
+        let tasks = board.tasks.iter().cloned().map(|task| SnapshotRow::Task {
+            blocked_by: (links.iter().filter(|l| l.task == task.id))
+                .map(|l| l.blocker.clone())
+                .collect(),
+            task,
+        });
+        let notes = board.notes.iter().cloned().map(SnapshotRow::Note);
+        let limits = board.repo_limits.iter().cloned();
+        let rows = tasks.chain(notes).chain(limits.map(SnapshotRow::RepoLimit));
+        Self {
+            rows: rows.collect(),
+            next: 0,
+        }
+    }
+}
+
+impl RestoreRows for Rows {
+    fn next_row(&mut self) -> Result<Option<SnapshotRow>, String> {
+        self.next += 1;
+        Ok(self.rows.get(self.next - 1).cloned())
+    }
+
+    fn rewind(&mut self) -> Result<(), String> {
+        self.next = 0;
+        Ok(())
+    }
+}
+
+/// Restores `odd_board` into `s` in the way of `way`.
+async fn restore_odd(way: Way, s: &impl Store) -> Result<(), Error> {
+    match way {
+        Way::Whole => s.restore(&odd_board(), NOW).await,
+        Way::Rows => s.restore_rows(&mut Rows::of(&odd_board()), NOW).await,
+    }
+}
+
+/// What `restore_odd` leaves in an empty database.
+fn odd_restored(way: Way) -> Snapshot {
+    let mut board = odd_board();
+    if matches!(way, Way::Rows) {
+        let tasks = &board.tasks;
+        board.links.retain(|l| tasks.iter().any(|t| t.id == l.task));
+    }
+    restored(board)
 }
 
 fn assert_not_empty(result: Result<(), Error>, says: &str, place: &Place) {
@@ -435,43 +509,47 @@ async fn a_limit_below_0_is_refused_and_nothing_is_made() {
 /// upgraded one.
 #[tokio::test]
 async fn an_older_database_that_is_not_empty_is_not_even_upgraded() {
-    for place in Place::all("older") {
-        let s = place.unmigrated().await;
-        place
-            .sql(&[
-                "CREATE TABLE notes (id TEXT PRIMARY KEY, ts BIGINT NOT NULL,
-                 author TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)"
-                    .into(),
-                "INSERT INTO notes VALUES ('n', 1, 'ann', 'k', 'b')".into(),
-            ])
-            .await;
-        assert_not_empty(s.restore(&odd_board(), NOW).await, "1 note", &place);
-        let columns: Vec<_> = place
-            .columns()
-            .await
-            .into_iter()
-            .map(|c| (c.table, c.name, c.is_text))
-            .collect();
-        let old = ["id", "ts", "author", "kind", "body"]
-            .map(|c| ("notes".to_owned(), c.to_owned(), c != "ts"));
-        assert_eq!(columns, old, "{}", place.name());
+    for way in WAYS {
+        for place in Place::all("older") {
+            let s = place.unmigrated().await;
+            place
+                .sql(&[
+                    "CREATE TABLE notes (id TEXT PRIMARY KEY, ts BIGINT NOT NULL,
+                     author TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)"
+                        .into(),
+                    "INSERT INTO notes VALUES ('n', 1, 'ann', 'k', 'b')".into(),
+                ])
+                .await;
+            assert_not_empty(restore_odd(way, &s).await, "1 note", &place);
+            let columns: Vec<_> = place
+                .columns()
+                .await
+                .into_iter()
+                .map(|c| (c.table, c.name, c.is_text))
+                .collect();
+            let old = ["id", "ts", "author", "kind", "body"]
+                .map(|c| ("notes".to_owned(), c.to_owned(), c != "ts"));
+            assert_eq!(columns, old, "{way:?} {}", place.name());
+        }
     }
 }
 
 #[tokio::test]
 async fn an_empty_database_from_a_newer_version_is_refused() {
-    for place in Place::all("newer") {
-        let s = place.store().await;
-        let newer = SCHEMA_NUMBER + 1;
-        let sql = format!("UPDATE schema_version SET version = {newer}");
-        place.sql(&[sql]).await;
-        let result = s.restore(&odd_board(), NOW).await;
-        assert!(
-            matches!(&result, Err(Error::Unsupported(e)) if e.contains("use a newer one")),
-            "{}: {result:?}",
-            place.name()
-        );
-        assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
+    for way in WAYS {
+        for place in Place::all("newer") {
+            let s = place.store().await;
+            let newer = SCHEMA_NUMBER + 1;
+            let sql = format!("UPDATE schema_version SET version = {newer}");
+            place.sql(&[sql]).await;
+            let result = restore_odd(way, &s).await;
+            assert!(
+                matches!(&result, Err(Error::Unsupported(e)) if e.contains("use a newer one")),
+                "{way:?} {}: {result:?}",
+                place.name()
+            );
+            assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
+        }
     }
 }
 
@@ -596,55 +674,59 @@ async fn rows_that_postgres_cannot_store_go_back_into_turso_only() {
 /// A server holds its database; so may the store that restores.
 #[tokio::test]
 async fn a_postgres_database_that_a_server_holds_is_refused() {
-    for place in Place::all("held") {
-        let Place::Postgres { url, schema } = &place else {
-            continue;
-        };
-        let server = place.store().await;
-        server.hold().await.unwrap();
-        let other = PgStore::open_in_schema(url, schema).await.unwrap();
-        let asked = Instant::now();
-        let result = other.restore(&odd_board(), NOW).await;
-        assert!(matches!(result, Err(Error::NotHeld(_))), "{result:?}");
-        assert!(asked.elapsed() < Duration::from_secs(20));
-        assert_eq!(server.snapshot().await.unwrap(), Snapshot::default());
-        server.restore(&odd_board(), NOW).await.unwrap();
-        let expected = restored(odd_board());
-        assert_eq!(server.snapshot().await.unwrap(), expected);
+    for way in WAYS {
+        for place in Place::all("held") {
+            let Place::Postgres { url, schema } = &place else {
+                continue;
+            };
+            let server = place.store().await;
+            server.hold().await.unwrap();
+            let other = PgStore::open_in_schema(url, schema).await.unwrap();
+            let asked = Instant::now();
+            let result = restore_odd(way, &other).await;
+            assert!(matches!(result, Err(Error::NotHeld(_))), "{result:?}");
+            assert!(asked.elapsed() < Duration::from_secs(20));
+            assert_eq!(server.snapshot().await.unwrap(), Snapshot::default());
+            restore_odd(way, &server).await.unwrap();
+            let expected = odd_restored(way);
+            assert_eq!(server.snapshot().await.unwrap(), expected);
+        }
     }
 }
 
 /// Two restores can both find the database empty before one of them gets the lock.
 #[tokio::test]
 async fn rows_that_come_while_a_restore_waits_for_the_lock_are_kept() {
-    for place in Place::all("waits") {
-        let Place::Postgres { url, schema } = &place else {
-            continue;
-        };
-        let server = place.store().await;
-        server.hold().await.unwrap();
-        let other = PgStore::open_in_schema(url, schema).await.unwrap();
-        let restore = tokio::spawn(async move { other.restore(&odd_board(), NOW).await });
+    for way in WAYS {
+        for place in Place::all("waits") {
+            let Place::Postgres { url, schema } = &place else {
+                continue;
+            };
+            let server = place.store().await;
+            server.hold().await.unwrap();
+            let other = PgStore::open_in_schema(url, schema).await.unwrap();
+            let restore = tokio::spawn(async move { restore_odd(way, &other).await });
 
-        let mut conn = place::pg_connection(url, schema).await;
-        let asked = Instant::now();
-        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks
-            WHERE locktype = 'advisory' AND NOT granted AND objid = (
-                SELECT oid FROM pg_namespace WHERE nspname = current_schema()))";
-        while !sqlx::query_scalar::<_, bool>(waiting)
-            .fetch_one(&mut conn)
-            .await
-            .unwrap()
-        {
-            assert!(asked.elapsed() < Duration::from_secs(8), "no wait");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            let mut conn = place::pg_connection(url, schema).await;
+            let asked = Instant::now();
+            let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks
+                WHERE locktype = 'advisory' AND NOT granted AND objid = (
+                    SELECT oid FROM pg_namespace WHERE nspname = current_schema()))";
+            while !sqlx::query_scalar::<_, bool>(waiting)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap()
+            {
+                assert!(asked.elapsed() < Duration::from_secs(8), "no wait");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            server.insert_task("mine", "x", 1).await.unwrap();
+            let before = server.snapshot().await.unwrap();
+            drop(server);
+
+            assert_not_empty(restore.await.unwrap(), "1 task and 0 notes", &place);
+            let left = place.store().await.snapshot().await.unwrap();
+            assert_eq!(left, before);
         }
-        server.insert_task("mine", "x", 1).await.unwrap();
-        let before = server.snapshot().await.unwrap();
-        drop(server);
-
-        assert_not_empty(restore.await.unwrap(), "1 task and 0 notes", &place);
-        let left = place.store().await.snapshot().await.unwrap();
-        assert_eq!(left, before);
     }
 }
