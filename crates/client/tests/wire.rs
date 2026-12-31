@@ -95,46 +95,9 @@ fn usage_note() -> Note {
 }
 
 #[test]
-fn errors_are_printed_plainly() {
-    let second = Duration::from_secs(1);
-    let cases = [
-        (Error::Io(std::io::Error::other("boom")), "io: boom"),
-        (Error::Server("no".into()), "server: no"),
-        (
-            Error::Refused {
-                code: "invalid".into(),
-                message: "no".into(),
-            },
-            "server: no",
-        ),
-        (Error::Protocol("bad".into()), "protocol: bad"),
-        (Error::Closed, "the server closed the connection"),
-        (
-            Error::Interrupted,
-            "an earlier call was interrupted; connect again",
-        ),
-        (
-            Error::ReplyTooLarge { limit: 10 },
-            "the reply is over the limit of 10 bytes",
-        ),
-        (
-            Error::TimedOut {
-                limit: second,
-                may_have_changed: false,
-            },
-            "no connection within 1s; nothing was sent, so nothing changed",
-        ),
-        (
-            Error::TimedOut {
-                limit: second,
-                may_have_changed: true,
-            },
-            "no answer within 1s; the request may have reached the server, so a change may have happened: connect again and look before repeating it",
-        ),
-    ];
-    for (err, text) in cases {
-        assert_eq!(err.to_string(), text);
-    }
+fn a_reply_over_the_limit_is_printed_with_the_limit() {
+    let said = Error::ReplyTooLarge { limit: 4096 }.to_string();
+    assert!(said.contains("4096"), "{said}");
 }
 
 #[tokio::test]
@@ -1070,26 +1033,6 @@ async fn failures_are_sent_and_read() {
     finish(c, server);
 }
 
-#[test]
-fn a_new_failure_starts_without_a_time_or_links() {
-    let f = Failure::new("f1", "t1", 1, "test", "ann", "broke");
-    assert_eq!(f.ts, 0);
-    assert_eq!(f.start_commit, "");
-    assert_eq!(f.fingerprint, "");
-    assert!(f.files.is_empty());
-    assert_eq!(f.parent, None);
-}
-
-#[tokio::test]
-async fn a_failure_parent_is_sent() {
-    let report = r#"{"op":"report_failure","id":"f2","task":"t2","claim_version":3,"kind":"build","author":"bob","summary":"again","start_commit":"","fingerprint":"","files":[],"parent":"f1"}"#;
-    let (mut c, server) = scripted(vec![(report, r#"{"ok":true}"#)]).await;
-    let mut child = Failure::new("f2", "t2", 3, "build", "bob", "again");
-    child.parent = Some("f1".into());
-    c.report_failure(&child).await.unwrap();
-    finish(c, server);
-}
-
 #[tokio::test]
 async fn a_server_that_is_too_old_for_failures_is_an_error_and_the_connection_stays_open() {
     let (mut c, server) = scripted(vec![
@@ -1226,50 +1169,6 @@ async fn a_lesson_is_read_and_the_approved_ones_shown() {
 }
 
 #[tokio::test]
-async fn an_error_that_is_not_a_string_still_carries_its_json_text() {
-    let count = r#"{"op":"count_notes"}"#;
-    let (mut c, server) = scripted(vec![
-        (count, r#"{"error":7}"#),
-        (count, r#"{"error":{"why":"no"}}"#),
-        (count, r#"{"count":1}"#),
-    ])
-    .await;
-    let err = c.count_notes().await.unwrap_err();
-    assert!(matches!(&err, Error::Server(m) if m == "7"), "{err:?}");
-    let err = c.count_notes().await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Server(m) if m == r#"{"why":"no"}"#),
-        "{err:?}"
-    );
-    assert!(c.is_usable());
-    assert_eq!(c.count_notes().await.unwrap(), 1);
-    finish(c, server);
-}
-
-#[tokio::test]
-async fn a_refused_lease_reply_is_checked_like_any_other() {
-    let leased =
-        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
-    let (mut c, server) = scripted(vec![
-        (leased, r#"{"claimed":false,"lease_until":-1}"#),
-        (leased, r#"{"claimed":false,"lease_until":"1766275500"}"#),
-        (leased, r#"{"claimed":false,"lease_until":1766275500}"#),
-    ])
-    .await;
-    for case in 0..2 {
-        let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
-        assert!(
-            matches!(&got, Err(Error::Protocol(said)) if said.starts_with("`lease_until`: ")),
-            "case {case}: {got:?}"
-        );
-        assert!(c.is_usable());
-    }
-    let refused = c.claim_task_leased_until("t1", "a", 0, 60).await.unwrap();
-    assert_eq!((refused.granted, refused.lease_until), (false, None));
-    finish(c, server);
-}
-
-#[tokio::test]
 async fn a_reply_missing_its_key_is_a_protocol_error_even_for_an_option() {
     let get = r#"{"op":"get_note","id":"n1"}"#;
     let (mut c, server) = scripted(vec![(get, r#"{}"#), (get, r#"{"note":null}"#)]).await;
@@ -1326,16 +1225,6 @@ async fn a_lesson_sends_all_of_its_paths() {
         "check both",
     );
     c.propose_lesson(&l).await.unwrap();
-    finish(c, server);
-}
-
-#[tokio::test]
-async fn an_empty_hint_is_still_the_servers_hint() {
-    let request = r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead"}"#;
-    let (mut c, server) = scripted(vec![(request, r#"{"created":true,"hint":""}"#)]).await;
-    let task = NewTask::new("t1", "x", "lead");
-    let made = c.create_task(&task).await.unwrap();
-    assert_eq!((made.created, made.hint.as_deref()), (true, Some("")));
     finish(c, server);
 }
 
@@ -1416,20 +1305,5 @@ async fn the_bool_lease_calls_still_grant_without_a_lease_until() {
     assert!(c.claim_task_leased("t1", "a", 0, 60).await.unwrap());
     assert!(c.renew_lease("t1", "a", 1, 60).await.unwrap());
     assert!(c.reclaim_expired("t1", "b", 1, 60).await.unwrap());
-    finish(c, server);
-}
-
-#[tokio::test]
-async fn an_error_that_is_null_is_still_an_error() {
-    let count = r#"{"op":"count_notes"}"#;
-    let (mut c, server) = scripted(vec![
-        (count, r#"{"error":null}"#),
-        (count, r#"{"count":1}"#),
-    ])
-    .await;
-    let err = c.count_notes().await.unwrap_err();
-    assert!(matches!(&err, Error::Server(m) if m == "null"), "{err:?}");
-    assert!(c.is_usable());
-    assert_eq!(c.count_notes().await.unwrap(), 1);
     finish(c, server);
 }

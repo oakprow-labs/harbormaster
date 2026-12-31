@@ -661,7 +661,6 @@ async fn an_already_interrupted_client_does_not_say_a_write_may_have_gone_throug
     let add = json!({"author": "a", "kind": "k", "body": "hello"});
     let said = call(&mut m, "note_add", add).await.unwrap_err();
     assert_eq!(said, "an earlier call was interrupted; connect again");
-    assert!(!said.contains("may have gone through"), "{said}");
     assert_eq!(
         ops(&seen),
         ["get_note"],
