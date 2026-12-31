@@ -798,8 +798,9 @@ fn only_so_many_starts_are_remembered() {
     for n in 0..150 {
         assert!(waker.runs(&seen(n), n * (HOUR + 1)), "{n}");
     }
-    let kept = format!("{:?}", waker.state);
-    assert!(kept.matches("StartedAt").count() <= 100);
+    let state = serde_json::to_value(&waker.state).unwrap();
+    let starts = state["sessions"]["pc/alice"]["starts"].as_array();
+    assert_eq!(starts.unwrap().len(), 100);
 }
 
 #[test]
