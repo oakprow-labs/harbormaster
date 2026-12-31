@@ -1,18 +1,20 @@
 use std::future::poll_fn;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgExecutor, PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Postgres, Row, Transaction};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
-    NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot, Store,
-    Task, TaskEnd, failures, json, links, numbered_placeholders,
+    Blocker, Claims, Created, Error, Expected, Failure, FailureEvent, INDEXES, Lesson, Link,
+    NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
+    RestoreRows, Snapshot, SnapshotRow, SnapshotRows, Store, Task, TaskEnd, check_source, failures,
+    json, links, numbered_placeholders,
 };
 
 /// Tables from before the schema had a number. The lock is taken in the order a fenced
@@ -907,6 +909,356 @@ async fn read_board(conn: &mut PgConnection) -> Result<Snapshot, Error> {
     })
 }
 
+fn task_with_blocker(row: &PgRow) -> Result<(Task, Option<String>), sqlx::Error> {
+    let task = stored_task(row)?;
+    let blocker: Option<String> = row.try_get(12)?;
+    Ok((task, blocker))
+}
+
+async fn send_pg_snapshot(
+    tx: &mut PgConnection,
+    out: &mpsc::Sender<Result<SnapshotRow, Error>>,
+) -> Result<bool, Error> {
+    let tasks = "SELECT t.id, t.title, t.state, t.owner, t.version, t.lease_until,
+         t.repo, t.assignee, t.created_by, t.created_at, t.updated_at, t.brief, b.blocker
+         FROM tasks t LEFT JOIN task_blockers b ON b.task = t.id
+         ORDER BY t.id COLLATE \"C\", b.blocker COLLATE \"C\"";
+    {
+        let mut rows = sqlx::query(AssertSqlSafe(tasks)).fetch(&mut *tx);
+        let mut current: Option<(Task, Vec<String>)> = None;
+        while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+            let row = row.map_err(backend)?;
+            let (task, blocker) = task_with_blocker(&row).map_err(backend)?;
+            if let Some((cur, blockers)) = &mut current {
+                if cur.id == task.id {
+                    if let Some(b) = blocker {
+                        blockers.push(b);
+                    }
+                    continue;
+                }
+                let (cur, blockers) = current.take().unwrap();
+                if out
+                    .send(Ok(SnapshotRow::Task {
+                        task: cur,
+                        blocked_by: blockers,
+                    }))
+                    .await
+                    .is_err()
+                {
+                    return Ok(false);
+                }
+            }
+            current = Some((task, blocker.into_iter().collect()));
+        }
+        if let Some((task, blocked_by)) = current
+            && out
+                .send(Ok(SnapshotRow::Task { task, blocked_by }))
+                .await
+                .is_err()
+        {
+            return Ok(false);
+        }
+    }
+    let queries = [
+        format!("SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\""),
+        "SELECT repo, max_claims FROM repo_limits ORDER BY repo COLLATE \"C\"".into(),
+        "SELECT task, version, state, owner, ended_at FROM task_ends
+         ORDER BY task COLLATE \"C\", version"
+            .into(),
+        format!("SELECT {FAILURE} FROM failures ORDER BY id COLLATE \"C\""),
+        format!(
+            "SELECT {FAILURE_EVENT} FROM failure_events
+             ORDER BY failure COLLATE \"C\", ts, what COLLATE \"C\", author COLLATE \"C\",
+             result COLLATE \"C\", id COLLATE \"C\""
+        ),
+        format!("SELECT {LESSON} FROM lessons ORDER BY id COLLATE \"C\""),
+    ];
+    for (index, sql) in queries.iter().enumerate() {
+        let mut rows = sqlx::query(AssertSqlSafe(sql.as_str())).fetch(&mut *tx);
+        while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+            let row = row.map_err(backend)?;
+            let item = match index {
+                0 => SnapshotRow::Note(note(&row).map_err(backend)?),
+                1 => SnapshotRow::RepoLimit(repo_limit(&row).map_err(backend)?),
+                2 => SnapshotRow::TaskEnd(task_end(&row).map_err(backend)?),
+                3 => SnapshotRow::Failure(failure(&row).map_err(backend)?),
+                4 => SnapshotRow::FailureEvent(failure_event(&row).map_err(backend)?),
+                _ => SnapshotRow::Lesson(lesson(&row).map_err(backend)?),
+            };
+            if out.send(Ok(item)).await.is_err() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+async fn insert_row(tx: &mut PgConnection, row: &SnapshotRow) -> Result<(), Error> {
+    match row {
+        SnapshotRow::Task {
+            task: t,
+            blocked_by,
+        } => {
+            let insert = format!(
+                "INSERT INTO tasks ({TASK}, brief)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+            );
+            sqlx::query(AssertSqlSafe(insert.as_str()))
+                .bind(&t.id)
+                .bind(&t.title)
+                .bind(&t.state)
+                .bind(&t.owner)
+                .bind(t.version)
+                .bind(t.lease_until)
+                .bind(&t.repo)
+                .bind(&t.assignee)
+                .bind(&t.created_by)
+                .bind(t.created_at)
+                .bind(t.updated_at)
+                .bind(&t.brief)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| refused_row("task", &t.id, &e))?;
+            for blocker in blocked_by {
+                sqlx::query("INSERT INTO task_blockers (task, blocker) VALUES ($1, $2)")
+                    .bind(&t.id)
+                    .bind(blocker)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| refused_row("task link", &t.id, &e))?;
+            }
+        }
+        SnapshotRow::Note(n) => {
+            let insert = format!("INSERT INTO notes ({NOTE}) VALUES ($1, $2, $3, $4, $5, $6, $7)");
+            sqlx::query(AssertSqlSafe(insert.as_str()))
+                .bind(&n.id)
+                .bind(n.ts)
+                .bind(&n.author)
+                .bind(&n.kind)
+                .bind(&n.body)
+                .bind(&n.task)
+                .bind(n.received_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| refused_row("note", &n.id, &e))?;
+        }
+        SnapshotRow::RepoLimit(l) => {
+            sqlx::query("INSERT INTO repo_limits (repo, max_claims) VALUES ($1, $2)")
+                .bind(&l.repo)
+                .bind(l.max_claims)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| refused_row("repo limit", &l.repo, &e))?;
+        }
+        SnapshotRow::TaskEnd(e) => {
+            sqlx::query(
+                "INSERT INTO task_ends (task, version, state, owner, ended_at)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(&e.task)
+            .bind(e.version)
+            .bind(&e.state)
+            .bind(&e.owner)
+            .bind(e.ended_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|cause| refused_row("task end", &e.task, &cause))?;
+        }
+        SnapshotRow::Failure(f) => {
+            let insert = format!(
+                "INSERT INTO failures ({FAILURE})
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+            );
+            sqlx::query(AssertSqlSafe(insert.as_str()))
+                .bind(&f.id)
+                .bind(&f.task)
+                .bind(f.claim_version)
+                .bind(&f.kind)
+                .bind(&f.author)
+                .bind(f.ts)
+                .bind(&f.start_commit)
+                .bind(&f.fingerprint)
+                .bind(&f.summary)
+                .bind(json::encode_files(&f.files))
+                .bind(&f.parent)
+                .execute(&mut *tx)
+                .await
+                .map_err(|cause| refused_row("failure", &f.id, &cause))?;
+        }
+        SnapshotRow::FailureEvent(e) => {
+            let insert = format!(
+                "INSERT INTO failure_events ({FAILURE_EVENT})
+                 VALUES ($1, $2, $3, $4, $5, $6)"
+            );
+            sqlx::query(AssertSqlSafe(insert.as_str()))
+                .bind(&e.id)
+                .bind(&e.failure)
+                .bind(e.ts)
+                .bind(&e.what)
+                .bind(&e.author)
+                .bind(&e.result)
+                .execute(&mut *tx)
+                .await
+                .map_err(|cause| refused_row("failure event", &e.id, &cause))?;
+        }
+        SnapshotRow::Lesson(l) => {
+            let insert = format!(
+                "INSERT INTO lessons ({LESSON}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+            );
+            sqlx::query(AssertSqlSafe(insert.as_str()))
+                .bind(&l.id)
+                .bind(&l.failure)
+                .bind(&l.repo)
+                .bind(json::encode_paths(&l.paths))
+                .bind(&l.text)
+                .bind(&l.state)
+                .bind(l.times_shown)
+                .bind(l.times_failed_after)
+                .bind(&l.test)
+                .execute(&mut *tx)
+                .await
+                .map_err(|cause| refused_row("lesson", &l.id, &cause))?;
+        }
+    }
+    Ok(())
+}
+
+async fn check_pg_query<F>(
+    tx: &mut PgConnection,
+    sql: &str,
+    read: F,
+    expected: &mut Expected<'_>,
+) -> Result<(), Error>
+where
+    F: Fn(&PgRow) -> Result<SnapshotRow, sqlx::Error>,
+{
+    let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&mut *tx);
+    while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+        let row = row.map_err(backend)?;
+        expected.expect(read(&row).map_err(backend)?)?;
+    }
+    Ok(())
+}
+
+async fn check_pg_rows(
+    tx: &mut PgConnection,
+    rows: &mut dyn RestoreRows,
+    now: i64,
+) -> Result<(), Error> {
+    let mut expected = Expected::new(rows, now);
+    let tasks = "SELECT t.id, t.title, t.state, t.owner, t.version, t.lease_until,
+         t.repo, t.assignee, t.created_by, t.created_at, t.updated_at, t.brief, b.blocker
+         FROM tasks t LEFT JOIN task_blockers b ON b.task = t.id
+         ORDER BY t.id COLLATE \"C\", b.blocker COLLATE \"C\"";
+    {
+        let mut got = sqlx::query(AssertSqlSafe(tasks)).fetch(&mut *tx);
+        let mut current: Option<(Task, Vec<String>)> = None;
+        while let Some(row) = poll_fn(|cx| got.as_mut().poll_next(cx)).await {
+            let row = row.map_err(backend)?;
+            let (task, blocker) = task_with_blocker(&row).map_err(backend)?;
+            if let Some((cur, blockers)) = &mut current {
+                if cur.id == task.id {
+                    if let Some(b) = blocker {
+                        blockers.push(b);
+                    }
+                    continue;
+                }
+                let (cur, blockers) = current.take().unwrap();
+                expected.expect(SnapshotRow::Task {
+                    task: cur,
+                    blocked_by: blockers,
+                })?;
+            }
+            current = Some((task, blocker.into_iter().collect()));
+        }
+        if let Some((task, blocked_by)) = current {
+            expected.expect(SnapshotRow::Task { task, blocked_by })?;
+        }
+    }
+    check_pg_query(
+        tx,
+        &format!("SELECT {NOTE} FROM notes ORDER BY ts, id COLLATE \"C\""),
+        |row| Ok(SnapshotRow::Note(note(row)?)),
+        &mut expected,
+    )
+    .await?;
+    check_pg_query(
+        tx,
+        "SELECT repo, max_claims FROM repo_limits ORDER BY repo COLLATE \"C\"",
+        |row| Ok(SnapshotRow::RepoLimit(repo_limit(row)?)),
+        &mut expected,
+    )
+    .await?;
+    check_pg_query(
+        tx,
+        "SELECT task, version, state, owner, ended_at FROM task_ends
+         ORDER BY task COLLATE \"C\", version",
+        |row| Ok(SnapshotRow::TaskEnd(task_end(row)?)),
+        &mut expected,
+    )
+    .await?;
+    check_pg_query(
+        tx,
+        &format!("SELECT {FAILURE} FROM failures ORDER BY id COLLATE \"C\""),
+        |row| Ok(SnapshotRow::Failure(failure(row)?)),
+        &mut expected,
+    )
+    .await?;
+    check_pg_query(
+        tx,
+        &format!(
+            "SELECT {FAILURE_EVENT} FROM failure_events
+             ORDER BY failure COLLATE \"C\", ts, what COLLATE \"C\", author COLLATE \"C\",
+             result COLLATE \"C\", id COLLATE \"C\""
+        ),
+        |row| Ok(SnapshotRow::FailureEvent(failure_event(row)?)),
+        &mut expected,
+    )
+    .await?;
+    check_pg_query(
+        tx,
+        &format!("SELECT {LESSON} FROM lessons ORDER BY id COLLATE \"C\""),
+        |row| Ok(SnapshotRow::Lesson(lesson(row)?)),
+        &mut expected,
+    )
+    .await?;
+    expected.done()
+}
+
+async fn restore_rows(
+    conn: &mut PgConnection,
+    rows: &mut dyn RestoreRows,
+    now: i64,
+) -> Result<(), Error> {
+    // Before the upgrade, so that a database with rows is not upgraded either.
+    check_empty(conn).await?;
+    check_source(rows)?;
+    upgrade(conn, &STEPS).await?;
+    let mut tx = begin_locked(conn).await?;
+    let done = restore_in_rows(&mut tx, rows, now).await;
+    end(tx, done).await
+}
+
+async fn restore_in_rows(
+    tx: &mut PgConnection,
+    rows: &mut dyn RestoreRows,
+    now: i64,
+) -> Result<(), Error> {
+    check_empty(tx).await?;
+    rows.rewind().map_err(Error::Backend)?;
+    loop {
+        let row = match rows.next_row() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(e) => return Err(Error::Backend(e)),
+        };
+        row.check()?;
+        insert_row(tx, &row.restored(now)).await?;
+    }
+    rows.rewind().map_err(Error::Backend)?;
+    check_pg_rows(tx, rows, now).await
+}
+
 async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Error> {
     let insert = format!(
         "INSERT INTO tasks ({TASK}, brief)
@@ -1279,6 +1631,46 @@ impl Store for PgStore {
         Ok(board)
     }
 
+    async fn snapshot_rows(&self) -> Result<SnapshotRows, Error> {
+        let (row_tx, row_rx) = mpsc::channel(8);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&finished);
+        let pool = self.pool.clone();
+        tokio::spawn(async move {
+            let mut ready = Some(ready_tx);
+            let outcome: Result<(), Error> = async {
+                let mut tx = pool
+                    .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    .await
+                    .map_err(backend)?;
+                schema::check_current(&STEPS, schema_number(&mut tx).await?)?;
+                if let Some(r) = ready.take() {
+                    let _ = r.send(Ok(()));
+                }
+                let keep = send_pg_snapshot(&mut tx, &row_tx).await?;
+                if keep {
+                    tx.commit().await.map_err(backend)?;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(e) = outcome {
+                if let Some(r) = ready.take() {
+                    let _ = r.send(Err(e));
+                } else {
+                    let _ = row_tx.send(Err(e)).await;
+                }
+            }
+            done.store(true, Ordering::Release);
+        });
+        match ready_rx.await {
+            Ok(Ok(())) => Ok(SnapshotRows::from_channel(row_rx, finished)),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(Error::Backend("the database panicked in a snapshot".into())),
+        }
+    }
+
     async fn restore(&self, board: &Snapshot, now: i64) -> Result<(), Error> {
         crate::check_board(board)?;
         let board = board.restored(now);
@@ -1288,6 +1680,16 @@ impl Store for PgStore {
         } else {
             let mut conn = self.pool.acquire().await.map_err(backend)?;
             restore(&mut conn, &board).await
+        }
+    }
+
+    async fn restore_rows(&self, rows: &mut dyn RestoreRows, now: i64) -> Result<(), Error> {
+        if self.holding.load(Ordering::SeqCst) {
+            let mut holder = self.holder.lock().await;
+            restore_rows(self.locked(&mut holder).await?, rows, now).await
+        } else {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            restore_rows(&mut conn, rows, now).await
         }
     }
 

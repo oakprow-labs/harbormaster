@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crewlog::{
-    DEFAULT_LEASE_SECS, Error, NewTask, Note, NoteFilter, NoteSummary, Repo, Snapshot, Store, Task,
+    DEFAULT_LEASE_SECS, Error, NewTask, Note, NoteFilter, NoteSummary, Repo, SnapshotRows, Store,
+    Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -353,7 +354,7 @@ enum Reply {
     ListRepos(Vec<Repo>),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
-    Board(Snapshot, i64),
+    Board(SnapshotRows, i64),
 }
 
 async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
@@ -508,7 +509,7 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::Backup => {
             let taken_at = now();
-            return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
+            return Ok(Reply::Board(q.store().snapshot_rows().await?, taken_at));
         }
     }))
 }
@@ -520,11 +521,9 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
         Reply::ListRecentNotes(rows) => write_list(write, "notes", &rows, summary_json).await,
         Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
-        Reply::Board(board, taken_at) => {
+        Reply::Board(rows, taken_at) => {
             let mut write = BufWriter::new(write);
-            for line in backup::lines(&board, taken_at) {
-                write.write_all(line?.as_bytes()).await?;
-            }
+            backup::stream(rows, taken_at, &mut write).await?;
             write.flush().await
         }
     }

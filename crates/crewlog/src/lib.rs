@@ -48,8 +48,9 @@ pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
 pub use store::{
     Blocker, Created, Error, Link, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
-    Snapshot, Store, Task, TaskEnd,
+    RestoreRows, Snapshot, SnapshotRow, SnapshotRows, Store, Task, TaskEnd,
 };
+pub(crate) use store::{Expected, check_source};
 pub use turso_store::{CheckpointTask, TursoStore};
 
 /// Wraps `keyword` as a `LIKE` pattern that matches it literally anywhere.
