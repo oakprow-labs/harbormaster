@@ -183,6 +183,40 @@ async fn a_line_that_differs_in_any_field_approves_nothing() {
     assert_eq!(board.times_shown("L1").await, 0);
 }
 
+/// A line has exactly the six fields of the lesson, even when `test` is null.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_with_another_field_or_no_test_approves_nothing() {
+    let board = Board::new("strict").await;
+    let mut whole_repo = lesson("l1", "check it");
+    whole_repo.test = None;
+    board.propose(&whole_repo).await;
+    let line = board.line("l1").await;
+    let whole: Value = serde_json::from_str(&line).unwrap();
+    for changed in [
+        {
+            let mut with_state = whole.clone();
+            with_state["state"] = json!("active");
+            with_state
+        },
+        {
+            let mut with_extra = whole.clone();
+            with_extra["extra"] = json!(true);
+            with_extra
+        },
+        {
+            let mut no_test = whole.clone();
+            no_test.as_object_mut().unwrap().remove("test");
+            no_test
+        },
+    ] {
+        board.approve(changed.to_string());
+        assert_eq!(board.shown("web").await, [""; 0], "{changed}");
+        assert_eq!(board.times_shown("l1").await, 0, "{changed}");
+    }
+    board.approve(&line);
+    assert_eq!(board.shown("web").await, ["l1"]);
+}
+
 /// An editor can be half way through writing the file.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_line_approves_nothing_and_leaves_the_others() {
