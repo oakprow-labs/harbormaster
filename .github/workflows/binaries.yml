@@ -1,5 +1,5 @@
 # Builds the programs that a release offers for download: harbormaster and harbormaster-mcp
-# for Linux x86-64 and Windows x86-64. release.yml calls it on a tag. By hand
+# for Linux x86-64, Linux on Arm and Windows x86-64. release.yml calls it on a tag. By hand
 # and on a pull request that changes it, it only stores the archive with the run. It may only
 # read (docs/RELEASING.md).
 name: Binaries
@@ -65,6 +65,47 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binaries-linux-x86-64
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+
+  linux-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    container:
+      image: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: A C compiler, git, tar and a Python that reads TOML
+        run: dnf install -y gcc git gzip python3.11 tar
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Script tests
+        run: python3.11 -m unittest test_third_party_licences test_release_archive test_smoke_binaries test_attach_release
+        working-directory: scripts
+      - name: Build
+        run: cargo build --release --locked -p harbormaster -p harbormaster-mcp
+      - name: Licences of the linked crates
+        run: >-
+          python3.11 scripts/third_party_licences.py --target aarch64-unknown-linux-gnu
+          --out "$RUNNER_TEMP/THIRD-PARTY-LICENCES.txt" harbormaster harbormaster-mcp
+      - name: Pack
+        run: >-
+          python3.11 scripts/release_archive.py --platform aarch64-linux --bin-dir target/release
+          --third-party "$RUNNER_TEMP/THIRD-PARTY-LICENCES.txt"
+          --std-copyright "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+          --out-dir dist
+      - name: Smoke test of what was packed
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/unpacked"
+          python3.11 scripts/smoke_binaries.py "$RUNNER_TEMP"/unpacked/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-linux-arm
           path: dist/*
           if-no-files-found: error
           overwrite: true
