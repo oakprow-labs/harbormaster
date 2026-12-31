@@ -1,21 +1,25 @@
-# 0167. A client can limit connecting and each call
+# 0196. A client can limit the time for connecting and for each call
 
-Status: proposed, 2026-12-30. Reverses part of ADR 0055 and adds to ADR 0034.
+Status: proposed, 2026-12-31. Reverses one rejection of [ADR 0055](0055-mcp-without-a-server.md) and adds to [ADR 0034](0034-client-is-poisoned-by-an-interrupted-call.md).
 
 ## Context
-`harbormaster-client` waited for a connection and for every reply with no limit of its own, so a frozen peer held a caller forever unless the caller wrapped each future. Callers that use the crate directly had to repeat that work, and a timeout they wrapped around a call left the client poisoned with only `Error::Interrupted` to explain what had happened.
+`harbormaster-client` waited without end for a server that is silent. A caller could put a timeout around each call, but had to do so everywhere, and had to know by itself that a write may have gone through.
 
 ## Decision
-- `Client::connect_with_limit(addr, Option<Duration>)` bounds connecting; `Client::connect` is the same with `None`. `Client::set_call_limit(Option<Duration>)` bounds each call from writing its request until reading its reply; `None`, the default, is no limit.
-- A limit that runs out gives `Error::TimedOut { limit, may_have_changed }`. For connecting, `may_have_changed` is false because nothing was sent. For a call, it is true because the request was sent and a change may have happened.
-- A timed-out call leaves the client unusable, as in ADR 0034: its reply may still arrive and must not be read as the answer to another request. The next call returns `Error::Interrupted`; connect again.
+- `Client::connect_with_limit(addr, Option<Duration>)` limits connecting, and `Client::set_call_limit(Option<Duration>)` each later call, from sending its request until its whole reply is read. `Client::connect` is as before, and there is no limit unless one is set.
+- Over a limit, the error is `Error::TimedOut { limit, may_have_changed }`. `may_have_changed` is false for connecting, because nothing was sent, and true for every call, because its request may have reached the server. The text of the error says the same.
+- A call that ran over leaves the client unusable, as in ADR 0034, because its reply may still come. Nothing is sent again.
 
 ## Rejected
-- A default limit. It would change how existing callers behave, as ADR 0064 also decided for the reply limit.
-- A separate error variant for each kind of timeout. One variant with `may_have_changed` carries the fact callers need without two shapes to match.
-- Reconnecting inside the client. The caller must see that a write may have gone through and decide whether to repeat it.
+- A default limit. It would end healthy calls of existing callers, which ADR 0055 and [ADR 0064](0064-client-reply-limit.md) rejected.
+- A limit on the silence between two pieces of a reply. A long list on a slow link would never be cut off, but the server is also silent while it reads the list, and one that sends a byte now and then would hold the caller for ever. The author's own.
+- `may_have_changed` false for a call that only reads. A caller knows which call it made. The author's own.
+- An error variant for each kind of timeout. The author's own.
+- Connecting again and repeating the request inside the client. A write could then happen twice.
 
 ## Consequences
-- A caller can bound both connection and call without wrapping futures, and still sees whether a timed-out call may have changed the board.
-- The limits are per connection setup and per call; a caller that wants a limit over several calls still adds that up itself.
-- Tests in `crates/client/tests/wire.rs` use a server that stalls while accepting, while replying, and after a reply, and check the default, each-call reset, poisoning and both timeout messages.
+- A limit that is too short ends a healthy call, such as a long list or a write that waits for others. The caller has to choose it, and can change it between calls.
+- A caller that wants one limit over several calls still puts its own timeout around them, as `harbormaster-mcp`, the dashboard and the waker do.
+- A limit needs a tokio runtime with timers. Without a limit none are needed, as before.
+- Tests: `crates/client/tests/time_limits.rs`, on a clock that the tests move.
+- Revisit: if long lists over slow links are cut off in practice, a limit on silence can be added beside this one, in `call`.
