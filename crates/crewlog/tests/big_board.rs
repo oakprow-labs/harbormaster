@@ -476,8 +476,8 @@ async fn migrate_and_the_last_notes_take_old_ids_that_are_too_long_for_one_entry
                 "DROP INDEX notes_last_by_task".into(),
                 insert("tasks", &t1, ""),
                 insert("tasks", &t2, ""),
-                insert("notes", &high, &t1),
                 insert("notes", &low, &t1),
+                insert("notes", &high, &t1),
                 insert("notes", &other, &t2),
             ])
             .await;
