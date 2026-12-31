@@ -532,6 +532,26 @@ async fn rows_that_cannot_be_restored_are_refused_before_anything_is_made() {
             (vec![bad_lesson.clone()], "`state` must be one of"),
             (
                 vec![
+                    SnapshotRow::Task {
+                        task: Task::new("b", "work"),
+                        blocked_by: vec![],
+                    },
+                    SnapshotRow::Task {
+                        task: Task::new("a", "work"),
+                        blocked_by: vec![],
+                    },
+                ],
+                "order",
+            ),
+            (
+                vec![
+                    SnapshotRow::RepoLimit(RepoLimit::new("web", 1)),
+                    SnapshotRow::RepoLimit(RepoLimit::new("app", 1)),
+                ],
+                "order",
+            ),
+            (
+                vec![
                     SnapshotRow::TaskEnd(TaskEnd::new("t", 2, "failed")),
                     SnapshotRow::TaskEnd(TaskEnd::new("t", 1, "cancelled")),
                 ],
