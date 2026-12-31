@@ -905,3 +905,17 @@ fn the_taskless_ping_run_limit_setting_is_used() {
     assert!(!waker.runs(&taskless(2), 1001));
     assert_eq!(waker.causes(&taskless(2), 1001), [Cause::TasklessPingRuns]);
 }
+
+/// A copy that arrived earlier than the remembered one does not make the ping old again.
+#[test]
+fn an_older_copy_does_not_lower_the_remembered_time() {
+    let first = note("n1", "pc/bob", "t1", 1000, "@pc/alice look");
+    let mut waker = Waker::new(alice());
+    assert!(waker.look(&pings(vec![first.clone()]), 1000).is_some());
+    let older = note("n2", "pc/bob", "t1", 500, "@pc/alice look");
+    assert_eq!(waker.look(&pings(vec![older]), 1001), None);
+    let state = serde_json::to_value(&waker.state).unwrap();
+    let pings = state["sessions"]["pc/alice"]["pings"].as_object().unwrap();
+    let arrivals: Vec<i64> = pings.values().map(|at| at.as_i64().unwrap()).collect();
+    assert_eq!(arrivals, [1000]);
+}

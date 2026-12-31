@@ -279,3 +279,26 @@ fn a_changed_body_is_damaged() {
     fs::write(folder.state(), changed).unwrap();
     assert!(matches!(file.load(), Err(StateError::Damaged)));
 }
+
+#[test]
+fn a_file_that_is_not_a_state_file_is_damaged() {
+    let folder = Folder::new("not-state");
+    fs::write(folder.state(), "not a state file\nbody\n").unwrap();
+    assert!(matches!(load(&folder.state()), Err(StateError::Damaged)));
+}
+
+/// A second waker that is refused leaves the id of the one that has the lock.
+#[cfg(unix)]
+#[test]
+fn a_second_open_does_not_erase_the_lock_file() {
+    let folder = Folder::new("lock-keeps-id");
+    let path = folder.state();
+    let lock = folder.0.join("state.lock");
+    let first = StateFile::open(&path).unwrap();
+    first.sign().unwrap();
+    let id = fs::read_to_string(&lock).unwrap();
+    let second = StateFile::open(&path);
+    assert!(matches!(second, Err(StateError::InUse)), "{second:?}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), id);
+    drop(first);
+}
