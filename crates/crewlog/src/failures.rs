@@ -2,6 +2,8 @@
 //! them (ADR 0164). Failures and events are only added. A lesson's two counts rise; nothing
 //! else of it changes.
 
+use std::collections::HashSet;
+
 use crate::{Error, check_not_negative, invalid};
 
 /// The longest id of a failure, an event or a lesson, the longest name of a task in one of
@@ -21,6 +23,8 @@ pub const MAX_LESSON_TEXT_BYTES: usize = 1000;
 pub const MAX_LESSON_LINES: usize = 5;
 /// The most paths a lesson may name.
 pub const MAX_LESSON_PATHS: usize = 32;
+/// How the id of each record starts that the store makes itself (ADR 0190).
+pub const OWN_FAILURE_PREFIX: &str = "task-failure-";
 /// What can happen to a failure after it is recorded.
 pub const FAILURE_EVENTS: [&str; 5] = ["replayed", "rerun", "solved", "proof", "parked"];
 /// What a lesson can be. The first is what a new one is.
@@ -92,6 +96,17 @@ impl Failure {
             parent: None,
         }
     }
+}
+
+/// Which failures [`crate::Store::list_recent_failures`] gives. The default is the newest 20
+/// of all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailureFilter {
+    /// Only failures of the task with this id.
+    pub task: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
 }
 
 /// Something that happened to a failure after it was recorded. Events are only added.
@@ -243,6 +258,78 @@ impl FailureEvent {
     }
 }
 
+/// Which lessons [`crate::Store::list_lessons_for`] gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LessonFilter {
+    pub repo: String,
+    /// Only lessons that name one of these paths, in the same words, and those that name
+    /// none, which are for the whole repo. Empty for every lesson of the repo.
+    pub paths: Vec<String>,
+    /// Only lessons whose id comes after this one, in the order of their bytes: the last id
+    /// of a full list gives the next one.
+    pub after: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
+}
+
+impl LessonFilter {
+    pub fn new(repo: impl Into<String>) -> Self {
+        Self {
+            repo: repo.into(),
+            paths: Vec::new(),
+            after: None,
+            limit: None,
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        crate::check_text("repo", &self.repo)?;
+        crate::check_text("after", self.first())?;
+        crate::list_limit(self.limit).map(drop)
+    }
+
+    /// What the ids come after. No id is empty.
+    pub(crate) fn first(&self) -> &str {
+        self.after.as_deref().unwrap_or_default()
+    }
+}
+
+/// Keeps those rows of a repo that a [`LessonFilter`] asks for, and never more, so that a
+/// read of many lessons holds only its answer.
+pub(crate) struct LessonsFor<'a> {
+    paths: HashSet<&'a str>,
+    limit: usize,
+    kept: Vec<Lesson>,
+}
+
+impl<'a> LessonsFor<'a> {
+    /// `filter` has been checked.
+    pub(crate) fn new(filter: &'a LessonFilter) -> Self {
+        let limit = crate::list_limit(filter.limit).unwrap_or_default();
+        Self {
+            paths: filter.paths.iter().map(String::as_str).collect(),
+            limit: usize::try_from(limit).unwrap_or_default(),
+            kept: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.kept.len() >= self.limit
+    }
+
+    pub(crate) fn offer(&mut self, lesson: Lesson) {
+        let everywhere = self.paths.is_empty() || lesson.paths.is_empty();
+        if everywhere || lesson.paths.iter().any(|p| self.paths.contains(&**p)) {
+            self.kept.push(lesson);
+        }
+    }
+
+    pub(crate) fn kept(self) -> Vec<Lesson> {
+        self.kept
+    }
+}
+
 fn first_differing<const N: usize>(fields: [(&'static str, bool); N]) -> Option<&'static str> {
     let differing = fields.into_iter().find(|(_, same)| !same);
     differing.map(|(field, _)| field)
@@ -344,6 +431,53 @@ fn check_failure_fields(failure: &Failure) -> Result<(), Error> {
         check_free("parent", parent, MAX_ID_BYTES)?;
     }
     Ok(())
+}
+
+/// The record of a claim that its owner finished as `failed` (ADR 0190).
+pub(crate) fn failed(task: &str, version: i64, owner: &str, now: i64) -> Option<Failure> {
+    task_failure(task, version, "failed", owner, now, "task failed")
+}
+
+/// The record of a claim that ran out and was taken from its owner (ADR 0190).
+pub(crate) fn lapsed(task: &str, version: i64, owner: &str, now: i64) -> Option<Failure> {
+    task_failure(task, version, "lapsed", owner, now, "claim lapsed")
+}
+
+/// A claim takes an owner of any length, so the author is its first [`MAX_WORD_BYTES`].
+/// `None` for a task that no record can name: an old one whose id is too long. Either way
+/// the task must go on, or nobody could ever end or free it.
+fn task_failure(
+    task: &str,
+    version: i64,
+    kind: &str,
+    owner: &str,
+    now: i64,
+    summary: &str,
+) -> Option<Failure> {
+    let author = &owner[..owner.floor_char_boundary(MAX_WORD_BYTES)];
+    let id = task_failure_id(task, version, kind);
+    let failure = Failure::new(id, task, version, kind, author, now, summary);
+    check_failure(&failure).is_ok().then_some(failure)
+}
+
+/// A hash, since a task id may be too long for a part of an id or have characters that an
+/// id may not.
+fn task_failure_id(task: &str, claim_version: i64, kind: &str) -> String {
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET;
+    let mut feed = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    };
+    feed(&(task.len() as u64).to_be_bytes());
+    feed(task.as_bytes());
+    feed(&claim_version.to_be_bytes());
+    feed(&(kind.len() as u64).to_be_bytes());
+    feed(kind.as_bytes());
+    format!("{OWN_FAILURE_PREFIX}{hash:032x}")
 }
 
 /// What an insert refuses beyond [`check_failure`]. A restore takes a board as it is.

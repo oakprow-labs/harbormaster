@@ -166,11 +166,11 @@ struct Server {
 
 impl Server {
     fn start(url: &str) -> Self {
-        let mut child = Command::new(PROGRAM)
-            .args([url, "127.0.0.1:0"])
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Self::from(Command::new(PROGRAM).args([url, "127.0.0.1:0"]))
+    }
+
+    fn from(program: &mut Command) -> Self {
+        let mut child = program.stderr(Stdio::piped()).spawn().unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let mut line = String::new();
         stderr.read_line(&mut line).unwrap();
@@ -1339,10 +1339,17 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
         &["set-repo-limit", "127.0.0.1:1", "web", "1", "more"],
         &["list-repos"],
         &["list-repos", "127.0.0.1:1", "more"],
+        &["approve-lesson"],
+        &["approve-lesson", "127.0.0.1:1"],
+        &["approve-lesson", "127.0.0.1:1", "l1", "more"],
         &["import-plan"],
         &["import-plan", "127.0.0.1:1", "more"],
         &["import"],
         &["import", "127.0.0.1:1", "more"],
+        &["reject-result"],
+        &["reject-result", "127.0.0.1:1", "t1"],
+        &["reject-result", "127.0.0.1:1", "t1", "bad", "more"],
+        &["reject", "127.0.0.1:1", "t1", "bad"],
         &["turso://:memory:"],
         &["turso://:memory:", "not-an-address", "more"],
     ] {
@@ -1353,7 +1360,9 @@ fn a_wrong_command_line_exits_2_and_does_nothing() {
             "harbormaster restore <",
             "harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>\n",
             "harbormaster list-repos <127.0.0.1:port>\n",
+            "harbormaster approve-lesson <127.0.0.1:port> <lesson-id>\n",
             "harbormaster import-plan <127.0.0.1:port>\n",
+            "harbormaster reject-result <127.0.0.1:port> <task> <summary>\n",
         ] {
             assert!(said(&out).contains(line), "{}", said(&out));
         }
@@ -1415,6 +1424,12 @@ fn a_non_utf8_command_line_is_refused_with_usage() {
             OsStr::new("backup"),
             OsStr::from_bytes(b"127.0.0.1:\xff"),
             OsStr::new("never-written"),
+        ],
+        vec![
+            OsStr::new("reject-result"),
+            OsStr::new("127.0.0.1:1"),
+            OsStr::new("t1"),
+            OsStr::from_bytes(b"bad\xff"),
         ],
     ] {
         let out = Command::new(PROGRAM)
@@ -1755,6 +1770,95 @@ fn a_name_that_no_task_can_have_is_refused() {
     assert_eq!(error, says);
     let (told, _) = tells(&["list-repos", &server.addr]);
     assert_eq!(told, format!("{longest} limit 1 claimed 0\n"));
+}
+
+#[test]
+fn a_person_can_reject_a_result_and_the_failure_names_the_claim_that_made_it() {
+    for db in Database::all() {
+        let server = Server::start(&db.url);
+        let mut c = Conn::open(&server.addr);
+        create_in(&mut c, "web", &["t 1"]);
+        // The first claim is given back, so the result is that of a later one.
+        for (version, end) in [(0, "release_task"), (2, "finish_task")] {
+            let claim =
+                json!({"op":"claim_task","id":"t 1","owner":"ann","expected_version":version});
+            assert_eq!(c.ask(&claim)["claimed"], true, "{}", db.kind);
+            let mut end = json!({"op":end,"id":"t 1","owner":"ann","version":version + 1});
+            if end["op"] == "finish_task" {
+                end["outcome"] = "done".into();
+            }
+            assert!(c.ask(&end)["error"].is_null(), "{}", db.kind);
+        }
+        let before = c.ask(&json!({"op":"get_task","id":"t 1"}));
+        assert_eq!(before["task"]["state"], "done", "{before}");
+
+        let (told, warned) = tells(&["reject-result", &server.addr, "t 1", "it is wrong"]);
+        assert_eq!(warned, "", "{}", db.kind);
+        let id = told.strip_prefix("rejected \"t\\u{20}1\": failure ");
+        let id = id.and_then(|id| id.strip_suffix('\n'));
+        let id = id.unwrap_or_else(|| panic!("{}: {told:?}", db.kind));
+
+        let mut failures = c.ask(&json!({"op":"list_failures"}))["failures"].take();
+        assert!(failures[0]["ts"].take().is_i64());
+        assert_eq!(
+            failures,
+            json!([{"id":id,"task":"t 1","claim_version":3,"kind":"rejected",
+                "author":"person","ts":null,"start_commit":"","fingerprint":"",
+                "summary":"it is wrong","files":[],"parent":null}]),
+            "{}",
+            db.kind
+        );
+        let after = c.ask(&json!({"op":"get_task","id":"t 1"}));
+        assert_eq!(after, before, "{}: the task stays as it is", db.kind);
+
+        for summary in ["", " ", "\u{1b}[2J"] {
+            let error = fails(&["reject-result", &server.addr, "t 1", summary]);
+            assert!(error.contains("`summary`"), "{summary:?}: {error}");
+        }
+        let failures = c.ask(&json!({"op":"list_failures"}));
+        assert_eq!(failures["failures"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn rejecting_a_result_of_an_unknown_task_records_nothing() {
+    let server = Server::start("turso://:memory:");
+    let error = fails(&["reject-result", &server.addr, "missing\nid", "bad result"]);
+    assert_eq!(error, "harbormaster: there is no task \"missing\\nid\"\n");
+    let mut c = Conn::open(&server.addr);
+    assert_eq!(c.ask(&json!({"op":"list_failures"}))["failures"], json!([]));
+}
+
+/// As `get_task` answers.
+const TASK: &str = "{\"task\":{\"id\":\"t1\",\"version\":1}}\n";
+
+#[test]
+fn rejecting_a_result_on_a_server_too_old_says_to_upgrade_and_records_nothing() {
+    const TOO_OLD: &str = "{\"error\":\"bad request: unknown variant `report_failure`, expected \
+                           one of `insert_note`\"}\n";
+    let addr = scripted_server(&[TASK, TOO_OLD]);
+    let error = fails(&["reject-result", &addr, "t1", "bad result"]);
+    assert_eq!(
+        error,
+        "harbormaster: the server is too old for this; upgrade it\n"
+    );
+}
+
+#[test]
+fn a_rejection_without_an_ok_reply_or_after_a_reset_says_it_may_be_recorded() {
+    const NOT_OK: &str = "{\"ok\":false}\n";
+    const WRONG_REPLY: &str = "{\"count\":1}\n";
+    let may_be = "the failure may have been recorded; list_failures shows it";
+    for replies in [&[TASK, NOT_OK], &[TASK, WRONG_REPLY]] {
+        let addr = scripted_server(replies);
+        let error = fails(&["reject-result", &addr, "t1", "bad result"]);
+        assert!(error.contains(may_be), "{replies:?}: {error}");
+    }
+    let addr = resetting_server(&[TASK]);
+    let error = fails(&["reject-result", &addr, "t1", "bad result"]);
+    assert!(error.contains(may_be), "{error}");
+    let error = fails(&["reject-result", &scripted_server(&[NOT_OK]), "t1", "x"]);
+    assert!(error.contains("is not a harbormaster server"), "{error}");
 }
 
 /// A backup file that was changed by hand can hold a name that `create_task` refuses.
@@ -2668,4 +2772,64 @@ fn imports_at_the_same_moment_all_succeed_and_write_one_note() {
         assert_eq!(links(&mut c, "B-1"), ["A-1"], "{}", db.kind);
         assert_eq!(notes(&mut c, "B-1"), ["Do it well."]);
     }
+}
+
+/// The whole way of a lesson: proposed, read by a person, added to the file, shown.
+#[test]
+fn a_lesson_is_shown_once_its_line_is_added_to_the_file() {
+    for db in Database::all() {
+        let approved = db.dir.file("approved");
+        std::fs::write(&approved, "").unwrap();
+        let mut program = Command::new(PROGRAM);
+        program.args([&db.url, "127.0.0.1:0"]);
+        let server = Server::from(program.env("HARBORMASTER_LESSONS", &approved));
+        let mut c = Conn::open(&server.addr);
+        for request in [
+            json!({"op":"insert_task","id":"t1","title":"x"}),
+            json!({"op":"report_failure","id":"f1","task":"t1","claim_version":1,
+                "kind":"test","author":"ann","summary":"broke"}),
+            json!({"op":"propose_lesson","id":"l1","failure":"f1","repo":"web",
+                "paths":["é.rs"],"text":"Wait \"30\" seconds.\nThen look.","test":null}),
+        ] {
+            assert_eq!(c.ask(&request), json!({"ok":true}), "{}", db.kind);
+        }
+        let show = json!({"op":"show_lessons","repo":"web"});
+        assert_eq!(c.ask(&show), json!({"lessons":[]}), "{}", db.kind);
+
+        let (line, said) = tells(&["approve-lesson", &server.addr, "l1"]);
+        assert!(said.contains("HARBORMASTER_LESSONS"), "{said}");
+        assert_eq!(c.ask(&show), json!({"lessons":[]}), "it only prints");
+        std::fs::write(&approved, line).unwrap();
+        let shown = c.ask(&show);
+        assert_eq!(shown["lessons"][0]["id"], "l1", "{}: {shown}", db.kind);
+        assert_eq!(shown["lessons"][0]["times_shown"], 1, "{shown}");
+
+        let error = fails(&["approve-lesson", &server.addr, "l1 "]);
+        assert_eq!(error, "harbormaster: there is no lesson \"l1\\u{20}\"\n");
+    }
+    const OLD: &str = "{\"error\":\"bad request: unknown variant `get_lesson`, expected `x`\"}\n";
+    let error = fails(&["approve-lesson", &scripted_server(&[OLD]), "l1"]);
+    assert!(error.contains("the server is too old for this"), "{error}");
+    let other = scripted_server(&["{\"lesson\":{\"id\":\"l1\"}}\n"]);
+    let error = fails(&["approve-lesson", &other, "l1"]);
+    assert!(error.contains("is not a harbormaster server"), "{error}");
+}
+
+/// A server must start all the same, and say why no lesson is shown.
+#[test]
+fn a_server_whose_file_of_lessons_cannot_be_used_says_so_at_the_start() {
+    let missing = Dir::new("lessons").file("missing");
+    let mut child = Command::new(PROGRAM)
+        .args(["turso://:memory:", "127.0.0.1:0"])
+        .env("HARBORMASTER_LESSONS", &missing)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = BufReader::new(child.stderr.take().unwrap());
+    let lines: Vec<_> = stderr.lines().take(2).map(Result::unwrap).collect();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(lines[0].contains("no lesson will be shown"), "{lines:?}");
+    assert!(lines[0].contains(&missing), "{lines:?}");
+    assert!(lines[1].contains("listening"), "{lines:?}");
 }

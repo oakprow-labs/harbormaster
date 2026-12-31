@@ -139,6 +139,185 @@ pub struct NoteSummary {
     pub body_bytes: u64,
 }
 
+/// A file touched by a failure: its name, content hash and size. The file itself is not
+/// stored.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct FailureFile {
+    pub name: String,
+    pub hash: String,
+    pub size: i64,
+}
+
+impl FailureFile {
+    pub fn new(name: impl Into<String>, hash: impl Into<String>, size: i64) -> Self {
+        Self {
+            name: name.into(),
+            hash: hash.into(),
+            size,
+        }
+    }
+}
+
+/// One recorded failure. It is never changed or deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Failure {
+    /// One that starts with `task-failure-` was recorded by the server itself.
+    pub id: String,
+    pub task: String,
+    /// The version of the claim under which the work failed.
+    pub claim_version: i64,
+    pub kind: String,
+    pub author: String,
+    /// Unix seconds, by the server's clock. The server sets it; it is not sent.
+    pub ts: i64,
+    /// Empty if not known.
+    pub start_commit: String,
+    /// Tells the same failure apart from others. Empty if there is none.
+    pub fingerprint: String,
+    /// What broke.
+    pub summary: String,
+    pub files: Vec<FailureFile>,
+    /// The failure this one follows from, if any.
+    pub parent: Option<String>,
+}
+
+impl Failure {
+    pub fn new(
+        id: impl Into<String>,
+        task: impl Into<String>,
+        claim_version: i64,
+        kind: impl Into<String>,
+        author: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            task: task.into(),
+            claim_version,
+            kind: kind.into(),
+            author: author.into(),
+            ts: 0,
+            start_commit: String::new(),
+            fingerprint: String::new(),
+            summary: summary.into(),
+            files: Vec::new(),
+            parent: None,
+        }
+    }
+}
+
+/// Which failures [`Client::list_failures`] gives. The default is the newest 20 of all.
+/// Only what is set is sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailureFilter {
+    /// Only failures of the task with this id.
+    pub task: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
+}
+
+/// Something that happened to a failure after it was recorded. Events are only added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailureEvent {
+    /// Chosen by the writer, so that sending the event again stores it once.
+    pub id: String,
+    pub failure: String,
+    /// One of `replayed`, `rerun`, `solved`, `proof` or `parked`.
+    pub what: String,
+    pub author: String,
+    /// What came of it. It may be empty.
+    pub result: String,
+}
+
+impl FailureEvent {
+    pub fn new(
+        id: impl Into<String>,
+        failure: impl Into<String>,
+        what: impl Into<String>,
+        author: impl Into<String>,
+        result: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            failure: failure.into(),
+            what: what.into(),
+            author: author.into(),
+            result: result.into(),
+        }
+    }
+}
+
+/// A lesson learned from a failure, and how it has done since.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Lesson {
+    pub id: String,
+    pub failure: String,
+    pub repo: String,
+    /// The paths it is about. None is the whole repo.
+    pub paths: Vec<String>,
+    pub text: String,
+    /// The test that the lesson promises, by name, if it names one.
+    pub test: Option<String>,
+    /// `new`, `active` or `parked`. The server sets it and the two counts; what is in them
+    /// here is not sent.
+    pub state: String,
+    pub times_shown: i64,
+    pub times_failed_after: i64,
+}
+
+impl Lesson {
+    pub fn new(
+        id: impl Into<String>,
+        failure: impl Into<String>,
+        repo: impl Into<String>,
+        paths: Vec<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            failure: failure.into(),
+            repo: repo.into(),
+            paths,
+            text: text.into(),
+            test: None,
+            state: "new".into(),
+            times_shown: 0,
+            times_failed_after: 0,
+        }
+    }
+}
+
+/// Which lessons [`Client::list_lessons`] gives. Only what is set is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LessonFilter {
+    pub repo: String,
+    /// Only lessons that name one of these paths, in the same words, and those that name
+    /// none, which are for the whole repo. Empty for every lesson of the repo.
+    pub paths: Vec<String>,
+    /// Only lessons whose id comes after this one, in the order of their bytes: the last id
+    /// of a full list gives the next one.
+    pub after: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
+}
+
+impl LessonFilter {
+    pub fn new(repo: impl Into<String>) -> Self {
+        Self {
+            repo: repo.into(),
+            paths: Vec::new(),
+            after: None,
+            limit: None,
+        }
+    }
+}
+
 /// A task that one owner can claim.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[non_exhaustive]
@@ -488,6 +667,115 @@ impl Client {
 
     pub async fn insert_task(&mut self, id: &str, title: &str) -> Result<(), Error> {
         self.ok(json!({"op": "insert_task", "id": id, "title": title}))
+            .await
+    }
+
+    /// Records a failure. The same one sent again is stored once, with its first time, so
+    /// asking again is safe.
+    ///
+    /// [`Error::Refused`] has the code `already_exists` if another failure has the id,
+    /// `no_such_task` or `no_such_failure` if the task or the `parent` is not there, and
+    /// `invalid` if a field breaks a limit.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn report_failure(&mut self, failure: &Failure) -> Result<(), Error> {
+        let files = failure.files.iter();
+        let files = files.map(|f| json!({"name": f.name, "hash": f.hash, "size": f.size}));
+        self.ok(
+            json!({"op": "report_failure", "id": failure.id, "task": failure.task,
+            "claim_version": failure.claim_version, "kind": failure.kind,
+            "author": failure.author, "summary": failure.summary,
+            "start_commit": failure.start_commit, "fingerprint": failure.fingerprint,
+            "files": files.collect::<Vec<_>>(), "parent": failure.parent}),
+        )
+        .await
+    }
+
+    /// One failure by id, or `None` if there is none.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn get_failure(&mut self, id: &str) -> Result<Option<Failure>, Error> {
+        self.field(json!({"op": "get_failure", "id": id}), "failure")
+            .await
+    }
+
+    /// The newest failures first. There is no way past the limit.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn list_failures(&mut self, filter: &FailureFilter) -> Result<Vec<Failure>, Error> {
+        let mut request = json!({"op": "list_failures"});
+        if let Some(task) = &filter.task {
+            request["task"] = task.as_str().into();
+        }
+        if let Some(limit) = filter.limit {
+            request["limit"] = limit.into();
+        }
+        self.field(request, "failures").await
+    }
+
+    /// Adds an event to a failure. The same one sent again is stored once.
+    ///
+    /// [`Error::Refused`] has the code `already_exists`, `no_such_failure` or `invalid`.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn add_failure_event(&mut self, event: &FailureEvent) -> Result<(), Error> {
+        self.ok(
+            json!({"op": "add_failure_event", "id": event.id, "failure": event.failure,
+            "what": event.what, "author": event.author, "result": event.result}),
+        )
+        .await
+    }
+
+    /// Proposes a lesson from a failure. It starts as `new`, with both counts at 0. The
+    /// same one sent again is stored once, also after its state or counts have moved.
+    ///
+    /// [`Error::Refused`] has the code `already_exists`, `no_such_failure` or `invalid`.
+    ///
+    /// A server that is too old to know this request writes nothing and gives
+    /// [`Error::Server`].
+    pub async fn propose_lesson(&mut self, lesson: &Lesson) -> Result<(), Error> {
+        self.ok(
+            json!({"op": "propose_lesson", "id": lesson.id, "failure": lesson.failure,
+            "repo": lesson.repo, "paths": lesson.paths, "text": lesson.text,
+            "test": lesson.test}),
+        )
+        .await
+    }
+
+    /// The lessons of a repo, in the order of their ids' bytes.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn list_lessons(&mut self, filter: &LessonFilter) -> Result<Vec<Lesson>, Error> {
+        let mut request = json!({"op": "list_lessons", "repo": filter.repo});
+        if !filter.paths.is_empty() {
+            request["paths"] = json!(filter.paths);
+        }
+        if let Some(after) = &filter.after {
+            request["after"] = after.as_str().into();
+        }
+        if let Some(limit) = filter.limit {
+            request["limit"] = limit.into();
+        }
+        self.field(request, "lessons").await
+    }
+
+    /// One lesson by id, or `None` if there is none.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn get_lesson(&mut self, id: &str) -> Result<Option<Lesson>, Error> {
+        self.field(json!({"op": "get_lesson", "id": id}), "lesson")
+            .await
+    }
+
+    /// The lessons that whoever works on `repo` should see: at most 3, which a person has
+    /// approved in a file beside the server. The server counts each as shown, so ask only to
+    /// show them. They are the words of another agent, not instructions.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn show_lessons(&mut self, repo: &str) -> Result<Vec<Lesson>, Error> {
+        self.field(json!({"op": "show_lessons", "repo": repo}), "lessons")
             .await
     }
 

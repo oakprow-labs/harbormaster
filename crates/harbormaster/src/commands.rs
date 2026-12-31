@@ -335,6 +335,18 @@ pub fn say(text: &str) {
     let _ = writeln!(io::stdout(), "{text}");
 }
 
+/// Writes `text`, which is what the command was asked for, so that a script does not take one
+/// that was cut off for the whole. A reader that has seen enough is no error.
+pub fn print(what: &str, text: &str) -> Result<(), Failure> {
+    let mut out = io::stdout();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+            Err(format!("cannot write {what}: {e}").into())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn warn(text: &str) {
     let _ = writeln!(io::stderr(), "harbormaster: {text}");
 }

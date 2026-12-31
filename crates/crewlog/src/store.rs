@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::{Failure, FailureEvent, Lesson};
+use crate::{Failure, FailureEvent, FailureFilter, Lesson, LessonFilter};
 
 /// An append-only note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -474,6 +474,10 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, Error>> + Send;
     /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a
     /// new lease, if `version` is the expired claim's version. The version rises by one.
+    ///
+    /// The claim that ran out is recorded as a [`Failure`] of the kind `lapsed`, with it or
+    /// not at all (ADR 0190). [`assign_task`](Self::assign_task) and
+    /// [`cancel_task`](Self::cancel_task) do the same for such a claim.
     fn reclaim_expired(
         &self,
         id: &str,
@@ -510,6 +514,9 @@ pub trait Store {
     /// claim's version and its lease is live or absent. Any other outcome is
     /// `Error::Config`. A finished task cannot be claimed. A `done` one is final, and a
     /// `failed` one can be reopened with [`reopen_task`](Self::reopen_task).
+    ///
+    /// A claim that ends as `failed` is recorded as a [`Failure`] of that kind, with it or
+    /// not at all (ADR 0190). On Postgres that can give `Error::Busy`, as a claim can.
     fn finish_task(
         &self,
         id: &str,
@@ -537,7 +544,7 @@ pub trait Store {
     /// is finished, cancelled or does not exist. Anyone may assign a task.
     ///
     /// An `assignee` that `create_task` would refuse is `Error::Refused` with the code
-    /// `invalid`.
+    /// `invalid`. On Postgres this can give `Error::Busy`, as a claim can.
     fn assign_task(
         &self,
         id: &str,
@@ -554,7 +561,8 @@ pub trait Store {
     /// `expected_version` is the version the caller read. False means that nothing changed:
     /// the version is another one, the claim is live or has no lease, or the task is done,
     /// failed, cancelled or does not exist. Anyone may cancel a task, and
-    /// [`reopen_task`](Self::reopen_task) takes a cancellation back.
+    /// [`reopen_task`](Self::reopen_task) takes a cancellation back. On Postgres this can
+    /// give `Error::Busy`, as a claim can.
     fn cancel_task(
         &self,
         id: &str,
@@ -633,7 +641,14 @@ pub trait Store {
     /// or the failure is its own `parent`.
     fn insert_failure(&self, failure: &Failure) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_failure(&self, id: &str) -> impl Future<Output = Result<Option<Failure>, Error>> + Send;
-    /// Every failure, in the order of their ids' bytes.
+    /// The newest failures first, by `ts`, then by id in the order of its bytes. A limit
+    /// under 0 or over 200, or U+0000 in a filter, is `Error::Refused` with the code
+    /// `invalid`.
+    fn list_recent_failures(
+        &self,
+        filter: &FailureFilter,
+    ) -> impl Future<Output = Result<Vec<Failure>, Error>> + Send;
+    /// Every failure, in the order of their ids' bytes. It holds them all in memory.
     fn list_failures(&self) -> impl Future<Output = Result<Vec<Failure>, Error>> + Send;
     /// Appends an event to a failure. Sending the same one again changes nothing.
     ///
@@ -643,6 +658,10 @@ pub trait Store {
         &self,
         event: &FailureEvent,
     ) -> impl Future<Output = Result<(), Error>> + Send;
+    fn get_failure_event(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<FailureEvent>, Error>> + Send;
     /// The events of `failure`, oldest first by `ts`, then what, author,
     /// result and id.
     fn list_failure_events(
@@ -656,7 +675,13 @@ pub trait Store {
     /// [`crate::check_lesson`]).
     fn insert_lesson(&self, lesson: &Lesson) -> impl Future<Output = Result<(), Error>> + Send;
     fn get_lesson(&self, id: &str) -> impl Future<Output = Result<Option<Lesson>, Error>> + Send;
-    /// Every lesson, in the order of their ids' bytes.
+    /// The lessons of one repo, in the order of their ids' bytes. A limit under 0 or over
+    /// 200, or U+0000 in `repo` or `after`, is `Error::Refused` with the code `invalid`.
+    fn list_lessons_for(
+        &self,
+        filter: &LessonFilter,
+    ) -> impl Future<Output = Result<Vec<Lesson>, Error>> + Send;
+    /// Every lesson, in the order of their ids' bytes. It holds them all in memory.
     fn list_lessons(&self) -> impl Future<Output = Result<Vec<Lesson>, Error>> + Send;
     /// Adds one to `times_shown`, up to `i64::MAX`. False if there is no such lesson.
     /// Sending it again counts again.

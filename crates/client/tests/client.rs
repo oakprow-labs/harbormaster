@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
-use harbormaster_client::{Client, Created, Error, NewTask, Note, NoteFilter, NoteSummary};
+use harbormaster_client::{
+    Client, Created, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson,
+    LessonFilter, NewTask, Note, NoteFilter, NoteSummary,
+};
 
 async fn start() -> Client {
     let db = connect("turso://:memory:").await.unwrap();
@@ -529,4 +532,92 @@ async fn a_task_is_cancelled_and_reopened_at_the_version_that_was_read() {
     assert!(c.reopen_task("t1", 1).await.unwrap());
     let task = c.get_task("t1").await.unwrap().unwrap();
     assert_eq!((task.state.as_str(), task.version), ("open", 2));
+}
+
+#[tokio::test]
+async fn failures_are_reported_read_and_listed() {
+    let mut c = start().await;
+    for task in ["t1", "t2"] {
+        c.insert_task(task, "x").await.unwrap();
+    }
+    let mut f = Failure::new("f1", "t1", 2, "test", "ann", "broke");
+    f.start_commit = "abc".into();
+    f.fingerprint = "fp".into();
+    f.files = vec![FailureFile::new("src/a.rs", "h1", 12)];
+    c.report_failure(&f).await.unwrap();
+    c.report_failure(&f).await.unwrap();
+    let got = c.get_failure("f1").await.unwrap().unwrap();
+    assert!(got.ts > 0, "{got:?}");
+    f.ts = got.ts;
+    assert_eq!(got, f);
+    assert_eq!(c.get_failure("missing").await.unwrap(), None);
+
+    let mut child = Failure::new("f2", "t2", 3, "build", "bob", "again");
+    child.parent = Some("f1".into());
+    c.report_failure(&child).await.unwrap();
+    let all = c.list_failures(&FailureFilter::default()).await.unwrap();
+    assert_eq!(all.len(), 2);
+    let mut filter = FailureFilter::default();
+    filter.task = Some("t1".into());
+    assert_eq!(c.list_failures(&filter).await.unwrap(), [f.clone()]);
+    filter.limit = Some(0);
+    assert_eq!(c.list_failures(&filter).await.unwrap(), []);
+
+    f.summary = "different".into();
+    let err = c.report_failure(&f).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "already_exists"),
+        "{err:?}"
+    );
+}
+
+fn refused_as(result: Result<(), Error>, wanted: &str) {
+    assert!(
+        matches!(&result, Err(Error::Refused { code, .. }) if code == wanted),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn events_and_lessons_are_sent_and_the_lessons_of_a_repo_listed() {
+    let mut c = start().await;
+    c.insert_task("t1", "x").await.unwrap();
+    let f = Failure::new("f1", "t1", 1, "test", "ann", "broke");
+    c.report_failure(&f).await.unwrap();
+
+    let mut event = FailureEvent::new("e1", "f1", "replayed", "ann", "same again");
+    c.add_failure_event(&event).await.unwrap();
+    c.add_failure_event(&event).await.unwrap();
+    event.result = "different".into();
+    refused_as(c.add_failure_event(&event).await, "already_exists");
+    let event = FailureEvent::new("e2", "missing", "solved", "ann", "");
+    refused_as(c.add_failure_event(&event).await, "no_such_failure");
+
+    let mut lesson = Lesson::new("l1", "f1", "web", vec!["src/a.rs".into()], "check it");
+    lesson.test = Some("t_login".into());
+    // Only the server says how a lesson does.
+    let mut sent = lesson.clone();
+    (sent.state, sent.times_shown) = ("active".into(), 7);
+    c.propose_lesson(&sent).await.unwrap();
+    c.propose_lesson(&lesson).await.unwrap();
+    let everywhere = Lesson::new("l2", "f1", "web", vec![], "whole repo");
+    let elsewhere = Lesson::new("l3", "f1", "web", vec!["src/b.rs".into()], "other path");
+    let other_repo = Lesson::new("l4", "f1", "api", vec!["src/a.rs".into()], "other repo");
+    for l in [&everywhere, &elsewhere, &other_repo] {
+        c.propose_lesson(l).await.unwrap();
+    }
+    sent.text = "different".into();
+    refused_as(c.propose_lesson(&sent).await, "already_exists");
+    let missing = Lesson::new("l9", "missing", "web", vec![], "x");
+    refused_as(c.propose_lesson(&missing).await, "no_such_failure");
+
+    let mut filter = LessonFilter::new("web");
+    let all = c.list_lessons(&filter).await.unwrap();
+    assert_eq!(all, [lesson.clone(), everywhere.clone(), elsewhere.clone()]);
+    filter.paths = vec!["src/a.rs".into()];
+    let for_a = c.list_lessons(&filter).await.unwrap();
+    assert_eq!(for_a, [lesson, everywhere.clone()]);
+    filter.paths.clear();
+    (filter.after, filter.limit) = (Some("l1".into()), Some(1));
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), [everywhere]);
 }

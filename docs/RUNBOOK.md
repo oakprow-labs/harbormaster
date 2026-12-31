@@ -54,6 +54,8 @@ HARBORMASTER_ADDR=100.64.0.10:7878
 HARBORMASTER_ALLOW=100.64.0.10/32,100.64.0.21/32,100.64.0.22/32
 ```
 
+To show sessions the lessons that you approve, add `HARBORMASTER_LESSONS=/etc/harbormaster-lessons` and make that file with `sudo install -m 644 /dev/null /etc/harbormaster-lessons`. The server can read it and only root can change it, so no session can approve its own lesson ([how to approve one](USAGE.md#showing-a-lesson)).
+
 The address must be a private one (127/8, 10/8, 172.16/12, 192.168/16, 100.64/10, or their IPv6 equivalents). Wildcard and public addresses are refused. On a WireGuard mesh a peer's source address is tied to its key, so a list of single addresses names machines.
 
 The unit, `/etc/systemd/system/harbormaster.service`:

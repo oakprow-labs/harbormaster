@@ -10,7 +10,10 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use harbormaster_client::{Client, Error, NewTask, Note, NoteFilter, Task};
+use harbormaster_client::{
+    Client, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, LessonFilter,
+    NewTask, Note, NoteFilter, Task,
+};
 use serde_json::Value;
 
 const USAGE: &str = include_str!("../../../docs/USAGE.md");
@@ -969,5 +972,178 @@ async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open()
     let err = c.insert_task("t1", "x").await.unwrap_err();
     assert!(matches!(&err, Error::Server(m) if m == "odd"), "{err:?}");
     c.insert_task("t1", "x").await.unwrap();
+    finish(c, server);
+}
+
+const REPORT: &str = r#"{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/alice","summary":"the login test timed out","start_commit":"3f2a9c1","fingerprint":"login-timeout","files":[{"name":"src/login.rs","hash":"9b1c","size":812}],"parent":null}"#;
+
+fn login_failure() -> Failure {
+    let mut f = Failure::new(
+        "f1",
+        "t1",
+        1,
+        "test",
+        "pc/alice",
+        "the login test timed out",
+    );
+    f.start_commit = "3f2a9c1".into();
+    f.fingerprint = "login-timeout".into();
+    f.files = vec![FailureFile::new("src/login.rs", "9b1c", 812)];
+    f
+}
+
+#[tokio::test]
+async fn failures_are_sent_and_read() {
+    const LISTED: &str = r#"{"failures":[{"id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/alice","ts":7,"start_commit":"3f2a9c1","fingerprint":"login-timeout","summary":"the login test timed out","files":[{"name":"src/login.rs","hash":"9b1c","size":812}],"parent":"f0"}]}"#;
+    let (mut c, server) = scripted(vec![
+        documented(REPORT, r#"{"ok":true}"#),
+        (r#"{"op":"get_failure","id":"f1"}"#, r#"{"failure":null}"#),
+        (r#"{"op":"list_failures"}"#, r#"{"failures":[]}"#),
+        (r#"{"op":"list_failures","task":"t1","limit":5}"#, LISTED),
+    ])
+    .await;
+    c.report_failure(&login_failure()).await.unwrap();
+    assert_eq!(c.get_failure("f1").await.unwrap(), None);
+    let mut filter = FailureFilter::default();
+    assert_eq!(c.list_failures(&filter).await.unwrap(), []);
+    (filter.task, filter.limit) = (Some("t1".into()), Some(5));
+    let mut expected = login_failure();
+    (expected.ts, expected.parent) = (7, Some("f0".into()));
+    assert_eq!(c.list_failures(&filter).await.unwrap(), [expected]);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_server_that_is_too_old_for_failures_is_an_error_and_the_connection_stays_open() {
+    let (mut c, server) = scripted(vec![
+        (
+            REPORT,
+            r#"{"error":"bad request: unknown variant `report_failure`, expected one of `insert_note`"}"#,
+        ),
+        (
+            r#"{"op":"list_failures"}"#,
+            r#"{"error":"bad request: unknown variant `list_failures`, expected one of `insert_note`"}"#,
+        ),
+        (
+            r#"{"op":"get_failure","id":"f1"}"#,
+            r#"{"error":"bad request: unknown variant `get_failure`, expected one of `insert_note`"}"#,
+        ),
+    ])
+    .await;
+    let all = FailureFilter::default();
+    for (result, op) in [
+        (c.report_failure(&login_failure()).await, "report_failure"),
+        (c.list_failures(&all).await.map(|_| ()), "list_failures"),
+        (c.get_failure("f1").await.map(|_| ()), "get_failure"),
+    ] {
+        let unknown = format!("unknown variant `{op}`");
+        assert!(
+            matches!(&result, Err(Error::Server(m)) if m.contains(&unknown)),
+            "{result:?}"
+        );
+    }
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
+const EVENT: &str = r#"{"op":"add_failure_event","id":"e1","failure":"f1","what":"solved","author":"pc/alice","result":"raised the timeout"}"#;
+const LESSON: &str = r#"{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["src/login.rs"],"text":"The login test needs 30 seconds on a slow machine.","test":"login_waits"}"#;
+
+fn login_event() -> FailureEvent {
+    FailureEvent::new("e1", "f1", "solved", "pc/alice", "raised the timeout")
+}
+
+fn login_lesson() -> Lesson {
+    let text = "The login test needs 30 seconds on a slow machine.";
+    let mut lesson = Lesson::new("l1", "f1", "web", vec!["src/login.rs".into()], text);
+    lesson.test = Some("login_waits".into());
+    lesson
+}
+
+#[tokio::test]
+async fn events_and_lessons_are_sent_and_lessons_read() {
+    let (mut c, server) = scripted(vec![
+        documented(EVENT, r#"{"ok":true}"#),
+        documented(LESSON, r#"{"ok":true}"#),
+        (r#"{"op":"list_lessons","repo":"web"}"#, r#"{"lessons":[]}"#),
+        (
+            r#"{"op":"list_lessons","repo":"web","paths":["src/login.rs"],"after":"l0","limit":5}"#,
+            r#"{"lessons":[{"id":"l1","failure":"f1","repo":"web","paths":["src/login.rs"],"text":"The login test needs 30 seconds on a slow machine.","test":"login_waits","state":"active","times_shown":3,"times_failed_after":1}]}"#,
+        ),
+    ])
+    .await;
+    c.add_failure_event(&login_event()).await.unwrap();
+    c.propose_lesson(&login_lesson()).await.unwrap();
+    let mut filter = LessonFilter::new("web");
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), []);
+    filter.paths = vec!["src/login.rs".into()];
+    (filter.after, filter.limit) = (Some("l0".into()), Some(5));
+    let mut expected = login_lesson();
+    expected.state = "active".into();
+    (expected.times_shown, expected.times_failed_after) = (3, 1);
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), [expected]);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_server_that_is_too_old_for_lessons_is_an_error_and_the_connection_stays_open() {
+    let (mut c, server) = scripted(vec![
+        (
+            EVENT,
+            r#"{"error":"bad request: unknown variant `add_failure_event`, expected one of `insert_note`"}"#,
+        ),
+        (
+            LESSON,
+            r#"{"error":"bad request: unknown variant `propose_lesson`, expected one of `insert_note`"}"#,
+        ),
+        (
+            r#"{"op":"list_lessons","repo":"web"}"#,
+            r#"{"error":"bad request: unknown variant `list_lessons`, expected one of `insert_note`"}"#,
+        ),
+    ])
+    .await;
+    let web = LessonFilter::new("web");
+    for (result, op) in [
+        (
+            c.add_failure_event(&login_event()).await,
+            "add_failure_event",
+        ),
+        (c.propose_lesson(&login_lesson()).await, "propose_lesson"),
+        (c.list_lessons(&web).await.map(|_| ()), "list_lessons"),
+    ] {
+        let unknown = format!("unknown variant `{op}`");
+        assert!(
+            matches!(&result, Err(Error::Server(m)) if m.contains(&unknown)),
+            "{result:?}"
+        );
+    }
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_lesson_is_read_and_the_approved_ones_shown() {
+    let record = r#"{"id":"l1","failure":"f1","repo":"web","paths":["src/a.rs"],"text":"check it","test":"t_login","state":"new","times_shown":1,"times_failed_after":0}"#;
+    let one_reply: &'static str = Box::leak(format!(r#"{{"lesson":{record}}}"#).into_boxed_str());
+    let list_reply: &'static str =
+        Box::leak(format!(r#"{{"lessons":[{record}]}}"#).into_boxed_str());
+    let old = r#"{"error":"bad request: unknown variant `show_lessons`, expected one of `insert_note`, `insert_task` at line 1 column 1"}"#;
+    let show = r#"{"op":"show_lessons","repo":"web"}"#;
+    let (mut c, server) = scripted(vec![
+        (r#"{"op":"get_lesson","id":"l1"}"#, one_reply),
+        (r#"{"op":"get_lesson","id":"nope"}"#, r#"{"lesson":null}"#),
+        (show, list_reply),
+        (show, old),
+    ])
+    .await;
+    let mut lesson = Lesson::new("l1", "f1", "web", vec!["src/a.rs".into()], "check it");
+    lesson.test = Some("t_login".into());
+    lesson.times_shown = 1;
+    assert_eq!(c.get_lesson("l1").await.unwrap(), Some(lesson.clone()));
+    assert_eq!(c.get_lesson("nope").await.unwrap(), None);
+    assert_eq!(c.show_lessons("web").await.unwrap(), [lesson]);
+    let err = c.show_lessons("web").await.unwrap_err();
+    assert!(matches!(&err, Error::Server(_)), "{err:?}");
+    assert!(c.is_usable());
     finish(c, server);
 }

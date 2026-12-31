@@ -1,10 +1,13 @@
 use std::fmt::Display;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crewlog::{
-    DEFAULT_LEASE_SECS, Error, NewTask, Note, NoteFilter, NoteSummary, Repo, Snapshot, Store, Task,
+    DEFAULT_LEASE_SECS, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson,
+    LessonFilter, NewTask, Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo, Snapshot,
+    Store, Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -14,7 +17,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup, hint};
+use crate::{Access, WriterQueue, backup, hint, lessons};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -103,6 +106,14 @@ enum Request {
     ReopenTask(TaskAtVersion),
     SetRepoLimit(SetRepoLimit),
     ListRepos(ListRepos),
+    ReportFailure(ReportFailure),
+    ListFailures(ListFailures),
+    GetFailure(GetFailure),
+    AddFailureEvent(AddFailureEvent),
+    ProposeLesson(ProposeLesson),
+    ListLessons(ListLessons),
+    GetLesson(GetLesson),
+    ShowLessons(ShowLessons),
     Backup,
 }
 
@@ -202,6 +213,125 @@ struct SetRepoLimit {
 #[serde(deny_unknown_fields)]
 struct ListRepos {}
 
+/// Refuses a field it does not know, as `CreateTask` does, and so a `ts`: the time of a
+/// failure is the server's (ADR 0191).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportFailure {
+    id: String,
+    task: String,
+    claim_version: i64,
+    kind: String,
+    author: String,
+    summary: String,
+    start_commit: Option<String>,
+    fingerprint: Option<String>,
+    files: Option<Vec<ReportedFile>>,
+    parent: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportedFile {
+    name: String,
+    hash: String,
+    size: i64,
+}
+
+impl ReportFailure {
+    fn at(self, ts: i64) -> Result<Failure, Error> {
+        if self.id.starts_with(OWN_FAILURE_PREFIX) {
+            return Err(Error::Refused {
+                code: "invalid".into(),
+                message: format!(
+                    "an `id` that starts with `{OWN_FAILURE_PREFIX}` is for the server's own \
+                     records; use another"
+                ),
+            });
+        }
+        let mut failure = Failure::new(
+            self.id,
+            self.task,
+            self.claim_version,
+            self.kind,
+            self.author,
+            ts,
+            self.summary,
+        );
+        failure.start_commit = self.start_commit.unwrap_or_default();
+        failure.fingerprint = self.fingerprint.unwrap_or_default();
+        let files = self.files.unwrap_or_default().into_iter();
+        failure.files = files
+            .map(|f| FailureFile::new(f.name, f.hash, f.size))
+            .collect();
+        failure.parent = self.parent;
+        Ok(failure)
+    }
+}
+
+/// Refuses a field it does not know, as `CreateTask` does. A missing or null limit means
+/// the store's default.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListFailures {
+    task: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetFailure {
+    id: String,
+}
+
+/// Refuses a field it does not know, and so a `ts`, as `ReportFailure` does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddFailureEvent {
+    id: String,
+    failure: String,
+    what: String,
+    author: String,
+    result: String,
+}
+
+/// Refuses a field it does not know, as `CreateTask` does: a client cannot say what state
+/// its lesson is in. `paths` must be there, since a lesson without any is for the whole repo.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposeLesson {
+    id: String,
+    failure: String,
+    repo: String,
+    paths: Vec<String>,
+    text: String,
+    test: Option<String>,
+}
+
+/// Refuses a field it does not know, as `CreateTask` does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListLessons {
+    repo: String,
+    paths: Option<Vec<String>>,
+    after: Option<String>,
+    limit: Option<i64>,
+}
+
+/// Refuses a field it does not know, as `CreateTask` does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetLesson {
+    id: String,
+}
+
+/// Refuses a field it does not know, as `CreateTask` does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShowLessons {
+    repo: String,
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -287,6 +417,21 @@ fn repo_json(r: &Repo) -> Value {
     json!({"repo": r.repo, "limit": r.limit, "claimed": r.claimed})
 }
 
+fn failure_json(f: &Failure) -> Value {
+    let files = f.files.iter();
+    let files = files.map(|f| json!({"name": f.name, "hash": f.hash, "size": f.size}));
+    json!({"id": f.id, "task": f.task, "claim_version": f.claim_version, "kind": f.kind,
+        "author": f.author, "ts": f.ts, "start_commit": f.start_commit,
+        "fingerprint": f.fingerprint, "summary": f.summary,
+        "files": files.collect::<Vec<_>>(), "parent": f.parent})
+}
+
+fn lesson_json(l: &Lesson) -> Value {
+    json!({"id": l.id, "failure": l.failure, "repo": l.repo, "paths": l.paths,
+        "text": l.text, "test": l.test, "state": l.state,
+        "times_shown": l.times_shown, "times_failed_after": l.times_failed_after})
+}
+
 /// How much of a list is written, in bytes, before other tasks get a turn.
 const TURN: usize = 64 * 1024;
 
@@ -351,12 +496,60 @@ enum Reply {
     ListRecentNotes(Vec<NoteSummary>),
     ListTasks(Vec<Task>),
     ListRepos(Vec<Repo>),
+    ListFailures(Vec<Failure>),
+    ListLessons(Vec<Lesson>),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
     Board(Snapshot, i64),
 }
 
-async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
+/// The most lessons that a request shows.
+const SHOWN_LESSONS: usize = 3;
+
+/// The first lessons of `repo` that are approved in `file` and not parked, each counted as
+/// shown.
+async fn show_lessons(
+    q: &WriterQueue,
+    repo: &str,
+    file: Option<&Path>,
+) -> Result<Vec<Lesson>, Error> {
+    let Some(file) = file.map(Path::to_owned) else {
+        return Ok(Vec::new());
+    };
+    // Reading a file blocks, and other connections must not wait for it.
+    let approved = tokio::task::spawn_blocking(move || {
+        lessons::read(&file).inspect_err(|e| {
+            log(format_args!("no lesson is shown: {}: {e}", file.display()));
+        })
+    });
+    let approved = approved.await.map_err(|e| Error::Backend(e.to_string()))?;
+    let approved = approved
+        .map_err(|_| Error::Config("the server cannot use its file of approved lessons".into()))?;
+    let mut shown: Vec<Lesson> = Vec::new();
+    for approval in approved.iter().filter(|a| a.repo() == repo) {
+        if shown.len() == SHOWN_LESSONS {
+            break;
+        }
+        let Some(mut lesson) = q.store().get_lesson(approval.id()).await? else {
+            continue;
+        };
+        let again = shown.iter().any(|l| l.id == lesson.id);
+        if again || lesson.state == "parked" || !approval.is_of(&lesson) {
+            continue;
+        }
+        if q.count_lesson_shown(&lesson.id).await? {
+            lesson.times_shown = lesson.times_shown.saturating_add(1);
+            shown.push(lesson);
+        }
+    }
+    Ok(shown)
+}
+
+async fn handle(
+    q: &WriterQueue,
+    req: Request,
+    lessons_file: Option<&Path>,
+) -> Result<Reply, Error> {
     Ok(Reply::Line(match req {
         Request::InsertNote {
             id,
@@ -506,6 +699,47 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::ListRepos(ListRepos {}) => {
             return Ok(Reply::ListRepos(q.store().list_repos(now()).await?));
         }
+        Request::ReportFailure(f) => {
+            q.insert_failure(&f.at(now())?).await?;
+            json!({"ok": true})
+        }
+        Request::ListFailures(ListFailures { task, limit }) => {
+            let mut filter = FailureFilter::default();
+            (filter.task, filter.limit) = (task, limit);
+            return Ok(Reply::ListFailures(
+                q.store().list_recent_failures(&filter).await?,
+            ));
+        }
+        Request::GetFailure(GetFailure { id }) => {
+            json!({"failure": q.store().get_failure(&id).await?.as_ref().map(failure_json)})
+        }
+        Request::AddFailureEvent(e) => {
+            let event = FailureEvent::new(e.id, e.failure, now(), e.what, e.author, e.result);
+            q.insert_failure_event(&event).await?;
+            json!({"ok": true})
+        }
+        Request::ProposeLesson(l) => {
+            let mut lesson = Lesson::new(l.id, l.failure, l.repo, l.paths, l.text);
+            lesson.test = l.test;
+            q.insert_lesson(&lesson).await?;
+            json!({"ok": true})
+        }
+        Request::ListLessons(l) => {
+            let mut filter = LessonFilter::new(l.repo);
+            filter.paths = l.paths.unwrap_or_default();
+            (filter.after, filter.limit) = (l.after, l.limit);
+            return Ok(Reply::ListLessons(
+                q.store().list_lessons_for(&filter).await?,
+            ));
+        }
+        Request::GetLesson(GetLesson { id }) => {
+            json!({"lesson": q.store().get_lesson(&id).await?.as_ref().map(lesson_json)})
+        }
+        Request::ShowLessons(ShowLessons { repo }) => {
+            return Ok(Reply::ListLessons(
+                show_lessons(q, &repo, lessons_file).await?,
+            ));
+        }
         Request::Backup => {
             let taken_at = now();
             return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
@@ -520,6 +754,8 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
         Reply::ListRecentNotes(rows) => write_list(write, "notes", &rows, summary_json).await,
         Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
+        Reply::ListFailures(rows) => write_list(write, "failures", &rows, failure_json).await,
+        Reply::ListLessons(rows) => write_list(write, "lessons", &rows, lesson_json).await,
         Reply::Board(board, taken_at) => {
             let mut write = BufWriter::new(write);
             for line in backup::lines(&board, taken_at) {
@@ -532,10 +768,10 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
 
 /// The reply to `line`, and whether to close the connection after it: a line
 /// that is neither empty nor JSON means the peer speaks another protocol.
-async fn answer(q: &WriterQueue, line: &str) -> (Reply, bool) {
+async fn answer(q: &WriterQueue, line: &str, lessons_file: Option<&Path>) -> (Reply, bool) {
     match serde_json::from_str::<Request>(line) {
         Ok(req) => {
-            let reply = handle(q, req).await;
+            let reply = handle(q, req, lessons_file).await;
             (reply.unwrap_or_else(|e| Reply::Line(error_json(&e))), false)
         }
         Err(e) => {
@@ -622,7 +858,12 @@ fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
     }
 }
 
-async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver<()>) {
+async fn connection(
+    q: WriterQueue,
+    stream: TcpStream,
+    mut stop: watch::Receiver<()>,
+    lessons_file: Option<PathBuf>,
+) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     loop {
@@ -642,7 +883,7 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
                 let error = format!("bad request: request line is not UTF-8: {e}");
                 (Reply::Line(json!({"error": error})), true)
             }
-            Line::Text(text) => answer(&q, &text).await,
+            Line::Text(text) => answer(&q, &text, lessons_file.as_deref()).await,
         };
         if send(reply, &mut write).await.is_err() {
             return;
@@ -678,6 +919,7 @@ pub struct Server {
     addr: SocketAddr,
     queue: WriterQueue,
     access: Access,
+    lessons_file: Option<PathBuf>,
 }
 
 impl Server {
@@ -728,7 +970,15 @@ impl Server {
             addr: bound,
             queue,
             access,
+            lessons_file: None,
         })
+    }
+
+    /// Shows the lessons that a person has approved in this file, which is read for each
+    /// request. Without one, no lesson is shown.
+    pub fn with_lessons_file(mut self, path: Option<PathBuf>) -> Self {
+        self.lessons_file = path;
+        self
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -747,6 +997,7 @@ impl Server {
             listener,
             queue,
             access,
+            lessons_file,
             ..
         } = self;
         let (stop, stopping) = watch::channel(());
@@ -756,7 +1007,12 @@ impl Server {
                 accepted = accept(&listener) => match accepted {
                     Ok((stream, peer)) => {
                         if access.permits(peer.ip()) {
-                            tokio::spawn(connection(queue.clone(), stream, stopping.clone()));
+                            tokio::spawn(connection(
+                                queue.clone(),
+                                stream,
+                                stopping.clone(),
+                                lessons_file.clone(),
+                            ));
                         }
                     }
                     Err(e) => {
@@ -883,6 +1139,8 @@ mod tests {
         for id in ["open", "held", "over"] {
             q.insert_task(id, "x", 0).await.unwrap();
         }
+        let failure = Failure::new("there", "open", 0, "k", "ann", 0, "x");
+        q.insert_failure(&failure).await.unwrap();
         for (id, at) in [("held", now()), ("over", 0)] {
             assert!(q.claim_task_leased(id, "ann", 0, at, 900).await.unwrap());
         }
@@ -914,8 +1172,14 @@ mod tests {
             r#"{"op":"set_repo_limit","repo":"web","limit":1}"#.into(),
             r#"{"op":"cancel_task","id":"open","expected_version":0}"#.into(),
             r#"{"op":"reopen_task","id":"open","expected_version":0}"#.into(),
+            r#"{"op":"report_failure","id":"f","task":"open","claim_version":0,"kind":"k","author":"ann","summary":"x"}"#
+                .into(),
+            r#"{"op":"add_failure_event","id":"e","failure":"there","what":"solved","author":"ann","result":""}"#
+                .into(),
+            r#"{"op":"propose_lesson","id":"l","failure":"there","repo":"web","paths":[],"text":"x"}"#
+                .into(),
         ] {
-            let (Reply::Line(reply), _) = answer(&q, &write).await else {
+            let (Reply::Line(reply), _) = answer(&q, &write, None).await else {
                 panic!("{write}: a backup");
             };
             let stopped = json!({"error": "storage error: the writer queue has stopped"});
@@ -1018,7 +1282,7 @@ mod tests {
     async fn a_new_task_has_no_hint_if_the_list_of_repos_cannot_be_read() {
         async fn create(q: &WriterQueue, id: &str) -> Value {
             let task = json!({"op":"create_task","id":id,"title":"x","created_by":"ann","repo":id});
-            let (Reply::Line(reply), _) = answer(q, &task.to_string()).await else {
+            let (Reply::Line(reply), _) = answer(q, &task.to_string(), None).await else {
                 panic!("a backup");
             };
             reply

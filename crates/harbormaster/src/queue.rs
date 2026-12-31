@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use crewlog::{Created, Db, Error, NewTask, Note, Store};
+use crewlog::{Created, Db, Error, Failure, FailureEvent, Lesson, NewTask, Note, Store};
 use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -22,6 +22,10 @@ enum Job {
     RepoLimit(String, Option<i64>, Reply<()>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
+    Failure(Failure, Reply<()>),
+    FailureEvent(FailureEvent, Reply<()>),
+    Lesson(Lesson, Reply<()>),
+    LessonShown(String, Reply<bool>),
     #[cfg(test)]
     Crash(oneshot::Receiver<()>),
 }
@@ -59,6 +63,37 @@ async fn answer<T>(reply: Reply<T>, write: impl Future<Output = Result<T, Error>
     };
     drop(reply.send(result));
     kept
+}
+
+/// `ts` is this server's clock, so a failure that is sent again after a lost reply has
+/// another one. The first stays, and does not make it another failure.
+async fn insert_failure(store: &Db, mut failure: Failure) -> Result<(), Error> {
+    let first = store.insert_failure(&failure).await;
+    if !is_taken(&first) {
+        return first;
+    }
+    let Some(stored) = store.get_failure(&failure.id).await? else {
+        return first;
+    };
+    failure.ts = stored.ts;
+    store.insert_failure(&failure).await
+}
+
+/// As [`insert_failure`], for an event.
+async fn insert_failure_event(store: &Db, mut event: FailureEvent) -> Result<(), Error> {
+    let first = store.insert_failure_event(&event).await;
+    if !is_taken(&first) {
+        return first;
+    }
+    let Some(stored) = store.get_failure_event(&event.id).await? else {
+        return first;
+    };
+    event.ts = stored.ts;
+    store.insert_failure_event(&event).await
+}
+
+fn is_taken(inserted: &Result<(), Error>) -> bool {
+    matches!(inserted, Err(Error::Refused { code, .. }) if code == "already_exists")
 }
 
 impl WriterQueue {
@@ -107,6 +142,10 @@ impl WriterQueue {
                     Job::NoteOnTask(n, task, now, r) => {
                         answer(r, worker.insert_note_on_task(&n, &task, now)).await
                     }
+                    Job::Failure(f, r) => answer(r, insert_failure(&worker, f)).await,
+                    Job::FailureEvent(e, r) => answer(r, insert_failure_event(&worker, e)).await,
+                    Job::Lesson(l, r) => answer(r, worker.insert_lesson(&l)).await,
+                    Job::LessonShown(id, r) => answer(r, worker.count_lesson_shown(&id)).await,
                     #[cfg(test)]
                     Job::Crash(when) => {
                         let _ = when.await;
@@ -328,5 +367,23 @@ impl WriterQueue {
     ) -> Result<(), Error> {
         self.submit(|r| Job::NoteOnTask(note.clone(), task_id.to_owned(), now, r))
             .await
+    }
+
+    /// Records a failure. One that is there already keeps its `ts`, whatever `ts` this has.
+    pub async fn insert_failure(&self, failure: &Failure) -> Result<(), Error> {
+        self.submit(|r| Job::Failure(failure.clone(), r)).await
+    }
+
+    /// Records an event. One that is there already keeps its `ts`, whatever `ts` this has.
+    pub async fn insert_failure_event(&self, event: &FailureEvent) -> Result<(), Error> {
+        self.submit(|r| Job::FailureEvent(event.clone(), r)).await
+    }
+
+    pub async fn insert_lesson(&self, lesson: &Lesson) -> Result<(), Error> {
+        self.submit(|r| Job::Lesson(lesson.clone(), r)).await
+    }
+
+    pub async fn count_lesson_shown(&self, id: &str) -> Result<bool, Error> {
+        self.submit(|r| Job::LessonShown(id.to_owned(), r)).await
     }
 }

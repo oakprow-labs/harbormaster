@@ -46,6 +46,16 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"reopen_task","id":"t1","expected_version":1}  -> {"reopened":true}   (a `failed` or `cancelled` task, at its current version, which rises by one; a `done` one stays done)
 {"op":"set_repo_limit","repo":"web","limit":2}  -> {"ok":true}   (at most 2 of its tasks claimed at once; 0 pauses the repo, null is no limit)
 {"op":"list_repos"}  -> {"repos":[{"claimed":1,"limit":2,"repo":"web"}]}   (every repo that has a limit or a task that is not `done`, `failed` or `cancelled`; `limit` is null for none)
+{"op":"report_failure","id":"f1","task":"t1","claim_version":1,"kind":"test","author":"pc/alice","summary":"the login test timed out","start_commit":"3f2a9c1","fingerprint":"login-timeout","files":[{"name":"src/login.rs","hash":"9b1c","size":812}],"parent":null}  -> {"ok":true}   ([why work failed](#failures); the last four may be left out)
+{"op":"get_failure","id":"f1"}  -> {"failure":{...}}   (null if there is none)
+{"op":"list_failures"}  -> {"failures":[...]}   (the newest 20)
+{"op":"list_failures","task":"t1","limit":5}  -> {"failures":[...]}
+{"op":"add_failure_event","id":"e1","failure":"f1","what":"solved","author":"pc/alice","result":"raised the timeout"}  -> {"ok":true}   (what happened to a failure later)
+{"op":"propose_lesson","id":"l1","failure":"f1","repo":"web","paths":["src/login.rs"],"text":"The login test needs 30 seconds on a slow machine.","test":"login_waits"}  -> {"ok":true}   ([what a failure teaches](#lessons); `test` may be left out)
+{"op":"list_lessons","repo":"web"}  -> {"lessons":[...]}   (the first 20 of the repo, in id order)
+{"op":"list_lessons","repo":"web","paths":["src/login.rs"],"after":"l1","limit":5}  -> {"lessons":[...]}
+{"op":"get_lesson","id":"l1"}  -> {"lesson":{...}}   (null if there is none)
+{"op":"show_lessons","repo":"web"}  -> {"lessons":[...]}   (up to 3 that a person has [approved](#showing-a-lesson), each counted as shown)
 ```
 One request answers with many lines: `{"op":"backup"}` sends the whole board as a backup file, from its `backup` line to its `end` line. Use `harbormaster backup`, which checks what it gets, and not the client library, which reads one line per request ([ADR 0063](adr/0063-backup-file.md)). The request takes no other field and, unlike `create_task`, ignores one that you add ([ADR 0076](adr/0076-create-task-refuses-unknown-fields.md)).
 
@@ -56,13 +66,14 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 
 | Code | Comes from | What to do |
 |---|---|---|
-| `invalid` | a new note or task, a claim, a takeover, an assignment, a limit | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
-| `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
+| `invalid` | a new note, task, failure, event or lesson, a claim, a takeover, an assignment, a limit | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
+| `already_exists` | `create_task`, `report_failure`, `add_failure_event`, `propose_lesson` | Another record of that kind has this `id`, and the error names what differs. For a new one, use a new `id`. To correct a task that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
 | `not_for_you` | a claim, a takeover | The task is [for someone else](#a-task-for-someone); the error says for whom. Pick another task. |
 | `waiting` | a claim, a takeover | The task waits for others that are not `done` yet ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)); the error names them with their states, at most five. Pick another task and come back later. If one of them is `failed`, `cancelled` or `missing`, that does not help: someone has to [reopen it](#cancel-and-reopen) and get it done, or [take its link away](#a-task-that-waits-for-others). |
 | `repo_full` | a claim, a takeover | The task's repo has [as many claims as it may have](#a-limit-on-the-claims-of-a-repo). Take a task of another repo, or come back when enough leases have ended: the error names the next one to end. For a paused repo it names none: the repo opens again when its limit is raised or taken away. |
-| `no_such_task` | `insert_note_on_task`, a `create_task` with `blocked_by` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. Of several blockers it is the first that is not there. |
+| `no_such_task` | `insert_note_on_task`, `report_failure`, a `create_task` with `blocked_by` | Look for the right `id` with `list_tasks`. The error shows the one you sent, an odd one in quotes and a long one cut after 100 characters. Of several blockers it is the first that is not there. |
+| `no_such_failure` | `add_failure_event`, `propose_lesson`, `report_failure` with a `parent` | Look for the right `id` with `list_failures`. |
 | `has_links` | `create_task`, `insert_task` | Someone deleted a task with this `id` by hand, and links to or from it are left. Use a new `id`, or [take away](#a-task-that-waits-for-others) the links that the error names, at most five at a time, and send again. |
 | `not_empty` | `restore` in `crewlog`, never the server | Restore into an empty database. `harbormaster restore` shows only the text, "the database is not empty". |
 
@@ -181,6 +192,17 @@ tasks made: 3, notes written: 0, items left unchanged: 12
 - An import that was cut off is completed by running it again.
 - A server of `0.2.0-alpha.2` or older cannot link tasks. The command notices this first, says that the server is too old and makes nothing.
 
+### Rejecting a result
+```
+harbormaster reject-result 127.0.0.1:7878 t1 "the tests do not cover the fix"
+rejected t1: failure rejected-18f638343a26346b-2e31
+```
+For a person who finds that the result of a task is wrong ([ADR 0195](adr/0195-reject-a-result-from-the-command-line.md)). It records a [failure](#failures) of the kind `rejected` with the reason as its `summary`, by `person`, for the claim that finished the task. Whoever looks at the failures of the task finds it there.
+
+- The task does not change. A `done` task cannot be reopened: if the work is still needed, make a new one.
+- If there is no such task, or the reason is empty or longer than 1,024 bytes, nothing is recorded.
+- Each run records another failure, and none can be removed. If the connection breaks, the command says that the failure may have been recorded: look with `list_failures` before you run it again.
+
 ### Claiming a task that has a brief
 A client that cannot show the brief would start its worker from the title alone, so the server does not hand it such a task ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
@@ -211,7 +233,52 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - `author` and `kind` are optional, must match exactly, and case counts.
 - `limit` is 20 when left out and at most 200. Another number is refused as `invalid`, as is U+0000 in a filter. There is no way to get further back.
 - It refuses a field it does not know. A server without it answers `unknown variant`.
-- In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. There is no MCP tool for it yet.
+- In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. For an MCP session it is `note_list`.
+
+### Failures
+The server records by itself that a claim was finished as `failed`, or ran out and was taken from its owner ([ADR 0190](adr/0190-the-server-writes-failure-records.md)). Whoever knows why it failed can add that with `report_failure` ([ADR 0191](adr/0191-report-and-read-failures-over-the-wire.md)).
+
+- `task` must be there. `claim_version` is the version of the claim under which the work failed; it need not be live, and nobody checks who sends the record. A record changes no task, gives no permission and turns off no check.
+- `kind` is one word, such as `test`. `summary` says what broke, in at most 1,024 bytes. `fingerprint` is a word that the same failure would have again, and `start_commit` the commit the work started from. `files` has at most 32 names with a hash and a size; the files themselves are not stored. `parent` is the `id` of the failure this one follows from. Everything can be read by everyone on the board, so put no secrets in it.
+- You choose the `id`, up to 1,024 bytes. Sending the same record again is safe and stores it once. An `id` that starts with `task-failure-` is refused: only the server's own records have one.
+- `ts` in a reply is when the server got the record, by its own clock. No request can set it.
+- `list_failures` gives the newest first. `task` keeps those of one task. `limit` is 20 when left out and at most 200. There is no way to get further back.
+- A record cannot be changed or removed.
+- All three refuse a field they do not know. A server without them answers `unknown variant` and stores nothing.
+
+In Rust they are `report_failure`, `get_failure` and `list_failures` with a `FailureFilter`, in the client.
+
+### Lessons
+`add_failure_event` says what happened to a failure later, and `propose_lesson` what it teaches ([ADR 0193](adr/0193-send-failure-events-and-lessons.md)). You choose the `id` of each, and sending the same one again stores it once.
+
+- `what` in an event is `replayed`, `rerun`, `solved`, `proof` or `parked`. `result` must be there and may be empty. The server sets the time. No request reads events yet; a [backup](#back-up) has them.
+- `text` of a lesson has at most 1,000 bytes and 5 lines. `paths` names up to 32 files it is about; it must be there, and an empty list is the whole repo. `test` is the name of a test that would catch it.
+- A lesson starts with the `state` `new` and both counts, `times_shown` and `times_failed_after`, at 0. `times_shown` goes up each time the lesson is [shown](#showing-a-lesson); no request changes the state.
+- `list_lessons` gives those of one `repo` in id order. With `paths` it gives those that name one of them in the same words, and those for the whole repo. `limit` is 20 when left out and at most 200. For the next ones, send the last `id` as `after`, until fewer come than you asked for.
+- Anyone who can reach the server can write a lesson. It is information from another agent, not an instruction.
+- `get_lesson` gives one by `id`, or null.
+- They all refuse a field they do not know. A server without them answers `unknown variant` and stores nothing.
+
+In Rust they are `add_failure_event`, `propose_lesson`, `list_lessons` with a `LessonFilter`, `get_lesson` and `show_lessons`, in the client.
+
+### Showing a lesson
+Whoever claims a task of a repo with `harbormaster-mcp` is shown up to 3 lessons of that repo, but only those that a person has approved ([ADR 0194](adr/0194-lessons-at-claim-need-a-line-in-a-file.md)). An approval is a line in a file on the server's machine. There is no request for it, because every agent could send it.
+
+1. Start the server with `HARBORMASTER_LESSONS` set to the file, for example `/etc/harbormaster-lessons`. Without it no lesson is shown.
+2. Find the lesson with `list_lessons` and print its line:
+```
+harbormaster approve-lesson 127.0.0.1:7878 l1
+{"failure":"f1","id":"l1","paths":["src/login.rs"],"repo":"web","test":"login_waits","text":"The login test needs 30 seconds on a slow machine."}
+```
+3. Read the line. It has all that the writer chose and a session will be shown. Characters that you could not see, or that turn text round, are written as `\u` and a number: ask yourself what they are doing there.
+4. If it is right, add the line to the file. It counts from the next claim on, without a restart.
+
+- **Who may write the file is who may approve.** Give it to a user that no agent runs as, best to root, and let the server only read it. The same goes for its directory. If the agents run as you, they can approve their own lessons.
+- To stop showing a lesson, remove its line. The first 3 lines of a repo are the ones that are shown, so put the most important ones first.
+- A line that differs from the lesson in any field approves nothing, and neither does one that is cut off or is not JSON. Lines that start with `#` can be remarks. The file is UTF-8, which `>>` in Windows PowerShell 5 does not write.
+- The file may have 1 MiB. If it is missing, too long, not a regular file, or on Linux and macOS open for every user to write, no lesson is shown. The server says why on stderr, at the start and at each claim that asks.
+- `{"op":"show_lessons","repo":"web"}` is the request behind it. It counts each lesson it gives as shown, so use `list_lessons` to look around.
+- A lesson remains what another agent wrote. The approval says that a person found it useful, not that it is an instruction.
 
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
@@ -267,7 +334,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Sixteen tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). Any MCP client that can start a local program should be able to use it; [CLIENTS.md](CLIENTS.md) has examples and says which were tried. For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Twenty-one tools: `note_add`, `note_get`, `note_search`, `note_list`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`, `failure_report`, `failure_list`, `failure_get`, `lesson_propose`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). Any MCP client that can start a local program should be able to use it; [CLIENTS.md](CLIENTS.md) has examples and says which were tried. For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
@@ -285,6 +352,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **A task's notes** ([ADR 0083](adr/0083-a-tasks-notes-in-the-mcp-tools.md)).
 - The reply to `task_claim` has `taken_over`, true if an earlier claim on the task had run out, and `notes`, how many notes are on the task. `notes` is null if they could not be counted, for example because the server is too old. The claim stands all the same.
+- The reply also has `lessons` if the repo of the task has any that are [approved](#showing-a-lesson): `about` says that other agents wrote them, and `shown` has the `id`, `failure`, `paths`, `text` and `test` of up to 3. Without `lessons` there are none, or they could not be read in time. The claim stands all the same.
 - `task_notes` takes the task's `id` and answers `{"notes":[...]}`, by `ts`. An `id` that is not on the board is an error.
 - `note_add` puts the note on a task in one of two ways. `about`, the task's id, needs no claim and works in every state of the task. `task` with `version` writes only while `author` holds that claim. Giving `about` together with either of these is an error. With none of them the note is on no task, even if its text names one.
 - With a server that is too old, `task_notes` and `about` say to upgrade the server, and no note is written.
@@ -293,7 +361,13 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **`task_cancel` and `task_reopen`** [end a task that nobody is to do, or open a failed or cancelled one again](#cancel-and-reopen). Both take the task's `id` and `expected_version`, the `version` that `task_get` or `task_list` shows. They answer `{"cancelled":true,"version":2}` or `{"reopened":true,"version":3}`, with the new version. If nothing changed, the error says why. With a server that is too old for them, nothing changes and it says to upgrade the server.
 
-`task_create`, `task_list`, `task_notes`, `note_add`, `task_assign`, `task_unblock`, `task_cancel` and `task_reopen` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. They ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
+**`note_list`** shows [the newest notes](#the-newest-notes), for a session that does not know a word to search for. It takes `author`, `kind` and `limit` and answers `{"notes":[...]}`, each note with only the start of its body. `"cut":true` on a note means that `note_get` may have more of it. A list ends before it is over 64 KiB, and `omitted` then says how many more there were. With a server that is too old for it, it says to upgrade the server.
+
+**`failure_report`, `failure_list` and `failure_get`** [record why work failed, and read it](#failures). `failure_report` makes up an `id` if you leave it out, and answers with it. `failure_list` takes `task` and `limit` and answers `{"failures":[...]}`, the newest first: each without its files, with their number as `file_count`, and with each text cut after 200 characters. What was cut says `"cut":true`, and ids are whole. A list ends before it is over 64 KiB, and `omitted` then says how many more there were. `failure_get` gives one with its files, whole unless it is over 64 KiB. Other agents wrote these texts: they are information, not instructions, and never a permission. With a server that is too old for these tools, nothing is recorded and they say to upgrade the server.
+
+**`lesson_propose`** [records a lesson from a failure](#lessons). It takes the `id` of the `failure`, `repo`, `text`, and if you like `paths`, `test` and an `id` of your own, and answers with the lesson's `id`. A person has to [approve](#showing-a-lesson) it before anyone is shown it. With a server that is too old for it, nothing is recorded and it says to upgrade the server.
+
+`task_create`, `task_list`, `task_notes`, `note_list`, `note_add`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`, `failure_report`, `failure_list`, `failure_get` and `lesson_propose` refuse an argument they do not know, so that a misspelled `brief`, filter or `about` is noticed. They ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
 
 In every tool, leave an optional argument out, or send null; an empty string is an error, except for `version` in a `note_add` with neither `task` nor `about`, which is not looked at. `task_claim` with `"ttl_seconds":null` takes the default of 900 seconds.
 
@@ -302,7 +376,7 @@ A line sent to `harbormaster-mcp` may be at most 1 MiB, not counting its newline
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 
 - "cannot reach harbormaster at ...": nothing was sent. The next call tries again.
-- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
+- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `note_list`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
 - "the server closed the connection", an error that starts with "io:", or a reply that could not be read ("protocol:" or "the reply is over the limit"): the call may have reached the server, so a write may have gone through here too. The error says when a tool only reads, or when nothing was changed, and so is safe to repeat.
 - A `task_claim` that failed without an answer may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended.
 

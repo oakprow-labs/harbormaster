@@ -13,9 +13,9 @@ use crate::new_mvcc;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Failure, FailureEvent, INDEXES, Lesson, Link, NEW_REPO,
-    NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit, Snapshot, Store,
-    Task, TaskEnd, failures, json, links,
+    Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, INDEXES, Lesson,
+    LessonFilter, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo,
+    RepoLimit, Snapshot, Store, Task, TaskEnd, failures, json, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -898,6 +898,14 @@ impl TursoStore {
         Ok(rows.into_iter().next())
     }
 
+    /// [`Store::get_failure_event`] without giving way, for a write that reads after it has
+    /// run.
+    async fn failure_event_by_id(&self, id: &str) -> Result<Option<FailureEvent>, Error> {
+        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = ?1");
+        let rows = self.look_up(&sql, vec![s(id)], failure_event).await?;
+        Ok(rows.into_iter().next())
+    }
+
     /// [`Store::get_lesson`] without giving way, for a write that reads after it has run.
     async fn lesson_by_id(&self, id: &str) -> Result<Option<Lesson>, Error> {
         let sql = format!("SELECT {LESSON} FROM lessons WHERE id = ?1");
@@ -1142,6 +1150,136 @@ async fn insert_linked(conn: &Connection, new: &NewTask, now: i64) -> Work<Optio
         }
     }
     Ok(Ok(made))
+}
+
+/// Writes the failure in the transaction that changes its task. If the id is taken, as by a
+/// task that was deleted by hand and made again, it gets a number.
+async fn record(conn: &Connection, failure: Option<Failure>) -> Result<(), turso::Error> {
+    let Some(mut f) = failure else { return Ok(()) };
+    let sql = format!(
+        "INSERT INTO failures ({FAILURE})
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT (id) DO NOTHING"
+    );
+    let id = f.id.clone();
+    let mut n = 1;
+    while conn.execute(&sql, failure_row(&f)).await? == 0 {
+        n += 1;
+        f.id = format!("{id}-{n}");
+    }
+    Ok(())
+}
+
+/// The owner of the claim at `version`. `None` if the task has no such claim.
+async fn claim_owner(
+    conn: &Connection,
+    id: &str,
+    version: i64,
+) -> Result<Option<String>, turso::Error> {
+    let sql = "SELECT owner FROM tasks WHERE id = ?1 AND version = ?2 AND state = 'claimed'";
+    let key = vec![s(id), Value::Integer(version)];
+    let mut owners = fetch(conn, sql, key, |r| nullable(r.get_value(0)?, text)).await?;
+    Ok(owners.pop().map(Option::unwrap_or_default))
+}
+
+/// Finishes a claim as `failed`, with its record.
+async fn fail(conn: &Connection, id: &str, owner: &str, version: i64, now: i64) -> Work<bool> {
+    let sql = "UPDATE tasks SET state = 'failed', lease_until = NULL, updated_at = ?4
+         WHERE id = ?1 AND owner = ?2 AND version = ?3 AND state = 'claimed'
+         AND (lease_until IS NULL OR lease_until > ?4)";
+    let params = vec![
+        s(id),
+        s(owner),
+        Value::Integer(version),
+        Value::Integer(now),
+    ];
+    if conn.execute(sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    record(conn, failures::failed(id, version, owner, now)).await?;
+    Ok(Ok(true))
+}
+
+/// Takes over an expired claim. The failure of the claim that ran out is written in the
+/// same transaction.
+async fn reclaim(
+    conn: &Connection,
+    id: &str,
+    owner: &str,
+    version: i64,
+    now: i64,
+    until: i64,
+) -> Work<bool> {
+    let old = claim_owner(conn, id, version).await?;
+    let sql = format!(
+        "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
+         updated_at = ?5
+         WHERE id = ?3 AND version = ?4 AND state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= ?5
+         AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
+        links::waits("tasks")
+    );
+    let params = vec![
+        s(owner),
+        Value::Integer(until),
+        s(id),
+        Value::Integer(version),
+        Value::Integer(now),
+    ];
+    if conn.execute(&sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    if let Some(old) = old {
+        record(conn, failures::lapsed(id, version, &old, now)).await?;
+    }
+    Ok(Ok(true))
+}
+
+/// Assigns an open task or an ended claim. An ended claim that is taken over writes its
+/// failure in the same transaction.
+async fn assign(
+    conn: &Connection,
+    id: &str,
+    assignee: Option<&str>,
+    expected_version: i64,
+    now: i64,
+) -> Work<bool> {
+    let old = claim_owner(conn, id, expected_version).await?;
+    let sql = "UPDATE tasks SET assignee = ?1, state = 'open', owner = NULL,
+         version = version + 1, lease_until = NULL, updated_at = ?4
+         WHERE id = ?2 AND version = ?3 AND (state = 'open' OR (state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= ?4))";
+    let params = vec![
+        assignee.map_or(Value::Null, s),
+        s(id),
+        Value::Integer(expected_version),
+        Value::Integer(now),
+    ];
+    if conn.execute(sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    if let Some(old) = old {
+        record(conn, failures::lapsed(id, expected_version, &old, now)).await?;
+    }
+    Ok(Ok(true))
+}
+
+/// Cancels an open task or an ended claim. An ended claim that is taken over writes its
+/// failure in the same transaction.
+async fn cancel(conn: &Connection, id: &str, expected_version: i64, now: i64) -> Work<bool> {
+    let old = claim_owner(conn, id, expected_version).await?;
+    let sql = "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
+         lease_until = NULL, updated_at = ?3
+         WHERE id = ?1 AND version = ?2 AND (state = 'open' OR (state = 'claimed'
+         AND lease_until IS NOT NULL AND lease_until <= ?3))";
+    let params = vec![s(id), Value::Integer(expected_version), Value::Integer(now)];
+    if conn.execute(sql, params).await? != 1 {
+        return Ok(Ok(false));
+    }
+    if let Some(old) = old {
+        record(conn, failures::lapsed(id, expected_version, &old, now)).await?;
+    }
+    Ok(Ok(true))
 }
 
 /// Writes how the task had ended and then reopens it. The caller commits both or neither. A
@@ -1518,25 +1656,16 @@ impl Store for TursoStore {
         crate::check_text("owner", owner)?;
         let until = crate::lease_end(now, ttl)?;
         let changed = self
-            .run(
-                &format!(
-                    "UPDATE tasks SET owner = ?1, version = version + 1, lease_until = ?2,
-                     updated_at = ?5
-                     WHERE id = ?3 AND version = ?4 AND state = 'claimed'
-                     AND lease_until IS NOT NULL AND lease_until <= ?5
-                     AND {FOR_OWNER} AND NOT {} AND {HAS_ROOM}",
-                    links::waits("tasks")
-                ),
-                vec![
-                    s(owner),
-                    Value::Integer(until),
-                    s(id),
-                    Value::Integer(version),
-                    Value::Integer(now),
-                ],
-            )
-            .await?;
-        if changed == 1 {
+            .writing(|| async {
+                let mut conn = self.db.connect()?;
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .await?;
+                let done = reclaim(&tx, id, owner, version, now, until).await;
+                end(tx, done).await
+            })
+            .await??;
+        if changed {
             return Ok(true);
         }
         let free = crate::lapsed(self.task_by_id(id).await?, version, now);
@@ -1591,6 +1720,18 @@ impl Store for TursoStore {
         outcome: &str,
     ) -> Result<bool, Error> {
         crate::check_outcome(outcome)?;
+        if outcome == "failed" {
+            return self
+                .writing(|| async {
+                    let mut conn = self.db.connect()?;
+                    let tx = conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .await?;
+                    let done = fail(&tx, id, owner, version, now).await;
+                    end(tx, done).await
+                })
+                .await?;
+        }
         let changed = self
             .run(
                 "UPDATE tasks SET state = ?1, lease_until = NULL, updated_at = ?5
@@ -1640,34 +1781,27 @@ impl Store for TursoStore {
         now: i64,
     ) -> Result<bool, Error> {
         crate::check_assignee(assignee)?;
-        let changed = self
-            .run(
-                "UPDATE tasks SET assignee = ?1, state = 'open', owner = NULL,
-                 version = version + 1, lease_until = NULL, updated_at = ?4
-                 WHERE id = ?2 AND version = ?3 AND (state = 'open' OR (state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?4))",
-                vec![
-                    assignee.map_or(Value::Null, s),
-                    s(id),
-                    Value::Integer(expected_version),
-                    Value::Integer(now),
-                ],
-            )
-            .await?;
-        Ok(changed == 1)
+        self.writing(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let done = assign(&tx, id, assignee, expected_version, now).await;
+            end(tx, done).await
+        })
+        .await?
     }
 
     async fn cancel_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
-        let changed = self
-            .run(
-                "UPDATE tasks SET state = 'cancelled', owner = NULL, version = version + 1,
-                 lease_until = NULL, updated_at = ?3
-                 WHERE id = ?1 AND version = ?2 AND (state = 'open' OR (state = 'claimed'
-                 AND lease_until IS NOT NULL AND lease_until <= ?3))",
-                vec![s(id), Value::Integer(expected_version), Value::Integer(now)],
-            )
-            .await?;
-        Ok(changed == 1)
+        self.writing(|| async {
+            let mut conn = self.db.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let done = cancel(&tx, id, expected_version, now).await;
+            end(tx, done).await
+        })
+        .await?
     }
 
     async fn reopen_task(&self, id: &str, expected_version: i64, now: i64) -> Result<bool, Error> {
@@ -1820,6 +1954,18 @@ impl Store for TursoStore {
         self.failure_by_id(id).await
     }
 
+    /// Runs with the searches, as [`Store::list_recent_notes`] does.
+    async fn list_recent_failures(&self, filter: &FailureFilter) -> Result<Vec<Failure>, Error> {
+        let (newest, texts, limit) = crate::recent_failures(filter, "")?;
+        let mut params: Vec<_> = texts.into_iter().map(s).collect();
+        params.push(Value::Integer(limit));
+        let sql =
+            format!("SELECT {FAILURE} FROM failures WHERE id IN (SELECT id FROM failures{newest})");
+        let mut failures = self.rows_on(&self.searches, &sql, params, failure).await?;
+        failures.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
+        Ok(failures)
+    }
+
     async fn list_failures(&self) -> Result<Vec<Failure>, Error> {
         let sql = format!("SELECT {FAILURE} FROM failures ORDER BY id");
         self.rows(&sql, vec![], failure).await
@@ -1836,14 +1982,13 @@ impl Store for TursoStore {
         if self.run(&sql, failure_event_row(e)).await? == 1 {
             return Ok(());
         }
-        let sql = format!("SELECT {FAILURE_EVENT} FROM failure_events WHERE id = ?1");
-        let stored = self.look_up(&sql, vec![s(&e.id)], failure_event).await?;
-        failures::not_written(
-            "event",
-            stored.into_iter().next(),
-            |s| s.differs(e),
-            &e.failure,
-        )
+        let stored = self.failure_event_by_id(&e.id).await?;
+        failures::not_written("event", stored, |s| s.differs(e), &e.failure)
+    }
+
+    async fn get_failure_event(&self, id: &str) -> Result<Option<FailureEvent>, Error> {
+        tokio::task::yield_now().await;
+        self.failure_event_by_id(id).await
     }
 
     async fn list_failure_events(&self, failure: &str) -> Result<Vec<FailureEvent>, Error> {
@@ -1872,6 +2017,28 @@ impl Store for TursoStore {
     async fn get_lesson(&self, id: &str) -> Result<Option<Lesson>, Error> {
         tokio::task::yield_now().await;
         self.lesson_by_id(id).await
+    }
+
+    /// Runs with the searches, since it may go through every lesson to find one.
+    async fn list_lessons_for(&self, filter: &LessonFilter) -> Result<Vec<Lesson>, Error> {
+        filter.check()?;
+        self.retrying(|| {
+            let filter = filter.clone();
+            self.aside(&self.searches, async move |conn| {
+                let sql =
+                    format!("SELECT {LESSON} FROM lessons WHERE repo = ?1 AND id > ?2 ORDER BY id");
+                let params = vec![s(&filter.repo), s(filter.first())];
+                let mut lessons = failures::LessonsFor::new(&filter);
+                let mut rows = conn.query(sql, params).await?;
+                while !lessons.is_full()
+                    && let Some(row) = rows.next().await?
+                {
+                    lessons.offer(lesson(&row)?);
+                }
+                Ok(lessons.kept())
+            })
+        })
+        .await
     }
 
     async fn list_lessons(&self) -> Result<Vec<Lesson>, Error> {

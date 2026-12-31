@@ -240,6 +240,7 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
     let cases = [
         ("note_get", json!({"id": "n1"}), false),
         ("note_search", json!({"keyword": "k"}), false),
+        ("note_list", json!({}), false),
         ("task_get", json!({"id": "t1"}), false),
         ("task_list", json!({}), false),
         ("task_notes", json!({"id": "t1"}), false),
@@ -277,6 +278,19 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
         (
             "task_reopen",
             json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
+        (
+            "failure_report",
+            json!({"task": "t1", "claim_version": 1, "kind": "test", "author": "pc/a",
+                "summary": "broke"}),
+            true,
+        ),
+        ("failure_list", json!({}), false),
+        ("failure_get", json!({"id": "f1"}), false),
+        (
+            "lesson_propose",
+            json!({"failure": "f1", "repo": "web", "text": "x"}),
             true,
         ),
     ];
@@ -337,6 +351,46 @@ async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
             "the claim is not sent again"
         );
 
+        let next = read_note(&mut m).await.unwrap();
+        assert!(next.contains("hello"), "{next}");
+    }
+}
+
+/// The lessons have what the notes left of their 5 seconds, not 5 more.
+#[tokio::test]
+async fn a_claim_is_reported_when_the_request_for_its_lessons_gets_no_answer() {
+    let open = OPEN.replacen(r#""id":"t1""#, r#""id":"t1","repo":"web""#, 1);
+    for reply in [FROZEN, r#"{"lessons":["#, HANGS_UP] {
+        let (addr, seen) = scripted(vec![
+            vec![
+                line(&open),
+                line(CLAIMED),
+                line(r#"{"notes":[]}"#),
+                reply.into(),
+            ],
+            vec![line(NOTE)],
+        ])
+        .await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let claim = json!({"id": "t1", "owner": "pc/a"});
+        let said = if reply == HANGS_UP {
+            call(&mut m, "task_claim", claim).await
+        } else {
+            call_timed(&mut m, "task_claim", claim, Duration::from_secs(5)).await
+        };
+        let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+        assert_eq!(said["claimed"], true, "{said}");
+        assert_eq!(said["notes"], 0, "{said}");
+        assert_eq!(said.get("lessons"), None, "{said}");
+        assert_eq!(
+            ops(&seen),
+            [
+                "get_task",
+                "claim_task_leased",
+                "list_notes",
+                "show_lessons"
+            ]
+        );
         let next = read_note(&mut m).await.unwrap();
         assert!(next.contains("hello"), "{next}");
     }
@@ -434,6 +488,7 @@ fn every_tool() -> Vec<(&'static str, Value, bool)> {
         ),
         ("note_get", json!({"id": "n1"}), false),
         ("note_search", json!({"keyword": "k"}), false),
+        ("note_list", json!({}), false),
         (
             "task_create",
             json!({"title": "x", "created_by": "pc/a"}),
@@ -465,6 +520,20 @@ fn every_tool() -> Vec<(&'static str, Value, bool)> {
         (
             "task_reopen",
             json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
+        (
+            "failure_report",
+            json!({"id": "f1", "task": "t1", "claim_version": 1, "kind": "test",
+                "author": "pc/a", "summary": "broke"}),
+            true,
+        ),
+        ("failure_list", json!({}), false),
+        ("failure_get", json!({"id": "f1"}), false),
+        (
+            "lesson_propose",
+            json!({"id": "l1", "failure": "f1", "repo": "web", "paths": [],
+                "text": "check it"}),
             true,
         ),
     ]
@@ -707,7 +776,7 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
 
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
     let tools: Value = serde_json::from_str(&ask(list).await).unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 21);
 
     let create = request("task_create", &json!({"title": "x", "created_by": "pc/a"}));
     let said = outcome(&ask(create.clone()).await).unwrap_err();
