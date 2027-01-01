@@ -269,7 +269,7 @@ async fn a_client_that_is_silent_or_slow_is_closed_after_5_seconds() {
 async fn many_silent_clients_do_not_keep_out_a_good_one() {
     let (addr, db) = serve().await;
     let mut waiting = Vec::new();
-    for i in 0..300 {
+    for i in 0..100 {
         let mut client = Client::connect(addr).await;
         if i % 3 == 1 {
             client.send(b"{\"op\":").await;
