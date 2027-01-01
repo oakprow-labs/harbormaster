@@ -15,6 +15,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use crate::hello;
+
 pub type Failure = Box<dyn Error>;
 
 const CONNECT: Duration = Duration::from_secs(5);
@@ -339,7 +341,7 @@ pub fn say(text: &str) {
 }
 
 pub fn warn(text: &str) {
-    let _ = writeln!(io::stderr(), "harbormaster: {text}");
+    let _ = writeln!(io::stderr(), "harbormaster: {}", hello::hidden(text));
 }
 
 fn size(board: &Snapshot) -> String {
@@ -383,12 +385,20 @@ fn read(file: &Path) -> Result<Backup, Failure> {
     Ok(backup::read(BufReader::new(input))?)
 }
 
+/// A connection to the server at `addr`, on which the machine's token has been shown if
+/// `HARBORMASTER_TOKEN_FILE` names its file. Every command that connects does so here.
 pub async fn reach(addr: &str) -> Result<TcpStream, Failure> {
-    timeout(CONNECT, TcpStream::connect(addr))
+    // Read first, so that a bad file opens no connection.
+    let token = hello::token()?;
+    let mut socket = timeout(CONNECT, TcpStream::connect(addr))
         .await
         .map_err(|_| "no answer".to_owned())
         .and_then(|c| c.map_err(|e| e.to_string()))
-        .map_err(|e| format!("cannot reach {addr}: {e}").into())
+        .map_err(|e| format!("cannot reach {addr}: {e}"))?;
+    if let Some(token) = token {
+        hello::show(&mut socket, token).await?;
+    }
+    Ok(socket)
 }
 
 pub fn silent() -> Failure {

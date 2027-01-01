@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
 mod token;
+mod token_file;
 
 /// How long a tool call waits for a connection to the harbormaster server.
 pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
@@ -515,7 +516,11 @@ impl McpServer {
         match (self.client.take(), self.addr) {
             (Some(client), _) => Ok((client, None)),
             (None, Some(addr)) => {
-                let token = self.token_file.as_deref().map(token::read).transpose()?;
+                let token = self
+                    .token_file
+                    .as_deref()
+                    .map(token_file::read)
+                    .transpose()?;
                 let client = open(addr)
                     .await
                     .map_err(|e| format!("cannot reach harbormaster at {addr}: {e}"))?;

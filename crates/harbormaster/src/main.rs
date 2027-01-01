@@ -1,9 +1,11 @@
 mod address;
 mod commands;
+mod hello;
 mod hint;
 mod repos;
 #[cfg(unix)]
 mod signal_mask;
+mod token_file;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -79,7 +81,8 @@ fn block_on(work: impl Future<Output = Result<(), Box<dyn Error>>>) {
 }
 
 fn fail(e: &dyn Error) -> ! {
-    let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
+    let said = hello::hidden(&e.to_string());
+    let _ = writeln!(std::io::stderr(), "harbormaster: {said}");
     std::process::exit(1);
 }
 
