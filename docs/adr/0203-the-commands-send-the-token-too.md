@@ -11,7 +11,7 @@ A server with a list of tokens refused `harbormaster backup`, `set-repo-limit` a
 - Every command that connects reads the file that `HARBORMASTER_TOKEN_FILE` names, with the checks and messages of `harbormaster-mcp`, and sends the token before its first request. Without the variable nothing changes.
 - The commands connect through one function, which does this. A new command that uses it needs nothing more.
 - The file is read before the connection is opened. If reading it or showing the token fails, no request is sent, and a backup leaves no file.
-- The token is replaced by `[the token]` in every error and warning, because a program on the server's port can send it back.
+- A program on the server's port can send the token back. In errors and warnings it is replaced by `[the token]`, both as it is and as it is written between quotes, with escapes. What a command prints on success is not changed: `list-repos` prints a repo name as the server sends it, as `harbormaster-mcp` passes an answer on.
 - The reading of the file and the messages are in `token_file.rs`, which `harbormaster` and `harbormaster-mcp` each have a copy of. A test fails if the two differ.
 
 ## Rejected

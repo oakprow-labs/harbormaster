@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::commands::Failure;
-use crate::token_file;
+use crate::{hint, token_file};
 
 /// As long as `harbormaster-mcp` gives a call.
 const ANSWER: Duration = Duration::from_secs(30);
@@ -31,12 +31,25 @@ pub fn token() -> Result<Option<&'static str>, Failure> {
     Ok(Some(TOKEN.get_or_init(|| token)))
 }
 
-/// `text` without the token. A program on the server's port can send back what it was sent.
+/// `text` without the token. A program on the server's port can send back what it was sent,
+/// and the commands write a name or a value of its answer between quotes, with escapes.
 pub fn hidden(text: &str) -> String {
-    match TOKEN.get() {
-        Some(token) => text.replace(token, "[the token]"),
-        None => text.to_owned(),
-    }
+    let Some(token) = TOKEN.get() else {
+        return text.to_owned();
+    };
+    let word = hint::word(token);
+    let debug = format!("{token:?}");
+    [between_quotes(&word), between_quotes(&debug), token]
+        .iter()
+        .fold(text.to_owned(), |text, form| {
+            text.replace(form, "[the token]")
+        })
+}
+
+fn between_quotes(text: &str) -> &str {
+    text.strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .unwrap_or(text)
 }
 
 /// Shows the server at the other end of `socket` the token. Nothing else has been sent, and
