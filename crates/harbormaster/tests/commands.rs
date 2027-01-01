@@ -1742,13 +1742,26 @@ fn clients_that_do_not_read_their_backup_hold_up_nobody() {
         succeeds(&["restore", &file, &db.url]);
         let server = Server::start_with_temp(&db.url, &temp.0);
         let mut stalled = Vec::new();
-        for _ in 0..clients {
+        // One after the other, so that how long a backup takes decides nothing: only one is
+        // read at a time, and all before it are stalled.
+        for i in 0..clients {
             let mut c = Conn::open(&server.addr);
             c.0.get_mut().write_all(b"{\"op\":\"backup\"}\n").unwrap();
+            let header = br#"{"backup""#;
+            let mut start = [0; 9];
+            loop {
+                let n = c.0.get_ref().peek(&mut start).unwrap();
+                assert!(
+                    n > 0 && header.starts_with(&start[..n]),
+                    "{}, client {i}: {:?}",
+                    db.kind,
+                    String::from_utf8_lossy(&start[..n])
+                );
+                if n == start.len() {
+                    break;
+                }
+            }
             stalled.push(c);
-        }
-        for c in &stalled {
-            c.0.get_ref().peek(&mut [0]).unwrap();
         }
         let mut c = Conn::open(&server.addr);
         let found = c.ask(&json!({"op":"search_notes","keyword":"nowhere"}));
