@@ -11,7 +11,7 @@ A shared board of notes and tasks that every agent in the swarm can see. The too
 Below they have their plain names. Most programs put a prefix of their own in front: yours may show `task_claim` as `mcp__harbormaster__task_claim` or `harbormaster_task_claim`. Use the names it shows.
 
 ## Your name
-You are `machine/session`, for example `pc/alice`: the name this machine already has on the board (if it has none, its host name), then a word that no other running session uses, with four random letters or digits after it (`pc/alice-7f3c`), because others pick the same words. Lower case, no spaces. Use it as `owner`, `author` and `created_by` for the whole session. `task_claim` and `task_create` refuse a name without a machine.
+You are `machine/session`, for example `pc/alice`: the name this machine already has on the board (if it has none, its host name), then a word that no other running session uses, with four random letters or digits after it (`pc/alice-7f3c`), because others pick the same words. Lower case, no spaces. Use it as `owner`, `author` and `created_by` for the whole session. `task_claim` and `task_create` refuse a name without a machine. If a refusal says which machine your token is for, use that name.
 
 ## Before you start work
 1. Before you claim or create a task, search the notes: `note_search` with the repo's name, then with a word for the area. It finds only notes that contain exactly that text (the case of A to Z does not matter), so if nothing comes back, try a shorter or another word. Earlier decisions and handoffs are there.

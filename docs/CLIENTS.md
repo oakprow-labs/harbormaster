@@ -10,6 +10,7 @@
 - `harbormaster-mcp` must be on the `PATH` that the program sees. If it is not, write its full path.
 - If the file already has settings, add these to them.
 - Restart the program after a change to its file.
+- If the server has [tokens](USAGE.md#tokens), also set `HARBORMASTER_TOKEN_FILE` in the program's entry for `harbormaster-mcp`, as its documentation says; the examples below leave it out. The machine part of each session's name must be the token's.
 
 Several settings below let a program use harbormaster's tools without a check of each call. A run that nobody watches needs that. If you leave them out, the program's mode decides who checks a call: you, or a model that can block it. In an interactive session of Claude Code ([its modes](https://code.claude.com/docs/en/permission-modes)) or Qwen Code it is a model by default.
 

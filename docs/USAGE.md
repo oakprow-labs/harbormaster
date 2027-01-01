@@ -8,7 +8,7 @@ cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127
 ```
 - The first argument is the database URL: `turso://path` or `sqlite://path` (plain WAL), `turso://path?mvcc` (MVCC, chosen when the file is created); its log is `<path with the extension replaced by .db-log>`, so keep one MVCC database per file stem in a directory, or `postgres://user@host/db`.
 - On Windows, write the path straight after the two slashes (`turso://C:\path\crew.db`); see [WINDOWS.md](WINDOWS.md).
-- The second is the address. By default it must be a loopback address. To serve other machines over a private network (a WireGuard mesh such as NetBird or Headscale), bind the machine's private address and name the peers that may connect with `HARBORMASTER_ALLOW`, a comma-separated list of private CIDR ranges (for example `HARBORMASTER_ALLOW=100.64.0.0/10`). Wildcard and public addresses are always refused, and a range that reaches public space is refused. There is no authentication yet: the network is the only gate, so use it only on a mesh whose members you trust (ADR 0042).
+- The second is the address. By default it must be a loopback address. To serve other machines over a private network (a WireGuard mesh such as NetBird or Headscale), bind the machine's private address and name the peers that may connect with `HARBORMASTER_ALLOW`, a comma-separated list of private CIDR ranges (for example `HARBORMASTER_ALLOW=100.64.0.0/10`). Wildcard and public addresses are always refused, and a range that reaches public space is refused. Such an address also needs a list of [tokens](#tokens). Without a list, which only loopback permits, whoever can reach the port can read and change the board. Use it only on a mesh whose members you trust ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)).
 - The server creates the tables on start; a stop signal while it opens, locks or upgrades the database ends it at once with exit 0, and the next start finishes what was cut off. It checkpoints a Turso WAL every 60 seconds (`HARBORMASTER_CHECKPOINT_SECS` changes it); a failed checkpoint is printed to stderr and retried at the next interval, and nothing is lost. A request that arrives during a checkpoint waits for it, however slow the disk is: a write, and on `?mvcc` a read too. A checkpoint fails while searches, lists or backups overlap without a gap, and the log file grows until one succeeds. On `?mvcc` it can also fail while writes run without any pause. Writes alone do not make the log grow for long: Turso also checkpoints on its own when the log reaches about 4 MB.
 - A new `?mvcc` database is made in files called `crew.db.unfinished.*` and gets its name when it is complete, so it can be cut off at any time. This needs a file system with hard links. If the path is a symbolic link, the database and its `.db-log` file are made where the link leads, and the `-wal` file beside the link. If the database is missing but its `-wal` or `.db-log` file still holds data, the server refuses to make a new one ([ADR 0084](adr/0084-new-mvcc-database-under-another-name.md)).
 - **An older version could leave a new `?mvcc` database damaged** when its first start was cut off. The server then exits with `a program was cut off while it made this database` and names the files to delete. They hold no notes or tasks. Do not delete a database on any other error.
@@ -50,10 +50,12 @@ One request answers with many lines: `{"op":"backup"}` sends the whole board as 
 A bad request gets `{"error":"..."}` and the connection stays open: an unknown `op`, a missing field, a wrong type, an empty line or a line over the limit. A line that is not JSON, or not UTF-8, gets the error and then the server closes the connection, so that, for example, an HTTP request cannot run an operation carried in its body (ADR 0053). Inserting a note with an id that exists is a no-op, so a retry is safe; the note keeps the time it first arrived. A claim wins only if the task is `open`, `expected_version` is its current version and the task is [for the `owner`](#a-task-for-someone); read the task first, then claim with its version.
 
 ### Refusals
-Some errors also have a `code`, a word for programs. For those, asking again at once will not help; the text says what has to change. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. In Rust it is `Error::Refused`; an MCP session gets only the text. Nothing was stored or changed, and the connection stays open. These are all the codes; treat one you do not know as a plain error.
+Some errors also have a `code`, a word for programs. For those, asking again at once will not help; the text says what has to change. An error without a `code` may be lasting too (a bad request or a bad `ttl`, for example). A refusal with a code looks like this: `{"error":"`body` must not contain U+0000","code":"invalid"}`. In Rust it is `Error::Refused`; an MCP session gets only the text. Nothing was stored or changed, and the connection stays open, except after `unauthorized`. These are all the codes; treat one you do not know as a plain error.
 
 | Code | Comes from | What to do |
 |---|---|---|
+| `unauthorized` | any request on a connection that has shown no valid token, if the server has a list | Set `HARBORMASTER_TOKEN_FILE` to the file of a token that is in the list ([Tokens](#tokens)). The server closes the connection. |
+| `wrong_machine` | a request that writes an `owner`, `author` or `created_by`, if the server has a list | Write the name of the token's machine, alone or before a `/`; the error says which. |
 | `invalid` | a new note or task, a claim, a takeover, an assignment, a limit | The error names the field and what is wrong with it. Correct it and send again: the rules are below this table and in [Creating a task](#creating-a-task). In `crewlog` also from a `restore` into Postgres, if the board has text that only Turso can store; the error names the row. A `restore` into either database gives it for a repo limit below 0. |
 | `already_exists` | `create_task` | Another task has this `id`. For a new task, use a new `id`. To correct the one that is there, [put a note on it](#notes-on-a-task). |
 | `brief_not_shown` | a claim, a takeover | Upgrade `harbormaster-mcp`. In a client of your own, show the brief and [say so](#claiming-a-task-that-has-a-brief). |
@@ -66,7 +68,7 @@ Some errors also have a `code`, a word for programs. For those, asking again at 
 
 Both Turso and Postgres refuse, and write nothing for, U+0000 in a note's `id`, `author`, `kind` or `body`, the `task` of `insert_note_on_task`, any text of a new task, the `assignee` of `assign_task`, the `repo` of `set_repo_limit`, or the `owner` of a claim or takeover, and a new note or task `id` over 1,024 bytes ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)). Rows already stored stay readable, and their claims can still be renewed and ended.
 
-From a shell on the box: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`.
+From a shell on the box, on a server without a list of tokens: `printf '%s\n' '{"op":"count_notes"}' | nc 127.0.0.1 7878`. With a list, `nc` gets `unauthorized`: use `harbormaster list-repos` ([Tokens](#tokens)).
 
 ### Creating a task
 `create_task` makes an open task that carries its instructions. `insert_task` still works, but stores only an `id` and a `title`.
@@ -153,7 +155,7 @@ web limit 2 claimed 1
 - **Look at the name.** Upper and lower case differ, so a limit for `Web` does nothing for `web`. If the repo had no limit and has no unfinished task, but other repos do, `set-repo-limit` does what you asked and then lists the others: `is Web spelled right? ...`. To undo a limit under a wrong name, set it to `none`. A new task in such a repo gets [the same hint](#creating-a-task).
 - A script can split the lines of `list-repos` at the spaces. If there is nothing to list, stdout is empty and the exit status is still 0. Hints and errors go to stderr. A name is in quotes if it has a space, a double quote, a backslash, a combining accent or a character that cannot be seen; each of these is escaped.
 - Both exit 0 when they did it, 1 with a message when not, and 2 for a wrong command line, which a limit such as `-1` or `two` is too. If the connection breaks after the limit was sent, the message says that it may be set. Setting it again is safe.
-- Anyone who can reach the server can change a limit, and nothing records who did. Agents have no tool for it, and the skill tells them not to.
+- Anyone the server serves can change a limit, and nothing records who did. Agents have no tool for it, and the skill tells them not to.
 
 Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is missing, or a request has a field that the server does not know, it is a bad request and nothing changes. `0.2.0-alpha.2` and older do not have the two requests: they answer `unknown variant`. In Rust, `crewlog` has both; the client library has neither.
 
@@ -201,8 +203,94 @@ For longer work, send a longer `ttl` or call `renew_lease` before the end. From 
 - In Rust, `claim_task` is gone from the client and from `crewlog`. Call `claim_task_leased` and name a length.
 - Claims stored without a lease are left as they are. [RUNBOOK.md](RUNBOOK.md) says how to find and free them.
 
+## Tokens
+A token is a long random password, one for each machine. The server serves a connection only after it has shown one, and takes a write only under that machine's name. **No release has this yet** (ADRs [0199](adr/0199-the-server-takes-a-token-for-each-machine.md), [0200](adr/0200-a-token-writes-only-under-its-machines-name.md), proposed).
+
+### Make a token
+On the machine that will use it, as the user that will use it:
+
+```sh
+mkdir -p -m 700 ~/.config/harbormaster
+harbormaster new-token pc ~/.config/harbormaster/token
+```
+
+It writes the token to a new file that only its user can read, and prints one line, `pc=HASH`. Take that line to the server; the token itself is never shown and does not leave the machine. An existing file is not overwritten. A name has no space, control character, `/`, `=` or `,`, and is not `harbormaster`, `person` or `harbormaster-waker`.
+
+### The list on the server
+Start the server with the lines in `HARBORMASTER_TOKENS`, separated by commas, and restart it after every change:
+
+```sh
+HARBORMASTER_TOKENS='hub=HASH,pc=HASH' harbormaster turso://./crew.db 127.0.0.1:7878
+```
+
+- After `listening on` it says `tokens are on` or `tokens are off`.
+- It does not start on an empty or broken list, and on a mesh address not without one.
+- A name may have two hashes, for [replacing a token](#replace-or-remove-a-token). It need not be a host name: a program such as the hourly backup or the dashboard can have a name and a token of its own.
+
+### Give a program its token
+Set `HARBORMASTER_TOKEN_FILE` to the whole path of the file. `harbormaster-mcp`, `harbormaster backup`, `set-repo-limit` and `list-repos`, [the dashboard](DASHBOARD.md#with-tokens) and [the waker](WAKER.md#with-tokens) read it. For Claude Code, in `.mcp.json`:
+
+```json
+{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"], "env": {"HARBORMASTER_TOKEN_FILE": "/home/me/.config/harbormaster/token"}}}}
+```
+
+For another program, set the variable in its entry for the server, as its own documentation says. Put the path there, never the token.
+
+The file is at most 4096 bytes and holds the token alone; spaces and line ends around it are dropped. On Linux and macOS a file that group or others can read is refused (`chmod 600`). On Windows its rights are not checked: it has those of its folder.
+
+**Names.** With the token of `pc`, every `owner`, `author` and `created_by` that a request writes must be `pc` or begin with `pc/`; anything else is refused as `wrong_machine`. Sessions have to use that machine name. From every machine the server also takes `harbormaster` (as `created_by` or a note's `author`) and `harbormaster-waker` (as `created_by`). `assignee` and the search filters may name anyone.
+
+**Is it working?** `harbormaster list-repos 127.0.0.1:7878`, with the variable set, exits 0 if the server took the token and read its database. It does not test a write.
+
+### On the wire
+The first line of a connection to a server with a list shows the token. Anything else first gets the code `unauthorized`, and the server closes; it also closes, after 5 seconds, a connection that shows none. Each block here is one connection, with the token of `pc`:
+
+```
+{"op":"count_notes"}  -> {"error":"this server needs a token: upgrade this program and set HARBORMASTER_TOKEN_FILE to the file that holds its token","code":"unauthorized"}
+
+{"op":"authenticate","token":"TOKEN"}  -> {"ok":true,"machine":"pc"}
+{"op":"create_task","id":"t1","title":"x","created_by":"pc/alice"}  -> {"created":true}
+{"op":"claim_task","id":"t1","owner":"hub/bob","expected_version":0}  -> {"error":"this token is for the machine pc: write `owner` as pc, or as pc/ and a session, for example pc/alice","code":"wrong_machine"}
+```
+
+A server without a list answers `authenticate` with `"machine":null` and serves as before. In Rust it is `Client::authenticate`, right after `connect`.
+
+### Turn tokens on
+First, while the server still has no list:
+
+- finish or release every claim held under a name that will not begin with its machine's name. With a list, its holder cannot renew, finish or release it, and a claim without a lease, from `0.1.0-alpha.1`, then never ends ([RUNBOOK.md](RUNBOOK.md#free-a-stuck-claim));
+- assign the tasks that are kept for such a name to another one.
+
+Then, by how the machines reach the server:
+
+- **One machine, loopback.** Nothing changes until you set a list. To set one, make the token, give it to the programs and restart the sessions, then restart the server with the list.
+- **SSH tunnel.** Upgrade the server. Then upgrade the clients, make their tokens and set the variable. Then restart the server with the list. A client with a token works before the list is there, so no step shuts one out.
+- **Mesh.** The new server does not start without a list, so plan a pause: stop the sessions, install the new programs everywhere, make the tokens, set the list and start the server, then set the variable and start the sessions. [RUNBOOK.md](RUNBOOK.md), section 6, has the steps.
+
+Do not set the variable while the server is still the old one: the programs then say that it is too old for tokens, and do nothing.
+
+**An older server ignores the list** and serves anyone, without a warning. Going back to one takes the tokens away.
+
+### Replace or remove a token
+To replace the token of `pc` without a gap:
+
+1. On `pc`, make a second one in another file: `harbormaster new-token pc ~/.config/harbormaster/token.new`.
+2. Add the line it prints to the list, beside the old one, and restart the server.
+3. On `pc`: `mv ~/.config/harbormaster/token.new ~/.config/harbormaster/token`. The programs read the file at each new connection.
+4. Take the old line out of the list and restart the server.
+
+To remove a machine, or a token that may have leaked, take its line out and restart the server. That also closes its connections. A token never expires by itself.
+
+### What a token does not protect
+- It proves the machine, not the session or person. Every program that can read the file has the token, agents included.
+- Every token can do everything else: read and back up the whole board, cancel, reopen or assign any task, take away links, set limits. Those requests write no name, so the board does not show who sent them.
+- Any machine can write `harbormaster` and `harbormaster-waker`.
+- The dashboard's page shows the board to anyone who can open it.
+- The server does not prove who it is. A program that takes over the server's port, for example on a machine with a tunnel, is sent the token.
+- Nothing is encrypted: that is the mesh's or SSH's work. Whoever can open the database or a backup needs no token.
+
 ## Watch progress
-There is no wait or notify: the server never sends anything unasked. A machine can run `harbormaster-waker`, which looks at the board and starts a listed agent when there is a task or a note for it: [WAKER.md](WAKER.md). A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version`, `lease_until`, `updated_at` and `blocked_by`:
+There is no wait or notify: the server never sends anything unasked. A machine can run `harbormaster-waker`, which looks at the board and starts a listed agent when there is a task or a note for it: [WAKER.md](WAKER.md). A coordinator polls `list_tasks`, which returns each task's `state`, `owner`, `version`, `lease_until`, `updated_at` and `blocked_by`. On a server without a list of tokens (with one, ask a session for `task_list`):
 ```
 printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 ```
@@ -213,7 +301,7 @@ printf '%s\n' '{"op":"list_tasks"}' | nc -w 5 127.0.0.1 7878
 2. At the start of a session the agent searches notes for what it is about to touch, and at the end writes a `handoff` note. Notes are append-only: correct an earlier note with a new one.
 3. Tasks are claimed with the read-then-claim step above; a `false` answer means someone else got there first or still holds the task. Work that may take longer than 900 seconds needs a `ttl` or a renewal.
 
-Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines. There is no authentication yet, on loopback or off it.
+Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021) instead of writing JSON lines.
 
 The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server writes a list reply in pieces as it makes them, but still holds all its rows in memory until the reply is written.
 
@@ -222,6 +310,7 @@ The crate reads a reply of any length unless you call `set_reply_limit(Some(byte
 harbormaster backup 127.0.0.1:7878 board-2026-12-23.backup
 harbormaster restore board-2026-12-23.backup turso:///var/lib/harbormaster/new.db
 ```
+- On a server with a list of [tokens](#tokens), `backup` needs `HARBORMASTER_TOKEN_FILE`; `restore` talks to no server and needs none.
 - `backup` asks the running server, so nothing has to stop. The file is one moment of the whole board, the same for Turso and Postgres, and only its owner can read it. An existing file is not overwritten.
 - `restore` needs an empty database that no server is using. It checks the whole file first and puts back everything or nothing. The same file can go into Turso or Postgres.
 - A restore ends the use of every claim from before it. The limit: a second restore of the same file may not end the claims made after the first, so stop every session before it ([ADR 0063](adr/0063-backup-file.md)). A task that is not `done` gets a new, much higher `version`, so a session that still works on an old claim is refused; it has to read the task again. All other fields come back as they were.
@@ -232,7 +321,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Sixteen tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). Any MCP client that can start a local program should be able to use it; [CLIENTS.md](CLIENTS.md) has examples and says which were tried. For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Sixteen tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call ([ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). Any MCP client that can start a local program should be able to use it; [CLIENTS.md](CLIENTS.md) has examples and says which were tried. For Claude Code, an entry in `.mcp.json` is enough (for a server with tokens, [add the token's file](#give-a-program-its-token)):
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
