@@ -164,6 +164,13 @@ fn same(a: &Hash, b: &Hash) -> bool {
 mod tests {
     use super::*;
 
+    /// `parse` refuses such a list, and the match does not rest on that.
+    #[test]
+    fn the_empty_token_matches_no_entry() {
+        let entries = vec![("pc".to_owned(), hash_of(""))];
+        assert_eq!(Tokens { entries }.machine(""), None);
+    }
+
     #[test]
     fn hashes_are_the_same_only_if_every_byte_is() {
         let hash = hash_of("a");

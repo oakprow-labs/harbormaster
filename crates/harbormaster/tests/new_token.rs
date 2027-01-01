@@ -1,13 +1,15 @@
 //! `harbormaster new-token`, and the server program with `HARBORMASTER_TOKENS`.
 
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crewlog::connect;
 use serde_json::{Value, json};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster");
@@ -258,16 +260,96 @@ fn a_server_without_a_list_says_that_tokens_are_off() {
     assert!(line.contains("tokens are off"), "{line:?}");
 }
 
-/// Runs a server that must not start, and returns what it said.
-fn refused(addr: &str, tokens: &OsStr) -> String {
-    let dir = Dir::new();
-    let out = command(&[&dir.url(), addr])
-        .env("HARBORMASTER_TOKENS", tokens)
-        .env_remove("HARBORMASTER_ALLOW")
-        .output()
+/// Runs a program that must end by itself. One that does not, as a server that started, is
+/// killed.
+fn ended(command: &mut Command) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            let out = child.wait_with_output().unwrap();
+            panic!("the program did not end in 60 s: {out:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// Runs a server on the database in `dir`, which must not start, and returns what it said.
+fn refused_in(dir: &Dir, addr: &str, tokens: Option<&OsStr>, allow: Option<&str>) -> String {
+    let mut command = command(&[&dir.url(), addr]);
+    command.env_remove("HARBORMASTER_ALLOW");
+    if let Some(list) = tokens {
+        command.env("HARBORMASTER_TOKENS", list);
+    }
+    if let Some(allow) = allow {
+        command.env("HARBORMASTER_ALLOW", allow);
+    }
+    let out = ended(&mut command);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     text(&out.stderr)
+}
+
+fn refused(addr: &str, tokens: &OsStr) -> String {
+    refused_in(&Dir::new(), addr, Some(tokens), None)
+}
+
+/// Every file in `dir` with what it holds.
+fn files(dir: &Dir) -> BTreeMap<OsString, Vec<u8>> {
+    let entries = std::fs::read_dir(&dir.0).unwrap();
+    entries
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), std::fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+/// The refusals that must come before the database: address, list, allowlist and what the
+/// message holds.
+fn starts_without_a_database() -> Vec<(&'static str, Option<String>, Option<&'static str>, &'static str)>
+{
+    const MESH: &str = "10.255.255.254:0";
+    const RANGE: Option<&str> = Some("10.0.0.0/8");
+    let twice = format!("pc={HASH},hub={HASH}");
+    vec![
+        (MESH, None, RANGE, "HARBORMASTER_TOKENS"),
+        (MESH, None, None, "name the peers"),
+        ("127.0.0.1:0", Some(String::new()), None, "token list"),
+        ("127.0.0.1:0", Some(HASH.to_owned()), None, "token list"),
+        ("127.0.0.1:0", Some(twice.clone()), None, "token list"),
+        (MESH, Some(twice), RANGE, "token list"),
+    ]
+}
+
+#[test]
+fn a_refused_start_makes_no_database() {
+    for (addr, list, allow, why) in starts_without_a_database() {
+        let dir = Dir::new();
+        let said = refused_in(&dir, addr, list.as_deref().map(OsStr::new), allow);
+        assert!(said.contains(why), "{addr} {list:?} {allow:?}: {said}");
+        assert_eq!(files(&dir), BTreeMap::new(), "{addr} {list:?} {allow:?}");
+    }
+}
+
+/// An upgraded database cannot be used by the older server again.
+#[tokio::test]
+async fn a_refused_start_leaves_an_older_database_as_it_was() {
+    for (addr, list, allow, why) in starts_without_a_database() {
+        let dir = Dir::new();
+        // Opened and not upgraded.
+        drop(connect(&dir.url()).await.unwrap());
+        let before = files(&dir);
+        assert!(!before.is_empty());
+        let said = refused_in(&dir, addr, list.as_deref().map(OsStr::new), allow);
+        assert!(said.contains(why), "{addr} {list:?} {allow:?}: {said}");
+        assert!(files(&dir) == before, "{addr} {list:?} {allow:?}: changed");
+    }
 }
 
 #[test]
@@ -294,7 +376,7 @@ fn a_list_that_is_not_utf_8_is_refused_without_repeating_it() {
 
     let mut list = format!("pc={HASH}").into_bytes();
     list.push(0xff);
-    let list = std::ffi::OsString::from_vec(list);
+    let list = OsString::from_vec(list);
     let said = refused("127.0.0.1:0", &list);
     assert!(said.contains("not UTF-8"), "{said}");
     assert!(!said.contains(&HASH[..16]), "{said}");
@@ -304,10 +386,9 @@ fn a_list_that_is_not_utf_8_is_refused_without_repeating_it() {
 #[test]
 fn a_mesh_address_needs_tokens() {
     let dir = Dir::new();
-    let out = command(&[&dir.url(), "10.255.255.254:0"])
-        .env("HARBORMASTER_ALLOW", "10.0.0.0/8")
-        .output()
-        .unwrap();
+    let out = ended(
+        command(&[&dir.url(), "10.255.255.254:0"]).env("HARBORMASTER_ALLOW", "10.0.0.0/8"),
+    );
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(text(&out.stderr).contains("HARBORMASTER_TOKENS"), "{out:?}");
 }

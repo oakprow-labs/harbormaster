@@ -381,11 +381,32 @@ fn an_empty_or_broken_list_is_refused_without_repeating_it() {
 }
 
 #[test]
+fn the_empty_token_has_no_entry_and_no_place_in_a_list() {
+    let e = Tokens::entry("pc", "").unwrap_err();
+    assert!(e.to_string().contains("empty"), "{e}");
+
+    // The SHA-256 of nothing, as a hash of an empty file would give it.
+    let nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    for hash in [nothing.to_owned(), nothing.to_uppercase()] {
+        let list = format!("{},hub={hash}", entry("pc", PC));
+        let said = Tokens::parse(&list).unwrap_err().to_string();
+        assert!(said.contains("entry 2") && said.contains("empty"), "{said}");
+        assert!(!said.contains(&hash[..8]), "{said}");
+    }
+}
+
+#[test]
 fn neither_the_list_nor_who_is_served_prints_a_hash() {
     let tokens = Tokens::parse(&list()).unwrap();
     let hash = entry("pc", PC)["pc=".len()..].to_owned();
+    // The same bytes as a derived `Debug` would print them.
+    let bytes: Vec<String> = (0..4)
+        .map(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap())
+        .map(|byte| byte.to_string())
+        .collect();
     for said in [format!("{tokens:?}"), format!("{:?}", access())] {
         assert!(!said.contains(&hash[..8]), "{said}");
+        assert!(!said.replace(' ', "").contains(&bytes.join(",")), "{said}");
         assert!(said.contains("hub"), "{said}");
     }
 }
