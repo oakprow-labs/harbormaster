@@ -394,7 +394,7 @@ fn a_missing_row_is_noticed() {
         e.to_string(),
         "the backup should have 2 tasks and 2 notes, but has 1 and 2"
     );
-    for (tasks, notes) in [(1, 2), (3, 2), (2, 1), (2, 3)] {
+    for (tasks, notes) in [(0, 2), (1, 2), (3, 2), (2, 0), (2, 1), (2, 3)] {
         let e = read(sealed(&rows(), tasks, notes)).unwrap_err();
         assert!(matches!(e, Error::Count { .. }), "{e:?}");
     }
@@ -670,7 +670,7 @@ fn a_missing_record_is_noticed() {
     let file = with_ends_file();
     let mut rows: Vec<_> = file.lines().collect();
     rows.pop();
-    for stated in [1, 3] {
+    for stated in [0, 1, 3] {
         let counts = format!(r#""tasks":2,"notes":2,"repo_limits":2,"task_ends":{stated}"#);
         let e = read(sealed_with(&rows, &counts)).unwrap_err();
         assert!(
@@ -704,6 +704,35 @@ fn a_repeated_record_or_one_with_too_high_a_version_is_refused() {
     let (number, reason) = bad_line(&sealed_with(&[header, &line(HIGHEST + 1)], counts));
     assert_eq!(number, 2);
     assert!(reason.contains("`version` is too high"), "{reason}");
+}
+
+#[test]
+fn records_of_two_tasks_at_the_same_version_are_kept_apart() {
+    let header = r#"{"backup":{"format":1,"schema":6,"made_by":"9","taken_at":0}}"#;
+    let line =
+        |task: &str| format!(r#"{{"task_end":{{"task":"{task}","version":1,"state":"failed"}}}}"#);
+    let counts = r#""tasks":0,"notes":0,"task_ends":2"#;
+    let (one, two) = (line("t"), line("u"));
+    let board = read(sealed_with(&[header, &one, &two], counts)).unwrap();
+    assert_eq!(
+        board.snapshot.task_ends,
+        [
+            TaskEnd::new("t", 1, "failed"),
+            TaskEnd::new("u", 1, "failed")
+        ]
+    );
+}
+
+#[test]
+fn a_record_of_an_ended_task_at_the_highest_version_is_read() {
+    let header = r#"{"backup":{"format":1,"schema":6,"made_by":"9","taken_at":0}}"#;
+    let line = format!(r#"{{"task_end":{{"task":"t","version":{HIGHEST},"state":"failed"}}}}"#);
+    let counts = r#""tasks":0,"notes":0,"task_ends":1"#;
+    let board = read(sealed_with(&[header, &line], counts)).unwrap();
+    assert_eq!(
+        board.snapshot.task_ends,
+        [TaskEnd::new("t", HIGHEST, "failed")]
+    );
 }
 
 #[test]
