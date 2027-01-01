@@ -84,8 +84,10 @@ fn clean(c: char) -> char {
     }
 }
 
-/// Invisible or blank characters that ordinary text does without. Those that shape the
-/// text around them stay, such as joiners, variation selectors and the soft hyphen.
+/// Invisible or blank characters that can make a title look empty or two ids look the same.
+/// Some ordinary text has them and gets marks too: Khmer words may be separated by U+200B,
+/// and U+2800 is the blank cell of braille. Characters that shape the text around them
+/// stay, such as joiners, variation selectors and the soft hyphen.
 fn shows_nothing(c: char) -> bool {
     matches!(
         c,
