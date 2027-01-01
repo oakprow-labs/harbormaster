@@ -208,6 +208,38 @@ fn an_address_that_is_refused_leaves_no_new_files() {
     assert_eq!(folder.files(), Vec::<String>::new());
 }
 
+/// The server closes first, so the old connection lingers on the port for a while.
+#[cfg(unix)]
+#[test]
+fn a_server_takes_its_port_again_while_an_old_connection_fades() {
+    use std::io::Read;
+
+    let (server, said) = listening(&mut serve("turso://:memory:"));
+    let address = said.last().unwrap().rsplit(' ').next().unwrap().to_owned();
+    let mut client = TcpStream::connect(&address).unwrap();
+    client.set_read_timeout(Some(LIMIT)).unwrap();
+    ask(&client);
+    drop(server);
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    drop(client);
+
+    let mut again = Command::new(SERVER);
+    again.args(["turso://:memory:", &address]);
+    let (_server, said) = listening(&mut again);
+    assert!(said.last().unwrap().ends_with(&address), "{said:?}");
+}
+
+/// Writes a note and waits for the reply, so the server has accepted the connection.
+fn ask(mut stream: &TcpStream) {
+    use std::io::Write;
+
+    let note = r#"{"op":"insert_note","id":"n","ts":1,"author":"a","kind":"k","body":"b"}"#;
+    writeln!(stream, "{note}").unwrap();
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).unwrap();
+    assert_eq!(reply, "{\"ok\":true}\n");
+}
+
 /// The database never answers, so the server stays in the middle of its start. Its port is
 /// taken by then, and nobody is let in.
 #[test]
@@ -261,16 +293,9 @@ mod modes {
 
     /// Starts a server, lets it write, and looks at the files while it still runs.
     fn write_and_look(url: &str, look: impl FnOnce()) {
-        use std::io::Write;
-
         let (server, said) = listening(&mut serve(url));
         let address = said.last().unwrap().rsplit(' ').next().unwrap();
-        let mut stream = TcpStream::connect(address).unwrap();
-        let note = r#"{"op":"insert_note","id":"n","ts":1,"author":"a","kind":"k","body":"b"}"#;
-        writeln!(stream, "{note}").unwrap();
-        let mut reply = String::new();
-        BufReader::new(stream).read_line(&mut reply).unwrap();
-        assert_eq!(reply, "{\"ok\":true}\n");
+        ask(&TcpStream::connect(address).unwrap());
         look();
         drop(server);
     }
@@ -287,9 +312,44 @@ mod modes {
     fn a_new_mvcc_database_and_its_log_are_for_their_owner_alone() {
         let folder = Folder::new("mode-mvcc");
         let url = format!("{}?mvcc", folder.url());
-        let files = ["crew.db", "crew.db-log"];
+        let files = ["crew.db", "crew.db-log", "crew.db-wal"];
         write_and_look(&url, || assert_private(&folder, &files));
         assert_private(&folder, &files);
+    }
+
+    fn size(file: &Path) -> u64 {
+        metadata(file).unwrap().len()
+    }
+
+    #[test]
+    fn a_wal_left_by_a_lost_database_gives_way_to_a_private_one() {
+        let folder = Folder::new("mode-lost");
+        let wal = folder.0.join("crew.db-wal");
+        write_and_look(&folder.url(), || {});
+        assert!(size(&wal) > 0, "no data is left in the WAL");
+        std::fs::remove_file(folder.database()).unwrap();
+        let files = ["crew.db", "crew.db-wal"];
+        write_and_look(&folder.url(), || {
+            assert!(size(&wal) > 0);
+            assert_private(&folder, &files);
+        });
+    }
+
+    /// An empty file holds no database yet, so what is made beside it is new.
+    #[test]
+    fn the_logs_made_for_an_empty_file_are_for_their_owner_alone() {
+        for (tag, query, log) in [
+            ("mode-empty", "", "crew.db-wal"),
+            ("mode-empty-mvcc", "?mvcc", "crew.db-log"),
+        ] {
+            let folder = Folder::new(tag);
+            std::fs::write(folder.database(), "").unwrap();
+            set_permissions(folder.database(), Permissions::from_mode(0o640)).unwrap();
+            write_and_look(&format!("{}{query}", folder.url()), || {
+                assert_private(&folder, &[log, "crew.db-wal"]);
+                assert_eq!(mode(&folder.database()), 0o640);
+            });
+        }
     }
 
     #[test]
