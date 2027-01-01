@@ -1,6 +1,7 @@
 //! No error may show a part of a database URL that may be a password.
 
-use crewlog::{Error, connect};
+use crewlog::{Error, PgStore, connect};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 const STARTS: &str = "it starts with turso://, sqlite://, postgres:// or postgresql://";
 
@@ -87,6 +88,8 @@ async fn a_turso_path_with_an_unusual_url_shape_is_not_shown() {
         "turso://no-such-folder/POSTGRES:/u:MADEUP",
         "turso://no-such-folder/turso:/u:MADEUP",
         "turso://no-such-folder/sqlite:u:MADEUP",
+        "turso://no-such-folder/x?MADEUP?mvcc",
+        "turso://no-such-folder/password=MADEUP",
     ] {
         let e = refused(url).await;
         let says = "its path looks like a database URL";
@@ -168,4 +171,47 @@ async fn a_postgres_url_that_fails_shows_no_password() {
             assert!(matches!(e, Error::Backend(_)), "{url}: {e:?}");
         }
     }
+}
+
+/// The lock has a connection of its own, which the server can refuse when the first one
+/// was accepted. Runs only with `HARBORMASTER_TEST_PG_URL`.
+#[tokio::test]
+async fn a_refused_lock_connection_names_nothing_from_the_url() {
+    let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+        assert!(
+            std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+            "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+        );
+        eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+        return;
+    };
+    let role = format!("madeup_role_{}", std::process::id());
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    let create = format!("CREATE ROLE {role} LOGIN PASSWORD 'MADEUP' CONNECTION LIMIT 1");
+    sqlx::raw_sql(AssertSqlSafe(create))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let store = PgStore::open(&format!("{url}{sep}user={role}&password=MADEUP")).await;
+    let held = match &store {
+        Ok(store) => store.hold().await,
+        Err(e) => panic!("{e}"),
+    };
+    drop(store);
+    // The server may take a moment to end the role's connection.
+    let end = format!(
+        "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = '{role}';
+         DROP ROLE {role}"
+    );
+    sqlx::raw_sql(AssertSqlSafe(end))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let e = held.unwrap_err();
+    assert!(matches!(e, Error::NotHeld(_)), "{e:?}");
+    let said = format!("{e} {e:?}");
+    assert!(!said.to_ascii_lowercase().contains("madeup"), "{said}");
+    assert!(said.contains("too many connections"), "{said}");
+    assert!(said.contains("SQLSTATE 53300"), "{said}");
 }

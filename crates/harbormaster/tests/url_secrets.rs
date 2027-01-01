@@ -188,6 +188,30 @@ fn an_existing_file_whose_name_looks_like_a_url_is_not_named() {
 
 #[cfg(unix)]
 #[test]
+fn a_file_in_the_way_whose_name_looks_like_a_url_is_not_named() {
+    let dir = Dir::new("in_the_way");
+    std::fs::write(dir.0.join("u:MADEUP@h.partial"), "").unwrap();
+    let said = dir.fails(&["backup", "127.0.0.1:1", "u:MADEUP@h"], 1);
+    assert!(said.contains("another backup"), "{said}");
+    std::fs::write(dir.0.join("u:MADEUP@h-wal"), "").unwrap();
+    let said = dir.fails(&["restore", "board.json", "turso://u:MADEUP@h"], 1);
+    assert!(said.contains("is left from another database"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_running_restore_into_a_path_that_looks_like_a_url_does_not_name_it() {
+    let dir = Dir::new("running");
+    let building = dir.0.join("u:MADEUP@h.restoring");
+    std::fs::create_dir(&building).unwrap();
+    let lock = std::fs::File::create(building.join("lock")).unwrap();
+    lock.lock().unwrap();
+    let said = dir.fails(&["restore", "board.json", "turso://u:MADEUP@h"], 1);
+    assert!(said.contains("is running"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_backup_to_a_name_that_looks_like_a_url_does_not_name_it() {
     let dir = Dir::new("backed_up");
     let mut server = Command::new(PROGRAM)
