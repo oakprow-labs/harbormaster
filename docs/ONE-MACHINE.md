@@ -12,7 +12,7 @@ One Linux computer, one board, one port. The server runs as your own user, start
 This page is for the first release after `0.2.0-alpha.3`. Where `0.2.0-alpha.3` differs, it says so.
 
 ## What has been run
-On 2027-01-01 the commands were run on one Linux x86-64 machine (systemd 255), in a new, empty home folder, with debug builds of the code before `0.2.0-alpha.3` was numbered and an archive packed there by the release script. **Not run:** the download, `gh attestation verify`, `cargo install`, every `systemctl`, `loginctl` and `journalctl` line, and Claude Code itself. The unit files were only checked with `systemd-analyze verify`. The programs that the units start were run by hand. No reboot was tried.
+On 2027-01-01 the commands were run on one Linux x86-64 machine (systemd 255), in a new, empty home folder, with debug builds of the code before `0.2.0-alpha.3` was numbered and an archive packed there by the release script. **Not run:** the downloads, `gh attestation verify`, `cargo install`, every `systemctl`, `loginctl` and `journalctl` line, and Claude Code itself. The unit files were only checked with `systemd-analyze verify`. The programs that the units start were run by hand. No reboot was tried.
 
 ## 1. Install
 The [release page](https://github.com/oakprow-labs/harbormaster/releases) has ready programs for Linux x86-64 with glibc 2.34 or newer, from `0.2.0-alpha.3` on. If the one you want is not there, build from a commit that you have chosen (Rust 1.95 or newer), and take `skills/harbormaster/SKILL.md` from the same commit:
