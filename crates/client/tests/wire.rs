@@ -900,3 +900,29 @@ async fn a_connection_that_the_server_has_closed_is_seen_as_closed() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(c.is_closed_by_server());
 }
+
+#[tokio::test]
+async fn the_servers_time_is_asked_for_with_the_tasks() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"list_tasks","state":"claimed","with_time":true}"#,
+            r#"{"tasks":[{"id":"t2","title":"fix CI","state":"claimed","owner":"oakprow","version":3,"lease_until":1766275500}],"time":1766275600}"#,
+        ),
+        // A server up to `0.2.0-alpha.2` does not know the field and gives no time.
+        (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[]}"#),
+        (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[],"time":-1}"#),
+        (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[],"time":"now"}"#),
+    ])
+    .await;
+    let claimed = c.list_tasks_with_time(Some("claimed")).await.unwrap();
+    assert_eq!(claimed.server_time, Some(1_766_275_600));
+    assert_eq!(claimed.tasks.len(), 1);
+    assert_eq!(claimed.tasks[0].lease_until, Some(1_766_275_500));
+    let old = c.list_tasks_with_time(None).await.unwrap();
+    assert_eq!((old.tasks, old.server_time), (Vec::new(), None));
+    for _ in 0..2 {
+        let broken = c.list_tasks_with_time(None).await;
+        assert!(matches!(broken, Err(Error::Protocol(_))), "{broken:?}");
+    }
+    finish(c, server);
+}

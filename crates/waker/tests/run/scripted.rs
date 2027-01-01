@@ -104,7 +104,8 @@ async fn nobody_is_started_if_the_switch_cannot_be_read_right_before() {
     waker.says("cannot read the board").await;
     until("more looks", || count(&counts, "get_task") >= 4).await;
     waker.quit().await.unwrap();
-    assert_eq!(count(&counts, "list_tasks"), 1);
+    // One look asks for the open tasks and for the claimed ones.
+    assert_eq!(count(&counts, "list_tasks"), 2);
     assert!(work.names("").is_empty() && state.names("output-").is_empty());
 }
 
@@ -186,8 +187,9 @@ async fn a_slow_look_is_followed_by_a_long_wait() {
     let (state, work) = (Folder::new(), Folder::new());
     let config = config(&shell("pc/alice", &work, "touch started"));
     let waker = Waker::start(addr, config, &state);
-    let time = time_until(&counts, "list_tasks", 2).await;
-    assert!(time >= 10 * SLOW, "{time:?}");
+    // A look asks twice, so it takes twice as long, and the next one begins with the third.
+    let time = time_until(&counts, "list_tasks", 3).await;
+    assert!(time >= 20 * SLOW, "{time:?}");
     waker.quit().await.unwrap();
 }
 
@@ -201,4 +203,23 @@ async fn looks_that_fail_come_less_and_less_often() {
     let time = time_until(&counts, "get_task", 4).await;
     assert!(time >= Duration::from_millis(200 + 400 + 800), "{time:?}");
     waker.quit().await.unwrap();
+}
+
+/// A server up to `0.2.0-alpha.2` gives no time, and this machine's clock is not asked.
+#[tokio::test]
+async fn an_ended_claim_of_a_server_that_gives_no_time_starts_nobody() {
+    let (addr, counts) = server(|op, _| match op {
+        "get_task" => switch("open"),
+        "list_tasks" => json!({"tasks": [
+            {"id": "t1", "title": "T", "state": "claimed", "version": 1, "owner": "pc/alice",
+                "assignee": "pc/alice", "lease_until": 1000}]}),
+        _ => json!({"notes": []}),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    until("more looks", || count(&counts, "search_notes_pattern") >= 3).await;
+    waker.quit().await.unwrap();
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
 }
