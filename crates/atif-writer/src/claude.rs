@@ -434,6 +434,10 @@ impl Translator {
             self.replaced += 1;
             return Vec::new();
         }
+        // A replayed message repeats results that were read before.
+        if kind == "user" && line["isReplay"] == true {
+            return Vec::new();
+        }
         let mut payloads = Vec::new();
         let mut trajectory = self.run.id.clone();
         if given("parent_tool_use_id") || given("agent_id") {
@@ -590,10 +594,6 @@ impl Translator {
     }
 
     fn results(&mut self, line: &Value, trajectory: &str) -> Vec<(String, Payload)> {
-        // A replayed message repeats results that were read before.
-        if line["isReplay"] == true {
-            return Vec::new();
-        }
         let results: Vec<&Value> = blocks(line)
             .filter(|block| text(block, "type") == Some("tool_result"))
             .collect();

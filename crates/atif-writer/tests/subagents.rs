@@ -657,6 +657,22 @@ fn a_replayed_line_of_a_subagent_repeats_no_result() {
 }
 
 #[test]
+fn a_replayed_line_neither_starts_nor_resumes_a_subagent() {
+    let mut fed = Fed::new();
+    let replayed = |agent, call| {
+        let mut line = of(result("call-9", false, Value::Null), agent, call);
+        line["isReplay"] = json!(true);
+        line
+    };
+    assert!(fed.line(replayed("agent-1", "call-1")).is_empty());
+    fed.line(of(prompt(), "agent-1", "call-1"));
+    fed.line(result("call-1", false, Value::Null));
+    assert!(fed.line(replayed("agent-1", "call-2")).is_empty());
+    fed.finish();
+    assert_eq!(fed.patches(HELPER, "status"), [json!("completed")]);
+}
+
+#[test]
 fn a_secret_in_the_id_of_a_subagent_or_task_is_masked() {
     let secret = ["ghp_", "hidden0123456789abcdef"].concat();
     let mut fed = Fed::new();
