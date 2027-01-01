@@ -31,6 +31,12 @@ pub(crate) fn read(path: &Path) -> Result<String, String> {
         return Err(format!("{NAMED} is too long for a token"));
     }
     let text = String::from_utf8(text).map_err(|_| format!("{NAMED} is not text"))?;
+    // It is not space to `trim`, and would be sent as a part of the token.
+    if text.starts_with('\u{feff}') {
+        return Err(format!(
+            "{NAMED} starts with a byte order mark. Save it as UTF-8 without one"
+        ));
+    }
     match text.trim() {
         "" => Err(format!("{NAMED} is empty")),
         token => Ok(token.to_owned()),

@@ -454,6 +454,8 @@ pub struct McpServer {
     client: Option<Client>,
     addr: Option<SocketAddr>,
     token_file: Option<PathBuf>,
+    /// The token last sent, kept out of what a failed call says.
+    token: Option<String>,
 }
 
 impl McpServer {
@@ -464,6 +466,7 @@ impl McpServer {
             client: Some(open(addr).await?),
             addr: Some(addr),
             token_file: None,
+            token: None,
         })
     }
 
@@ -474,6 +477,7 @@ impl McpServer {
             client: None,
             addr: Some(addr),
             token_file: None,
+            token: None,
         }
     }
 
@@ -484,6 +488,7 @@ impl McpServer {
             client: Some(client),
             addr: None,
             token_file: None,
+            token: None,
         }
     }
 
@@ -523,10 +528,20 @@ impl McpServer {
     /// Runs one tool within the limits. It is never run twice: a call that got no
     /// answer may have been applied (ADR 0038).
     async fn run_limited(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
+        let outcome = self.run_once(name, args).await;
+        // Another program may have the server's port, and repeat what it was sent.
+        match &self.token {
+            Some(token) => outcome.map_err(|said| said.replace(token, "[the token]")),
+            None => outcome,
+        }
+    }
+
+    async fn run_once(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
         let (mut client, token) = self.take_client().await?;
         let deadline = Instant::now() + CALL_LIMIT;
         if let Some((addr, token)) = token {
-            token::send(&mut client, addr, &token, deadline).await?;
+            let token = self.token.insert(token);
+            token::send(&mut client, addr, token, deadline).await?;
         }
         let mut outcome = timeout_at(deadline, Self::run_tool(&mut client, name, args))
             .await
