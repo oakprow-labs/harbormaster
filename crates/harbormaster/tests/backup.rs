@@ -968,11 +968,16 @@ fn a_refused_failure_memory_row_is_named() {
 /// what a reader works out. A file that names it as a state is refused.
 #[test]
 fn a_task_that_is_waiting_is_refused_in_a_file() {
-    let task = r#"{"task":{"id":"t","title":"x","state":"waiting","version":0}}"#;
-    let (line, reason) = bad_line(&sealed(&[rows()[0], task], 1, 0));
-    assert_eq!(line, 2);
-    assert_eq!(
-        reason,
-        "the task \"t\" has the state `waiting`, which is never stored"
-    );
+    let free = r#"{"task":{"id":"t","title":"x","state":"waiting","version":0}}"#;
+    let blocked =
+        r#"{"task":{"id":"t","title":"x","state":"waiting","version":0,"blocked_by":["a"]}}"#;
+    let links_header = rows_of(WITH_LINKS)[0];
+    for (header, task) in [(rows()[0], free), (links_header, blocked)] {
+        let (line, reason) = bad_line(&sealed(&[header, task], 1, 0));
+        assert_eq!(line, 2, "{task}");
+        assert_eq!(
+            reason,
+            "the task \"t\" has the state `waiting`, which is never stored"
+        );
+    }
 }
