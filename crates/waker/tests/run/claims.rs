@@ -106,15 +106,16 @@ async fn an_agent_that_dies_with_a_claim_every_time_is_started_as_often_as_a_tas
     let mut scene = Scene::new().await;
     let waker = Waker::start(scene.server, scene.config(), &scene.state);
     scene.runs(1).await;
-    scene.claim(0, ended(3600)).await;
+    scene.claim(0, ended(5000)).await;
     // The claim is over, but the run is not: no second agent beside it.
     waker.says("pc/alice: a run is not over").await;
     assert_eq!(scene.work.lines("runs"), 1);
     scene.dies(&waker, 1).await;
 
-    for (run, version) in [(2, 1), (3, 2)] {
+    // Each takeover comes after the end of the claim before it, and has ended long ago too.
+    for (run, version, ago) in [(2, 1, 3000), (3, 2, 1000)] {
         scene.runs(run).await;
-        scene.take_over(version, ended(3600)).await;
+        scene.take_over(version, ended(ago)).await;
         scene.dies(&waker, run).await;
     }
     waker
