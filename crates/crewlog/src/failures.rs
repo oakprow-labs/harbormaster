@@ -1,5 +1,5 @@
 //! Failure memory: failures, what happened to them later, and the lessons learned from
-//! them (ADR 0164). Failures and events are only added. A lesson's two counts rise; nothing
+//! them (ADR 9007). Failures and events are only added. A lesson's two counts rise; nothing
 //! else of it changes.
 
 use std::collections::HashSet;
@@ -23,7 +23,7 @@ pub const MAX_LESSON_TEXT_BYTES: usize = 1000;
 pub const MAX_LESSON_LINES: usize = 5;
 /// The most paths a lesson may name.
 pub const MAX_LESSON_PATHS: usize = 32;
-/// How the id of each record starts that the store makes itself (ADR 0190).
+/// How the id of each record starts that the store makes itself (ADR 9013).
 pub const OWN_FAILURE_PREFIX: &str = "task-failure-";
 /// What can happen to a failure after it is recorded.
 pub const FAILURE_EVENTS: &[&str] = &["replayed", "rerun", "solved", "proof", "parked"];
@@ -433,12 +433,12 @@ fn check_failure_fields(failure: &Failure) -> Result<(), Error> {
     Ok(())
 }
 
-/// The record of a claim that its owner finished as `failed` (ADR 0190).
+/// The record of a claim that its owner finished as `failed` (ADR 9013).
 pub(crate) fn failed(task: &str, version: i64, owner: &str, now: i64) -> Option<Failure> {
     task_failure(task, version, "failed", owner, now, "task failed")
 }
 
-/// The record of a claim that ran out and was taken from its owner (ADR 0190).
+/// The record of a claim that ran out and was taken from its owner (ADR 9013).
 pub(crate) fn lapsed(task: &str, version: i64, owner: &str, now: i64) -> Option<Failure> {
     task_failure(task, version, "lapsed", owner, now, "claim lapsed")
 }

@@ -220,7 +220,7 @@ struct SetRepoLimit {
 struct ListRepos {}
 
 /// Refuses a field it does not know, as `CreateTask` does, and so a `ts`: the time of a
-/// failure is the server's (ADR 0191).
+/// failure is the server's (ADR 9008).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReportFailure {

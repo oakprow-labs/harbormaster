@@ -61,4 +61,4 @@ Edit (2026-12-24): the text of `no_such_task` stays short, because the id was on
 
 Edit (2026-12-30): every refusal of the MCP tools that names a task, a note or the holder of a claim now shows it by this rule. A task's id and a holder's name are chosen by other clients, and a line end in one would read as text of the tool. So are the name of a tool, a method or an argument that the MCP server does not know.
 
-Edit (2027-01-01): on Turso `list_notes` no longer reads the whole `notes` table. It searches the index `notes_last_by_task` ([ADR 0199](0199-the-last-note-of-each-task.md)) for the notes of its task, so the index that Revisit asks for is there. It still has no limit.
+Edit (2027-01-01): on Turso `list_notes` no longer reads the whole `notes` table. It searches the index `notes_last_by_task` ([ADR 9004](9004-the-last-note-of-each-task.md)) for the notes of its task, so the index that Revisit asks for is there. It still has no limit.

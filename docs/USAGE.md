@@ -176,7 +176,7 @@ Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is
 ```
 harbormaster import-plan 127.0.0.1:7878 < docs/plan.md
 ```
-The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 0162](adr/0162-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
+The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 9006](adr/9006-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
 ```
 tasks made: 3, notes written: 0, items left unchanged: 12
 ```
@@ -200,7 +200,7 @@ tasks made: 3, notes written: 0, items left unchanged: 12
 harbormaster reject-result 127.0.0.1:7878 t1 "the tests do not cover the fix"
 rejected t1: failure rejected-18f638343a26346b-2e31
 ```
-For a person who finds that the result of a task is wrong ([ADR 0195](adr/0195-reject-a-result-from-the-command-line.md)). It records a [failure](#failures) of the kind `rejected` with the reason as its `summary`, by `person`, for the claim that finished the task. Whoever looks at the failures of the task finds it there.
+For a person who finds that the result of a task is wrong ([ADR 9009](adr/9009-reject-a-result-from-the-command-line.md)). It records a [failure](#failures) of the kind `rejected` with the reason as its `summary`, by `person`, for the claim that finished the task. Whoever looks at the failures of the task finds it there.
 
 - The task does not change. A `done` task cannot be reopened: if the work is still needed, make a new one.
 - If there is no such task, or the reason is empty or longer than 1,024 bytes, nothing is recorded.
@@ -228,7 +228,7 @@ A note belongs to a task if it was written under a claim with `insert_note_fence
 In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. For an MCP session they are `note_add` with `about`, and `task_notes`.
 
 ### The newest notes
-`list_recent_notes` shows which notes there are, on a task or not ([ADR 0163](adr/0163-list-the-newest-notes-without-their-bodies.md)).
+`list_recent_notes` shows which notes there are, on a task or not ([ADR 9001](adr/9001-list-the-newest-notes-without-their-bodies.md)).
 
 - Each has `id`, `ts`, `author`, `kind`, `task`, `received_at`, `body_start` and `body_bytes`: `{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","task":"t1","received_at":1766275201,"body_start":"Leave the old table alone.","body_bytes":26}`. `body_start` is the first 200 characters and `body_bytes` the length of the whole body. `author` and `kind` are cut after 200 characters too. `get_note` gives all of them.
 - The newest is first, by `ts`, the writers' clocks. Notes of one second go by the bytes of their ids, the highest first.
@@ -239,7 +239,7 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. For an MCP session it is `note_list`.
 
 ### The last note of each task
-`list_last_notes` gives one note for each task that has one ([ADR 0199](adr/0199-the-last-note-of-each-task.md)).
+`list_last_notes` gives one note for each task that has one ([ADR 9004](adr/9004-the-last-note-of-each-task.md)).
 
 - Each has the same fields as in [the newest notes](#the-newest-notes), cut in the same way.
 - The last note of a task is the one with the latest `ts`, the writers' clocks, and of those of one second the one with the highest id by its bytes. The list is in the same order, the newest first.
@@ -249,7 +249,7 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - In Rust it is `list_last_notes`, in the client and in `crewlog`. The MCP server has no tool for it.
 
 ### Failures
-The server records by itself that a claim was finished as `failed`, or ran out and was taken from its owner ([ADR 0190](adr/0190-the-server-writes-failure-records.md)). Whoever knows why it failed can add that with `report_failure` ([ADR 0191](adr/0191-report-and-read-failures-over-the-wire.md)).
+The server records by itself that a claim was finished as `failed`, or ran out and was taken from its owner ([ADR 9013](adr/9013-the-server-writes-failure-records.md)). Whoever knows why it failed can add that with `report_failure` ([ADR 9008](adr/9008-report-and-read-failures-over-the-wire.md)).
 
 - `task` must be there. `claim_version` is the version of the claim under which the work failed; it need not be live, and nobody checks who sends the record. A record changes no task, gives no permission and turns off no check.
 - `kind` is one word, such as `test`. `summary` says what broke, in at most 1,024 bytes. `fingerprint` is a word that the same failure would have again, and `start_commit` the commit the work started from. `files` has at most 32 names with a hash and a size; the files themselves are not stored. `parent` is the `id` of the failure this one follows from. Everything can be read by everyone on the board, and nothing removes a record, also not from backups, so put no secrets in it.
@@ -262,7 +262,7 @@ The server records by itself that a claim was finished as `failed`, or ran out a
 In Rust they are `report_failure`, `get_failure` and `list_failures` with a `FailureFilter`, in the client.
 
 ### Lessons
-`add_failure_event` says what happened to a failure later, and `propose_lesson` what it teaches ([ADR 0193](adr/0193-send-failure-events-and-lessons.md)). You choose the `id` of each, and sending the same one again stores it once.
+`add_failure_event` says what happened to a failure later, and `propose_lesson` what it teaches ([ADR 9010](adr/9010-send-failure-events-and-lessons.md)). You choose the `id` of each, and sending the same one again stores it once.
 
 - Put no secrets in an event or a lesson: nothing removes a record, also not from backups.
 - `what` in an event is `replayed`, `rerun`, `solved`, `proof` or `parked`. `result` must be there and may be empty. The server sets the time. No request reads events yet; a [backup](#back-up) has them.
@@ -276,7 +276,7 @@ In Rust they are `report_failure`, `get_failure` and `list_failures` with a `Fai
 In Rust they are `add_failure_event`, `propose_lesson`, `list_lessons` with a `LessonFilter`, `get_lesson` and `show_lessons`, in the client.
 
 ### Showing a lesson
-Whoever claims a task of a repo with `harbormaster-mcp` is shown up to 3 lessons of that repo, but only those that a person has approved ([ADR 0194](adr/0194-lessons-at-claim-need-a-line-in-a-file.md)). An approval is a line in a file on the server's machine. There is no request for it, because every agent could send it.
+Whoever claims a task of a repo with `harbormaster-mcp` is shown up to 3 lessons of that repo, but only those that a person has approved ([ADR 9011](adr/9011-lessons-at-claim-need-a-line-in-a-file.md)). An approval is a line in a file on the server's machine. There is no request for it, because every agent could send it.
 
 1. Start the server with `HARBORMASTER_LESSONS` set to the file, for example `/etc/harbormaster-lessons`. Without it no lesson is shown.
 2. Find the lesson with `list_lessons` and print its line:
@@ -334,7 +334,7 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 
 The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server writes a list reply in pieces as it makes them, but still holds all its rows in memory until the reply is written.
 
-The crate waits without end for a server that is silent, unless you set a time limit ([ADR 0196](adr/0196-client-time-limits.md)). `Client::connect_with_limit(addr, Some(time))` is for connecting, and `set_call_limit(Some(time))` for each call, from sending its request until its whole reply is read. Both give `Error::TimedOut`:
+The crate waits without end for a server that is silent, unless you set a time limit ([ADR 9005](adr/9005-client-time-limits.md)). `Client::connect_with_limit(addr, Some(time))` is for connecting, and `set_call_limit(Some(time))` for each call, from sending its request until its whole reply is read. Both give `Error::TimedOut`:
 
 - `may_have_changed` is false: there was no connection and nothing was sent. It is safe to try again.
 - `may_have_changed` is true: a call ran over. The server may have done what was asked, or may still do it. The crate sends nothing again. Connect again, and look at the board before you repeat a write. If a claim ran over and the task is now held under your name, do not work on it unless you know that no other session uses that name.
@@ -347,7 +347,7 @@ harbormaster backup 127.0.0.1:7878 board-2026-12-23.backup
 harbormaster restore board-2026-12-23.backup turso:///var/lib/harbormaster/new.db
 ```
 - `backup` asks the running server, so nothing has to stop. The file is one moment of the whole board, the same for Turso and Postgres, and only its owner can read it. An existing file is not overwritten.
-- The server first writes the backup to a file of its own in the system's directory for temporary files and then sends it, so it needs that much room there. On Linux and macOS, start it with `TMPDIR` set to another directory if there is too little ([ADR 0197](adr/0197-a-backup-and-a-restore-go-row-by-row.md)).
+- The server first writes the backup to a file of its own in the system's directory for temporary files and then sends it, so it needs that much room there. On Linux and macOS, start it with `TMPDIR` set to another directory if there is too little ([ADR 9012](adr/9012-a-backup-and-a-restore-go-row-by-row.md)).
 - On Postgres, each backup holds one of the server's 8 database connections until it has read the board. If many long backups run at once, a later one, or another request, can fail with "pool timed out".
 - `restore` needs an empty database that no server is using. It checks the whole file first and puts back everything or nothing. The same file can go into Turso or Postgres.
 - A restore ends the use of every claim from before it. The limit: a second restore of the same file may not end the claims made after the first, so stop every session before it ([ADR 0063](adr/0063-backup-file.md)). A task that is not `done` gets a new, much higher `version`, so a session that still works on an old claim is refused; it has to read the task again. All other fields come back as they were.

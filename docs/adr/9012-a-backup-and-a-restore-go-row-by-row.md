@@ -1,4 +1,4 @@
-# 197. A backup and a restore go row by row
+# 9012. A backup and a restore go row by row
 
 Status: proposed, 2026-12-31. Changes how [ADR 0063](0063-backup-file.md) reads and writes a board; the file is the same.
 

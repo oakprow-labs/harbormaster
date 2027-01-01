@@ -394,7 +394,7 @@ fn failures_events_and_lessons_move_between_any_two_databases() {
         ] {
             assert_eq!(c.ask(&request), json!({"ok":true}), "{}", from.kind);
         }
-        // A claim that lapses records a failure of its own (ADR 0190).
+        // A claim that lapses records a failure of its own (ADR 9013).
         c.ask(&json!({"op":"insert_task","id":"t2","title":"x"}));
         let claim = json!({"op":"claim_task","id":"t2","owner":"ann","expected_version":0,
             "ttl":0});

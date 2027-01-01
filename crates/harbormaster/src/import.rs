@@ -1,4 +1,4 @@
-//! The command `harbormaster import-plan` (IMPORT-2, ADR 0162).
+//! The command `harbormaster import-plan` (IMPORT-2, ADR 9006).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};

@@ -1,6 +1,6 @@
-# 194. A claim shows the lessons that a person has approved by a line in a file
+# 9011. A claim shows the lessons that a person has approved by a line in a file
 
-Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md) and [ADR 0193](0193-send-failure-events-and-lessons.md).
+Status: proposed, 2026-12-31. Adds to [ADR 9007](9007-failure-memory.md) and [ADR 9010](9010-send-failure-events-and-lessons.md).
 
 ## Context
 Agents can propose lessons, but nobody is shown them. A lesson carries text from one agent to

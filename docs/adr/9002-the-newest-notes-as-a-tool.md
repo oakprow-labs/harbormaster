@@ -1,6 +1,6 @@
-# 192. The newest notes as a tool
+# 9002. The newest notes as a tool
 
-Status: proposed, 2026-12-31. Adds to [ADR 0163](0163-list-the-newest-notes-without-their-bodies.md).
+Status: proposed, 2026-12-31. Adds to [ADR 9001](9001-list-the-newest-notes-without-their-bodies.md).
 
 ## Context
 A session that does not know a word to search for could not see which notes there are.
@@ -8,7 +8,7 @@ A session that does not know a word to search for could not see which notes ther
 ## Decision
 - The tool `note_list` takes `author`, `kind` and `limit` and sends `list_recent_notes`. It
   answers `{"notes":[...]}`, and `omitted` beside it if the list was cut.
-- A list ends before 64 KiB, as `failure_list` does ([ADR 0191](0191-report-and-read-failures-over-the-wire.md)).
+- A list ends before 64 KiB, as `failure_list` does ([ADR 9008](9008-report-and-read-failures-over-the-wire.md)).
 - A note says `cut` if there may be more of it. The server cuts `author` and `kind` after 200
   characters without saying so, so one of exactly 200 counts as cut.
 - Ids are whole up to 1,024 characters, the longest that a new note can have, so that

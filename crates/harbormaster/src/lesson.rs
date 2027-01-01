@@ -1,4 +1,4 @@
-//! The command `harbormaster approve-lesson` (ADR 0194).
+//! The command `harbormaster approve-lesson` (ADR 9011).
 
 use harbormaster::lessons::Approval;
 use serde_json::{Value, json};

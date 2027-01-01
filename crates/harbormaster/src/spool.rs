@@ -1,4 +1,4 @@
-//! A backup between the database and the client (ADR 0197). It waits in a temporary file,
+//! A backup between the database and the client (ADR 9012). It waits in a temporary file,
 //! so that it is not in memory and a slow client keeps no transaction open.
 
 use std::env::temp_dir;

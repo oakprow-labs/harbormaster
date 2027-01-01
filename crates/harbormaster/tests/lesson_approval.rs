@@ -1,5 +1,5 @@
 //! A lesson is shown only while the file of approved lessons has it as its writer sent it
-//! (ADR 0194).
+//! (ADR 9011).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

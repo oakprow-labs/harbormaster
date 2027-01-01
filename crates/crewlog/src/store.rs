@@ -607,7 +607,7 @@ pub trait Store {
     /// new lease, if `version` is the expired claim's version. The version rises by one.
     ///
     /// The claim that ran out is recorded as a [`Failure`] of the kind `lapsed`, with it or
-    /// not at all (ADR 0190). [`assign_task`](Self::assign_task) and
+    /// not at all (ADR 9013). [`assign_task`](Self::assign_task) and
     /// [`cancel_task`](Self::cancel_task) do the same for such a claim.
     fn reclaim_expired(
         &self,
@@ -675,7 +675,7 @@ pub trait Store {
     /// `failed` one can be reopened with [`reopen_task`](Self::reopen_task).
     ///
     /// A claim that ends as `failed` is recorded as a [`Failure`] of that kind, with it or
-    /// not at all (ADR 0190). On Postgres that can give `Error::Busy`, as a claim can.
+    /// not at all (ADR 9013). On Postgres that can give `Error::Busy`, as a claim can.
     fn finish_task(
         &self,
         id: &str,

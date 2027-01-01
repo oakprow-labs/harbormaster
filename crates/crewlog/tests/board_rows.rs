@@ -315,7 +315,7 @@ async fn rows_are_restored_as_a_whole_board_is() {
 }
 
 /// Fills every table and every column through the calls that a server makes: failures that the
-/// store records itself (ADR 0190), and a failure, an event and a lesson that a client sends.
+/// store records itself (ADR 9013), and a failure, an event and a lesson that a client sends.
 async fn work_on_a_board(s: &impl Store) {
     s.set_repo_limit("web", Some(9)).await.unwrap();
     s.insert_task("blocker", "x", 1).await.unwrap();

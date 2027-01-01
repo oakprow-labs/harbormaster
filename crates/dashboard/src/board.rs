@@ -193,7 +193,7 @@ impl Board {
 }
 
 /// Asks for the last note of each task, or a server that is too old for that for its newest
-/// notes (ADR 0165).
+/// notes (ADR 9003).
 async fn last_notes_from(connection: &mut Reads) -> Result<LastNotes, Error> {
     match connection.list_last_notes().await {
         Ok(notes) => Ok(collect_last_notes(notes, true)),

@@ -43,4 +43,4 @@ Tests: `crewlog/tests/long_reads_pg.rs` counts the polls of each of these reads 
 
 Revisit: if the last step of `list_tasks` holds others up on much bigger boards; `links::gather` could then run as the rows come. The change is private to `pg_store.rs` and cheap to undo.
 
-Edit (2026-12-31): the server's backup reads its rows with `snapshot_rows` ([ADR 0197](0197-a-backup-and-a-restore-go-row-by-row.md)), which gives way after every 16, when it hands them on to be written to a file. `snapshot` still does after every 128.
+Edit (2026-12-31): the server's backup reads its rows with `snapshot_rows` ([ADR 9012](9012-a-backup-and-a-restore-go-row-by-row.md)), which gives way after every 16, when it hands them on to be written to a file. `snapshot` still does after every 128.

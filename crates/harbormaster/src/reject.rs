@@ -1,4 +1,4 @@
-//! The command `harbormaster reject-result` (ADR 0195).
+//! The command `harbormaster reject-result` (ADR 9009).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -1,4 +1,4 @@
-//! The file of lessons that a person has approved (ADR 0194).
+//! The file of lessons that a person has approved (ADR 9011).
 
 use std::fs::File;
 use std::io::{self, Read};

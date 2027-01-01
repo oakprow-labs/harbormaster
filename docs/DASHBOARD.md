@@ -123,7 +123,7 @@ This key can read the page and cannot change the board. The line goes to the `tu
 
 A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, how often it was changed (claimed, taken over, released, assigned, cancelled or reopened), when it last changed, as a time ago such as `5 minutes ago`, and its last note. A task from before the server kept `updated_at` says `not known` in that column until its next change.
 
-The last note is the one with the latest time by its writer's clock. The page shows its first 100 characters, who wrote it, and how long ago the server got it. It asks the server for the last note of each task with `list_last_notes` ([ADR 0199](adr/0199-the-last-note-of-each-task.md)); from a server that does not know that request it takes them from the newest 200 notes of the whole board ([ADR 0165](adr/0165-the-dashboard-takes-last-notes-from-the-newest-200.md)):
+The last note is the one with the latest time by its writer's clock. The page shows its first 100 characters, who wrote it, and how long ago the server got it. It asks the server for the last note of each task with `list_last_notes` ([ADR 9004](adr/9004-the-last-note-of-each-task.md)); from a server that does not know that request it takes them from the newest 200 notes of the whole board ([ADR 9003](adr/9003-the-dashboard-takes-last-notes-from-the-newest-200.md)):
 
 | The column says | It means |
 |---|---|

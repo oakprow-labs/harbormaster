@@ -1,4 +1,4 @@
-# 163. List the newest notes without their bodies
+# 9001. List the newest notes without their bodies
 
 Status: proposed, 2026-12-29. Adds to ADR 0081 and 0089.
 
@@ -48,4 +48,4 @@ Revisit: if the read is too slow on a large board; add the index, made like the 
 
 Edit (2026-12-30): a summary now has only the first 200 characters of `author` and of `kind`, as of the body: 200 notes with long ones could make a reply too long to read. A filter still matches the whole text, and `get_note` gives it. Rejected (the author's own alternative): a length limit on a new note's `author` and `kind`, which would refuse notes that are taken today.
 
-Edit (2026-12-31): the MCP server has the tool `note_list` for this now, and the skill names it ([ADR 0192](0192-the-newest-notes-as-a-tool.md)).
+Edit (2026-12-31): the MCP server has the tool `note_list` for this now, and the skill names it ([ADR 9002](9002-the-newest-notes-as-a-tool.md)).

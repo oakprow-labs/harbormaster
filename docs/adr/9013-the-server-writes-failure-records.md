@@ -1,6 +1,6 @@
-# 190. The server writes failure records itself
+# 9013. The server writes failure records itself
 
-Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md).
+Status: proposed, 2026-12-31. Adds to [ADR 9007](9007-failure-memory.md).
 
 ## Context
 The tables and store calls for failures are there, but nothing writes a failure when a task
@@ -62,11 +62,11 @@ crash, and a client that has to send it may be the one that crashed.
 - Two owners whose names share their first 200 bytes look the same in the records.
 - The kinds `failed` and `lapsed` and the form of the id are stored for good.
 - No arrival time is stored: `ts` is the server's own time here. It stays open for failures
-  that a client sends (ADR 0164).
+  that a client sends (ADR 9007).
 
 Revisit: when a client can send a commit, a fingerprint or a summary of its own, decide
 whether that is a second record or a field of this one.
 
-Edit (2026-12-31): a client can send a failure now ([ADR 0191](0191-report-and-read-failures-over-the-wire.md)).
+Edit (2026-12-31): a client can send a failure now ([ADR 9008](9008-report-and-read-failures-over-the-wire.md)).
 It is a second record beside the store's own, with a time from the server too, and it cannot
 have an id that starts with `task-failure-`.

@@ -1,11 +1,11 @@
-# 191. Report and read failures over the wire
+# 9008. Report and read failures over the wire
 
-Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md) and [ADR 0190](0190-the-server-writes-failure-records.md).
+Status: proposed, 2026-12-31. Adds to [ADR 9007](9007-failure-memory.md) and [ADR 9013](9013-the-server-writes-failure-records.md).
 
 ## Context
 The server records that a claim failed or ran out, but not why. Whoever did the work may
 know. No request could send or read a failure, and the time of one that a client sends was
-left open in ADR 0164.
+left open in ADR 9007.
 
 ## Decision
 - **Requests:** `report_failure`, `get_failure` and `list_failures`, with methods of those

@@ -1,6 +1,6 @@
-# 193. Send failure events and lessons, and list the lessons of a repo
+# 9010. Send failure events and lessons, and list the lessons of a repo
 
-Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md) and [ADR 0191](0191-report-and-read-failures-over-the-wire.md).
+Status: proposed, 2026-12-31. Adds to [ADR 9007](9007-failure-memory.md) and [ADR 9008](9008-report-and-read-failures-over-the-wire.md).
 
 ## Context
 A client can report a failure, but not what happened to it later, nor what it teaches. The
@@ -11,7 +11,7 @@ store's list of lessons gives all of them, of every repo.
   names in the client. They refuse a field they do not know (ADR 0076). The only tool is
   `lesson_propose`.
 - **Time:** the server sets the `ts` of an event, and an event sent again keeps its first one,
-  as for a failure (ADR 0191).
+  as for a failure (ADR 9008).
 - **A lesson is only proposed:** it starts as `new` with both counts at 0. A request that names a
   state or a count is refused.
 - **`paths` must be there** in `propose_lesson`, and an empty list is the whole repo. A sender

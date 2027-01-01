@@ -1,6 +1,6 @@
-# 195. Reject a result from the command line
+# 9009. Reject a result from the command line
 
-Status: proposed, 2026-12-31. Adds to [ADR 0164](0164-failure-memory.md) and [ADR 0191](0191-report-and-read-failures-over-the-wire.md).
+Status: proposed, 2026-12-31. Adds to [ADR 9007](9007-failure-memory.md) and [ADR 9008](9008-report-and-read-failures-over-the-wire.md).
 
 ## Context
 A task can be `done` and its result still be wrong. The person who sees that had no command

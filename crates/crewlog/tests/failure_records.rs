@@ -1,4 +1,4 @@
-//! The server's own failure records (ADR 0190): a failed finish and a claim that lapsed,
+//! The server's own failure records (ADR 9013): a failed finish and a claim that lapsed,
 //! each written with the change that caused it and only when that change happened.
 
 use std::sync::Arc;
@@ -410,7 +410,7 @@ async fn two_clients_racing_write_one_failure() {
     }
 }
 
-/// Worked out from the text of ADR 0190 with another program.
+/// Worked out from the text of ADR 9013 with another program.
 const IDS: [&str; 3] = [
     "task-failure-2aa6dd1746f18a6b5a715aa5c07ef25c",
     "task-failure-b515baa01e666957733a4dbca0a8302f",
