@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::{Error, TursoStore};
+use crate::{Error, TursoStore, private};
 
 /// About 10 seconds; making a database takes a few flushes to the disk.
 const LOCK_ATTEMPTS: u32 = 1000;
@@ -192,6 +192,8 @@ async fn make(
         .and_then(|file| file.sync_all())
         .map_err(|e| failed(database, file, &e))?;
 
+    // Only a new database gets here, so its logs are new too.
+    private::create(logs);
     // A rename would replace a file that another program has made here in the meantime.
     if let Err(e) = fs::hard_link(file, database)
         && e.kind() != ErrorKind::AlreadyExists

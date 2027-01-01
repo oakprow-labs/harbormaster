@@ -10,4 +10,4 @@ mod server;
 
 pub use access::Access;
 pub use queue::WriterQueue;
-pub use server::{MAX_LINE_BYTES, Server};
+pub use server::{MAX_LINE_BYTES, Reserved, Server};
