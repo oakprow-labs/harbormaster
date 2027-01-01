@@ -1,6 +1,6 @@
 # Using harbormaster ourselves (draft)
 
-Status: draft, 2026-12-24. This describes the unreleased code that comes after `0.2.0-alpha.2`. For the current release, read [the page of `0.2.0-alpha.2`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/USAGE.md) and its [release notes](release-0.2.0-alpha.2.md).
+This page describes `0.2.0-alpha.3` ([release notes](release-0.2.0-alpha.3.md)). For an older release, read the page at its tag, for example [that of `0.2.0-alpha.2`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/USAGE.md).
 
 ## Run the server
 ```
@@ -268,7 +268,7 @@ A line sent to `harbormaster-mcp` may be at most 1 MiB, not counting its newline
 
 - "cannot reach harbormaster at ...": nothing was sent. The next call tries again.
 - "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
-- "the server closed the connection", an error that starts with "io:", or a reply that could not be read ("protocol:" or "the reply is over the limit"): the call may have reached the server, so a write may have gone through here too. The error says when a tool only reads, or when nothing was changed, and so is safe to repeat.
-- A `task_claim` that failed without an answer may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended.
+- "the server closed the connection", an error that starts with "io:", or a reply that could not be read ("protocol:"): the call may have reached the server, so a write may have gone through here too. The error says when a tool only reads, or when nothing was changed, and so is safe to repeat.
+- A `task_claim` that failed without an answer may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended. If no other session uses your name, you can also free it at once: call `task_release` with that name and the `version` that `task_get` shows.
 
 A skill that tells agents when to claim, renew and write notes is in `skills/harbormaster/SKILL.md` (ADR 0023). Copy it to `.claude/skills/harbormaster/` for Claude Code, or to `.agents/skills/harbormaster/` for the other programs in [CLIENTS.md](CLIENTS.md). That page also has a few lines for the project's `AGENTS.md` or `CLAUDE.md`.

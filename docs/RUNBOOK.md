@@ -14,7 +14,7 @@ On 2026-12-24 the commands of sections 5 and 6 and of "Back up" in [USAGE.md](US
 ## What you need
 - A Linux host for the server (the "hub"). It can be a small cloud machine.
 - Postgres on the hub, reached over its local socket.
-- Rust 1.95 or newer, to build `harbormaster` and `harbormaster-mcp`.
+- Rust 1.95 or newer, to build `harbormaster` and `harbormaster-mcp`, or their release archive for Linux x86-64.
 - The mesh up, with the hub's mesh address known (for example `100.64.0.10`).
 
 Install from a commit of this repository that you have chosen, on the hub and on every machine:
@@ -23,13 +23,15 @@ Install from a commit of this repository that you have chosen, on the hub and on
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster harbormaster-mcp
 ```
 
-`--locked` builds the dependency versions that were tested. The released crates work too (`cargo install --locked harbormaster@0.2.0-alpha.2 harbormaster-mcp@0.2.0-alpha.2`). Older ones are too old for this page: `0.2.0-alpha.1` has no `harbormaster backup`, and `0.1.0-alpha.1` listens on loopback only.
+`--locked` builds the dependency versions that were tested. The released crates work too (`cargo install --locked harbormaster@0.2.0-alpha.3 harbormaster-mcp@0.2.0-alpha.3`). Older ones are too old for this page: `0.2.0-alpha.1` has no `harbormaster backup`, and `0.1.0-alpha.1` listens on loopback only.
 
 On the hub, put the server where the unit below expects it:
 
 ```sh
 sudo install -m 755 ~/.cargo/bin/harbormaster /usr/local/bin/harbormaster
 ```
+
+In place of building, you can take both programs from the release archive, on the [release page](https://github.com/oakprow-labs/harbormaster/releases) from `0.2.0-alpha.3` on. [Install in the README](../README.md#install) says how to check and unpack it. Put `harbormaster-mcp` in a folder on the `PATH` of every machine. On the hub, use the line above with the path of the unpacked `harbormaster` in place of `~/.cargo/bin/harbormaster`.
 
 ## 1. Postgres
 Create a system user for the server, and a role and database of the same name. Postgres then knows the user by its local account (`peer` authentication, the default for the local socket on Debian and Ubuntu), so there is no password to store or leak:
@@ -145,7 +147,7 @@ sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
 sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
 ```
 
-It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself. Before you delete old ones, compare the task and note counts that the new backup printed with those of the last one. A server on a wrong or lost database may have an empty board, and backs that up without an error.
 
 The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
 
@@ -275,7 +277,9 @@ Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` 
 Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names, make them owned by `harbormaster` again (`sudo chown harbormaster:harbormaster /var/lib/harbormaster/crew.db*`) and start it. The server cannot open a file it may not write.
 
 ## 6. Upgrades
-Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.2.md) list what breaks. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
+**From `0.2.0-alpha.2` to `0.2.0-alpha.3` the database goes from schema number 2 to 6, one way.** Back up first, and stop every older server before you start the new one.
+
+Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.3.md) list what breaks. A backup from before the upgrade is the only way back: `0.2.0-alpha.2` refuses the upgraded database. To go back, follow the release notes, not "Restore" alone. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
@@ -288,7 +292,7 @@ No version up to `0.2.0-alpha.1` checks the number or takes the lock of ADR 0058
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ### Upgrading from `0.1.0-alpha.1`
-Two release notes list what breaks: those of [`0.2.0-alpha.1`](release-0.2.0-alpha.1.md) and those of [`0.2.0-alpha.2`](release-0.2.0-alpha.2.md). Upgrade the server, the clients and every `harbormaster-mcp` together, restart `harbormaster-mcp` after the server, and never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. Stop every `0.1.0-alpha.1` server on the database first. Like `0.2.0-alpha.1`, it does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
+Three release notes list what breaks: those of [`0.2.0-alpha.1`](release-0.2.0-alpha.1.md), [`0.2.0-alpha.2`](release-0.2.0-alpha.2.md) and [`0.2.0-alpha.3`](release-0.2.0-alpha.3.md). Upgrade the server, the clients and every `harbormaster-mcp` together, restart `harbormaster-mcp` after the server, and never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. Stop every `0.1.0-alpha.1` server on the database first. Like `0.2.0-alpha.1`, it does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
 
 For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
 
