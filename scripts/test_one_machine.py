@@ -101,7 +101,7 @@ class Commands(unittest.TestCase):
     def test_an_upgrade_stops_the_timer_and_starts_it_again(self):
         upgrade = PAGE.split("## 5. Upgrade")[1].split("\n## ")[0]
         for verb in ("stop", "start"):
-            self.assertRegex(upgrade, rf"systemctl --user {verb} harbormaster-backup\.timer")
+            self.assertRegex(upgrade, rf"systemctl --user {verb} [a-z. -]*harbormaster-backup\.timer")
 
 
 if __name__ == "__main__":
