@@ -53,7 +53,7 @@ harbormaster turso://./crew.db 127.0.0.1:7878
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol. The server never wakes an agent; the optional `harbormaster-waker` can start one when the board has work for it ([docs/WAKER.md](docs/WAKER.md)). Two more optional programs keep a log of each such run and flag one that fails in a loop ([docs/ATIF.md](docs/ATIF.md)).
+The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol. To set up one board on one Linux machine, with a service and backups, follow [docs/ONE-MACHINE.md](docs/ONE-MACHINE.md). The server never wakes an agent; the optional `harbormaster-waker` can start one when the board has work for it ([docs/WAKER.md](docs/WAKER.md)). Two more optional programs keep a log of each such run and flag one that fails in a loop ([docs/ATIF.md](docs/ATIF.md)).
 
 ## Status
 

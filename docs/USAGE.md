@@ -2,6 +2,8 @@
 
 Status: draft, 2026-12-24. This describes the unreleased code that comes after `0.2.0-alpha.2`. For the current release, read [the page of `0.2.0-alpha.2`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/USAGE.md) and its [release notes](release-0.2.0-alpha.2.md).
 
+To set it up on one machine, with a service and backups, follow [ONE-MACHINE.md](ONE-MACHINE.md).
+
 ## Run the server
 ```
 cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127.0.0.1:7878
