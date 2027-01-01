@@ -149,6 +149,10 @@ fn a_database_url_in_any_place_is_not_shown() {
     for args in [
         &["check", url][..],
         &["check", "u:MADEUP@host/db"],
+        &["check", "u:/MADEUP@h/db"],
+        &["check", "u:\\MADEUP@h/db"],
+        &["check", "u%3AMADEUP%40h/db"],
+        &["check", "POSTGRES:/u:MADEUP"],
         &["run", url, "config", "folder"],
         &["run", server, url, "folder"],
         &["run", "--dry-run", server, url, "folder"],

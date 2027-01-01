@@ -1,6 +1,10 @@
 //! A database URL in the wrong place: no program output may show its password.
 
+#[cfg(unix)]
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::process::{Command, Output};
 
 use crewlog::Snapshot;
@@ -8,13 +12,19 @@ use harbormaster::backup;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster");
 
-const URLS: [&str; 6] = [
+const URLS: [&str; 12] = [
     "postgres:/u:MADEUP",
     "postgres://u:MADEUP@127.0.0.1:1/db",
     "postgres:/u:MADEUP@host/db",
     "u:MADEUP@host/db",
     "turso:///x?authToken=MADEUP",
     "host/db?password=MADEUP",
+    "u:/MADEUP@h/db",
+    "u:\\MADEUP@h/db",
+    "u%3AMADEUP%40h/db",
+    "POSTGRES:/u:MADEUP",
+    "turso:/u:MADEUP",
+    "sqlite:u:MADEUP",
 ];
 
 /// A working directory that holds a backup file and goes away with the test.
@@ -114,6 +124,8 @@ fn a_restore_into_a_path_that_looks_like_a_url_shows_none_of_it() {
         "turso://postgres://u:MADEUP@host/db",
         "turso:///x?u:MADEUP",
         "u:MADEUP@h://x",
+        "turso://u:/MADEUP@h/db",
+        "u:/MADEUP@h/db",
     ] {
         dir.fails(&["restore", "board.json", url], 1);
     }
@@ -129,4 +141,84 @@ fn a_url_as_an_allowed_range_is_not_shown() {
     let said = said(&out);
     assert!(!said.contains("MADEUP"), "{said}");
     assert!(said.contains("bad CIDR"), "{said}");
+}
+
+#[test]
+fn a_range_with_a_comma_in_its_password_shows_none_of_it() {
+    for allow in ["u:MADE,UP@host/db", "u:MADEUP", "MADEUP"] {
+        let out = Command::new(PROGRAM)
+            .args(["turso://:memory:", "127.0.0.1:0"])
+            .env("HARBORMASTER_ALLOW", allow)
+            .output()
+            .unwrap();
+        let said = said(&out);
+        assert!(!said.contains("MADE"), "{allow}: {said}");
+        assert!(said.contains("bad CIDR"), "{allow}: {said}");
+    }
+    let out = Command::new(PROGRAM)
+        .args(["turso://:memory:", "127.0.0.1:0"])
+        .env("HARBORMASTER_ALLOW", "10.0.0.0/99")
+        .output()
+        .unwrap();
+    let said = said(&out);
+    assert!(said.contains("10.0.0.0/99"), "{said}");
+}
+
+#[test]
+fn a_file_name_with_an_at_sign_and_no_colon_is_shown() {
+    let dir = Dir::new("at");
+    let said = dir.fails(&["restore", "me@work/none.json", "turso://:memory:"], 1);
+    assert!(said.contains("cannot read me@work/none.json: "), "{said}");
+}
+
+/// A `:` cannot be in a file name on Windows.
+#[cfg(unix)]
+#[test]
+fn an_existing_file_whose_name_looks_like_a_url_is_not_named() {
+    let dir = Dir::new("existing");
+    std::fs::write(dir.0.join("u:MADEUP@h"), "").unwrap();
+    let said = dir.fails(&["backup", "127.0.0.1:1", "u:MADEUP@h"], 1);
+    assert!(said.contains("already exists"), "{said}");
+    let said = dir.fails(&["restore", "board.json", "turso://u:MADEUP@h"], 1);
+    assert!(said.contains("is an empty file"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_to_a_name_that_looks_like_a_url_does_not_name_it() {
+    let dir = Dir::new("backed_up");
+    let mut server = Command::new(PROGRAM)
+        .args(["turso://:memory:", "127.0.0.1:0"])
+        .env_remove("HARBORMASTER_ALLOW")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut stderr = BufReader::new(server.stderr.take().unwrap());
+    stderr.read_line(&mut line).unwrap();
+    let addr = line.trim().rsplit(' ').next().unwrap();
+    let out = dir.run(&["backup", addr, "u:MADEUP@h"]);
+    let _ = server.kill();
+    let _ = server.wait();
+    let said = said(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("backed up "), "{said}");
+    assert!(!said.contains("MADEUP"), "{said}");
+}
+
+/// The check is written out in three crates, so that none has to make it public.
+#[test]
+fn the_copies_of_the_password_check_are_the_same() {
+    let copy = |file: &str| {
+        let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let text = std::fs::read_to_string(format!("{crates}/{file}")).unwrap();
+        let text = text.replace("\r\n", "\n");
+        let start = text.find("fn may_hold_password(").expect(file);
+        let length = text[start..].find("\n}\n").expect(file);
+        text[start..start + length].to_owned()
+    };
+    let first = copy("crewlog/src/db.rs");
+    for file in ["harbormaster/src/commands.rs", "waker/src/main.rs"] {
+        assert_eq!(copy(file), first, "{file}");
+    }
 }
