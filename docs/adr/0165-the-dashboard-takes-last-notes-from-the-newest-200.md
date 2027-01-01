@@ -12,6 +12,20 @@ Each task on the page should show its last note. The server has no request for t
 - If the notes fail, hang or are too large, the tasks are shown and the column says "not known". A connection with an unread reply is not used again.
 - The cell has the first 100 characters of the note, then its author and the time since the server got it. The author is an element of its own on its own line, so a note cannot pass its text off as another author's.
 
+## Decided for the whole feature
+
+This covers the column on the page and the request that gives it every task's last note. The request replaces the limit of 200 in the Decision above, which stays for a server that does not know it.
+
+- **The page** shows the first 100 characters of each task's last note, then its author and the time since the server got it. Whoever can open the page can read them.
+- **Request:** `list_last_notes`, in Rust too. No fields. One `NoteSummary` for each task that has a note, newest first. Whoever has their own `Store` must add the method.
+- **No limit** in the request: the answer grows with the tasks. Rejected: a limit that applies by itself, which would leave tasks out.
+- **Index:** `notes_last_by_task`, made at the start without a new schema number. On Postgres the server's account must own `notes` at that first start, and writes wait while the index is built. Rejected: a numbered schema step.
+- **"not known"** if the notes do not come within 2 seconds, and the tasks are shown without them. Rejected: holding the page until they come.
+- **No column for when a task was made.** Rejected: a "Created" column.
+- **The word "none"** for a task without a note.
+- **A server without the request** is asked for the newest 200 notes instead. Rejected: "not known" for every task of such a server.
+- **No agent tool.** `task_notes` gives the notes of a task. Rejected: a tool for this request.
+
 ## Rejected
 - `list_notes` for each task: one request per task in each read, each with every body on that task.
 - A search that matches every note: it brings all bodies of the board, up to 16 MiB in each read, and then none.
