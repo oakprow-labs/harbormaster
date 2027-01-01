@@ -409,8 +409,9 @@ impl TursoStore {
     async fn build(path: &str) -> Result<Self, turso::Error> {
         if path != ":memory:" {
             let [database, _, _, wal] = new_mvcc::files(path);
-            if !database.exists() {
-                private::create(&[database, wal]);
+            // The WAL of a database that was there is not new.
+            if private::create(&database) {
+                private::create(&wal);
             }
         }
         Self::from_builder(turso::Builder::new_local(path)).await

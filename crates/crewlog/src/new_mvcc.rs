@@ -192,8 +192,14 @@ async fn make(
         .and_then(|file| file.sync_all())
         .map_err(|e| failed(database, file, &e))?;
 
-    // Only a new database gets here, so its logs are new too.
-    private::create(logs);
+    // Only a new database gets here, so the logs that Turso will use for it are new too.
+    // A name that is taken, by a link loop too, is not a new database.
+    if let [log, _, wal] = logs
+        && database.symlink_metadata().is_err()
+    {
+        private::create(log);
+        private::create(wal);
+    }
     // A rename would replace a file that another program has made here in the meantime.
     if let Err(e) = fs::hard_link(file, database)
         && e.kind() != ErrorKind::AlreadyExists

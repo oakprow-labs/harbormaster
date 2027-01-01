@@ -2,17 +2,21 @@
 
 use std::path::Path;
 
-/// Makes the missing ones of `files` empty with mode 0600, for Turso to fill. A file that
-/// is there keeps its mode. A failure is left for Turso to report. Windows has no such
-/// mode: a new file gets the rights of its folder.
-pub(crate) fn create(files: &[impl AsRef<Path>]) {
+/// Makes `file` empty with mode 0600, for Turso to fill, and says whether it did. A file
+/// that is there keeps its mode. A failure is left for Turso to report. Windows has no
+/// such mode: a new file gets the rights of its folder.
+pub(crate) fn create(file: &Path) -> bool {
     #[cfg(unix)]
-    for file in files {
+    {
         use std::os::unix::fs::OpenOptionsExt;
 
         let mut options = std::fs::OpenOptions::new();
-        let _ = options.write(true).create_new(true).mode(0o600).open(file);
+        let options = options.write(true).create_new(true).mode(0o600);
+        options.open(file).is_ok()
     }
     #[cfg(not(unix))]
-    let _ = files;
+    {
+        let _ = file;
+        false
+    }
 }
