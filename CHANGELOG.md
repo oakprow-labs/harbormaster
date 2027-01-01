@@ -10,6 +10,67 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 
 ## [Unreleased]
 
+## [0.2.0-alpha.3] - 2027-01-01
+
+[Release notes](docs/release-0.2.0-alpha.3.md), with the upgrade steps, the known limits and what was not tested.
+
+### Changed
+
+- **Before you upgrade, make a backup and stop every older server.** The database goes from schema number 2 to 6, one way. `0.2.0-alpha.2` refuses an upgraded database, and its `restore` refuses a backup file written by this version. `0.1.0-alpha.1` and `0.2.0-alpha.1` know no schema number: they still open an upgraded database and write to it, without a warning. ([#129], [#138], [#143], [#144])
+- **Breaking:** a task with an `assignee` can be claimed and taken over only by whom it is for; before, the assignee was only a label. A task for `pc` is also for `pc/alice`. Others get the code `not_for_you`. This holds for tasks already on the board; whoever holds one now can still renew and finish it. ([#120], [ADR 0065](docs/adr/0065-a-task-for-someone-is-kept-for-them.md))
+- **Breaking:** a task can now be in the state `waiting` or `cancelled`, which an older client does not know. ([#138], [#143])
+- **Breaking, `harbormaster-mcp`:** a line on its standard input may be at most 1 MiB (1,048,576 bytes). Before, there was no limit. A longer line gets a parse error with id null. In Rust the limit is `harbormaster_mcp::MAX_LINE_BYTES`. ([#160], [ADR 0160](docs/adr/0160-broken-input-and-broken-replies-are-refused-and-reported.md))
+- **Breaking, command line:** `harbormaster` prints its usage and exits 2 if anything follows the database URL and the address; before, it ignored it. It does the same for an argument that is not UTF-8, except the file names of `backup` and `restore`. Check your service files. ([#159], [ADR 0159](docs/adr/0159-the-command-line-refuses-what-it-cannot-take-as-written.md))
+- **Breaking:** the server answers a request line that is not UTF-8 with an error and closes the connection. ([#160])
+- **Breaking, Rust:** your own `Store` implementation needs six new methods: `remove_blocker`, `assign_task`, `cancel_task`, `reopen_task`, `set_repo_limit` and `list_repos`. ([#120], [#130], [#139], [#143], [#144])
+- **Breaking, Rust client:** a reply cut off inside a character is `Error::Closed`, and a `lease_until` that is not a whole number from 0 up is `Error::Protocol`. ([#160])
+- On Turso, `search_notes` no longer uses SQL `LIKE`. It finds a keyword of any length, also in a note with the character U+0000. The case of ASCII letters is still ignored. Postgres and `search_notes_pattern` did not change. ([#161], [ADR 0161](docs/adr/0161-a-dropped-write-is-skipped-and-turso-searches-keywords-with.md))
+- Rust: a write through `WriterQueue` whose future is dropped while it waits in the queue is no longer made. A write that has begun still runs to its end. Nothing changes for clients of the server. ([#161])
+- The first start makes an index on the unfinished tasks. On Turso, lists of open, waiting or claimed tasks no longer read every ended one. On Postgres the role that starts the server must own the `tasks` table. ([#151], [#152], [ADR 0151](docs/adr/0151-index-the-unfinished-tasks-by-repo.md))
+- A restore now gives failed tasks a new, much higher `version` too, not only unfinished ones. ([#144])
+- Failed calls of `harbormaster-mcp` tools say whether it is safe to try again. Its tools take a whole number written as `1.0`. ([#160])
+- `list_tasks`, `list_notes` and both searches send a long reply in pieces of about 64 KiB, with the same text as before. The server switches Nagle's algorithm off on its connections. It still holds everything a reply is made from in memory. ([#158], [ADR 0158](docs/adr/0158-a-list-reply-is-written-in-pieces-with-nagle-s-algorithm-off.md))
+- The dashboard has a column that says when each task last changed, and shows a negative version as `not known`. ([#160])
+- If you use the [skill](skills/harbormaster/SKILL.md), copy it again, after the new `harbormaster-mcp` is installed. It now names the tools without the prefix of one program, and covers the new tools. ([#127], [#130], [#135], [#142], [#146], [#153], [#157])
+
+### Added
+
+- **A limit on the claims of a repository.** `harbormaster set-repo-limit` and `list-repos`, and the requests `set_repo_limit` and `list_repos`. A claim over the limit is refused with the code `repo_full`; a limit of 0 pauses the repository. ([#129], [#130], [#136], [ADR 0066](docs/adr/0066-a-repo-can-limit-its-claims.md))
+- A new task in a repository whose name may be misspelled gets a `hint`. ([#137], [ADR 0137](docs/adr/0137-ask-about-a-new-repo-name.md))
+- **Assign a task to someone else:** the request `assign_task`, the same in `harbormaster-client`, and the MCP tool `task_assign`. ([#131], [#135])
+- **Tasks that wait for other tasks:** `blocked_by` when a task is made, the request `remove_blocker`, the MCP tool `task_unblock`, and the code `waiting` for a claim that comes too early. `blocked_by` is also in every task that the server shows. The code `has_links` refuses a new task whose id is left in a link. ([#138], [#139], [#140], [#141], [#142], [ADR 0067](docs/adr/0067-a-task-can-wait-for-other-tasks.md))
+- **Cancel and reopen:** the requests `cancel_task` and `reopen_task`, the same in `harbormaster-client`, and the MCP tools `task_cancel` and `task_reopen`. ([#143], [#144], [#146], [ADR 0068](docs/adr/0068-a-task-can-be-cancelled.md))
+- The backup file carries the limits, the links and the records of reopened tasks. Files from `0.2.0-alpha.2` can still be restored. ([#129], [#138], [#144])
+- Ready-made `harbormaster` and `harbormaster-mcp` for Linux x86-64 (glibc 2.34 or newer) on the release page. ([#134], [ADR 0134](docs/adr/0134-release-carries-programs-for-linux.md))
+- `harbormaster-waker`, a program that is not on crates.io: it starts a listed agent on its machine when the board has a task or a note for it, within limits that you can set, until you stop it. Linux and macOS; used on Linux only. The [guide](docs/WAKER.md) says how to use and stop it. ([#155], [#156], [#157], [ADR 0155](docs/adr/0155-who-is-woken-and-when-not.md))
+- **Logs of agent runs.** The waker can keep what an agent prints ([#167], [#168], [#169]). `harbormaster-atif-writer` turns the output of Claude Code into one log for each run, and `harbormaster-analyzer` flags a run that keeps failing the same way. Neither is on crates.io. **The raw output is kept with its secrets, unmasked**, and masking in the logs cannot find every secret. Old output and logs are deleted by age and size. The [guide](docs/ATIF.md) says what is kept and for how long. ([#162], [#163], [#164], [#165], [#166], [#170], [#171], [#172], [#173], [#174], [#175], [#176], [#177], [#178], [ADR 0162](docs/adr/0162-read-agent-runs-as-atif-2-events-logs-and-flag-them-from.md))
+- A page on [using harbormaster with other MCP clients](docs/CLIENTS.md). Only Claude Code has been used with it. ([#127])
+- A [security policy](SECURITY.md): how to report a vulnerability in private, and what is in scope. ([#147])
+
+### Fixed
+
+- On Turso, a slow checkpoint could make the server refuse requests with `database busy after 8 attempts`. Now they wait for it. A stop can take longer: it waits for a checkpoint at work, and up to about 40 seconds for a write that is stuck. ([#125], [ADR 0125](docs/adr/0125-checkpoints-and-other-work-on-turso-take-turns.md))
+- A Rust program that called the Turso store in a loop, with nothing else to await, could stop its own timers and other tasks. ([#118])
+- Several stores that upgraded one Turso file at once could fail with `table schema_version already exists`. ([#145])
+- On Postgres, a list of a big board or a backup could hold up other requests. ([#154], [ADR 0154](docs/adr/0154-long-reads-on-postgres-give-way-every-128-rows.md))
+- `task_claim` with `"ttl_seconds": null` takes the default instead of failing, and four tools no longer refuse the argument `wait_for_previous` that Gemini CLI adds. ([#128], [ADR 0086](docs/adr/0086-null-and-an-argument-a-client-adds.md))
+- A line that is not UTF-8 no longer stops `harbormaster-mcp`. ([#160])
+- `restore` works through a link to a database that is not there yet. A closed error output no longer makes `harbormaster` crash. A backup whose connection broke says so. ([#159])
+- A damaged Turso file gives a `cannot open` error that names it, instead of a crash. ([#161])
+- The dashboard refuses a malformed request head at once. ([#160])
+
+### Known limits
+
+- There is still no authentication: whoever reaches the server can also assign, cancel, reopen, unblock and change limits, and nothing records who did.
+- A link cannot be added after a task is made. A failed or cancelled blocker holds its tasks until it is reopened and done, or the link is removed.
+- `task_list` and `note_search` return everything they find, which on a big board is more than an agent can read.
+- A task whose agent died while holding it starts nobody in the waker.
+- A server started on a path with no database makes a new, empty board without a message.
+- The dashboard lists `waiting` and `cancelled` tasks under "Other".
+- No long run covered the waker or the log programs. The log programs have only run with a script in place of Claude Code.
+
+The [release notes](docs/release-0.2.0-alpha.3.md#known-limits) have the full list.
+
 ## [0.2.0-alpha.2] - 2026-12-26
 
 [Release notes](docs/release-0.2.0-alpha.2.md), with the upgrade steps, the known limits and what was not tested.
@@ -110,7 +171,8 @@ The first release, an experiment for people to try. It has no notes file; its [r
 - A licence: Apache License 2.0 with Anti-Hypocrite Exclusion. ([#23])
 - The four crates on crates.io. ([#33])
 
-[Unreleased]: https://github.com/oakprow-labs/harbormaster/compare/v0.2.0-alpha.2...gpullela/dev
+[Unreleased]: https://github.com/oakprow-labs/harbormaster/compare/v0.2.0-alpha.3...gpullela/dev
+[0.2.0-alpha.3]: https://github.com/oakprow-labs/harbormaster/compare/v0.2.0-alpha.2...v0.2.0-alpha.3
 [0.2.0-alpha.2]: https://github.com/oakprow-labs/harbormaster/compare/v0.2.0-alpha.1...v0.2.0-alpha.2
 [0.2.0-alpha.1]: https://github.com/oakprow-labs/harbormaster/compare/v0.1.0-alpha.1...v0.2.0-alpha.1
 [0.1.0-alpha.1]: https://github.com/oakprow-labs/harbormaster/releases/tag/v0.1.0-alpha.1
@@ -180,4 +242,54 @@ The first release, an experiment for people to try. It has no notes file; its [r
 [#107]: https://github.com/oakprow-labs/harbormaster/pull/107
 [#108]: https://github.com/oakprow-labs/harbormaster/pull/108
 [#110]: https://github.com/oakprow-labs/harbormaster/pull/110
+[#118]: https://github.com/oakprow-labs/harbormaster/pull/118
 [#119]: https://github.com/oakprow-labs/harbormaster/pull/119
+[#120]: https://github.com/oakprow-labs/harbormaster/pull/120
+[#125]: https://github.com/oakprow-labs/harbormaster/pull/125
+[#127]: https://github.com/oakprow-labs/harbormaster/pull/127
+[#128]: https://github.com/oakprow-labs/harbormaster/pull/128
+[#129]: https://github.com/oakprow-labs/harbormaster/pull/129
+[#130]: https://github.com/oakprow-labs/harbormaster/pull/130
+[#131]: https://github.com/oakprow-labs/harbormaster/pull/131
+[#134]: https://github.com/oakprow-labs/harbormaster/pull/134
+[#135]: https://github.com/oakprow-labs/harbormaster/pull/135
+[#136]: https://github.com/oakprow-labs/harbormaster/pull/136
+[#137]: https://github.com/oakprow-labs/harbormaster/pull/137
+[#138]: https://github.com/oakprow-labs/harbormaster/pull/138
+[#139]: https://github.com/oakprow-labs/harbormaster/pull/139
+[#140]: https://github.com/oakprow-labs/harbormaster/pull/140
+[#141]: https://github.com/oakprow-labs/harbormaster/pull/141
+[#142]: https://github.com/oakprow-labs/harbormaster/pull/142
+[#143]: https://github.com/oakprow-labs/harbormaster/pull/143
+[#144]: https://github.com/oakprow-labs/harbormaster/pull/144
+[#145]: https://github.com/oakprow-labs/harbormaster/pull/145
+[#146]: https://github.com/oakprow-labs/harbormaster/pull/146
+[#147]: https://github.com/oakprow-labs/harbormaster/pull/147
+[#151]: https://github.com/oakprow-labs/harbormaster/pull/151
+[#152]: https://github.com/oakprow-labs/harbormaster/pull/152
+[#153]: https://github.com/oakprow-labs/harbormaster/pull/153
+[#154]: https://github.com/oakprow-labs/harbormaster/pull/154
+[#155]: https://github.com/oakprow-labs/harbormaster/pull/155
+[#156]: https://github.com/oakprow-labs/harbormaster/pull/156
+[#157]: https://github.com/oakprow-labs/harbormaster/pull/157
+[#158]: https://github.com/oakprow-labs/harbormaster/pull/158
+[#159]: https://github.com/oakprow-labs/harbormaster/pull/159
+[#160]: https://github.com/oakprow-labs/harbormaster/pull/160
+[#161]: https://github.com/oakprow-labs/harbormaster/pull/161
+[#162]: https://github.com/oakprow-labs/harbormaster/pull/162
+[#163]: https://github.com/oakprow-labs/harbormaster/pull/163
+[#164]: https://github.com/oakprow-labs/harbormaster/pull/164
+[#165]: https://github.com/oakprow-labs/harbormaster/pull/165
+[#166]: https://github.com/oakprow-labs/harbormaster/pull/166
+[#167]: https://github.com/oakprow-labs/harbormaster/pull/167
+[#168]: https://github.com/oakprow-labs/harbormaster/pull/168
+[#169]: https://github.com/oakprow-labs/harbormaster/pull/169
+[#170]: https://github.com/oakprow-labs/harbormaster/pull/170
+[#171]: https://github.com/oakprow-labs/harbormaster/pull/171
+[#172]: https://github.com/oakprow-labs/harbormaster/pull/172
+[#173]: https://github.com/oakprow-labs/harbormaster/pull/173
+[#174]: https://github.com/oakprow-labs/harbormaster/pull/174
+[#175]: https://github.com/oakprow-labs/harbormaster/pull/175
+[#176]: https://github.com/oakprow-labs/harbormaster/pull/176
+[#177]: https://github.com/oakprow-labs/harbormaster/pull/177
+[#178]: https://github.com/oakprow-labs/harbormaster/pull/178
