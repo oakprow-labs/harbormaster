@@ -1,15 +1,16 @@
 //! The commands that connect to a server, against one with a list of tokens: the token they
 //! send comes from the file that `HARBORMASTER_TOKEN_FILE` names, and no output has it.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crewlog::{Store, connect};
-use harbormaster::{Access, Server, Tokens, WriterQueue};
+use crewlog::{Snapshot, Store, connect};
+use harbormaster::{Access, Server, Tokens, WriterQueue, backup};
+use serde_json::json;
 use tokio::runtime::Runtime;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster");
@@ -298,17 +299,116 @@ fn a_later_answer_that_repeats_the_token_is_not_shown_with_it() {
 fn a_peer_that_closes_without_an_answer_is_said_to_have_done_so() {
     let dir = Dir::new();
     let file = dir.token(PC);
+    for at in 0..3 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            BufReader::new(socket)
+                .read_line(&mut String::new())
+                .unwrap();
+        });
+        let said = fails(&commands(&addr, &dir.backup())[at], Some(&file));
+        assert!(said.contains("closed the connection"), "{said}");
+        assert!(said.contains("Nothing was changed"), "{said}");
+    }
+}
+
+#[test]
+fn an_answer_to_the_token_without_ok_gets_no_request() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    for answer in [r#"{"ok":false}"#, r#"{"ok":"true"}"#, "{}"] {
+        for at in 0..3 {
+            let (addr, rest) = peer(answer);
+            let said = fails(&commands(&addr, &dir.backup())[at], Some(&file));
+            assert!(said.contains("did not say ok"), "{said}");
+            assert_eq!(rest.join().unwrap(), "");
+            assert_eq!(dir.made(), [""; 0]);
+        }
+    }
+}
+
+/// An answer is read up to 8 KiB, so that a peer cannot make a command hold any amount.
+#[test]
+fn an_answer_to_the_token_that_is_too_long_is_not_taken() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let answer: &str = format!(r#"{{"ok":true,"more":"{}"}}"#, "x".repeat(8 * 1024)).leak();
+    for at in 0..3 {
+        let (addr, rest) = peer(answer);
+        let said = fails(&commands(&addr, &dir.backup())[at], Some(&file));
+        assert!(said.contains("not one of harbormaster"), "{said}");
+        let _ = rest.join();
+        assert_eq!(dir.made(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_bad_token_file_opens_no_connection() {
+    let dir = Dir::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    for args in commands(&addr, &dir.backup()) {
+        let said = fails(&args, Some(&dir.0.join("none")));
+        assert!(said.contains("cannot read the token file"), "{said}");
+        let seen = listener.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(seen, Err(ErrorKind::WouldBlock), "{args:?}");
+    }
+}
+
+/// A token that is written differently between quotes, as the file may hold any text.
+const ODD: &str = r#"pass word "q" long\x"#;
+
+/// A peer that takes any token and answers each later request with the next of `replies`.
+fn peer_that_accepts(replies: Vec<String>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         let (socket, _) = listener.accept().unwrap();
-        BufReader::new(socket)
-            .read_line(&mut String::new())
-            .unwrap();
+        let mut socket = BufReader::new(socket);
+        for reply in std::iter::once(r#"{"ok":true}"#.to_owned()).chain(replies) {
+            socket.read_line(&mut String::new()).unwrap();
+            writeln!(socket.get_mut(), "{reply}").unwrap();
+        }
     });
-    let said = fails(&["list-repos", &addr], Some(&file));
-    assert!(said.contains("closed the connection"), "{said}");
-    assert!(said.contains("Nothing was changed"), "{said}");
+    addr
+}
+
+#[test]
+fn a_warning_that_names_a_repo_does_not_show_the_token() {
+    let dir = Dir::new();
+    for token in [PC, ODD] {
+        let file = dir.token(token);
+        for name in [token.to_owned(), format!("a {token} b")] {
+            let repos = json!({"repos": [{"repo": name, "limit": 1, "claimed": 0}]});
+            let addr = peer_that_accepts(vec![repos.to_string(), r#"{"ok":true}"#.into()]);
+            let out = run(&["set-repo-limit", &addr, "web", "2"], Some(&file));
+            let said = String::from_utf8(out.stderr).unwrap();
+            assert!(out.status.success(), "{said}");
+            assert!(said.contains("[the token]"), "{said}");
+            assert!(!said.contains("pass"), "{said}");
+        }
+    }
+}
+
+/// An error of the backup reader quotes what it was sent: here the version in the first line.
+#[test]
+fn an_error_that_quotes_the_token_does_not_show_it() {
+    let dir = Dir::new();
+    let file = dir.token(ODD);
+    let header = backup::lines(&Snapshot::default(), 0)
+        .next()
+        .unwrap()
+        .unwrap();
+    let quoted = |text: &str| json!(text).to_string();
+    let header = header.replace(&quoted(env!("CARGO_PKG_VERSION")), &quoted(ODD));
+    let addr = peer_that_accepts(vec![format!("{header}x")]);
+    let said = fails(&["backup", &addr, &dir.backup()], Some(&file));
+    assert!(said.contains("[the token]"), "{said}");
+    assert!(!said.contains("pass"), "{said}");
+    assert_eq!(dir.made(), [""; 0]);
 }
 
 /// Neither program can take the reading of the file from the other without a new public
