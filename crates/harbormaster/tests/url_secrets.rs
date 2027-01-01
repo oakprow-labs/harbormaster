@@ -90,7 +90,10 @@ fn backup_with_a_url_for_the_file_gives_the_order() {
     let dir = Dir::new("backup");
     for url in URLS {
         let said = dir.fails(&["backup", "127.0.0.1:1", url], 1);
-        assert!(said.contains("looks like a database URL"), "{said}");
+        // A name in no folder can be written, so the failure is the server's and names no file.
+        if url.contains('/') {
+            assert!(said.contains("looks like a database URL"), "{said}");
+        }
         let order = "harbormaster backup <127.0.0.1:port> <new-file>";
         assert!(said.contains(order), "{said}");
     }

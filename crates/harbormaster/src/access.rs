@@ -2,8 +2,6 @@ use std::net::IpAddr;
 
 use crewlog::Error;
 
-use crate::shown::may_hold_password;
-
 /// Ranges an allowlist may name: loopback, RFC 1918, the shared address space
 /// mesh VPNs use (100.64.0.0/10), and the IPv6 equivalents.
 const PRIVATE: [(&str, u8); 8] = [
@@ -54,10 +52,12 @@ impl Access {
     /// Adds a CIDR range (`10.1.0.0/16`, `fd00::/8`). Only private ranges are
     /// accepted: a range that reaches public address space is refused.
     pub fn allow(mut self, cidr: &str) -> Result<Self, Error> {
+        // A list cut at its commas can leave any part of a database URL here.
+        let plain = |c: char| c.is_ascii_hexdigit() || ".:/".contains(c);
         let bad = |why: &str| {
-            Error::Config(match may_hold_password(cidr) {
-                true => format!("bad CIDR, not shown as it looks like a database URL: {why}"),
-                false => format!("bad CIDR {cidr:?}: {why}"),
+            Error::Config(match cidr.chars().all(plain) {
+                true => format!("bad CIDR {cidr:?}: {why}"),
+                false => format!("bad CIDR, not shown as it is no address/prefix: {why}"),
             })
         };
         let (addr, prefix) = cidr

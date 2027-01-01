@@ -55,20 +55,16 @@ fn bad_option(query: &str) -> Error {
 
 /// Whether `text` may have a password in it, so that no message may show it.
 fn may_hold_password(text: &str) -> bool {
-    // A drive such as `C:\` is no user name.
-    let text = match text.as_bytes() {
-        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => &text[2..],
-        _ => text,
-    };
-    let after_colon = |rest: &str| rest.contains('@') || rest.contains("%40");
-    text.contains("://")
-        || text.contains('?')
-        || text.contains("password=")
-        || text.starts_with("postgres:")
-        || text.starts_with("postgresql:")
+    // No drive letter is left out: `u:/...` can be a user name and a password.
+    let text = text.to_ascii_lowercase();
+    let schemes = ["postgres:", "postgresql:", "turso:", "sqlite:"];
+    ["://", "?", "password=", "%40"]
+        .iter()
+        .chain(&schemes)
+        .any(|mark| text.contains(mark))
         || text
             .split_once(':')
-            .is_some_and(|(_, rest)| after_colon(rest))
+            .is_some_and(|(_, rest)| rest.contains('@'))
 }
 
 /// The error without its text, which names the path and may repeat it in the reason.

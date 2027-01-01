@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::shown::{address, may_hold_password};
+use crate::shown::address;
 
 pub type Failure = Box<dyn Error>;
 
@@ -336,6 +336,20 @@ fn size(board: &Snapshot) -> String {
         1 => format!("{rows}, and 1 repo limit"),
         limits => format!("{rows}, and {limits} repo limits"),
     }
+}
+
+/// Whether `text` may have a password in it, so that no message may show it.
+fn may_hold_password(text: &str) -> bool {
+    // No drive letter is left out: `u:/...` can be a user name and a password.
+    let text = text.to_ascii_lowercase();
+    let schemes = ["postgres:", "postgresql:", "turso:", "sqlite:"];
+    ["://", "?", "password=", "%40"]
+        .iter()
+        .chain(&schemes)
+        .any(|mark| text.contains(mark))
+        || text
+            .split_once(':')
+            .is_some_and(|(_, rest)| rest.contains('@'))
 }
 
 /// A file's name as a message may show it.

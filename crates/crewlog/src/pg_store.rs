@@ -150,6 +150,24 @@ fn options(url: &str) -> Result<PgConnectOptions, Error> {
     })
 }
 
+/// The server's own reason for refusing a connection repeats the user, database and
+/// options of the URL, so a fixed text goes by its code instead.
+fn refused(e: sqlx::Error) -> Error {
+    let Some(server) = e.as_database_error() else {
+        return backend(e);
+    };
+    let code = server.code().unwrap_or_default();
+    let why = match &*code {
+        "28000" | "28P01" => "refused the login; check the user and password in the database URL",
+        "3D000" => "has no such database; check the database name in the URL",
+        "22023" | "42601" | "42704" => "refused an option in the database URL; check its options",
+        "42501" => "does not let this user connect to the database",
+        "53300" => "has too many connections",
+        _ => "refused the connection",
+    };
+    Error::Backend(format!("the server {why} (SQLSTATE {code})"))
+}
+
 fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
     Ok(Note {
         id: row.try_get(0)?,
@@ -292,7 +310,7 @@ impl PgStore {
             .acquire_timeout(Duration::from_secs(5))
             .connect_with(opts)
             .await
-            .map_err(backend)?;
+            .map_err(refused)?;
         Ok(Self {
             pool,
             holding: AtomicBool::new(false),
