@@ -271,7 +271,8 @@ impl Client {
     /// again, and nothing has been sent. It waits for nothing and takes no byte.
     ///
     /// It sees what the tokio runtime has been told of, so yield to the runtime first.
-    /// False is no promise: the server may close just afterwards.
+    /// False is no promise: the server may close just afterwards. It is also false while
+    /// bytes from the server wait to be read.
     pub fn is_closed_by_server(&self) -> bool {
         let stream: &TcpStream = self.reader.get_ref().as_ref();
         let mut byte = [0];
