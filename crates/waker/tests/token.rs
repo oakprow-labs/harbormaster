@@ -1,0 +1,359 @@
+//! The program against a server with a list of tokens: the token it sends comes from the
+//! file that `HARBORMASTER_TOKEN_FILE` names, and neither its output nor the agents it
+//! starts get it.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{sleep, spawn};
+use std::time::{Duration, Instant};
+
+use crewlog::{Store, connect};
+use harbormaster::{Access, Server, Tokens, WriterQueue};
+use harbormaster_client::{Client, NewTask, Task};
+use harbormaster_waker::rules::SWITCH_TASK;
+use tokio::runtime::Runtime;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster-waker");
+const VARIABLE: &str = "HARBORMASTER_TOKEN_FILE";
+const PC: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const WRONG: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+
+static DIRS: AtomicU32 = AtomicU32::new(0);
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        let n = DIRS.fetch_add(1, Ordering::SeqCst);
+        let name = format!("hm_waker_token_{}_{n}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(std::fs::canonicalize(dir).unwrap())
+    }
+
+    /// A file that only its user can read, as `new-token` makes it.
+    fn token(&self, content: &str) -> PathBuf {
+        let path = self.0.join("token");
+        std::fs::write(&path, content).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&path, mode).unwrap();
+        }
+        path
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_owned()
+    }
+
+    /// The path of a config with the session `pc/alice`, whose program runs this script
+    /// here.
+    fn config(&self, script: &str) -> String {
+        let dir = self.0.display();
+        let text = format!(
+            "poll-seconds = 2\n[pc/alice]\nprogram = /bin/sh\narg = -c\narg = {script}\n\
+             dir = {dir}\n"
+        );
+        std::fs::write(self.0.join("config"), text).unwrap();
+        self.path("config")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A server in this process, which goes on while the value lives.
+struct Running {
+    addr: String,
+    runtime: Runtime,
+}
+
+impl Running {
+    fn new(with_list: bool) -> Self {
+        let runtime = Runtime::new().unwrap();
+        let addr = runtime.block_on(async {
+            let db = connect("turso://:memory:").await.unwrap();
+            db.migrate().await.unwrap();
+            let mut access = Access::default();
+            if with_list {
+                let entry = Tokens::entry("pc", PC).unwrap();
+                access = access.with_tokens(Tokens::parse(&entry).unwrap());
+            }
+            let queue = WriterQueue::new(Arc::new(db));
+            let server = Server::bind_with("127.0.0.1:0", queue, access)
+                .await
+                .unwrap();
+            let addr = server.local_addr().to_string();
+            tokio::spawn(server.serve());
+            addr
+        });
+        Self { addr, runtime }
+    }
+
+    /// A client that a server with and without a list serves.
+    async fn client(&self) -> Client {
+        let mut client = Client::connect(self.addr.parse().unwrap()).await.unwrap();
+        client.authenticate(PC).await.unwrap();
+        client
+    }
+
+    fn switch(&self) -> Option<Task> {
+        self.runtime.block_on(async {
+            let mut client = self.client().await;
+            client.get_task(SWITCH_TASK).await.unwrap()
+        })
+    }
+
+    fn task_for_alice(&self) {
+        self.runtime.block_on(async {
+            let mut client = self.client().await;
+            let mut task = NewTask::new("t1", "T", "pc/eve");
+            task.assignee = Some("pc/alice".into());
+            client.create_task(&task).await.unwrap();
+        });
+    }
+}
+
+fn waker(args: &[&str], token_file: Option<&Path>) -> Command {
+    let mut command = Command::new(PROGRAM);
+    command
+        .args(args)
+        .env_remove(VARIABLE)
+        .env_remove("HARBORMASTER_WAKER_SESSION")
+        .stdin(Stdio::null());
+    if let Some(file) = token_file {
+        command.env(VARIABLE, file);
+    }
+    command
+}
+
+fn hides_the_tokens(said: &str) {
+    for token in [PC, WRONG] {
+        assert!(!said.contains(&token[..8]), "{said}");
+    }
+}
+
+/// Runs one command to its end: whether it went well, and all that it said.
+fn command(args: &[&str], token_file: Option<&Path>) -> (bool, String) {
+    let out = waker(args, token_file).output().unwrap();
+    let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    hides_the_tokens(&said);
+    (out.status.success(), said)
+}
+
+fn well(args: &[&str], token_file: &Path) -> String {
+    let (well, said) = command(args, Some(token_file));
+    assert!(well, "{args:?}: {said}");
+    said
+}
+
+#[test]
+fn the_switch_commands_work_with_the_token() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    for with_list in [true, false] {
+        let server = Running::new(with_list);
+        well(&["switch-on", &server.addr], &file);
+        let switch = server.switch().unwrap();
+        assert_eq!(switch.state, "open");
+        assert_eq!(switch.created_by.as_deref(), Some("harbormaster-waker"));
+        well(&["stop", &server.addr], &file);
+        assert_eq!(server.switch().unwrap().state, "cancelled");
+        well(&["switch-on", &server.addr], &file);
+        assert_eq!(server.switch().unwrap().state, "open");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_commands_that_read_the_board_work_with_the_token() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let server = Running::new(true);
+    let (addr, config, folder) = (&server.addr, dir.config("true"), dir.path(""));
+    well(&["switch-on", addr], &file);
+    server.task_for_alice();
+    let said = well(&["status", addr, &config, &folder], &file);
+    assert!(said.contains("the switch on the board: on"), "{said}");
+    let said = well(&["run", "--dry-run", addr, &config, &folder], &file);
+    assert!(said.contains("pc/alice: would be started"), "{said}");
+    well(&["start", addr, &folder], &file);
+    well(&["stop", "--now", addr, &folder], &file);
+    assert_eq!(server.switch().unwrap().state, "cancelled");
+}
+
+#[test]
+fn a_missing_or_wrong_token_fails_every_command_and_changes_nothing() {
+    let dir = Dir::new();
+    let right = dir.token(PC);
+    let server = Running::new(true);
+    well(&["switch-on", &server.addr], &right);
+    let other = Dir::new();
+    let wrong = other.token(WRONG);
+    let (addr, config, folder) = (&server.addr, dir.config("true"), dir.path(""));
+    let mut commands = vec![
+        vec!["stop", addr.as_str()],
+        vec!["switch-on", addr.as_str()],
+    ];
+    if cfg!(unix) {
+        commands.push(vec!["status", addr, &config, &folder]);
+        commands.push(vec!["run", "--dry-run", addr, &config, &folder]);
+        commands.push(vec!["start", addr, &folder]);
+    }
+    let none = other.0.join("none");
+    for (token_file, expected) in [
+        (
+            None,
+            "the server needs a token: set HARBORMASTER_TOKEN_FILE",
+        ),
+        (Some(wrong.as_path()), "did not accept the token"),
+        (Some(none.as_path()), "cannot read the token file"),
+        (Some(Path::new(PC)), "cannot read the token file"),
+    ] {
+        for args in &commands {
+            let (well, said) = command(args, token_file);
+            assert!(!well, "{args:?}: {said}");
+            assert!(said.contains(expected), "{args:?}: {said}");
+        }
+    }
+    assert_eq!(server.switch().unwrap().state, "open");
+}
+
+/// A `run` that goes on until the value is dropped. Its log is the file `said`.
+struct Run(Child);
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // Asked first, so that it ends its runs.
+        #[cfg(unix)]
+        let _ = Command::new("kill").arg(self.0.id().to_string()).status();
+        #[cfg(not(unix))]
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `run` in the folder above `dir`, with the state and the log in `dir`.
+#[cfg(unix)]
+fn run(server: &str, config: &str, token_file: Option<&Path>, dir: &Dir) -> Run {
+    let said = std::fs::File::create(dir.0.join("said")).unwrap();
+    let mut command = waker(&["run", server, config, &dir.path("")], token_file);
+    command.current_dir(dir.0.parent().unwrap()).stderr(said);
+    Run(command.spawn().unwrap())
+}
+
+#[cfg(unix)]
+fn until(what: &str, is_so: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !is_so() {
+        assert!(Instant::now() < deadline, "waited too long for {what}");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+/// The agent's `harbormaster-mcp` needs the path of the file, from whatever folder the
+/// agent starts in, and never the token.
+#[cfg(unix)]
+#[test]
+fn an_agent_gets_the_whole_path_of_the_token_file_and_not_the_token() {
+    let (dir, work) = (Dir::new(), Dir::new());
+    let file = dir.token(PC);
+    let server = Running::new(true);
+    well(&["switch-on", &server.addr], &file);
+    server.task_for_alice();
+    // From the folder where the waker starts. The agent starts in `work`.
+    let relative = Path::new(dir.0.file_name().unwrap()).join("token");
+    let config = work.config("echo $0 $@ > args; env > env.part; mv env.part env");
+    let waker = run(&server.addr, &config, Some(&relative), &dir);
+    until("the agent", || !work.read("env").is_empty());
+    drop(waker);
+    let env = work.read("env");
+    let expected = format!("{VARIABLE}={}", dir.path("token"));
+    assert!(env.lines().any(|line| line == expected), "{env}");
+    hides_the_tokens(&env);
+    hides_the_tokens(&work.read("args"));
+    hides_the_tokens(&dir.read("said"));
+}
+
+#[cfg(unix)]
+#[test]
+fn without_the_variable_an_agent_has_none() {
+    let dir = Dir::new();
+    let server = Running::new(false);
+    let (well, said) = command(&["switch-on", &server.addr], None);
+    assert!(well, "{said}");
+    server.task_for_alice();
+    let config = dir.config("env > env.part; mv env.part env");
+    let waker = run(&server.addr, &config, None, &dir);
+    until("the agent", || !dir.read("env").is_empty());
+    drop(waker);
+    assert!(!dir.read("env").contains(VARIABLE));
+}
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// Answers the first line of each connection with `reply` and closes it, keeping the lines.
+fn peer(reply: &str) -> (String, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let seen = Seen::default();
+    let (kept, reply) = (Arc::clone(&seen), reply.to_owned());
+    spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            kept.lock().unwrap().push(line.trim_end().to_owned());
+            let _ = writeln!(stream.get_mut(), "{reply}");
+        }
+    });
+    (addr, seen)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_running_waker_says_a_refused_token_once_and_waits_longer() {
+    let dir = Dir::new();
+    let file = dir.token(WRONG);
+    let (addr, seen) = peer(r#"{"error":"no","code":"unauthorized"}"#);
+    let config = dir.config("true");
+    let waker = run(&addr, &config, Some(&file), &dir);
+    until("a second try", || seen.lock().unwrap().len() >= 2);
+    let begun = Instant::now();
+    // The second wait is twice the first, which was 4 seconds.
+    until("a third try", || seen.lock().unwrap().len() >= 3);
+    assert!(begun.elapsed() >= Duration::from_secs(7));
+    drop(waker);
+    let said = dir.read("said");
+    assert_eq!(
+        said.matches("did not accept the token").count(),
+        1,
+        "{said}"
+    );
+    hides_the_tokens(&said);
+    let sent = format!(r#"{{"op":"authenticate","token":"{WRONG}"}}"#);
+    assert!(seen.lock().unwrap().iter().all(|line| *line == sent));
+}
+
+#[test]
+fn an_answer_that_repeats_the_token_is_said_without_it() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let (addr, _) = peer(&format!(r#"{{"error":"heard {PC}"}}"#));
+    let (well, said) = command(&["stop", &addr], Some(&file));
+    assert!(!well, "{said}");
+    assert!(said.contains("heard [the token]"), "{said}");
+}
