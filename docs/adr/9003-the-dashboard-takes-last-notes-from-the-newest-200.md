@@ -22,7 +22,7 @@ This covers the column on the page and the request that gives it every task's la
 - **Index:** `notes_last_by_task`, made at the start without a new schema number. On Postgres the server's account must own `notes` at that first start, and writes wait while the index is built. Rejected: a numbered schema step.
 - **"not known"** if the notes do not come within 2 seconds, and the tasks are shown without them. Rejected: holding the page until they come.
 - **No column for when a task was made.** Rejected: a "Created" column.
-- **The word "none"** for a task without a note.
+- **The word "none"** for a task without a note. An empty cell was rejected: it looks like a part of the page that did not load.
 - **A server without the request** is asked for the newest 200 notes instead. Rejected: "not known" for every task of such a server.
 - **No agent tool.** `task_notes` gives the notes of a task. Rejected: a tool for this request.
 

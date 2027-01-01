@@ -14,6 +14,7 @@ Two things must stay: a backup is one moment of the board while others write, so
 - The temporary file can be read only by its owner. On Unix it loses its name as soon as it is open, and on Windows it goes away when it is closed. A kill on Unix between the opening and the loss of the name can leave an empty file. It is in the system's directory for temporary files (`TMPDIR` on Unix), where Turso already puts the notes of a large board while it sorts them.
 - The rows are written where a slow disk holds up nobody: on Turso on the thread that reads them, and on Postgres 16 at a time on threads of the store's own.
 - If the system gives no thread, the rows are written, and the file is sent, where that was asked for, as a long read does ([ADR 0089](0089-long-reads-on-their-own-threads.md)).
+- A backup fails and names the task if somebody set a task to `waiting` by hand, as no restore takes such a file. Rejected: a backup that looks good until it is needed.
 - The links are read apart from the tasks, and each task gets its own by its id as it comes. They are all in memory meanwhile, but they are only ids.
 
 **Restore**

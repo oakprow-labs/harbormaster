@@ -128,7 +128,8 @@ Whoever has their own `Store` in Rust must add `insert_failure`, `get_failure`,
 
 ## Consequences
 
-- `0.2.0-alpha.2`, `0.2.0-alpha.3` and every other build that knows schema 6 refuse an upgraded database, with
+- `0.2.0-alpha.2`, `0.2.0-alpha.3` and every other build that reads the schema number and knows only
+  a lower one refuse an upgraded database, with
   the message of ADR 0059, and a backup file with schema 7. `0.1.0-alpha.1`,
   `0.1.0-rc.1` and `0.2.0-alpha.1` do not read the schema number: they still serve an
   upgraded database, and must not be started on it.

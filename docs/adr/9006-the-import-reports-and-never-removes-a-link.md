@@ -28,7 +28,7 @@ This covers the reader of a plan file and the command.
 - **One plan for each board.** The maker and the ID are all that a later run knows its tasks by. Rejected: a name of the plan in the id or the maker.
 - **No repo,** so these tasks count against no limit of a repo and are shown no lessons. Rejected: one repo for all, as an argument; it can be added for new tasks.
 - **It reports and repairs little:** a changed text becomes a note, and no link of an existing task is added or removed. Anything reported makes the command exit 1, after the other items went in.
-- **A ticked item counts as finished,** also if its task is `cancelled`. A new task that depends on it is ready at once. A task that already waits for it goes on waiting, and is reported until somebody removes the link.
+- **A ticked item counts as finished** if it has no task, or its task is `done` or `cancelled`. A new task that depends on it is then ready at once, and a task that already waits for a cancelled one goes on waiting and is reported until somebody removes the link. While the item's own task goes on, the item is reported and does not count as finished.
 
 ## Rejected
 
