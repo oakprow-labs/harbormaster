@@ -139,6 +139,17 @@ fn backend(e: sqlx::Error) -> Error {
     Error::Backend(e.to_string())
 }
 
+/// sqlx's own reason can repeat a part of the URL, so it is not shown.
+fn options(url: &str) -> Result<PgConnectOptions, Error> {
+    url.parse().map_err(|_: sqlx::Error| {
+        Error::Backend(
+            "the database URL cannot be read; check its port, its options and its \
+             percent-encoding"
+                .into(),
+        )
+    })
+}
+
 fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
     Ok(Note {
         id: row.try_get(0)?,
@@ -253,8 +264,7 @@ fn claims(row: &PgRow) -> Result<Claims, sqlx::Error> {
 impl PgStore {
     /// Connects to the database in `url` (for example `postgres://user@host/db`).
     pub async fn open(url: &str) -> Result<Self, Error> {
-        let opts: PgConnectOptions = url.parse().map_err(backend)?;
-        Self::with_options(opts).await
+        Self::with_options(options(url)?).await
     }
 
     /// Like [`open`](Self::open), but creates `schema` and keeps every table in it.
@@ -273,8 +283,7 @@ impl PgStore {
         .execute(&admin.pool)
         .await
         .map_err(backend)?;
-        let opts: PgConnectOptions = url.parse().map_err(backend)?;
-        Self::with_options(opts.options([("search_path", schema)])).await
+        Self::with_options(options(url)?.options([("search_path", schema)])).await
     }
 
     async fn with_options(opts: PgConnectOptions) -> Result<Self, Error> {

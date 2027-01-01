@@ -35,8 +35,16 @@ async fn main() -> ExitCode {
 
 /// An address, not a name: DNS must not decide where the page listens or what it reads.
 fn address(arg: &str) -> Result<SocketAddr, String> {
-    arg.parse()
-        .map_err(|_| format!("{arg:?} is not an address with a port, such as 127.0.0.1:7878"))
+    arg.parse().map_err(|_| {
+        // Only what can be no database URL, and no part of one, is shown.
+        let port = arg.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
+        let url = arg.contains(['@', '/', '?', '=']) || port.is_some_and(|port| port.is_err());
+        let given = match url {
+            true => "an argument".into(),
+            false => format!("{arg:?}"),
+        };
+        format!("{given} is not an address with a port, such as 127.0.0.1:7878")
+    })
 }
 
 async fn run(server: SocketAddr, listen: SocketAddr) -> io::Result<()> {

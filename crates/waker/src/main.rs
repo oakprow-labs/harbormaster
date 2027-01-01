@@ -34,7 +34,14 @@ async fn main() -> ExitCode {
     match command(&args).await {
         Some(Ok(())) => ExitCode::SUCCESS,
         Some(Err(e)) => {
-            say(&e.to_string());
+            // An error can name any argument that is a file or a folder.
+            let secret = args.iter().any(|a| may_hold_password(&a.to_string_lossy()));
+            say(&match secret {
+                true => "an argument looks like a database URL, which no command here takes; \
+                         the reason is not shown"
+                    .into(),
+                false => e.to_string(),
+            });
             ExitCode::FAILURE
         }
         None => {
@@ -105,11 +112,35 @@ async fn command(args: &[OsString]) -> Option<Answer> {
     })
 }
 
+/// Whether `text` may have a password in it, so that no message may show it.
+fn may_hold_password(text: &str) -> bool {
+    // A drive such as `C:\` is no user name.
+    let text = match text.as_bytes() {
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => &text[2..],
+        _ => text,
+    };
+    let after_colon = |rest: &str| rest.contains('@') || rest.contains("%40");
+    text.contains("://")
+        || text.contains('?')
+        || text.contains("password=")
+        || text.starts_with("postgres:")
+        || text.starts_with("postgresql:")
+        || text
+            .split_once(':')
+            .is_some_and(|(_, rest)| after_colon(rest))
+}
+
 /// An address, not a name: DNS must not decide who can start agents here.
 fn address(text: &str) -> Option<SocketAddr> {
     let address = text.parse().ok();
     if address.is_none() {
-        say(&format!("{text:?} is not an address with a port"));
+        let port = text.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
+        let url = text.contains(['@', '/', '?', '=']) || port.is_some_and(|port| port.is_err());
+        let given = match url {
+            true => "the server argument".into(),
+            false => format!("{text:?}"),
+        };
+        say(&format!("{given} is not an address with a port"));
     }
     address
 }

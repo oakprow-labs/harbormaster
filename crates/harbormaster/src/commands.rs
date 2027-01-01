@@ -13,6 +13,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use crate::shown::{address, may_hold_password};
+
 pub type Failure = Box<dyn Error>;
 
 const CONNECT: Duration = Duration::from_secs(5);
@@ -24,6 +26,12 @@ pub const SILENCE: Duration = Duration::from_secs(60);
 /// The file has another name until it is whole, on disk and checked, so a file called
 /// `file` is a good backup wherever this stops.
 pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
+    let order = "harbormaster backup <127.0.0.1:port> <new-file>";
+    let done = back_up(addr, file).await;
+    done.map_err(|e| with_order(e, file, order))
+}
+
+async fn back_up(addr: &str, file: &Path) -> Result<(), Failure> {
     if file.symlink_metadata().is_ok() {
         return Err(exists(file));
     }
@@ -32,7 +40,7 @@ pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
         ErrorKind::AlreadyExists => format!(
             "{} is in the way: another backup is writing it, or one was stopped; if none is \
              running, remove it",
-            partial.display()
+            name(&partial)
         ),
         _ => cannot_write(&partial, &e),
     })?;
@@ -49,12 +57,18 @@ pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
         let _ = fs::remove_file(&partial);
     }
     let board = result?.snapshot;
-    say(&format!("backed up {} to {}", size(&board), file.display()));
+    say(&format!("backed up {} to {}", size(&board), name(file)));
     Ok(())
 }
 
 /// Puts the board in `file` in the empty database at `url`, after checking all of the file.
 pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
+    let order = "harbormaster restore <file> <database-url>";
+    let done = restore_from(file, url).await;
+    done.map_err(|e| with_order(e, file, order))
+}
+
+async fn restore_from(file: &Path, url: &str) -> Result<(), Failure> {
     let backup = read(file)?;
     if let Some(ahead) = seconds_ahead(&backup, now()) {
         warn(&format!(
@@ -108,7 +122,7 @@ async fn restore_to_turso_file(
         let built = building.file();
         let db = fill(backup, &target.url_of(&built)).await?;
         let Db::Turso(store) = &db else {
-            return Err(format!("{url:?} is not a Turso database").into());
+            return Err("the database URL does not name a Turso database".into());
         };
         store.checkpoint().await?;
         drop(db);
@@ -118,7 +132,7 @@ async fn restore_to_turso_file(
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",
-            link.display()
+            name(link)
         )
         .into());
     }
@@ -155,7 +169,7 @@ fn behind_links(path: &Path) -> PathBuf {
 fn finish(built: &Path) -> Result<(), Failure> {
     for log in logs(built) {
         if fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
-            return Err(format!("{} still has rows after a checkpoint", log.display()).into());
+            return Err(format!("{} still has rows after a checkpoint", name(&log)).into());
         }
     }
     OpenOptions::new()
@@ -221,7 +235,7 @@ impl Building {
     fn with_lock(path: &Path, lock: File) -> Result<Self, Failure> {
         let dir = building_dir(path);
         let cannot = |e: io::Error| cannot_write(&dir, &e);
-        let running = || format!("another restore into {} is running", path.display());
+        let running = || format!("another restore into {} is running", name(path));
         lock.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => running(),
             TryLockError::Error(e) => cannot(e),
@@ -324,12 +338,28 @@ fn size(board: &Snapshot) -> String {
     }
 }
 
+/// A file's name as a message may show it.
+fn name(file: &Path) -> String {
+    match may_hold_password(&file.to_string_lossy()) {
+        true => "a file whose name looks like a database URL".into(),
+        false => file.display().to_string(),
+    }
+}
+
+/// A database URL where the file belongs is most often the arguments swapped.
+fn with_order(e: Failure, file: &Path, order: &str) -> Failure {
+    match may_hold_password(&file.to_string_lossy()) {
+        true => format!("{e}; the order is {order}").into(),
+        false => e,
+    }
+}
+
 fn exists(file: &Path) -> Failure {
-    format!("{} already exists and is not overwritten", file.display()).into()
+    format!("{} already exists and is not overwritten", name(file)).into()
 }
 
 fn cannot_write(file: &Path, e: &io::Error) -> String {
-    format!("cannot write {}: {e}", file.display())
+    format!("cannot write {}: {e}", name(file))
 }
 
 fn with_ending(file: &Path, ending: &str) -> PathBuf {
@@ -348,7 +378,7 @@ fn create(file: &Path) -> io::Result<File> {
 }
 
 fn read(file: &Path) -> Result<Backup, Failure> {
-    let input = File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let input = File::open(file).map_err(|e| format!("cannot read {}: {e}", name(file)))?;
     Ok(backup::read(BufReader::new(input))?)
 }
 
@@ -357,7 +387,7 @@ pub async fn reach(addr: &str) -> Result<TcpStream, Failure> {
         .await
         .map_err(|_| "no answer".to_owned())
         .and_then(|c| c.map_err(|e| e.to_string()))
-        .map_err(|e| format!("cannot reach {addr}: {e}").into())
+        .map_err(|e| format!("cannot reach {}: {e}", address(addr)).into())
 }
 
 pub fn silent() -> Failure {
@@ -434,7 +464,7 @@ fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
             format!(
                 "{} is whole, but its directory could not be synced: {e}; a power loss could \
                  still remove the file",
-                file.display()
+                name(file)
             )
         })?;
     }
@@ -455,7 +485,7 @@ fn check_no_old_log(link: &Path, database: &Path) -> Result<(), Failure> {
         if old.exists() {
             return Err(format!(
                 "{} is left from another database; move it away first",
-                old.display()
+                name(&old)
             )
             .into());
         }

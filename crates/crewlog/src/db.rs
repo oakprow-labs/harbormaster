@@ -5,6 +5,8 @@ use crate::{
     CheckpointTask, Created, Error, NewTask, Note, PgStore, Repo, Snapshot, Store, Task, TursoStore,
 };
 
+const SCHEMES: &str = "turso://, sqlite://, postgres:// or postgresql://";
+
 /// A store opened from a URL; see [`connect`].
 pub enum Db {
     Turso(TursoStore),
@@ -14,30 +16,84 @@ pub enum Db {
 /// Opens the backend a URL names: `turso://path` or `sqlite://path` for Turso.
 /// `postgres://...` opens Postgres. `turso://path?mvcc` creates or opens a database in MVCC mode.
 pub async fn connect(url: &str) -> Result<Db, Error> {
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or_else(|| Error::Config(format!("missing scheme in {url:?}")))?;
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| {
+        Error::Config(format!(
+            "the database URL has no scheme; it starts with {SCHEMES}"
+        ))
+    })?;
     if cfg!(windows) && matches!(scheme, "turso" | "sqlite") {
         check_drive_letter(scheme, rest)?;
     }
     match scheme {
-        "turso" | "sqlite" => match rest.rsplit_once('?') {
-            Some((path, "mvcc")) => Ok(Db::Turso(TursoStore::open_mvcc(path).await?)),
-            Some((_, query)) => Err(Error::Config(format!("unknown URL option {query:?}"))),
-            None => Ok(Db::Turso(TursoStore::open(rest).await?)),
-        },
+        "turso" | "sqlite" => {
+            let (path, opened) = match rest.rsplit_once('?') {
+                Some((path, "mvcc")) => (path, TursoStore::open_mvcc(path).await),
+                Some((_, query)) => return Err(bad_option(query)),
+                None => (rest, TursoStore::open(rest).await),
+            };
+            opened
+                .map(Db::Turso)
+                .map_err(|e| match may_hold_password(path) {
+                    true => without_path(e),
+                    false => e,
+                })
+        }
         "postgres" | "postgresql" => Ok(Db::Postgres(PgStore::open(url).await?)),
-        other => Err(Error::Config(format!("unknown scheme {other:?}"))),
+        _ => Err(Error::Config(format!(
+            "the database URL has an unknown scheme; it starts with {SCHEMES}"
+        ))),
+    }
+}
+
+/// An unknown option is not shown: it may be a password.
+fn bad_option(query: &str) -> Error {
+    Error::Config(match query.split_once('=') {
+        Some(("mvcc", _)) => "the URL option mvcc takes no value".into(),
+        _ => "unknown URL option; the only one is ?mvcc".into(),
+    })
+}
+
+/// Whether `text` may have a password in it, so that no message may show it.
+fn may_hold_password(text: &str) -> bool {
+    // A drive such as `C:\` is no user name.
+    let text = match text.as_bytes() {
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => &text[2..],
+        _ => text,
+    };
+    let after_colon = |rest: &str| rest.contains('@') || rest.contains("%40");
+    text.contains("://")
+        || text.contains('?')
+        || text.contains("password=")
+        || text.starts_with("postgres:")
+        || text.starts_with("postgresql:")
+        || text
+            .split_once(':')
+            .is_some_and(|(_, rest)| after_colon(rest))
+}
+
+/// The error without its text, which names the path and may repeat it in the reason.
+fn without_path(e: Error) -> Error {
+    let why = "cannot open the database: its path looks like a database URL with a password, \
+               so neither the path nor the reason is shown"
+        .to_owned();
+    match e {
+        Error::Backend(_) => Error::Backend(why),
+        Error::Config(_) => Error::Config(why),
+        other => other,
     }
 }
 
 /// `turso:///C:/...` is not a file on Windows: the path would start with a slash.
 fn check_drive_letter(scheme: &str, rest: &str) -> Result<(), Error> {
     match rest.strip_prefix('/') {
-        Some(path) if matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) => {
-            Err(Error::Config(format!(
-                "a Windows path goes straight after the two slashes: {scheme}://{path}"
-            )))
+        Some(path) if matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) =>
+        {
+            let right = "a Windows path goes straight after the two slashes";
+            let plain = path.strip_suffix("?mvcc").unwrap_or(path);
+            Err(Error::Config(match may_hold_password(plain) {
+                true => format!("{right}, with no slash before the drive letter"),
+                false => format!("{right}: {scheme}://{path}"),
+            }))
         }
         _ => Ok(()),
     }

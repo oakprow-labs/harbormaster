@@ -10,6 +10,7 @@ use tokio::time::timeout;
 
 use crate::commands::{Failure, SILENCE, broke, reach, say, silent, warn};
 use crate::hint::{self, word};
+use crate::shown::address;
 
 #[derive(Deserialize)]
 struct Repo {
@@ -25,10 +26,17 @@ pub fn limit(text: &str) -> Result<Option<i64>, String> {
     }
     match text.parse() {
         Ok(limit) if limit >= 0 => Ok(Some(limit)),
-        _ => Err(format!(
-            "a limit is `none` or a number from 0 to {}, not {text:?}",
-            i64::MAX
-        )),
+        _ => {
+            // A limit has none of these, and a URL or a part of one does.
+            let given = match text.contains([':', '@', '/', '?', '=']) {
+                true => "what looks like a database URL".into(),
+                false => format!("{text:?}"),
+            };
+            let max = i64::MAX;
+            Err(format!(
+                "a limit is `none` or a number from 0 to {max}, not {given}"
+            ))
+        }
     }
 }
 
@@ -119,7 +127,7 @@ impl<'a> Server<'a> {
     }
 
     fn is_another(&self) -> Failure {
-        format!("{} is not a harbormaster server", self.addr).into()
+        format!("{} is not a harbormaster server", address(self.addr)).into()
     }
 }
 
