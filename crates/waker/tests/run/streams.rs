@@ -1,6 +1,6 @@
 //! Keeping the stream of a run, within limits.
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::net::SocketAddr;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::time::Duration;
 use harbormaster_waker::run::{End, RunError};
 use serde_json::Value;
 
-use crate::place::{Folder, Waker, board, config, shell, task, until};
+use crate::place::{Folder, Waker, board, config, is_running, shell, task, until};
 use crate::restart::Program;
 
 const MIB: u64 = 1 << 20;
@@ -110,6 +110,8 @@ async fn long_lines_stay_whole_with_errors_in_between() {
     assert_eq!(state.read(&state.names("output-")[0]), errors);
 }
 
+/// On macOS `/dev/fd/0` is not the same file as the one it was opened from, for `test -ef`.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_input_of_the_agent_is_still_the_locked_file() {
     let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
@@ -122,6 +124,64 @@ async fn the_input_of_the_agent_is_still_the_locked_file() {
     let stream = run_folder(&streams, "pc_alice-").join("stream.jsonl");
     let said = fs::read_to_string(stream).unwrap();
     assert_eq!(said, "locked\npipe\nsocket\nclosed\n");
+}
+
+#[tokio::test]
+async fn an_agent_with_a_stream_has_a_pipe_a_socket_and_no_other_open_file() {
+    let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+    let script = "[ -p /dev/fd/1 ] && echo pipe; [ -S /dev/fd/2 ] && echo socket; \
+                  [ -e /dev/fd/3 ] || echo closed";
+    one_run(&streams, &work, &state, script).await;
+    let stream = run_folder(&streams, "pc_alice-").join("stream.jsonl");
+    assert_eq!(
+        fs::read_to_string(stream).unwrap(),
+        "pipe\nsocket\nclosed\n"
+    );
+}
+
+/// Its waker is dead, so only the agent can have the lock. It has it as its input and
+/// nowhere else: the lock is gone as soon as the agent, which goes on, lets go of its input.
+#[tokio::test]
+async fn the_lock_of_a_run_is_held_by_the_input_of_its_agent_alone() {
+    let waits = |name| format!("while [ -e $PWD ] && [ ! -e {name} ]; do sleep 0.1; done");
+    let script = format!(
+        "echo $$ > pid; {}; read -r line; echo \"$line\" > line; exec < /dev/null; \
+         touch let-go; {}",
+        waits("read"),
+        waits("go")
+    );
+    for has_stream in [false, true] {
+        let (server, mut client) = board().await;
+        let (streams, work, state) = (Folder::new(), Folder::new(), Folder::new());
+        let session = if has_stream {
+            streamed("pc/alice", &work, &script)
+        } else {
+            shell("pc/alice", &work, &script)
+        };
+        let program = Program::start(server, &keeping(&streams.0, &session), &state);
+        task(&mut client, "t1", "pc/alice").await;
+        until("the agent", || work.lines("pid") == 1).await;
+        program.kill();
+        assert_eq!(streams.names("").len(), usize::from(has_stream));
+
+        let path = state.0.join(&state.names("run-")[0]);
+        fs::write(&path, "only in this file\n").unwrap();
+        let second = File::open(path).unwrap();
+        let taken = second.try_lock();
+        assert!(matches!(taken, Err(TryLockError::WouldBlock)), "{taken:?}");
+
+        work.write("read", "");
+        until("the agent without its input", || {
+            work.0.join("let-go").exists()
+        })
+        .await;
+        assert_eq!(work.read("line"), "only in this file\n");
+        until("the free lock", || second.try_lock().is_ok()).await;
+        let pid = work.0.join("pid");
+        assert!(is_running(&pid));
+        work.write("go", "");
+        until("the end of the agent", || !is_running(&pid)).await;
+    }
 }
 
 #[tokio::test]

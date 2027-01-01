@@ -603,16 +603,98 @@ pub(crate) async fn can_end_groups() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
     use tokio::time::timeout;
 
-    use super::{Files, Run, ask_waker_to_end, seconds};
+    use super::{Files, Run, WAIT_FOR_THE_WORD, WAIT_WITH_A_STREAM, ask_waker_to_end, seconds};
     #[cfg(target_os = "linux")]
     use super::{STREAM, keep};
     use crate::config::Config;
     use crate::rules::Start;
     use crate::streams::RunStream;
+
+    /// The shells that `/bin/sh` can be and that a test can count on.
+    const SHELLS: [&[&str]; 3] = [&["/bin/sh"], &["bash"], &["bash", "--posix"]];
+
+    /// Bash 3.2, the `/bin/sh` of macOS, ends with 1 if the system cannot start a program
+    /// that is there, and goes on after it only with `execfail`. Newer ones give 127.
+    const OLD_BASH: &str = "exec() { echo \"$1: bad interpreter\" >&2; \
+                            shopt -q execfail && return 1; exit 1; }\n";
+
+    /// Runs this text as the waker does, and gives the exit code and all that was printed.
+    fn wait_and_run(shell: &[&str], text: &str, word: &str, program: &[&str]) -> (i32, String) {
+        let (mut ours, theirs) = UnixStream::pair().unwrap();
+        ours.write_all(word.as_bytes()).unwrap();
+        ours.shutdown(Shutdown::Write).unwrap();
+        let output = std::process::Command::new(shell[0])
+            .args(&shell[1..])
+            .args(["-c", text, "sh"])
+            .args(program)
+            .stdin(OwnedFd::from(theirs))
+            .stderr(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let mut said = String::from_utf8(output.stdout).unwrap();
+        ours.read_to_string(&mut said).unwrap();
+        (output.status.code().unwrap(), said)
+    }
+
+    #[test]
+    fn a_program_that_no_shell_can_start_ends_with_126_or_127_and_a_reason() {
+        let name = format!("harbormaster-waker-no-shell-{}", std::process::id());
+        let agent = std::env::temp_dir().join(name);
+        std::fs::write(&agent, "#!/nowhere/shell\n").unwrap();
+        std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o700)).unwrap();
+        let mut ends = Vec::new();
+        for text in [WAIT_FOR_THE_WORD, WAIT_WITH_A_STREAM] {
+            let old = format!("{OLD_BASH}{text}");
+            let shells = SHELLS.map(|shell| (shell, text));
+            for (shell, text) in shells.into_iter().chain([(SHELLS[1], &*old)]) {
+                let (code, said) = wait_and_run(shell, text, "go\n", &[agent.to_str().unwrap()]);
+                ends.push((shell, text.to_owned(), code, said));
+            }
+        }
+        std::fs::remove_file(&agent).unwrap();
+        for (shell, text, code, said) in ends {
+            assert!(matches!(code, 126 | 127), "{shell:?} {code}: {text}");
+            assert!(said.contains("harbormaster-waker-no-shell"), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn the_exit_code_and_the_arguments_of_a_program_stay_as_they_are() {
+        let script = r#"printf '<%s>' "$@"; exit "$1""#;
+        for shell in SHELLS {
+            for text in [WAIT_FOR_THE_WORD, WAIT_WITH_A_STREAM] {
+                for code in [0, 1, 3, 125, 126, 127, 255] {
+                    let first = code.to_string();
+                    let odd = ["", "a  b", "$(echo bad)", "'\"\\", "-n", "two\nlines"];
+                    let program = [&["/bin/sh", "-c", script, "agent", &first], &odd[..]].concat();
+                    let said = format!("<{first}><{}>", odd.join("><"));
+                    let ended = wait_and_run(shell, text, "go\n", &program);
+                    assert_eq!(ended, (code, said), "{shell:?}: {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_does_not_begin_without_the_right_word() {
+        for shell in SHELLS {
+            for text in [WAIT_FOR_THE_WORD, WAIT_WITH_A_STREAM] {
+                for word in ["", "go", "\n", "stop\n", "go on\n", "go\\\n"] {
+                    let ended = wait_and_run(shell, text, word, &["/bin/echo", "began"]);
+                    assert_eq!(ended, (1, String::new()), "{shell:?} {word:?}: {text}");
+                }
+            }
+        }
+    }
 
     /// As when the waker is killed before it has written the group.
     #[tokio::test]
