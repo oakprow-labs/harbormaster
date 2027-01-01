@@ -11,6 +11,7 @@ import tarfile
 import tomllib
 
 PROGRAMS = ("harbormaster", "harbormaster-mcp")
+SKILL = "skills/harbormaster/SKILL.md"
 PLATFORM = "x86_64-linux"
 GLIBC = "2.34"
 
@@ -25,6 +26,9 @@ Start the server on loopback:
 Point an MCP client (Claude Code, for example) at it with this configuration, using the full path:
 
     {{"mcpServers": {{"harbormaster": {{"command": "/path/to/harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}}}}
+
+{skill} tells agents how to use the board. For Claude Code, copy it into
+.claude/skills/harbormaster/, in a project or in your home folder.
 
 How to use it: {docs}
 
@@ -70,6 +74,7 @@ def build(repo, bin_dir, third_party, std_copyright, out_dir, env):
     readme = README.format(
         version=version,
         glibc=GLIBC,
+        skill=SKILL,
         docs=f"{repository_url(env)}/blob/{ref}/docs/USAGE.md",
         source=source_text(env, version),
     )
@@ -77,6 +82,7 @@ def build(repo, bin_dir, third_party, std_copyright, out_dir, env):
     files += [
         ("LICENSE", repo / "LICENSE", 0o644),
         ("NOTICE", repo / "NOTICE", 0o644),
+        (SKILL, repo / SKILL, 0o644),
         ("THIRD-PARTY-LICENCES.txt", third_party, 0o644),
         ("RUST-STANDARD-LIBRARY-COPYRIGHT.html", std_copyright, 0o644),
     ]
