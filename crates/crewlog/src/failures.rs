@@ -26,9 +26,9 @@ pub const MAX_LESSON_PATHS: usize = 32;
 /// How the id of each record starts that the store makes itself (ADR 0190).
 pub const OWN_FAILURE_PREFIX: &str = "task-failure-";
 /// What can happen to a failure after it is recorded.
-pub const FAILURE_EVENTS: [&str; 5] = ["replayed", "rerun", "solved", "proof", "parked"];
+pub const FAILURE_EVENTS: &[&str] = &["replayed", "rerun", "solved", "proof", "parked"];
 /// What a lesson can be. The first is what a new one is.
-pub const LESSON_STATES: [&str; 3] = ["new", "active", "parked"];
+pub const LESSON_STATES: &[&str] = &["new", "active", "parked"];
 
 /// A file touched by a failure: its name, content hash and size. The file itself stays
 /// outside the database.
@@ -497,7 +497,7 @@ pub fn check_failure_event(event: &FailureEvent) -> Result<(), Error> {
 fn check_event_fields(event: &FailureEvent) -> Result<(), Error> {
     check_free("id", &event.id, MAX_ID_BYTES)?;
     check_free("failure", &event.failure, MAX_ID_BYTES)?;
-    check_listed("what", &event.what, &FAILURE_EVENTS)?;
+    check_listed("what", &event.what, FAILURE_EVENTS)?;
     check_as_claimed("author", &event.author, MAX_WORD_BYTES)?;
     if !event.result.is_empty() {
         check_free("result", &event.result, MAX_EVENT_RESULT_BYTES)?;
@@ -528,7 +528,7 @@ fn check_lesson_fields(lesson: &Lesson) -> Result<(), Error> {
     if let Some(test) = &lesson.test {
         check_free("test", test, MAX_ID_BYTES)?;
     }
-    check_listed("state", &lesson.state, &LESSON_STATES)?;
+    check_listed("state", &lesson.state, LESSON_STATES)?;
     check_not_negative("times_shown", lesson.times_shown)?;
     check_not_negative("times_failed_after", lesson.times_failed_after)
 }
