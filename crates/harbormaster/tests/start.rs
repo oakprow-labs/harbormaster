@@ -9,7 +9,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crewlog::{Note, Store, connect};
+use crewlog::{Db, Note, Store, connect};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_harbormaster");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -408,6 +408,223 @@ mod modes {
                     assert_eq!(mode(file), 0o640, "{}", file.display());
                 }
             });
+        }
+    }
+}
+
+/// A start that is refused changes no byte and no mode of a file that is there.
+#[cfg(unix)]
+mod refused {
+    use std::collections::BTreeMap;
+    use std::fs::{Permissions, copy, metadata, read, remove_file, rename, set_permissions, write};
+    use std::io::Write;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    type Files = BTreeMap<String, (u32, Vec<u8>)>;
+
+    /// Every file with its mode and content. A link that leads to no file is left out.
+    fn look(folder: &Folder) -> Files {
+        let file = |name: String| {
+            let path = folder.0.join(&name);
+            let mode = metadata(&path).ok()?.permissions().mode() & 0o777;
+            Some((name, (mode, read(&path).unwrap())))
+        };
+        folder.files().into_iter().filter_map(file).collect()
+    }
+
+    /// Modes that no start gives, so that a change shows.
+    fn open_to_the_group(folder: &Folder) {
+        for name in look(folder).into_keys() {
+            set_permissions(folder.0.join(name), Permissions::from_mode(0o640)).unwrap();
+        }
+    }
+
+    fn assert_refused(url: &str) {
+        let out = run(&[url, "127.0.0.1:0"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{url}: {said}");
+    }
+
+    /// Writes the notes `NAME-0` to `NAME-49` and waits for each reply.
+    fn add_notes(address: &str, name: &str) {
+        let mut stream = TcpStream::connect(address).unwrap();
+        let mut replies = BufReader::new(stream.try_clone().unwrap());
+        for id in ids(name) {
+            let note = format!(
+                r#"{{"op":"insert_note","id":"{id}","ts":1,"author":"a","kind":"k","body":"b"}}"#
+            );
+            writeln!(stream, "{note}").unwrap();
+            let mut reply = String::new();
+            replies.read_line(&mut reply).unwrap();
+            assert_eq!(reply, "{\"ok\":true}\n");
+        }
+    }
+
+    fn ids(name: &str) -> Vec<String> {
+        (0..50).map(|i| format!("{name}-{i}")).collect()
+    }
+
+    fn assert_backup_has(address: &str, file: &Path, names: &[&str]) {
+        let out = run(&["backup", address, file.to_str().unwrap()]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        let board = std::fs::read_to_string(file).unwrap();
+        for id in names.iter().flat_map(|name| ids(name)) {
+            assert!(board.contains(&format!("\"{id}\"")), "{id} is lost");
+        }
+    }
+
+    fn address(said: &[String]) -> String {
+        said.last().unwrap().rsplit(' ').next().unwrap().to_owned()
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Loss {
+        Moved,
+        Deleted,
+        Emptied,
+        /// Another, empty file took its place.
+        Replaced,
+    }
+
+    /// A server runs, its database file is lost, and a second server is started on `second`.
+    /// With `in_logs` the notes are in the logs, and otherwise the logs are empty.
+    async fn second_server_changes_nothing(loss: Loss, query: &str, in_logs: bool, second: &str) {
+        let scene = format!("{loss:?}{query}-{in_logs}-{second}").replace('?', "-");
+        let folder = Folder::new(&scene);
+        let elsewhere = Folder::new(&format!("{scene}-kept"));
+        let database = folder.database();
+        let kept = elsewhere.database();
+        let url = format!("{}{query}", folder.url());
+        if !in_logs {
+            let Db::Turso(store) = connect(&url).await.unwrap() else {
+                panic!("{url} is not a Turso database");
+            };
+            store.migrate().await.unwrap();
+            store.checkpoint().await.unwrap();
+        }
+        let (first, said) = listening(&mut serve(&url));
+        let first_address = address(&said);
+        if in_logs {
+            add_notes(&first_address, "before");
+        }
+        if second != "crew.db" {
+            symlink(&database, folder.0.join(second)).unwrap();
+        }
+        open_to_the_group(&folder);
+        match loss {
+            Loss::Moved => rename(&database, &kept).unwrap(),
+            Loss::Deleted | Loss::Replaced => {
+                copy(&database, &kept).unwrap();
+                remove_file(&database).unwrap();
+            }
+            Loss::Emptied => {
+                copy(&database, &kept).unwrap();
+                write(&database, "").unwrap();
+            }
+        }
+        if loss == Loss::Replaced {
+            write(&database, "").unwrap();
+            set_permissions(&database, Permissions::from_mode(0o640)).unwrap();
+        }
+        let there = look(&folder);
+        let held = look(&elsewhere);
+
+        assert_refused(&format!(
+            "turso://{}{query}",
+            folder.0.join(second).display()
+        ));
+
+        let mut after = look(&folder);
+        if loss == Loss::Replaced && second != "crew.db" {
+            // Turso writes its first page into the empty file before it finds the log in use.
+            for name in ["crew.db", second] {
+                after.get_mut(name).unwrap().1.clear();
+            }
+        }
+        assert_unchanged(&there, after, &scene);
+        assert!(
+            look(&elsewhere) == held,
+            "{scene}: the lost database changed"
+        );
+
+        let mut names = vec![];
+        if in_logs {
+            names.push("before");
+            // Turso reads the first page of a small board from the database file.
+            if loss != Loss::Emptied {
+                assert_backup_has(&first_address, &elsewhere.0.join("running"), &names);
+            }
+        }
+        if loss != Loss::Emptied {
+            add_notes(&first_address, "after");
+            names.push("after");
+        }
+        drop(first);
+        rename(&kept, &database).unwrap();
+        let (_again, said) = listening(&mut serve(&url));
+        assert_backup_has(&address(&said), &elsewhere.0.join("again"), &names);
+    }
+
+    /// A new file is accepted only if a start left it before the modes were set too: what
+    /// Turso makes before it finds a log in use, and the lock file of ADR 0084.
+    fn assert_unchanged(before: &Files, mut after: Files, scene: &str) {
+        after.retain(|name, _| {
+            before.contains_key(name)
+                || !(["crew.db", "crew.db.unfinished.lock"].contains(&name.as_str())
+                    || name.starts_with("link.db"))
+        });
+        assert!(after == *before, "{scene}: {}", changes(before, &after));
+    }
+
+    fn changes(before: &Files, after: &Files) -> String {
+        let short = |files: &Files| {
+            let file = |(name, (mode, content)): (&String, &(u32, Vec<u8>))| {
+                format!("{name} {mode:o} {} bytes", content.len())
+            };
+            files.iter().map(file).collect::<Vec<_>>().join(", ")
+        };
+        format!("[{}] became [{}]", short(before), short(after))
+    }
+
+    #[tokio::test]
+    async fn a_second_server_beside_a_running_one_whose_database_is_lost_changes_nothing() {
+        for loss in [Loss::Moved, Loss::Deleted, Loss::Emptied, Loss::Replaced] {
+            for query in ["", "?mvcc"] {
+                for in_logs in [true, false] {
+                    second_server_changes_nothing(loss, query, in_logs, "crew.db").await;
+                }
+            }
+        }
+    }
+
+    /// Turso puts the WAL beside the link but the MVCC log beside the database, so only the
+    /// log is in use.
+    #[tokio::test]
+    async fn a_second_mvcc_server_behind_a_link_changes_nothing_either() {
+        for loss in [Loss::Moved, Loss::Deleted, Loss::Emptied, Loss::Replaced] {
+            for in_logs in [true, false] {
+                second_server_changes_nothing(loss, "?mvcc", in_logs, "link.db").await;
+            }
+        }
+    }
+
+    #[test]
+    fn a_log_that_keeps_a_server_from_starting_is_left_as_it_is() {
+        for query in ["", "?mvcc"] {
+            for empty_database in [true, false] {
+                let folder = Folder::new(&format!("log{query}-{empty_database}").replace('?', "-"));
+                write(folder.0.join("crew.db-log"), "data").unwrap();
+                if empty_database {
+                    write(folder.database(), "").unwrap();
+                }
+                open_to_the_group(&folder);
+                let there = look(&folder);
+                assert_refused(&format!("{}{query}", folder.url()));
+                assert_unchanged(&there, look(&folder), &format!("{query} {empty_database}"));
+            }
         }
     }
 }
