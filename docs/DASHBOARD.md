@@ -75,7 +75,7 @@ journalctl -u harbormaster-dashboard
 ## 3. From another machine
 The page listens on loopback only, so another machine reaches it through SSH. No port is opened for it.
 
-**Who can read it:** every user and program on the server's machine and, while a tunnel is up, on the machine at its other end. They see the titles, ids and holders of the tasks.
+**Who can read it:** every user and program on the server's machine and, while a tunnel is up, on the machine at its other end. They see the titles, ids and holders of the tasks, and the start of each task's last note with its author.
 
 ### With your own login on the server
 ```sh
