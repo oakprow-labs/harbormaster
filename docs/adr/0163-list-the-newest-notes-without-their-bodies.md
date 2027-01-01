@@ -15,6 +15,17 @@ Status: proposed, 2026-12-29. Adds to ADR 0081 and 0089.
 - **Unknown fields are refused**, as in ADR 0076.
 - **Turso picks the ids first** and then reads those rows, and cuts each body as it reads it, since its `substr` ends at U+0000, which an old note can hold. Postgres picks the rows in an inner query and cuts only those, since `left` beside the `ORDER BY` runs on every note before the sort. The read goes through every note, so on Turso it runs on the threads of the searches (ADR 0089).
 
+## Decided for the whole feature
+
+This covers the store method, the request and the agent tool.
+
+- **Names:** the request `list_recent_notes` with `author`, `kind` and `limit`; the fields `body_start` and `body_bytes`; the agent tool `note_list`; in Rust `NoteFilter`, `NoteSummary`, `list_recent_notes`, and in `crewlog` `DEFAULT_RECENT_NOTES_LIMIT`, `MAX_RECENT_NOTES_LIMIT` and `NOTE_START_CHARS`.
+- **20 notes, at most 200, no paging.** Rejected: paging.
+- **The first 200 characters** of the body, the author and the kind. `get_note` gives all of them. Rejected: whole texts.
+- **Newest by `ts`,** the writer's clock. Rejected: the server's `received_at`.
+- **No index** for this list. Rejected: one on `notes (ts, id)`.
+- **The tool shows at most 64 KiB** and says in `omitted` how many notes it left out. Rejected: all 200 whatever their length.
+
 ## Breaks
 Whoever has their own `Store` in Rust must add the method. No existing request, reply or table changes. The changelog of the next release has to say so.
 
