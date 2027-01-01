@@ -46,7 +46,7 @@ cargo add harbormaster-client@0.2.0-alpha.2              # a small async client 
 
 Coming from `0.2.0-alpha.1` or `0.1.0-alpha.1`, read the [release notes](docs/release-0.2.0-alpha.2.md) first: things break, every program that uses a database must be upgraded together, and no older version may open the database afterwards.
 
-Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`:
+Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`. A path with no database there makes a new, empty board. Before it says `listening on`, the server says which board it serves: new or opened, where, and how much is on it. Look there if the board is empty when it should not be.
 
 ```
 harbormaster turso://./crew.db 127.0.0.1:7878
@@ -54,8 +54,6 @@ harbormaster turso://./crew.db 127.0.0.1:7878
 ```
 
 The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol. The server never wakes an agent; the optional `harbormaster-waker` can start one when the board has work for it ([docs/WAKER.md](docs/WAKER.md)). Two more optional programs keep a log of each such run and flag one that fails in a loop ([docs/ATIF.md](docs/ATIF.md)).
-
-Before it says `listening on`, the server says which board it serves: new or opened, where, and how much is on it. Look there if the board is empty when it should not be.
 
 ## Status
 
