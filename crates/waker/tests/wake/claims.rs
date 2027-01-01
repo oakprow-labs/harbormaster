@@ -4,6 +4,8 @@ use crate::board::{Waker, alice, config, task};
 use harbormaster_client::Task;
 use harbormaster_waker::config::Config;
 use harbormaster_waker::rules::{Board, Cause, Start, decide};
+use harbormaster_waker::state::State;
+use serde_json::json;
 
 /// The server's time on the boards here.
 const SERVER: i64 = 1_000_000;
@@ -163,6 +165,53 @@ fn an_ended_claim_that_was_never_seen_live_keeps_the_count_too() {
     }
     let dead = board(Vec::new(), vec![ended(600, 1)], Some(SERVER));
     assert_eq!(run(&mut waker, &dead, 4000), None);
+}
+
+/// The two lists of a board are read one after the other, so a task can be in both.
+#[test]
+fn an_open_task_that_is_also_claimed_starts_nobody() {
+    for (owner, claim) in [("pc/alice", 1), ("pc/alice", 0), ("pc/bob", 1)] {
+        let live = claimed(Some("pc/alice"), owner, Some(SERVER + 600), claim);
+        let both = board(vec![task_for_alice(0)], vec![live], Some(SERVER));
+        let start = run(&mut Waker::new(alice()), &both, 5000);
+        assert_eq!(start, None, "claimed by {owner} at version {claim}");
+    }
+}
+
+#[test]
+fn a_task_that_is_open_at_a_higher_version_than_its_ended_claim_counts_once() {
+    let both = board(vec![task_for_alice(2)], vec![ended(600, 1)], Some(SERVER));
+    let start = run(&mut Waker::new(alice()), &both, 5000).unwrap();
+    assert_eq!((start.task.as_deref(), start.tasks), (Some("t1"), 1));
+}
+
+#[test]
+fn an_old_open_copy_of_a_claimed_task_gives_no_further_start() {
+    let mut waker = Waker::new(alice());
+    let open = board(vec![task_for_alice(0)], Vec::new(), None);
+    for now in [1000, 2000, 3000] {
+        assert!(run(&mut waker, &open, now).is_some(), "{now}");
+    }
+    let both = board(vec![task_for_alice(0)], vec![ended(600, 1)], Some(SERVER));
+    assert_eq!(run(&mut waker, &both, 4000), None);
+}
+
+/// Past 5000 remembered tasks, the ones that are gone are forgotten at a start.
+#[test]
+fn the_count_of_a_claimed_task_is_not_forgotten() {
+    let mut tasks: serde_json::Map<String, serde_json::Value> = (0..5000)
+        .map(|n| (format!("gone-{n}"), json!({"version": 0, "starts": 1})))
+        .collect();
+    tasks.insert("t1".into(), json!({"version": 0, "starts": 3}));
+    let state = json!({"stopped": false, "tasks": tasks, "sessions": {}});
+    let mut waker = Waker::new(alice());
+    waker.state = serde_json::from_value::<State>(state).unwrap();
+
+    let other = task("t2", Some("pc/alice"), 0);
+    let live = board(vec![other], vec![ended(-600, 1)], Some(SERVER));
+    assert!(run(&mut waker, &live, 5000).is_some());
+    let dead = board(Vec::new(), vec![ended(600, 1)], Some(SERVER));
+    assert_eq!(run(&mut waker, &dead, 5000), None);
 }
 
 fn task_for_alice(version: i64) -> Task {

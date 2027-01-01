@@ -908,7 +908,7 @@ async fn the_servers_time_is_asked_for_with_the_tasks() {
             r#"{"op":"list_tasks","state":"claimed","with_time":true}"#,
             r#"{"tasks":[{"id":"t2","title":"fix CI","state":"claimed","owner":"oakprow","version":3,"lease_until":1766275500}],"time":1766275600}"#,
         ),
-        // A server up to `0.2.0-alpha.2` does not know the field and gives no time.
+        // A server up to `0.2.0-alpha.3` does not know the field and gives no time.
         (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[]}"#),
         (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[],"time":-1}"#),
         (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[],"time":"now"}"#),

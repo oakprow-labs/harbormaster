@@ -5,12 +5,18 @@
 //! so a claim can have ended long ago.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use harbormaster::WriterQueue;
 use harbormaster_client::Client;
 use harbormaster_waker::config::Config;
 use harbormaster_waker::run::End;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 
 use crate::commands::well;
 use crate::place::{Folder, Waker, config, queued_board, shell, task, until};
@@ -99,6 +105,85 @@ impl Scene {
         let folder = self.state.0.to_str().unwrap();
         well(&["status", &self.server.to_string(), &config, folder]).await
     }
+}
+
+/// Where a request waits until the test lets it on.
+struct Gate {
+    reached: oneshot::Receiver<()>,
+    let_on: oneshot::Sender<()>,
+}
+
+type Held = Arc<Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>>;
+
+/// A way to `server` that holds back request number `number` of `op`.
+async fn gate(server: SocketAddr, op: &'static str, number: usize) -> (SocketAddr, Gate) {
+    let (reached, is_reached) = oneshot::channel();
+    let (let_on, may_go) = oneshot::channel();
+    let held: Held = Arc::new(Mutex::new(Some((reached, may_go))));
+    let seen = Arc::new(AtomicUsize::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (held, seen) = (Arc::clone(&held), Arc::clone(&seen));
+            tokio::spawn(async move {
+                let (from, mut to) = stream.into_split();
+                let (back, mut on) = TcpStream::connect(server).await.unwrap().into_split();
+                let mut requests = BufReader::new(from).lines();
+                let mut replies = BufReader::new(back).lines();
+                while let Ok(Some(request)) = requests.next_line().await {
+                    let parsed: Value = serde_json::from_str(&request).unwrap();
+                    if parsed["op"] == op && seen.fetch_add(1, Ordering::Relaxed) + 1 == number {
+                        let (reached, may_go) = held.lock().unwrap().take().unwrap();
+                        reached.send(()).unwrap();
+                        may_go.await.unwrap();
+                    }
+                    let _ = on.write_all(format!("{request}\n").as_bytes()).await;
+                    let Ok(Some(reply)) = replies.next_line().await else {
+                        return;
+                    };
+                    let _ = to.write_all(format!("{reply}\n").as_bytes()).await;
+                }
+            });
+        }
+    });
+    let reached = is_reached;
+    (addr, Gate { reached, let_on })
+}
+
+/// Runs a waker whose look is held at this request while pc/alice claims or takes over `t1`,
+/// and expects that nobody is started for it.
+async fn claimed_during_a_look(mut scene: Scene, op: &'static str, number: usize, version: i64) {
+    let (through, gate) = gate(scene.server, op, number).await;
+    let waker = Waker::start(through, scene.config(), &scene.state);
+    gate.reached.await.unwrap();
+    if version == 0 {
+        scene.claim(version, now()).await;
+    } else {
+        scene.take_over(version, now()).await;
+    }
+    gate.let_on.send(()).unwrap();
+    scene.looked("m1").await;
+    let said = waker.said();
+    assert!(!said.contains("pc/alice: started"), "{said}");
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_claim_made_between_the_two_lists_starts_no_second_agent() {
+    claimed_during_a_look(Scene::new().await, "list_tasks", 2, 0).await;
+}
+
+#[tokio::test]
+async fn an_open_task_claimed_after_the_lists_starts_no_second_agent() {
+    claimed_during_a_look(Scene::new().await, "search_notes_pattern", 1, 0).await;
+}
+
+#[tokio::test]
+async fn an_ended_claim_taken_over_after_the_lists_starts_no_second_agent() {
+    let scene = Scene::new().await;
+    scene.claim(0, ended(3600)).await;
+    claimed_during_a_look(scene, "search_notes_pattern", 1, 1).await;
 }
 
 #[tokio::test]
