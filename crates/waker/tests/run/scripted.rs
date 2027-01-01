@@ -294,3 +294,19 @@ async fn an_ended_claim_of_a_server_that_gives_no_time_starts_nobody() {
     waker.quit().await.unwrap();
     assert!(work.names("").is_empty() && state.names("output-").is_empty());
 }
+
+/// A renewal that the server wrote late changes the end of the claim and nothing else.
+#[tokio::test]
+async fn nobody_is_started_if_the_claim_was_renewed_since_the_look() {
+    let (addr, counts) = server(|op, _| match op {
+        THE_TASK => json!({"task": claimed_task(9000)}),
+        _ => one_claim(op, 1000, 5000),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    until("more looks", || count(&counts, THE_TASK) >= 3).await;
+    waker.quit().await.unwrap();
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
+}
