@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/crewlog", "crates/harbormaster", "crates/client", "crates/mcp", "crates/dashboard", "crates/waker", "crates/atif", "crates/analyzer", "crates/atif-writer"]
 
 [workspace.package]
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 edition = "2024"
 license = "AGPL-3.0-only"
 readme = "README.md"

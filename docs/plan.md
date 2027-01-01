@@ -105,7 +105,7 @@ The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds
 
 ### Runs and release
 
-- [ ] **RUN-1. Do the runs before 0.2.0-alpha.3.**
+- [x] **RUN-1. Do the runs before 0.2.0-alpha.3.**
   On a build with all the features of this release: a 12-hour load run on every database, as for
   0.2.0-alpha.2, three days of one server without a restart, and a run with a much bigger board. The
   [0.2.0-alpha.2 notes](release-0.2.0-alpha.2.md#runs-before-the-release) say what its runs did not show.
@@ -113,7 +113,7 @@ The [roadmap](roadmap.md) does not list this yet. Without it a failed task holds
   Done when each has passed and its result is written for the release notes.
   _Depends on: LIMIT-4, ASSIGN-3, CANCEL-3._
 
-- [ ] **REL-1. Release 0.2.0-alpha.3.**
+- [x] **REL-1. Release 0.2.0-alpha.3.**
   Versions, exact pins, changelog, release notes with what an upgrade changes, and the progress page,
   as in [RELEASING.md](RELEASING.md). The owner pushes the tag and approves the publish.
   It does not wait for the ready-made programs or for importing a plan.

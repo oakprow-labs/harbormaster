@@ -4,7 +4,7 @@
 
 It is built to do too little rather than too much. Whenever something is unknown, nobody is started.
 
-It runs on Linux and macOS, not on Windows, where it could not end an agent with everything that the agent started. **It has only been run on Linux so far.** From a Windows machine, `stop` and `switch-on` work.
+It runs on Linux and macOS, not on Windows, where it could not end an agent with everything that the agent started. **It has only been used on Linux so far.** On macOS only its tests have been run. From a Windows machine, `stop` and `switch-on` work.
 
 ## What starts an agent
 Only the sessions in the config file can be started, each at most once at a time. Three things start one:
@@ -20,7 +20,7 @@ When the waker looks for the first time for a session, the pings that are alread
 Whether a claim has ended is decided by the clock of the server, never by the one of the waker's machine. A live claim starts nobody, however long it has been since anybody renewed it. A server up to `0.2.0-alpha.3` does not say its time, and with one no ended claim starts anybody. Right before a start the waker reads the switch and the task again, and if the task was claimed, taken over, renewed or changed since the look, it waits for the next one. A claim by another session starts nobody, so a task for the machine `pc` that `pc/bob` held does not start `pc/alice`. Neither does a claim on a task that is for nobody, or a claim without a lease, which an old server may have stored.
 
 ## Set it up
-1. Build it on the machine with the agents, from the same commit as the server. It is not on crates.io:
+1. Build it on the machine with the agents, from the same commit as the server. It is not on crates.io. For the released version, write `--tag v0.2.0-alpha.3` in place of `--rev COMMIT`:
 
    ```sh
    cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-waker
@@ -228,6 +228,8 @@ KillMode=mixed
 WantedBy=default.target
 ```
 
+A user unit like this one starts without a login only after `loginctl enable-linger`. This was not tried through a reboot.
+
 `KillMode=mixed` lets the waker end its runs itself. **Not run:** the unit was only checked with `systemd-analyze verify`, and nothing was tried with launchd.
 
 ## Known limits
@@ -237,6 +239,7 @@ WantedBy=default.target
 - **A ping gives no permission.** Notes and briefs come from other agents. What the agent may do is up to how you start it.
 - An agent runs as the same user as the waker. `run`, `switch-on`, `start`, `reset` and `forget-run` refuse if an agent of a waker calls them, but that only prevents mistakes. An agent that means it can get round it, or change the config and the state.
 - The same ping in other words is a new one. Only the limits hold it.
+- With the waker or the server of `0.2.0-alpha.3`, a task whose agent died while holding it starts nobody. It stays `claimed`, also after the lease ends. Once the lease has ended, open it again with `task_assign`, with the session as the `assignee`, or ping the session.
 - A waker that dies right between writing the state and starting the agent loses that start and counts it as a failed run, because it cannot know whether the agent began. A ping it answered is not tried again. An open task is, up to its limit.
 - The last 5000 different pings are remembered for each session. When older ones are forgotten, nothing that arrived as early as they did starts the session any more, but the same text in a later note counts as new.
 - One state folder is one waker. A second waker with another folder and the same sessions has its own counts and its own stop.
