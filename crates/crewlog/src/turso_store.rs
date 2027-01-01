@@ -10,6 +10,7 @@ use turso::transaction::{Transaction, TransactionBehavior};
 use turso::{Connection, Database, Row, Statement, Value};
 
 use crate::new_mvcc;
+use crate::private;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
@@ -571,12 +572,28 @@ fn claims(row: &Row) -> Result<Claims, turso::Error> {
 impl TursoStore {
     /// Opens (creating if needed) the database at `path`; `:memory:` works too.
     pub async fn open(path: &str) -> Result<Self, Error> {
+        let new = path != ":memory:" && new_mvcc::is_new(path);
+        let store = Self::open_keeping_modes(path).await?;
+        if new {
+            let [.., wal] = new_mvcc::files(path);
+            private::restrict(&wal);
+        }
+        Ok(store)
+    }
+
+    /// [`open`](Self::open) without changing the mode of a log, for the making of an MVCC
+    /// database: its log may still turn out to be in use.
+    pub(crate) async fn open_keeping_modes(path: &str) -> Result<Self, Error> {
         panic_as_corrupt(Self::build(path))
             .await
             .map_err(|e| cannot_open(path, &e))
     }
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
+        if path != ":memory:" {
+            let [database, ..] = new_mvcc::files(path);
+            private::create(&database);
+        }
         Self::from_builder(turso::Builder::new_local(path)).await
     }
 
@@ -631,17 +648,27 @@ impl TursoStore {
             }
             Err(e) => return Err(cannot_open(path, &e)),
         };
+        let [_, log, _, wal] = new_mvcc::files(path);
         let mode = store.journal_mode().await?;
-        if mode == "mvcc" {
-            return Ok(store);
+        if mode != "mvcc" {
+            if existed {
+                return Err(Error::Config(format!(
+                    "{path} was created without MVCC (journal mode {mode:?}); it is never switched"
+                )));
+            }
+            store.journal_mode_set("mvcc").await?;
         }
-        if existed {
-            return Err(Error::Config(format!(
-                "{path} was created without MVCC (journal mode {mode:?}); it is never switched"
-            )));
+        // Not sooner: until the mode is set, the log may turn out to be in use.
+        // A database without a board is new, or the start that made it was cut off.
+        if matches!(store.count_board(0).await, Ok(None)) {
+            private::restrict(&log);
+            private::restrict(&wal);
         }
-        store.journal_mode_set("mvcc").await?;
         Ok(store)
+    }
+
+    pub(crate) async fn count_board(&self, at_most: i64) -> Result<Option<(i64, i64)>, Error> {
+        self.retrying(|| count_board(&self.conn, at_most)).await
     }
 
     async fn journal_mode(&self) -> Result<String, Error> {
@@ -1332,6 +1359,23 @@ async fn schema_number(conn: &Connection) -> Result<i64, turso::Error> {
     let sql = "SELECT version FROM schema_version WHERE id = 1";
     let numbers = fetch(conn, sql, vec![], |r| int(r.get_value(0)?)).await?;
     Ok(numbers.first().copied().unwrap_or(0))
+}
+
+/// See [`Db::count_board`](crate::Db::count_board).
+async fn count_board(conn: &Connection, at_most: i64) -> Result<Option<(i64, i64)>, turso::Error> {
+    let mut counts = [None; 2];
+    for (table, rows) in ["tasks", "notes"].into_iter().zip(&mut counts) {
+        if table_exists(conn, table).await? {
+            let sql = format!("SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT ?1)");
+            let params = vec![Value::Integer(at_most.max(0))];
+            let found = fetch(conn, &sql, params, |r| int(r.get_value(0)?)).await?;
+            *rows = Some(found.first().copied().unwrap_or(0));
+        }
+    }
+    Ok(match counts {
+        [None, None] => None,
+        [tasks, notes] => Some((tasks.unwrap_or(0), notes.unwrap_or(0))),
+    })
 }
 
 /// The number of rows in `table`, 0 if it does not exist.

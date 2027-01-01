@@ -179,10 +179,10 @@ impl Server {
     fn from(program: &mut Command) -> Self {
         let mut child = program.stderr(Stdio::piped()).spawn().unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        stderr.read_line(&mut line).unwrap();
-        assert!(line.contains("listening"), "server said: {line:?}");
-        let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
+        let mut said = String::new();
+        while !said.contains("listening on ") && stderr.read_line(&mut said).unwrap() > 0 {}
+        assert!(said.contains("listening"), "server said: {said:?}");
+        let addr = said.trim().rsplit(' ').next().unwrap().to_owned();
         std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
         Self { child, addr }
     }
@@ -3194,12 +3194,13 @@ fn a_server_whose_file_of_lessons_cannot_be_used_says_so_at_the_start() {
         .spawn()
         .unwrap();
     let stderr = BufReader::new(child.stderr.take().unwrap());
-    let lines: Vec<_> = stderr.lines().take(2).map(Result::unwrap).collect();
+    let lines: Vec<_> = stderr.lines().take(3).map(Result::unwrap).collect();
     let _ = child.kill();
     let _ = child.wait();
     assert!(lines[0].contains("no lesson will be shown"), "{lines:?}");
     assert!(lines[0].contains(&missing), "{lines:?}");
-    assert!(lines[1].contains("listening"), "{lines:?}");
+    assert!(lines[1].contains("empty board"), "{lines:?}");
+    assert!(lines[2].contains("listening"), "{lines:?}");
 }
 
 /// Longer than tokio keeps a thread for blocking work that has nothing to do.

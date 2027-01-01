@@ -386,6 +386,8 @@ fn a_ping_on_a_task_that_nobody_counted_starts_nobody() {
             open_tasks: Vec::new(),
             notes: notes.clone(),
             pings_on_task: counted,
+            claimed_tasks: Vec::new(),
+            server_time: None,
         };
         let decision = decide(&config, &state, &board, 1000);
         assert_eq!(decision.start, None);

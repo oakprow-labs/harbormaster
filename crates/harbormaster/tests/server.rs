@@ -3015,3 +3015,29 @@ async fn event_and_lesson_requests_refuse_a_missing_and_an_unknown_field() {
         assert_eq!(r.get("code"), None, "{r}");
     }
 }
+
+#[tokio::test]
+async fn a_task_list_says_the_servers_time_only_when_asked_for() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t","title":"x"}))
+        .await;
+    for plain in [
+        json!({"op":"list_tasks"}),
+        json!({"op":"list_tasks","with_time":false}),
+    ] {
+        let r = c.ask(plain).await;
+        assert_eq!(r.as_object().unwrap().len(), 1, "{r}");
+    }
+    let before = unix_now();
+    let r = c
+        .ask(json!({"op":"list_tasks","state":"open","with_time":true}))
+        .await;
+    let time = r["time"].as_i64().unwrap();
+    assert!((before..=unix_now()).contains(&time), "{r}");
+    assert_eq!(r["tasks"][0]["id"], "t");
+    let r = c
+        .ask(json!({"op":"list_tasks","state":"done","with_time":true}))
+        .await;
+    assert_eq!(r["tasks"], json!([]));
+    assert!(r["time"].is_i64(), "{r}");
+}

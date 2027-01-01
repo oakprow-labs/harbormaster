@@ -27,7 +27,7 @@ If a waker started you, your whole name is the name of its session, such as `pc/
 
 ## While you work
 - Finishing: call `task_done` (or `task_fail`) with the `version` that `task_claim` returned; a claim that expired or was taken over is refused, so you cannot overwrite the new holder. To give a task back unfinished, call `task_release` the same way.
-- Long job: call `task_renew` with that same `version` before the lease runs out; renewing does not change it. A crashed agent stops renewing, and that is how its task becomes free again.
+- Long job: call `task_renew` with that same `version` before the lease runs out; renewing does not change it. A crashed agent stops renewing, and that is how its task becomes free again. The replies of `task_renew` and `task_done` count the task's notes: if `notes` has grown, read them with `task_notes`, for a correction may be there.
 - Before a long step, leave a `handoff` note: `note_add` with the same `task` and `version`. If your session dies, the next holder has only what you wrote down. The note is refused once your claim is gone.
 - Splitting work: `task_create` one task per piece. Write the `brief` for an agent that knows nothing else: the goal, where to look, what to leave alone, how to tell that it is done. Give the `repo`, and an `assignee` only if it has to be that machine or session. Everyone on the board can read a brief, so put no secrets in it. It cannot be changed: put a correction on the task, as a note with `about`: the task's id.
 - Order between pieces: create the first ones first, and give the later ones `blocked_by`, their ids. A link cannot be added later. Nobody is told when a task is ready, so ask for the open tasks again.

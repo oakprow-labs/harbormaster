@@ -17,6 +17,21 @@ impl Drop for Server {
     }
 }
 
+/// The line `listening on ADDRESS`, or what came instead of it if the server ended.
+fn listening_line(stderr: &mut impl BufRead) -> String {
+    let mut line = String::new();
+    loop {
+        let mut next = String::new();
+        if stderr.read_line(&mut next).unwrap() == 0 {
+            return line;
+        }
+        line = next;
+        if line.starts_with("harbormaster listening on ") {
+            return line;
+        }
+    }
+}
+
 fn wal_size(db: &str) -> u64 {
     std::fs::metadata(format!("{db}-wal"))
         .map(|m| m.len())
@@ -160,8 +175,7 @@ while ($line = [Console]::In.ReadLine()) {
         }
 
         fn listening(mut self) -> Self {
-            let mut line = String::new();
-            self.stderr.as_mut().unwrap().read_line(&mut line).unwrap();
+            let line = listening_line(self.stderr.as_mut().unwrap());
             self.addr = line.trim().rsplit(' ').next().unwrap().to_owned();
             self
         }
@@ -523,8 +537,7 @@ fn a_second_server_on_one_turso_file_is_refused() {
             .spawn()
             .unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        stderr.read_line(&mut line).unwrap();
+        let line = listening_line(&mut stderr);
         (Server(child), line, stderr)
     };
 
@@ -552,8 +565,7 @@ async fn the_server_checkpoints_its_turso_wal_on_a_schedule() {
         .unwrap();
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let _guard = Server(child);
-    let mut line = String::new();
-    stderr.read_line(&mut line).unwrap();
+    let line = listening_line(&mut stderr);
     let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
 
     let (r, mut w) = TcpStream::connect(&addr).await.unwrap().into_split();

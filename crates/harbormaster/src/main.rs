@@ -4,6 +4,7 @@ mod hint;
 mod import;
 mod lesson;
 mod reject;
+mod report;
 mod repos;
 #[cfg(unix)]
 mod signal_mask;
@@ -26,7 +27,9 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster list-repos <127.0.0.1:port>
        harbormaster approve-lesson <127.0.0.1:port> <lesson-id>
        harbormaster import-plan <127.0.0.1:port>
-       harbormaster reject-result <127.0.0.1:port> <task> <summary>";
+       harbormaster reject-result <127.0.0.1:port> <task> <summary>
+       harbormaster --version
+       harbormaster --help";
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -35,6 +38,8 @@ fn main() {
     // File arguments may be any bytes the OS accepts; everything else must be UTF-8.
     let text = |at: usize| args[at].to_str().unwrap_or_else(|| exit_with_usage());
     match words[..] {
+        ["--version"] => print(concat!("harbormaster ", env!("CARGO_PKG_VERSION"))),
+        ["--help"] => print(USAGE),
         ["backup", _, _] => block_on(commands::backup(text(1), Path::new(&args[2]))),
         ["restore", _, _] => block_on(commands::restore(Path::new(&args[1]), text(2))),
         ["set-repo-limit", _, _, _] => {
@@ -67,6 +72,11 @@ fn main() {
             block_on(async { Ok(run(url, addr).await?) });
         }
     }
+}
+
+/// To standard output. A reader that has gone, as `head` does, is no failure.
+fn print(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
 fn exit_with_usage() -> ! {
@@ -129,15 +139,21 @@ fn lessons_file() -> Option<PathBuf> {
 /// The part of the start that can take long: a database that does not answer,
 /// a lock that is held, an upgrade. It has a thread of its own, because Turso
 /// opens its file with calls that block, and a stop must not wait for them.
-async fn open(url: &str) -> Result<Db, crewlog::Error> {
+async fn open(url: &str) -> Result<(Db, String), crewlog::Error> {
     let url = url.to_owned();
     let runtime = tokio::runtime::Handle::current();
     let opened = tokio::task::spawn_blocking(move || {
         runtime.block_on(async {
             let db = connect(&url).await?;
             db.hold().await?;
+            let place = match &db {
+                Db::Turso(_) => report::turso_place(&url),
+                Db::Postgres(store) => format!("in {}", store.location().await?),
+            };
+            // Before the upgrade, which makes the tables of a new board.
+            let found = db.count_board(report::COUNT_TO + 1).await?;
             db.migrate().await?;
-            Ok(db)
+            Ok((db, report::board(&place, found)))
         })
     });
     opened
@@ -147,18 +163,27 @@ async fn open(url: &str) -> Result<Db, crewlog::Error> {
 
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let mut stop = std::pin::pin!(stop_signal()?);
-    let db = tokio::select! {
-        db = open(url) => Arc::new(db?),
+    // Read and checked before the port is taken.
+    let (lessons, access) = (lessons_file(), allowed_peers()?);
+    let start = async {
+        // First, so that a busy port leaves no new files behind.
+        let port = Server::reserve(addr, access).await?;
+        let (db, board) = open(url).await?;
+        Ok::<_, crewlog::Error>((port, db, board))
+    };
+    let (port, db, board) = tokio::select! {
+        started = start => started?,
         // A return would wait for the thread that opens the database.
         () = &mut stop => std::process::exit(0),
     };
+    let _ = writeln!(std::io::stderr(), "{board}");
+    let db = Arc::new(db);
     let checkpoints = Db::checkpoint_every_with(&db, checkpoint_interval(), |e| {
         let _ = writeln!(std::io::stderr(), "harbormaster: checkpoint failed: {e}");
     });
     let queue = WriterQueue::new(Arc::clone(&db));
     let writer = queue.clone();
-    let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
-    let server = server.with_lessons_file(lessons_file());
+    let server = port.listen(queue)?.with_lessons_file(lessons);
     let _ = writeln!(
         std::io::stderr(),
         "harbormaster listening on {}",

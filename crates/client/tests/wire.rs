@@ -7,6 +7,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::pin::pin;
+use std::task::{Context, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -1364,5 +1366,84 @@ async fn the_bool_lease_calls_still_grant_without_a_lease_until() {
     assert!(c.claim_task_leased("t1", "a", 0, 60).await.unwrap());
     assert!(c.renew_lease("t1", "a", 1, 60).await.unwrap());
     assert!(c.reclaim_expired("t1", "b", 1, 60).await.unwrap());
+    finish(c, server);
+}
+
+/// What a program that keeps a connection asks before it sends on it again.
+#[tokio::test]
+async fn a_connection_that_the_server_has_closed_is_seen_as_closed() {
+    let (hang_up, wait) = std::sync::mpsc::channel::<()>();
+    let (addr, server) = listen(move |stream| {
+        wait.recv().unwrap();
+        drop(stream);
+    });
+    let c = Client::connect(addr).await.unwrap();
+    tokio::task::yield_now().await;
+    assert!(!c.is_closed_by_server(), "open and quiet");
+    hang_up.send(()).unwrap();
+    server.join().unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(c.is_closed_by_server());
+}
+
+/// A server that closes with a request unread resets the connection.
+#[tokio::test]
+async fn a_connection_that_the_server_has_reset_is_seen_as_closed() {
+    let (addr, server) = listen(|stream| {
+        stream.peek(&mut [0]).unwrap();
+    });
+    let mut c = Client::connect(addr).await.unwrap();
+    // Sends the request and does not wait, so that the reset is not read as a reply.
+    {
+        let mut request = pin!(c.get_note("n1"));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(request.as_mut().poll(&mut context).is_pending());
+    }
+    server.join().unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(c.is_closed_by_server());
+}
+
+#[tokio::test]
+async fn a_connection_with_bytes_waiting_to_be_read_is_not_seen_as_closed() {
+    let (sent, is_sent) = std::sync::mpsc::channel::<()>();
+    let (addr, server) = listen(move |mut stream| {
+        stream.write_all(b"{\"note\":null}\n").unwrap();
+        sent.send(()).unwrap();
+        let mut request = String::new();
+        BufReader::new(stream).read_line(&mut request).unwrap();
+    });
+    let mut c = Client::connect(addr).await.unwrap();
+    is_sent.recv().unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!c.is_closed_by_server());
+    // None of it was taken.
+    assert_eq!(c.get_note("n1").await.unwrap(), None);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn the_servers_time_is_asked_for_with_the_tasks() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"list_tasks","state":"claimed","with_time":true}"#,
+            r#"{"tasks":[{"id":"t2","title":"fix CI","state":"claimed","owner":"oakprow","version":3,"lease_until":1766275500}],"time":1766275600}"#,
+        ),
+        // A server up to `0.2.0-alpha.3` does not know the field and gives no time.
+        (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[]}"#),
+        (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[],"time":-1}"#),
+        (r#"{"op":"list_tasks","with_time":true}"#, r#"{"tasks":[],"time":"now"}"#),
+    ])
+    .await;
+    let claimed = c.list_tasks_with_time(Some("claimed")).await.unwrap();
+    assert_eq!(claimed.server_time, Some(1_766_275_600));
+    assert_eq!(claimed.tasks.len(), 1);
+    assert_eq!(claimed.tasks[0].lease_until, Some(1_766_275_500));
+    let old = c.list_tasks_with_time(None).await.unwrap();
+    assert_eq!((old.tasks, old.server_time), (Vec::new(), None));
+    for _ in 0..2 {
+        let broken = c.list_tasks_with_time(None).await;
+        assert!(matches!(broken, Err(Error::Protocol(_))), "{broken:?}");
+    }
     finish(c, server);
 }
