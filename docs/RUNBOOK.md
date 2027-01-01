@@ -247,12 +247,14 @@ sudo -u harbormaster harbormaster 'postgres://harbormaster@localhost/harbormaste
 Then stop it with Ctrl-C and drop the scratch database (`sudo -u postgres dropdb harbormaster_restore`). To restore a dump for real:
 
 ```sh
-sudo systemctl stop harbormaster
-sudo -u postgres dropdb harbormaster
-sudo -u postgres createdb --owner harbormaster harbormaster
-sudo -u harbormaster pg_restore --exit-on-error --dbname=harbormaster /var/backups/harbormaster/DATE.dump
+sudo systemctl stop harbormaster &&
+sudo -u postgres dropdb --if-exists harbormaster &&
+sudo -u postgres createdb --owner harbormaster harbormaster &&
+sudo -u harbormaster pg_restore --exit-on-error --dbname=harbormaster /var/backups/harbormaster/DATE.dump &&
 sudo systemctl start harbormaster
 ```
+
+The `&&` at the end of each line keeps the server stopped if a step fails. Leave it stopped then: started on a half-restored database, it would serve a board with parts missing. Find the cause, then run the block again from the top.
 
 A restored dump brings the old versions of the tasks back, so stop every session before it: one that goes on with an old claim is not always refused.
 
