@@ -1,6 +1,7 @@
 //! What a call takes does not grow with the tasks that have ended, and the answers stay the
 //! same (ADR 0151). Each test runs on every database in `place`.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -507,20 +508,27 @@ async fn two_callers_get_the_last_note_while_notes_are_written() {
     for place in Place::all("last_at_once") {
         let s = place.store().await;
         s.insert_task("t", "x", 0).await.unwrap();
+        let all_written = Cell::new(false);
         let write = async {
             for ts in 1..=WRITTEN {
                 let note = crewlog::Note::new(format!("n{ts}"), ts, "ann", "k", "b");
                 s.insert_note_on_task(&note, "t", ts).await.unwrap();
             }
+            all_written.set(true);
         };
         let read = async || {
             let mut last = 0;
-            while last < WRITTEN {
+            loop {
+                let asked_after_the_last = all_written.get();
                 let got = s.list_last_notes().await.unwrap();
                 assert!(got.len() <= 1, "{}: {got:?}", place.name());
                 let ts = got.first().map_or(0, |n| n.ts);
                 assert!(ts >= last, "{}: {last}, then {ts}", place.name());
                 last = ts;
+                if asked_after_the_last {
+                    assert_eq!(last, WRITTEN, "{}: the last note is missing", place.name());
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
         };

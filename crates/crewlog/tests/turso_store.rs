@@ -39,6 +39,10 @@ contract!(
     concurrent_claims_have_one_winner,
     keyword_search_is_literal,
     keyword_search_ignores_case,
+    pattern_search_orders_notes_of_one_second_by_id,
+    keyword_search_orders_notes_of_one_second_by_id,
+    a_note_is_read_by_its_exact_id,
+    a_fenced_note_needs_the_exact_task_and_owner,
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
     list_tasks_orders_by_id_and_filters_by_state,
@@ -236,38 +240,6 @@ async fn search_folds_ascii_case_only() {
     }
 }
 
-/// A pattern search orders notes of one second by id, as a keyword search does.
-#[tokio::test]
-async fn pattern_search_orders_notes_of_one_second_by_id() {
-    let s = store().await;
-    for id in ["c", "a", "b"] {
-        s.insert_note(&common::note(id, 7, "deploy web"), 0)
-            .await
-            .unwrap();
-    }
-    let ids = |found: Vec<Note>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
-    assert_eq!(
-        ids(s.search_notes_pattern("deploy%").await.unwrap()),
-        ["a", "b", "c"]
-    );
-}
-
-/// A keyword search orders notes of one second by id, as a pattern search does.
-#[tokio::test]
-async fn keyword_search_orders_notes_of_one_second_by_id() {
-    let s = store().await;
-    for id in ["c", "a", "b"] {
-        s.insert_note(&common::note(id, 7, "deploy web"), 0)
-            .await
-            .unwrap();
-    }
-    let ids = |found: Vec<Note>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
-    assert_eq!(
-        ids(s.search_notes("deploy").await.unwrap()),
-        ["a", "b", "c"]
-    );
-}
-
 /// A restored task may keep an empty repo from an older build, and it is still a repo.
 #[tokio::test]
 async fn a_repo_whose_name_is_empty_is_still_listed() {
@@ -295,35 +267,6 @@ async fn a_task_whose_repo_is_empty_is_still_listed() {
     let ids = |tasks: Vec<Task>| tasks.into_iter().map(|t| t.id).collect::<Vec<_>>();
     assert_eq!(ids(s.list_tasks(None).await.unwrap()), ["t"]);
     assert_eq!(ids(s.list_tasks(Some("open")).await.unwrap()), ["t"]);
-}
-
-/// A note is read by its exact id, not as a pattern.
-#[tokio::test]
-async fn a_note_is_read_by_its_exact_id() {
-    let s = store().await;
-    s.insert_note(&common::note("N", 1, "x"), 0).await.unwrap();
-    for id in ["n", "N%", "N_"] {
-        assert_eq!(s.get_note(id).await.unwrap(), None, "{id}");
-    }
-    assert!(s.get_note("N").await.unwrap().is_some());
-}
-
-/// A fenced note matches its task and owner exactly, not as a pattern.
-#[tokio::test]
-async fn a_fenced_note_needs_the_exact_task_and_owner() {
-    let s = store().await;
-    s.insert_task("T", "x", 0).await.unwrap();
-    assert!(s.claim_task_leased("T", "Ann", 0, 100, 30).await.unwrap());
-    let n = common::note("n", 1, "x");
-    for (task, owner) in [("t", "Ann"), ("T%", "Ann"), ("T", "ann"), ("T", "%")] {
-        assert!(
-            !s.insert_note_fenced(&n, task, owner, 1, 110).await.unwrap(),
-            "{task:?}, {owner:?}"
-        );
-    }
-    assert_eq!(s.count_notes().await.unwrap(), 0);
-    assert!(s.insert_note_fenced(&n, "T", "Ann", 1, 110).await.unwrap());
-    assert_eq!(s.count_notes().await.unwrap(), 1);
 }
 
 async fn old_claim_store(tag: &str, lease: &str) -> (String, TursoStore) {

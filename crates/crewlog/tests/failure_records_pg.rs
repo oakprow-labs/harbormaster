@@ -410,10 +410,31 @@ async fn failure_record_changes_that_fail_keep_the_held_connection_and_its_lock(
         .unwrap();
     assert!(s.list_failures().await.unwrap().is_empty());
 
-    assert!(change(&s, "failed", "failed", "ann", 1).await.unwrap());
+    // Each record notes the process that writes it.
+    place
+        .sql(&[
+            "CREATE TABLE writers (pid INT)".into(),
+            "CREATE FUNCTION note_writer() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               INSERT INTO writers VALUES (pg_backend_pid()); RETURN NEW; END $$"
+                .into(),
+            "CREATE TRIGGER note_writer BEFORE INSERT ON failures
+             FOR EACH ROW EXECUTE FUNCTION note_writer()"
+                .into(),
+        ])
+        .await;
+    for how in CHANGES {
+        assert!(change(&s, how, how, "ann", 1).await.unwrap(), "{how}");
+    }
+    let writers: Vec<i32> = sqlx::query_scalar("SELECT pid FROM writers")
+        .fetch_all(&mut raw)
+        .await
+        .unwrap();
+    assert_eq!(writers, [idle.0; 4], "not over the held connection");
     let failures = s.list_failures().await.unwrap();
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert_record(&failures[0], "failed", 1, "failed", "ann", 120);
+    assert_eq!(failures.len(), 4, "{failures:?}");
+    for how in CHANGES {
+        assert_change_record(&failures, how);
+    }
     assert_eq!(holder(&place).await, Some(idle));
 }
 

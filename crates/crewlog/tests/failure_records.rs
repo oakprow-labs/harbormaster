@@ -606,3 +606,27 @@ async fn of_two_changes_at_once_one_wins_and_only_it_is_recorded() {
         }
     }
 }
+
+/// A claim stored without a lease, as old claims are, can still be failed by its owner.
+#[tokio::test]
+async fn an_old_claim_without_a_lease_can_fail_on_every_database() {
+    for place in Place::all("failure_no_lease") {
+        let s = place.store().await;
+        place
+            .sql(&[
+                "INSERT INTO tasks (id, title, state, owner, version, lease_until)
+                 VALUES ('old', 'x', 'claimed', 'ann', 1, NULL)"
+                    .into(),
+            ])
+            .await;
+        let failed = s.finish_task("old", "ann", 1, 100, "failed").await;
+        assert!(failed.unwrap(), "{}", place.name());
+        let t = s.get_task("old").await.unwrap().unwrap();
+        assert_eq!(
+            (t.state.as_str(), t.owner.as_deref(), t.lease_until),
+            ("failed", Some("ann"), None),
+            "{}",
+            place.name()
+        );
+    }
+}

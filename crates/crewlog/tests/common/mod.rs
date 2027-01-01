@@ -481,7 +481,7 @@ pub async fn last_notes_are_one_per_task_newest_first<S: Store>(s: &S) {
         ("a2", "t1", 20, "t1 lower id", 102),
         ("b2", "t1", 20, "t1 higher id", 103),
         ("b1", "t2", 5, "t2 only", 104),
-        ("c1", "t3", 30, "t3 only", 105),
+        ("c1", "t3", 30, &"é".repeat(201), 105),
     ] {
         let n = Note::new(id, ts, "ann", "k", body);
         s.insert_note_on_task(&n, task, arrived).await.unwrap();
@@ -508,6 +508,11 @@ pub async fn last_notes_are_one_per_task_newest_first<S: Store>(s: &S) {
             b2.body_bytes
         ),
         (Some("t1"), Some(103), "t1 higher id", 12)
+    );
+    let c1 = got.iter().find(|n| n.id == "c1").unwrap();
+    assert_eq!(
+        (c1.body_start.clone(), c1.body_bytes),
+        ("é".repeat(200), 402)
     );
     let long = got.iter().find(|n| n.id == "long").unwrap();
     assert_eq!(long.body_start, "b".repeat(200));
@@ -666,8 +671,8 @@ pub async fn a_failed_task_stays_failed<S: Store>(s: &S) {
     assert!(s.finish_task("t1", "ann", 1, 5, "failed").await.unwrap());
     let t = s.get_task("t1").await.unwrap().unwrap();
     assert_eq!(
-        (t.state.as_str(), t.owner.as_deref()),
-        ("failed", Some("ann"))
+        (t.state.as_str(), t.owner.as_deref(), t.lease_until),
+        ("failed", Some("ann"), None)
     );
     assert_eq!(s.list_tasks(Some("failed")).await.unwrap().len(), 1);
 }
@@ -1396,6 +1401,55 @@ pub async fn a_task_for_nobody_goes_to_anyone<S: Store>(s: &S) {
         assert!(s.claim_task_leased(&id, owner, 0, 100, 30).await.unwrap());
         assert!(s.reclaim_expired(&id, owner, 1, 130, 30).await.unwrap());
     }
+}
+
+/// A pattern search orders notes of one second by id, as a keyword search does.
+pub async fn pattern_search_orders_notes_of_one_second_by_id<S: Store>(s: &S) {
+    for id in ["c", "a", "b"] {
+        s.insert_note(&note(id, 7, "deploy web"), 0).await.unwrap();
+    }
+    let ids = |found: Vec<Note>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(s.search_notes_pattern("deploy%").await.unwrap()),
+        ["a", "b", "c"]
+    );
+}
+
+/// A keyword search orders notes of one second by id, as a pattern search does.
+pub async fn keyword_search_orders_notes_of_one_second_by_id<S: Store>(s: &S) {
+    for id in ["c", "a", "b"] {
+        s.insert_note(&note(id, 7, "deploy web"), 0).await.unwrap();
+    }
+    let ids = |found: Vec<Note>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(s.search_notes("deploy").await.unwrap()),
+        ["a", "b", "c"]
+    );
+}
+
+/// A note is read by its exact id, not as a pattern.
+pub async fn a_note_is_read_by_its_exact_id<S: Store>(s: &S) {
+    s.insert_note(&note("N", 1, "x"), 0).await.unwrap();
+    for id in ["n", "N%", "N_"] {
+        assert_eq!(s.get_note(id).await.unwrap(), None, "{id}");
+    }
+    assert!(s.get_note("N").await.unwrap().is_some());
+}
+
+/// A fenced note matches its task and owner exactly, not as a pattern.
+pub async fn a_fenced_note_needs_the_exact_task_and_owner<S: Store>(s: &S) {
+    s.insert_task("T", "x", 0).await.unwrap();
+    assert!(s.claim_task_leased("T", "Ann", 0, 100, 30).await.unwrap());
+    let n = note("n", 1, "x");
+    for (task, owner) in [("t", "Ann"), ("T%", "Ann"), ("T", "ann"), ("T", "%")] {
+        assert!(
+            !s.insert_note_fenced(&n, task, owner, 1, 110).await.unwrap(),
+            "{task:?}, {owner:?}"
+        );
+    }
+    assert_eq!(s.count_notes().await.unwrap(), 0);
+    assert!(s.insert_note_fenced(&n, "T", "Ann", 1, 110).await.unwrap());
+    assert_eq!(s.count_notes().await.unwrap(), 1);
 }
 
 /// Until its lease ends, a task is out of reach for everybody alike.
