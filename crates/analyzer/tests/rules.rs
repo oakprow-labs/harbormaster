@@ -226,6 +226,30 @@ fn actions_in_a_step_count_too() {
 }
 
 #[test]
+fn every_action_of_a_step_counts() {
+    let mut log = Log::default();
+    for _ in 0..4 {
+        let mut first = shell("true");
+        first["errored"] = json!(false);
+        let mut second = shell("cargo test");
+        second["errored"] = json!(true);
+        log.event("run", json!({"step": {"actions": [first, second]}}));
+    }
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+}
+
+#[test]
+fn errored_is_a_failure_although_the_exit_code_is_0() {
+    let mut action = shell("cargo test");
+    action["canonical"]["shell_command"]["exit_code"] = json!(0);
+    action["errored"] = json!(true);
+    let mut log = Log::default();
+    log.action(action);
+
+    assert_eq!(log.read().1.summary().failed, 1);
+}
+
+#[test]
 fn another_description_or_time_limit_is_the_same_command() {
     let mut log = Log::default();
     for i in 0..4 {
@@ -731,16 +755,20 @@ fn nested(inner: Value) -> Value {
 
 #[test]
 fn a_file_change_deep_inside_a_multi_resets_repeat_failure() {
-    let mut log = Log::default();
-    log.fail("cargo test", 3);
-    let canonical = nested(json!({"file_delete": {"path": "a"}}));
-    log.call(
-        json!({"name": "change", "canonical": canonical}),
-        json!({"errored": false}),
-    );
-    log.fail("cargo test", 1);
+    let change = json!({"file_delete": {"path": "a"}});
+    let after = json!({"shell_command": {"command": "true"}});
+    let first = json!({"multi": {"actions": [change, after]}});
+    for canonical in [nested(change), first] {
+        let mut log = Log::default();
+        log.fail("cargo test", 3);
+        log.call(
+            json!({"name": "change", "canonical": canonical}),
+            json!({"errored": false}),
+        );
+        log.fail("cargo test", 1);
 
-    assert_eq!(log.kinds(), []);
+        assert_eq!(log.kinds(), [], "{canonical}");
+    }
 }
 
 #[test]
