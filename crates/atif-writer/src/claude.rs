@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::keep_text::{
     ARGUMENT, COMMAND, Limit, OUTPUT, SAID, WHOLE, argument, keep, mark, name as short, omitted,
+    with_name,
 };
 use crate::subagents::{Bounded, Subagents, status};
 
@@ -818,7 +819,7 @@ fn arguments(
                 argument(key, value)
             }
         };
-        mark(marks, field, changed.or(changed_key));
+        mark(marks, field, with_name(changed, changed_key));
         kept.insert(safe, value);
     }
     mark(marks, "arguments", (more > 0).then(|| left_out(more)));

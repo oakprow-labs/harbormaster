@@ -863,6 +863,62 @@ fn argument_names_that_are_masked_to_the_same_keep_both_values() {
     }
 }
 
+/// The mark of the only argument of a call.
+fn only_mark(name: String, value: Value) -> Value {
+    let mut input = json!({});
+    input[name] = value;
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Tool", input));
+    assert!(!fed.all().contains("hidden"), "{}", fed.all());
+    let action = fed.action("call-1");
+    let marks = action["modified_fields"].as_object().unwrap();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    marks.values().next().unwrap().clone()
+}
+
+fn masked(code: &str, count: u64) -> Value {
+    json!({"strategy": "masked", "reason": "secret", "code": code, "count": count})
+}
+
+#[test]
+fn the_mark_of_an_argument_tells_what_changed_in_its_name_and_in_its_value() {
+    let cut = |bytes| json!({"strategy": "head_tail", "original_bytes": bytes});
+    let (key, long) = (|| masked("key_prefix", 1), |bytes| "a".repeat(bytes));
+    for (name, value, mark) in [
+        (
+            secret(),
+            json!(long(500)),
+            json!({"redactions": [key()], "truncation": cut(500)}),
+        ),
+        (
+            long(300),
+            json!(secret()),
+            json!({"redactions": [key()], "truncation": cut(300)}),
+        ),
+        (
+            secret(),
+            json!({"password": "hidden-word"}),
+            json!({"redactions": [masked("named_value", 1), key()]}),
+        ),
+        // Each kind has one entry, and of two cuts that of the value is given.
+        (
+            secret(),
+            json!(secret()),
+            json!({"redactions": [masked("key_prefix", 2)]}),
+        ),
+        (long(300), json!(long(500)), json!({"truncation": cut(500)})),
+    ] {
+        assert_eq!(only_mark(name, value), mark);
+    }
+}
+
+#[test]
+fn values_masked_for_a_name_beside_them_or_in_their_text_are_counted_together() {
+    let value = json!({"password": "hidden-one", "note": "PASSWORD=hidden-two"});
+    let mark = json!({"redactions": [masked("named_value", 2)]});
+    assert_eq!(only_mark("env".to_owned(), value), mark);
+}
+
 fn status(results: &[(&str, bool)]) -> Value {
     let mut fed = Fed::new();
     for &(subtype, is_error) in results {
