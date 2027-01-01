@@ -16,6 +16,7 @@ use harbormaster_client::{Client, NewTask, Task};
 use harbormaster_waker::rules::SWITCH_TASK;
 use harbormaster_waker::state::State;
 use harbormaster_waker::state_file::StateFile;
+use serde_json::json;
 use tokio::runtime::Runtime;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster-waker");
@@ -341,6 +342,61 @@ fn a_later_answer_that_repeats_the_token_is_said_without_it() {
     }
 }
 
+/// A task as the server sends it.
+fn task(id: &str, state: &str, owner: Option<&str>) -> serde_json::Value {
+    json!({"id": id, "title": "T", "state": state, "owner": owner, "version": 1,
+        "assignee": "pc/alice"})
+}
+
+fn the_switch(state: &str, owner: Option<&str>) -> String {
+    json!({"task": task(SWITCH_TASK, state, owner)}).to_string()
+}
+
+#[test]
+fn a_token_as_the_owner_or_state_of_the_switch_is_said_without_it() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let claimed = the_switch("claimed", Some(PC));
+    let stuck = the_switch(PC, None);
+    let not_cancelled = r#"{"cancelled":false}"#;
+    for (name, replies) in [
+        ("stop", &[WELCOME, &claimed, not_cancelled][..]),
+        ("switch-on", &[WELCOME, &claimed]),
+        ("switch-on", &[WELCOME, &stuck]),
+    ] {
+        let said = refused(&[name.into(), scripted(replies)], &file);
+        assert!(said.contains("[the token]"), "{name}: {said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_token_as_the_state_of_the_switch_is_not_said_by_status_or_start() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let stuck = the_switch(PC, None);
+    let none = r#"{"tasks":[],"notes":[]}"#;
+    let addr = scripted(&[WELCOME, &stuck, none, none]);
+    dir.used_by_a_waker();
+    let (config, folder) = (dir.config("true"), dir.path(""));
+    let said = well(&["status", &addr, &config, &folder], &file);
+    assert!(said.contains("its task is \"[the token]\""), "{said}");
+    let said = refused(&["start".into(), addr, folder], &file);
+    assert!(said.contains("its task is \"[the token]\""), "{said}");
+}
+
+/// A token made by hand may hold what is written with an escape between quotes.
+#[test]
+fn a_token_repeated_between_quotes_is_said_without_it() {
+    const QUOTED: &str = r#"ab"cd\ef-0123456789"#;
+    let dir = Dir::new();
+    let file = dir.token(QUOTED);
+    let echo = json!({"error": format!("heard {QUOTED:?}")}).to_string();
+    let said = refused(&["stop".into(), scripted(&[WELCOME, &echo])], &file);
+    assert!(said.contains("[the token]"), "{said}");
+    assert!(!said.contains("ef-0123"), "{said}");
+}
+
 #[test]
 fn a_server_too_old_for_tokens_is_named_so() {
     let dir = Dir::new();
@@ -483,6 +539,74 @@ mod running {
         until("the agent", || !dir.read("env").is_empty());
         drop(waker);
         assert!(!dir.read("env").contains(VARIABLE));
+    }
+
+    /// Answers each request of each connection by what it asks for.
+    fn board(tasks: serde_json::Value, notes: serde_json::Value) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let open = the_switch("open", None);
+        let tasks = json!({ "tasks": tasks }).to_string();
+        let on_task = json!({ "notes": notes }).to_string();
+        spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let mut line = String::new();
+                while stream.read_line(&mut line).is_ok_and(|read| read > 0) {
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let reply = match request["op"].as_str().unwrap() {
+                        "authenticate" => WELCOME,
+                        "get_task" => &open,
+                        "list_tasks" => &tasks,
+                        _ => &on_task,
+                    };
+                    let _ = writeln!(stream.get_mut(), "{reply}");
+                    line.clear();
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn an_id_that_holds_the_token_reaches_no_agent_and_no_log() {
+        let dir = Dir::new();
+        let file = dir.token(PC);
+        let ping = |id: &str, task: Option<&str>, received_at: Option<i64>| {
+            json!({"id": id, "ts": 1, "author": "pc/eve", "kind": "observation",
+                "body": format!("@pc/alice {received_at:?}"), "task": task,
+                "received_at": received_at})
+        };
+        let tasks = json!([task(PC, "open", None), task("t2", "open", None)]);
+        let notes = json!([
+            ping(PC, None, Some(1)),
+            ping("n2", Some(PC), Some(2)),
+            ping(PC, None, None),
+        ]);
+        let addr = board(tasks, notes);
+        // A session that was looked at before, so that the pings are new to it.
+        let session = json!({"starts": [], "running": false, "failures": 0,
+            "failed_at": 0, "pings": {}, "forgotten_until": 0});
+        let state = json!({"stopped": false, "tasks": {},
+            "sessions": {"pc/alice": session}});
+        let state: State = serde_json::from_value(state).unwrap();
+        let stored = StateFile::open(&dir.0.join("state")).unwrap();
+        stored.save(&state).unwrap();
+        drop(stored);
+        let config = dir.config("env > env.part; mv env.part env");
+        let waker = run(&addr, &config, Some(&file), &dir);
+        until("the agent", || !dir.read("env").is_empty());
+        drop(waker);
+        let (env, said) = (dir.read("env"), dir.read("said"));
+        assert!(env.contains("HARBORMASTER_WAKER_TASK=t2\n"), "{env}");
+        assert!(env.contains("HARBORMASTER_WAKER_PINGS=0\n"), "{env}");
+        hides_the_tokens(&env);
+        hides_the_tokens(&said);
+        assert!(
+            said.contains("the id \"[the token]\" is not handed on"),
+            "{said}"
+        );
+        assert!(said.contains("note \"[the token]\" has no time"), "{said}");
     }
 
     #[test]

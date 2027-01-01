@@ -193,7 +193,7 @@ fn a_missing_or_wrong_token_is_said_once() {
             assert!(board.contains(TOKEN_TROUBLE), "{board}");
             assert!(!board.contains("Paint the hull"), "{board}");
             // Longer than a copy of the board is kept, so that it is read again.
-            sleep(Duration::from_millis(5200));
+            sleep(STALE);
         }
         let log = page.log();
         assert_eq!(log.lines().count(), 1, "{log}");
@@ -250,7 +250,7 @@ fn every_new_connection_starts_with_the_token_as_the_file_has_it_then() {
     let page = Page::start(&addr, Some(&file));
     assert!(page.board().starts_with("HTTP/1.1 200 OK\r\n"));
     dir.token(NEXT_PC);
-    sleep(Duration::from_millis(5200));
+    sleep(STALE);
     assert!(page.board().starts_with("HTTP/1.1 200 OK\r\n"));
     assert_eq!(
         *seen.lock().unwrap(),
@@ -262,13 +262,26 @@ fn every_new_connection_starts_with_the_token_as_the_file_has_it_then() {
 fn a_refused_token_is_not_tried_again_for_each_viewer() {
     let dir = Dir::new();
     let file = dir.token(WRONG);
-    let refusal = r#"{"error":"no","code":"unauthorized"}"#;
-    let (addr, seen) = scripted(vec![vec![refusal.to_owned()]]);
+    let (addr, seen) = scripted(vec![vec![REFUSAL.to_owned()]]);
     let page = Page::start(&addr, Some(&file));
     for _ in 0..5 {
         page.board();
     }
     assert_eq!(*seen.lock().unwrap(), [sent(WRONG)]);
+}
+
+#[test]
+fn a_task_that_holds_the_token_is_shown_without_it() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let tasks = format!(
+        r#"{{"tasks":[{{"id":"{PC}","title":"say {PC}","state":"claimed","owner":"{PC}","version":1}}]}}"#
+    );
+    let (addr, _) = scripted(vec![vec![WELCOME.to_owned(), tasks]]);
+    let page = Page::start(&addr, Some(&file));
+    let board = page.board();
+    assert!(board.starts_with("HTTP/1.1 200 OK\r\n"), "{board}");
+    assert!(board.contains("say [the token]"), "{board}");
 }
 
 #[test]
