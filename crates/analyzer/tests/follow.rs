@@ -282,23 +282,29 @@ fn a_log_cut_back_is_read_again_from_its_start() {
 #[test]
 fn a_log_replaced_by_a_new_file_is_read_again_from_its_start() {
     let logs = logs("replaced");
-    put(&logs, "a", &format!("{META}{}", filler(2000)));
+    let old = format!("{META}{}{}", failures("a", 0..3), filler(2000));
+    put(&logs, "a", &old);
     let mut follow = open(&logs);
     assert!(look(&mut follow).is_empty());
 
-    // All four failures lie before where the old file was read to.
+    // All four failures lie before where the old file was read to, and those
+    // of the old file are not counted with them.
     let next = logs.join("a/next");
-    let new = format!("{META}{}{}", failures("a", 0..4), filler(4000));
+    let new = format!("{META}{}{}", failures("a", 3..7), filler(4000));
     fs::write(&next, new).unwrap();
     fs::rename(&next, logs.join("a/log.atif-e.jsonl")).unwrap();
 
-    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+    assert_eq!(
+        take(&mut follow).flags,
+        [r#"{"flag":"repeat-failure","run":"a","event_id":"b6","count":4}"#]
+    );
 }
 
 #[test]
 fn a_log_that_was_gone_for_a_look_is_read_again_from_its_start() {
     let logs = logs("gone");
-    put(&logs, "a", &format!("{META}{}", filler(2000)));
+    let old = format!("{META}{}{}", failures("a", 0..3), filler(2000));
+    put(&logs, "a", &old);
     let mut follow = open(&logs);
     assert!(look(&mut follow).is_empty());
 
@@ -307,9 +313,49 @@ fn a_log_that_was_gone_for_a_look_is_read_again_from_its_start() {
     let (log, aside) = (logs.join("a/log.atif-e.jsonl"), logs.join("a/aside"));
     fs::rename(&log, &aside).unwrap();
     assert!(look(&mut follow).is_empty());
-    let new = format!("{META}{}{}", failures("a", 0..4), filler(4000));
+    let new = format!("{META}{}{}", failures("a", 3..7), filler(4000));
     fs::write(&aside, new).unwrap();
     fs::rename(&aside, &log).unwrap();
+
+    assert_eq!(
+        take(&mut follow).flags,
+        [r#"{"flag":"repeat-failure","run":"a","event_id":"b6","count":4}"#]
+    );
+}
+
+/// Waits until a new file gets a later creation time than `file` has, as the
+/// clock of a file system moves in steps. False if it keeps no such time.
+fn wait_past_creation_of(file: &Path) -> bool {
+    let Ok(old) = fs::metadata(file).unwrap().created() else {
+        return false;
+    };
+    let probe = file.with_extension("probe");
+    loop {
+        fs::write(&probe, "").unwrap();
+        let new = fs::metadata(&probe).unwrap().created().unwrap();
+        fs::remove_file(&probe).unwrap();
+        if new > old {
+            return true;
+        }
+    }
+}
+
+/// The new file often gets the inode number of the removed one.
+#[test]
+fn a_log_removed_and_made_again_between_two_looks_is_read_from_its_start() {
+    let logs = logs("remade");
+    put(&logs, "a", &format!("{META}{}", filler(2000)));
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+
+    let log = logs.join("a/log.atif-e.jsonl");
+    // Without creation times the two files can look the same.
+    if !wait_past_creation_of(&log) {
+        return;
+    }
+    fs::remove_file(&log).unwrap();
+    let new = format!("{META}{}{}", failures("a", 0..4), filler(4000));
+    put(&logs, "a", &new);
 
     assert_eq!(look(&mut follow), ["a repeat-failure"]);
 }
@@ -1029,7 +1075,7 @@ fn failures_in_event(run: &str, id: &str) -> String {
 
 #[test]
 fn an_event_id_with_another_mark_is_left_out() {
-    for (name, id) in [("space", "bad id"), ("slash", "bad/id")] {
+    for (name, id) in [("space", "bad id"), ("slash", "bad/id"), ("plus", "bad+id")] {
         let logs = logs(&format!("event-{name}"));
         put(&logs, "a", &format!("{META}{}", failures_in_event("a", id)));
 
@@ -1043,19 +1089,19 @@ fn an_event_id_with_another_mark_is_left_out() {
 #[test]
 fn an_event_id_may_hold_dots_underscores_colons_dashes_and_a_hash() {
     let logs = logs("event-marks");
-    let text = failures_in_event("a", "ev-1_a:b.c#");
+    let text = failures_in_event("a", "Ev-1_a:b.c#");
     put(&logs, "a", &format!("{META}{text}"));
 
     assert_eq!(
         take(&mut open(&logs)).flags,
-        [r#"{"flag":"repeat-failure","run":"a","event_id":"ev-1_a:b.c#","count":4}"#]
+        [r#"{"flag":"repeat-failure","run":"a","event_id":"Ev-1_a:b.c#","count":4}"#]
     );
 }
 
 #[test]
 fn a_run_id_may_hold_dots_underscores_colons_and_dashes() {
     let logs = logs("run-marks");
-    let run = "run-1_a:b.c";
+    let run = "Run-1_a:b.c";
     put(&logs, run, &format!("{META}{}", failures(run, 0..4)));
 
     assert_eq!(look(&mut open(&logs)), [format!("{run} repeat-failure")]);
@@ -1073,6 +1119,20 @@ fn a_run_folder_with_a_hash_is_skipped() {
         looked.messages,
         ["a folder with a name that is no run id is skipped"]
     );
+}
+
+#[test]
+fn a_log_that_replaces_one_that_is_not_atif_is_followed() {
+    let logs = logs("refused-replaced");
+    put(&logs, "a", "not a log\n");
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+
+    let next = logs.join("a/next");
+    fs::write(&next, format!("{META}{}", failures("a", 0..4))).unwrap();
+    fs::rename(&next, logs.join("a/log.atif-e.jsonl")).unwrap();
+
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
 }
 
 #[test]

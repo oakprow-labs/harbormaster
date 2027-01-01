@@ -56,8 +56,8 @@ struct Run {
 struct Reading {
     reader: Reader<Cursor<Vec<u8>>>,
     rules: Rules,
-    /// The device and inode of the file that was read.
-    file: Option<(u64, u64)>,
+    /// The device, inode number and creation time of the file that was read.
+    file: Option<(u64, u64, Option<SystemTime>)>,
     /// The bytes of the log that are read.
     at: u64,
     /// The last of those bytes ended no line.
@@ -305,7 +305,6 @@ impl Reading {
             Ok(found) if found.is_file() => found,
             Ok(_) => return Err("its log is not a plain file"),
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                // A new file can get the inode number of the removed one.
                 *self = Self::new();
                 return Ok(false);
             }
@@ -313,7 +312,8 @@ impl Reading {
         };
         let length = found.len();
         let seen = (length, found.modified().ok());
-        let file = (found.dev(), found.ino());
+        // A new file can get the inode number of a removed one.
+        let file = (found.dev(), found.ino(), found.created().ok());
         if length < self.at || self.file.is_some_and(|read| read != file) {
             *self = Self::new();
         }
