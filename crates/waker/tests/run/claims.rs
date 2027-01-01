@@ -230,15 +230,13 @@ async fn an_agent_that_dies_with_a_claim_every_time_is_started_as_often_as_a_tas
 #[tokio::test]
 async fn a_live_claim_starts_no_second_agent_also_after_a_restart_and_a_renewal() {
     let mut scene = Scene::new().await;
-    // Ends in half a minute.
-    scene.claim(0, now() - LEASE + 30).await;
+    let end = now() + 30;
+    scene.claim(0, end - LEASE).await;
     let waker = Waker::start(scene.server, scene.config(), &scene.state);
     scene.looked("m1").await;
     assert_eq!(scene.work.lines("runs"), 0);
     // The holder renews at the last moment.
-    let renewed = scene
-        .queue
-        .renew_lease("t1", "pc/alice", 1, now() + 29, LEASE);
+    let renewed = scene.queue.renew_lease("t1", "pc/alice", 1, end - 1, LEASE);
     assert!(renewed.await.unwrap());
     scene.looked("m2").await;
     assert!(matches!(waker.quit().await, Ok(End::Quit)));
