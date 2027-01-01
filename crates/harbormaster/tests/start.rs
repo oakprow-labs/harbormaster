@@ -480,6 +480,14 @@ mod refused {
         said.last().unwrap().rsplit(' ').next().unwrap().to_owned()
     }
 
+    async fn make_with_empty_logs(url: &str) {
+        let Db::Turso(store) = connect(url).await.unwrap() else {
+            panic!("{url} is not a Turso database");
+        };
+        store.migrate().await.unwrap();
+        store.checkpoint().await.unwrap();
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Loss {
         Moved,
@@ -499,11 +507,7 @@ mod refused {
         let kept = elsewhere.database();
         let url = format!("{}{query}", folder.url());
         if !in_logs {
-            let Db::Turso(store) = connect(&url).await.unwrap() else {
-                panic!("{url} is not a Turso database");
-            };
-            store.migrate().await.unwrap();
-            store.checkpoint().await.unwrap();
+            make_with_empty_logs(&url).await;
         }
         let (first, said) = listening(&mut serve(&url));
         let first_address = address(&said);
@@ -608,6 +612,37 @@ mod refused {
             for in_logs in [true, false] {
                 second_server_changes_nothing(loss, "?mvcc", in_logs, "link.db").await;
             }
+        }
+    }
+
+    /// The running server came through a link, so its WAL lies beside the link, and the one
+    /// beside the database is free. The second server finds only the log in use.
+    #[tokio::test]
+    async fn a_server_refused_for_the_log_alone_does_not_change_the_wal() {
+        for empty_log in [true, false] {
+            let folder = Folder::new(&format!("log-in-use-{empty_log}"));
+            let link = folder.0.join("link.db");
+            symlink(folder.database(), &link).unwrap();
+            let url = format!("turso://{}?mvcc", link.display());
+            if empty_log {
+                make_with_empty_logs(&url).await;
+            }
+            let (_first, _) = listening(&mut serve(&url));
+            remove_file(folder.database()).unwrap();
+            for name in ["crew.db", "crew.db-wal"] {
+                write(folder.0.join(name), "").unwrap();
+            }
+            open_to_the_group(&folder);
+            let there = look(&folder);
+
+            assert_refused(&format!("{}?mvcc", folder.url()));
+
+            let mut after = look(&folder);
+            // As above, Turso fills the empty database file first.
+            for name in ["crew.db", "link.db"] {
+                after.get_mut(name).unwrap().1.clear();
+            }
+            assert_unchanged(&there, after, &format!("empty log: {empty_log}"));
         }
     }
 
