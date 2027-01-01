@@ -246,7 +246,28 @@ async fn last_notes_are_the_last_of_each_task() {
 
     let bad = c.ask(json!({"op":"list_last_notes","extra":true})).await;
     let text = bad["error"].as_str().unwrap();
+    let bad = c.ask(json!({"op":"list_last_notes","extra":true})).await;
+    let text = bad["error"].as_str().unwrap();
     assert!(text.contains("unknown field `extra`"), "{bad}");
+}
+
+#[tokio::test]
+async fn last_notes_are_not_cut_at_the_limit_of_the_recent_notes() {
+    let mut c = start().await;
+    for i in 0..201 {
+        let task = format!("t{i:03}");
+        let made = c
+            .ask(json!({"op":"insert_task","id":task,"title":"x"}))
+            .await;
+        assert_eq!(made, json!({"ok": true}));
+        let insert = json!({"op":"insert_note_on_task","id":format!("n{i:03}"),"ts":i,
+            "author":"ann","kind":"k","body":"b","task":task});
+        assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    }
+    let r = c.ask(json!({"op":"list_last_notes"})).await;
+    let notes = r["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 201);
+    assert_eq!(notes[200]["id"], "n000");
 }
 
 #[tokio::test]
@@ -756,6 +777,18 @@ async fn a_line_at_the_limit_with_crlf_is_served() {
         .raw(&format!("{}\r", count_request_of_length(LINE_LIMIT)))
         .await;
     assert_eq!(at["count"], 0);
+}
+
+#[tokio::test]
+async fn a_request_without_a_newline_before_the_peer_closes_is_served() {
+    let addr = serve(database().await).await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    write.write_all(br#"{"op":"count_notes"}"#).await.unwrap();
+    write.shutdown().await.unwrap();
+    let mut reply = String::new();
+    BufReader::new(read).read_line(&mut reply).await.unwrap();
+    assert_eq!(reply, "{\"count\":0}\n");
 }
 
 #[tokio::test]
