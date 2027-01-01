@@ -37,3 +37,5 @@ Whoever can reach the server's port can read and change the whole board. Two mac
 Revisit: if tokens must expire or be removed without a restart; the change is in `Tokens` and in `greet` in `server.rs`. The request, its answer, the code, the variable name and the command are hard to change once published.
 
 Edit (2027-01-01): the names of the machines are now bound to what a connection may write ([ADR 0200](0200-a-token-writes-only-under-its-machines-name.md)).
+
+Edit (2027-01-01): the program now refuses a mesh address without a list, and any other address the server may not listen on, before it opens the database, so such a start neither makes nor upgrades one; `Server::bind_with` refuses the same by itself. A broken list was already refused before that. The empty token is never accepted: `Tokens::entry` refuses it, a list that holds its hash is broken, and the server matches it to no entry.

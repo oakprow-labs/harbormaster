@@ -38,3 +38,5 @@ Each request lists its fields in one place in `server.rs`, with none left out, s
 - Machine names are now hard to change.
 
 Revisit: if the three names must be bound to one machine; the change is in `Name::check` in `tokens.rs`. The code `wrong_machine` is hard to change once published.
+
+Edit (2027-01-01): `insert_task` writes no name at all, so any machine can still make a task with no creator recorded. The import of a plan, named in the table above, is a command still to come.
