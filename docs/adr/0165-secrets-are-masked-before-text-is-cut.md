@@ -53,3 +53,5 @@ Status: proposed, 2026-12-30.
 - Revisit: a trial shows a kind of secret that gets through, or masking that hides too much; add or narrow a rule in `crates/atif/src/mask.rs` with a test. Logs already written keep what they hold.
 
 Edit (2026-12-30): two entries of "Not found" are now found: a password in an address with escaped slashes (`https:\/\/u:x@h`), and a value in triple quotes. A triple quoted value with no end is masked to the end of the text; an escaped quote does not end it. Closing quotes right after a secret name, as in `"""run --token="""`, are read as opening ones, so text is masked up to the next triple quotes or the end. Triple quotes that are themselves escaped are still not found. A docstring after a name such as `class Token:` on the same line is now masked too.
+
+Edit (2027-01-01): a value after one of the four types is now also found if there is no blank before the `=`, as in `password: str="x"`, after `==` or `===`, and on the next line if this one ends in `\` after the type or the `=`. Before, the type was masked and the value left. An unquoted value with no blank in it, such as `password: str=abc`, is still masked whole.

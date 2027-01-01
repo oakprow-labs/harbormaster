@@ -340,6 +340,41 @@ fn typed_declarations_and_strict_comparisons_hide_the_value() {
 }
 
 #[test]
+fn a_typed_declaration_hides_its_value_however_it_is_spaced() {
+    let secret = made_up(14);
+    for before in [
+        "password: str=\"",
+        "password:str='",
+        "password: str= \"",
+        "password: str =\"",
+        "password: &str=\"",
+        "const password:string='",
+        "let password: String=\"",
+        "password: str=rb\"",
+        "password: string==\"",
+        "password: string === '",
+        "password: str = \\\n    \"",
+        "password: str=\\\r\n\"",
+        "password: str \\\n= \"",
+    ] {
+        let quote = &before[before.len() - 1..];
+        assert_masks(before, &secret, quote, "named_value");
+        assert_masks(before, "two words", quote, "named_value");
+    }
+    assert_masks("password: str= ", &secret, "", "named_value");
+    assert_keeps("password: str=\"\"");
+}
+
+#[test]
+fn a_value_that_only_starts_like_a_type_is_masked_whole() {
+    for value in ["str=q7Rz", "str=12345678", "strq7Rz=q7Rz"] {
+        assert_masks("token: ", value, "", "named_value");
+        assert_masks("token: \"", value, "\"", "named_value");
+    }
+    assert_masks("token: \"", "str=", "\"", "named_value");
+}
+
+#[test]
 fn a_flag_value_may_start_with_one_dash() {
     let secret = format!("-{}", made_up(15));
     assert_masks("run --token ", &secret, "", "named_value");
@@ -531,6 +566,7 @@ fn hostile_text_takes_time_in_line_with_its_length() {
         "bearer ",
         "bearer.",
         "token=\\\n",
+        "token:str=\\\n",
         "--token \\\n",
         "token=rb",
         "Bearer a.",

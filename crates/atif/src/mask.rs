@@ -324,12 +324,12 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
             // As in `"token_type": "bearer"`.
             return None;
         }
-    } else if separator == Some(":") && TYPES.contains(&first) {
-        // As in `password: str = "…"`.
-        let equals = run_end(text, value.end, is_blank);
-        if text[equals..].starts_with('=') {
-            value = value_at(text, run_end(text, equals + 1, is_blank));
-        }
+    } else if separator == Some(":")
+        && let Some(typed) = typed_value(text, at)
+        // One such as `str=abc` is masked whole.
+        && typed.end > value.end
+    {
+        value = typed;
     }
     let secret = &text[value.clone()];
     let empty = ["null", "true", "false", "None", "nil"];
@@ -345,6 +345,19 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
         at: value,
         code: "named_value",
     })
+}
+
+/// The value after a type, as in `password: str = "…"`.
+fn typed_value(text: &str, from: usize) -> Option<Range<usize>> {
+    let end = run_end(text, from, |byte| {
+        byte == b'&' || byte.is_ascii_alphabetic()
+    });
+    let equals = past_blanks(text, end);
+    if !TYPES.contains(&&text[from..end]) || !text[equals..].starts_with('=') {
+        return None;
+    }
+    let after = run_end(text, equals, |byte| byte == b'=');
+    Some(value_at(text, past_blanks(text, after)))
 }
 
 /// Where a quoted value ends: at the quote that is escaped as often as the
