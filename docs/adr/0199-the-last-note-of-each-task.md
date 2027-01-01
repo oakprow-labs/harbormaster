@@ -18,6 +18,7 @@ The dashboard took the last note of each task from the newest 200 notes of the b
 ## Breaks
 - Whoever has their own `Store` in Rust must add `list_last_notes`.
 - No request, reply or table that was there changes. The changelog of the next release has to name the request, the method and the index.
+- The release notes have to say that on Postgres the server's account must own the `notes` table at the first start.
 
 ## Rejected
 - A larger limit for `list_recent_notes`: the server still goes through every note, and older tasks still miss theirs.

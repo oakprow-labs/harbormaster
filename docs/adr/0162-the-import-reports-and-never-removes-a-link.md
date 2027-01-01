@@ -34,6 +34,7 @@ All of these are the author's own.
 ## Consequences
 
 - A link that the plan no longer makes stays until a person removes it.
+- A later run finds its own tasks and notes by what the import stores, so these cannot change: the item's ID as the task's id, `harbormaster` as `created_by` and as `author`, note ids that start with `plan-`, and the words "The plan changed the title to: ".
 - Note times can be a little ahead of the clock if a task gets several notes in one second.
 
 Revisit: if the board gets a request that adds a link, the import can add new dependencies instead of reporting them; that changes `compare` in `crates/harbormaster/src/import.rs`. If plans of several repos share a board, the command needs a repo argument, which can be added without breaking a caller.

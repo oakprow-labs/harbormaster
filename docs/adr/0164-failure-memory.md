@@ -57,6 +57,13 @@ after it is shown.
 - The types, their checks and limits are in `failures.rs`, and the JSON of the two array
   columns in `json.rs`.
 
+## Breaks
+
+Whoever has their own `Store` in Rust must add `insert_failure`, `get_failure`,
+`list_failures`, `list_recent_failures`, `insert_failure_event`, `get_failure_event`,
+`list_failure_events`, `insert_lesson`, `get_lesson`, `list_lessons`, `list_lessons_for`,
+`count_lesson_shown` and `count_lesson_failed_after`.
+
 ## Rejected
 
 - A table for the files of a failure: the brief fixes three tables, and a JSON array
@@ -83,7 +90,7 @@ after it is shown.
 
 ## Consequences
 
-- `0.2.0-alpha.2` and every build that knows schema 6 refuse an upgraded database, with
+- `0.2.0-alpha.2`, `0.2.0-alpha.3` and every other build that knows schema 6 refuse an upgraded database, with
   the message of ADR 0059, and a backup file with schema 7. `0.1.0-alpha.1`,
   `0.1.0-rc.1` and `0.2.0-alpha.1` do not read the schema number: they still serve an
   upgraded database, and must not be started on it.
@@ -93,7 +100,8 @@ after it is shown.
 - The names of the three tables and their columns, the three backup line types, the
   five event words, the three lesson states and schema number 7 cannot change after a
   release without breaking databases or backup files.
-- A limit can be raised later, but a lowered one would make existing backups unreadable.
+- A limit can be raised later, but older programs then refuse a backup that uses the extra
+  room. A lowered one would make existing backups unreadable.
   A new state or event word needs no new table, but a build without it refuses a backup
   that has it.
 - The arrival time at the server, as `received_at` of notes, is open: nothing sends these
