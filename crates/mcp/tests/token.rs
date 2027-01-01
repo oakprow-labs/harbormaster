@@ -204,6 +204,42 @@ async fn a_directory_is_not_a_token_file() {
     assert!(said.contains("not a file"), "{said}");
 }
 
+/// Opening a pipe would wait for a writer for ever, outside the limit of a call.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_at_once() {
+    let dir = Dir::new();
+    let pipe = dir.0.join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // On a thread of its own: an open that waits would also stop the timers of a runtime.
+    let (done, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        done.send(runtime.block_on(refused_file(&pipe))).unwrap();
+    });
+    let said = said.recv_timeout(Duration::from_secs(10)).expect("at once");
+    assert!(said.contains("not a file"), "{said}");
+}
+
+/// The mark would be sent as a part of the token, and the server's answer would not name
+/// the file.
+#[tokio::test]
+async fn a_file_that_starts_with_a_byte_order_mark_is_named_as_such() {
+    let dir = Dir::new();
+    for content in [format!("\u{feff}{PC}\n"), "\u{feff}".to_owned()] {
+        let said = refused_file(&dir.token(&content)).await;
+        assert!(said.contains("byte order mark"), "{said}");
+    }
+}
+
 #[tokio::test]
 async fn a_token_given_where_the_path_belongs_is_not_repeated() {
     refused_file(Path::new(PC)).await;
@@ -270,6 +306,38 @@ async fn a_server_that_is_too_old_for_tokens_gets_a_clear_message_and_no_request
     assert!(said.contains("HARBORMASTER_TOKEN_FILE"), "{said}");
     assert_clean(&said);
     assert_eq!(*seen.lock().unwrap(), [sent(PC)]);
+}
+
+/// Another program may have the server's port, and may send back what it was sent.
+#[tokio::test]
+async fn an_answer_to_the_token_that_repeats_it_is_not_shown_with_it() {
+    let dir = Dir::new();
+    for answer in [
+        r#"{"error":"bad 1111111111111111111111111111111111111111111111111111111111111111"}"#,
+        r#"{"error":"bad 1111111111111111111111111111111111111111111111111111111111111111","code":"x"}"#,
+    ] {
+        let (addr, _) = scripted(vec![vec![answer]]).await;
+        let mut m = mcp(addr, &dir.token(PC));
+        let said = list_tasks(&mut m).await.unwrap_err();
+        assert!(said.contains("bad [the token]"), "{said}");
+        assert_clean(&said);
+    }
+}
+
+#[tokio::test]
+async fn a_later_answer_that_repeats_the_token_is_not_shown_with_it() {
+    const REPEATED: &str =
+        r#"{"error":"bad 1111111111111111111111111111111111111111111111111111111111111111"}"#;
+    let dir = Dir::new();
+    let (addr, _) = scripted(vec![vec![WELCOME, REPEATED, TASKS, REPEATED]]).await;
+    let mut m = mcp(addr, &dir.token(PC));
+    // On the connection that was just made, and on the one that is kept.
+    for _ in 0..2 {
+        let said = list_tasks(&mut m).await.unwrap_err();
+        assert!(said.contains("bad [the token]"), "{said}");
+        assert_clean(&said);
+        let _ = list_tasks(&mut m).await;
+    }
 }
 
 #[tokio::test]
