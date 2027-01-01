@@ -487,6 +487,31 @@ mod ended {
         }
     }
 
+    /// The page says under Stuck, Failed and Done that it does not use these times.
+    #[tokio::test]
+    async fn the_last_change_neither_sorts_nor_moves_a_task() {
+        let changed = |state, id, ago| Row {
+            updated_at: Some(NOW - ago),
+            ..in_state(state, id)
+        };
+        let rows = [
+            changed("open", "old", 30 * DAY),
+            changed("failed", "a", 20),
+            changed("failed", "b", 10),
+            changed("failed", "c", 30),
+            changed("done", "d", 20),
+            changed("done", "e", 10),
+            changed("done", "f", 30),
+        ];
+        let page = board(&rows).await;
+        assert_eq!(ids(section(&page, "open")), ["old"]);
+        assert!(ids(section(&page, "stuck")).is_empty(), "{page}");
+        for page in [page, finished(&rows).await] {
+            assert_eq!(ids(section(&page, "failed")), ["c", "b", "a"]);
+            assert_eq!(ids(section(&page, "done")), ["f", "e", "d"]);
+        }
+    }
+
     /// Nobody can say which are the newest, so none is left out.
     #[tokio::test]
     async fn all_failed_tasks_are_shown_while_their_times_are_unknown() {
