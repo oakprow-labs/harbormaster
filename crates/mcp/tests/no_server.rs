@@ -23,6 +23,8 @@ use tokio::time::{Instant, timeout};
 const FROZEN: &str = "";
 /// In place of a reply: the peer closes the connection.
 const HANGS_UP: &str = "hangs up";
+/// After a reply: the peer closes the connection without waiting for another request.
+const CLOSES: &str = "closes";
 const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"a","kind":"k","body":"hello"}}"#;
 const OPEN: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
 const CLAIMED: &str = r#"{"claimed":true,"lease_until":4102444800}"#;
@@ -44,6 +46,9 @@ async fn scripted(connections: Vec<Vec<String>>) -> (SocketAddr, Seen) {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
             for reply in replies {
+                if reply == CLOSES {
+                    continue 'connections;
+                }
                 let mut request = String::new();
                 socket.read_line(&mut request).await.unwrap();
                 log.lock()
@@ -790,4 +795,99 @@ async fn handle_line_answers_a_line_of_any_length() {
     let reply: Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(reply["id"], 1, "{reply}");
     assert_eq!(reply["result"], json!({}), "{reply}");
+}
+
+/// A server that was restarted while a session was idle. Nothing of the next request has been
+/// sent, so it goes on a new connection.
+#[tokio::test]
+async fn a_connection_closed_while_idle_is_reopened_before_anything_is_sent() {
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let (addr, seen) = scripted(vec![
+        vec![line(NOTE), CLOSES.into()],
+        vec![line(r#"{"released":true}"#)],
+    ])
+    .await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let said = call(&mut m, "task_release", finish).await.unwrap();
+    assert!(said.contains("open"), "{said}");
+    assert_eq!(ops(&seen), ["get_note", "release_task"]);
+}
+
+/// The server closes after the connection was found open: the write has been sent, so it is
+/// not sent again, although another connection could be had.
+#[tokio::test]
+async fn a_write_is_not_repeated_when_the_server_closes_as_it_is_sent() {
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let (addr, seen) = scripted(vec![
+        vec![line(NOTE), HANGS_UP.into()],
+        vec![line(NOTE)],
+    ])
+    .await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let said = call(&mut m, "task_release", finish).await.unwrap_err();
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    assert_eq!(ops(&seen), ["get_note", "release_task", "get_note"]);
+}
+
+/// The write stands although its notes cannot be counted.
+#[tokio::test]
+async fn a_renewal_and_a_finish_stand_when_the_notes_cannot_be_read() {
+    let held = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let mut renew = held.clone();
+    renew["ttl_seconds"] = json!(60);
+    for (name, args, reply, expected) in [
+        (
+            "task_renew",
+            renew,
+            r#"{"extended":true,"lease_until":4102444800}"#,
+            json!({"renewed": true, "lease_until": 4102444800_i64, "notes": null}),
+        ),
+        (
+            "task_done",
+            held,
+            r#"{"finished":true}"#,
+            json!({"state": "done", "notes": null}),
+        ),
+    ] {
+        for failure in [HANGS_UP.to_owned(), line(r#"{"error":"bad request"}"#), FROZEN.into()] {
+            let frozen = failure == FROZEN;
+            let (addr, seen) = scripted(vec![vec![line(reply), failure]]).await;
+            let mut m = McpServer::connect(addr).await.unwrap();
+            let said = if frozen {
+                call_timed(&mut m, name, args.clone(), Duration::from_secs(5)).await
+            } else {
+                call(&mut m, name, args.clone()).await
+            };
+            let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+            assert_eq!(said, expected, "{name}");
+            assert_eq!(ops(&seen).last().unwrap(), "list_notes", "{name}");
+        }
+    }
+}
+
+/// The refusal is the server's answer: a failed or silent read after it changes neither that
+/// nor the words, and claims no write.
+#[tokio::test]
+async fn a_refusal_stays_as_it_was_when_the_task_cannot_be_read() {
+    let args = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    for failure in [HANGS_UP.to_owned(), FROZEN.into()] {
+        let frozen = failure == FROZEN;
+        let (addr, seen) = scripted(vec![vec![line(r#"{"finished":false}"#), failure]]).await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let said = if frozen {
+            call_timed(&mut m, "task_done", args.clone(), Duration::from_secs(5)).await
+        } else {
+            call(&mut m, "task_done", args.clone()).await
+        };
+        assert_eq!(
+            said.unwrap_err(),
+            "pc/a holds no live claim on t1 at version 1; it expired, was taken over, or is already final"
+        );
+        assert_eq!(ops(&seen), ["finish_task", "get_task"]);
+    }
 }
