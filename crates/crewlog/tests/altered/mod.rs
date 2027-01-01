@@ -1,15 +1,35 @@
 //! Databases that return other rows of one table than they were given: Postgres changes them
 //! with a trigger, and Turso returns them in another order.
 
-use crewlog::{Failure, FailureEvent, Lesson, Note, SnapshotRow, Store};
+use crewlog::{Failure, FailureEvent, Lesson, Note, RepoLimit, SnapshotRow, Store, Task, TaskEnd};
 
 use crate::place::Place;
 
-pub const TABLES: [&str; 4] = ["notes", "failures", "failure_events", "lessons"];
+pub const TABLES: [&str; 8] = [
+    "tasks",
+    "task_blockers",
+    "notes",
+    "repo_limits",
+    "task_ends",
+    "failures",
+    "failure_events",
+    "lessons",
+];
 
 /// Rows of `table`, in the order of a board, that `alter` makes the database return otherwise.
 pub fn rows(table: &str) -> [SnapshotRow; 2] {
     ["B", "a"].map(|id| match table {
+        "tasks" => SnapshotRow::Task {
+            task: Task::new(id, "work"),
+            blocked_by: vec![],
+        },
+        // The order that can differ here is that of the blockers of one task.
+        "task_blockers" => SnapshotRow::Task {
+            task: Task::new(id, "work"),
+            blocked_by: vec!["B".into(), "a".into()],
+        },
+        "repo_limits" => SnapshotRow::RepoLimit(RepoLimit::new(id, 1)),
+        "task_ends" => SnapshotRow::TaskEnd(TaskEnd::new(id, 1, "failed")),
         "notes" => SnapshotRow::Note(Note::new(id, 1, "ann", "k", "b")),
         "failures" => SnapshotRow::Failure(Failure::new(id, "t", 1, "test", "ann", 1, "broke")),
         "failure_events" => {
@@ -23,6 +43,26 @@ pub fn rows(table: &str) -> [SnapshotRow; 2] {
 /// Makes `table` in the empty database `place`. The Turso one sorts `a` before `B`.
 pub async fn alter(place: &Place, s: &impl Store, table: &str) {
     let (changed, turso) = match table {
+        "tasks" => (
+            "title",
+            "id TEXT COLLATE NOCASE PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL,
+             owner TEXT, version INTEGER NOT NULL, lease_until INTEGER, repo TEXT,
+             assignee TEXT, created_by TEXT, created_at INTEGER, updated_at INTEGER, brief TEXT",
+        ),
+        "task_blockers" => (
+            "blocker",
+            "task TEXT NOT NULL, blocker TEXT COLLATE NOCASE NOT NULL,
+             PRIMARY KEY (task, blocker)",
+        ),
+        "repo_limits" => (
+            "repo",
+            "repo TEXT COLLATE NOCASE PRIMARY KEY, max_claims INTEGER NOT NULL",
+        ),
+        "task_ends" => (
+            "state",
+            "task TEXT COLLATE NOCASE NOT NULL, version INTEGER NOT NULL, state TEXT NOT NULL,
+             owner TEXT, ended_at INTEGER, PRIMARY KEY (task, version)",
+        ),
         "notes" => (
             "body",
             "id TEXT COLLATE NOCASE PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL,
@@ -55,7 +95,7 @@ pub async fn alter(place: &Place, s: &impl Store, table: &str) {
         vec![
             format!(
                 "CREATE FUNCTION change() RETURNS trigger LANGUAGE plpgsql AS
-                 $$ BEGIN NEW.{changed} := 'other'; RETURN NEW; END $$"
+                 $$ BEGIN NEW.{changed} := NEW.{changed} || '+'; RETURN NEW; END $$"
             ),
             format!(
                 "CREATE TRIGGER change BEFORE INSERT ON {table}

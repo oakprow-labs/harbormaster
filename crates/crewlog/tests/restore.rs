@@ -714,7 +714,14 @@ async fn a_restore_that_reads_back_other_rows_keeps_nothing() {
             let mut board = Snapshot::default();
             for row in altered::rows(table) {
                 match row {
+                    SnapshotRow::Task { task, blocked_by } => {
+                        let links = blocked_by.iter().map(|b| Link::new(&task.id, b));
+                        board.links.extend(links);
+                        board.tasks.push(task);
+                    }
                     SnapshotRow::Note(n) => board.notes.push(n),
+                    SnapshotRow::RepoLimit(l) => board.repo_limits.push(l),
+                    SnapshotRow::TaskEnd(e) => board.task_ends.push(e),
                     SnapshotRow::Failure(f) => board.failures.push(f),
                     SnapshotRow::FailureEvent(e) => board.failure_events.push(e),
                     SnapshotRow::Lesson(l) => board.lessons.push(l),
