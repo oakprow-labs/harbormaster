@@ -259,7 +259,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **`task_cancel` and `task_reopen`** [end a task that nobody is to do, or open a failed or cancelled one again](#cancel-and-reopen). Both take the task's `id` and `expected_version`, the `version` that `task_get` or `task_list` shows. They answer `{"cancelled":true,"version":2}` or `{"reopened":true,"version":3}`, with the new version. If nothing changed, the error says why. With a server that is too old for them, nothing changes and it says to upgrade the server.
 
-Every tool refuses an argument it does not know and names those it takes, so that a misspelled `ttl_seconds`, `brief`, filter or `about` is noticed. They ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
+Every tool refuses an argument it does not know and names those it takes, so that a misspelled `ttl_seconds`, `brief`, filter or `about` is noticed. The tools ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
 
 In every tool, leave an optional argument out, or send null; an empty string is an error, except for `version` in a `note_add` with neither `task` nor `about`, which is not looked at. `task_claim` with `"ttl_seconds":null` takes the default of 900 seconds.
 
