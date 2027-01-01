@@ -250,14 +250,21 @@ async fn failure_events_that_tie_on_every_other_field_are_read_in_id_order() {
     }
 }
 
-/// As above, for the records of a task that ended twice.
+/// As above, for the records of a task that ended twice. The index goes the other way:
+/// without it Turso gives these in version order even if the read does not ask for it.
 #[tokio::test]
 async fn ended_tasks_are_read_by_version_even_when_inserted_in_the_other_order() {
     for place in Place::all("ends_kept") {
         let s = place.store().await;
         let insert =
             |v| format!("INSERT INTO task_ends (task, version, state) VALUES ('t', {v}, 'failed')");
-        place.sql(&[insert(2), insert(1)]).await;
+        place
+            .sql(&[
+                "CREATE INDEX ends_backwards ON task_ends (task, version DESC)".into(),
+                insert(2),
+                insert(1),
+            ])
+            .await;
         let ends = [1, 2].map(|version| TaskEnd::new("t", version, "failed"));
         let read = s.snapshot().await.unwrap().task_ends;
         assert_eq!(read, ends, "{}", place.name());
