@@ -268,3 +268,54 @@ async fn a_claim_that_has_begun_runs_to_its_end_when_its_caller_stops_waiting() 
         let _ = std::fs::remove_file(format!("{}{suffix}", file.display()));
     }
 }
+
+/// Makes a change of task `t` in a runtime of its own, which ends as soon as the change is
+/// answered, and with it the writer. Then reads the task from the file. The runtime looks
+/// after each turn of the writer whether there is an answer.
+fn stopped_once_answered(
+    url: &str,
+    change: impl AsyncFnOnce(&WriterQueue) -> Result<bool, Error>,
+) -> (String, i64, Option<i64>) {
+    let runtime = || {
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all().event_interval(1).build().unwrap()
+    };
+    let answer = runtime()
+        .block_on(async { change(&WriterQueue::new(Arc::new(connect(url).await.unwrap()))).await });
+    assert!(answer.unwrap());
+    let read = async { connect(url).await.unwrap().get_task("t").await };
+    let t = runtime().block_on(read).unwrap().unwrap();
+    (t.state, t.version, t.lease_until)
+}
+
+#[test]
+fn an_answered_change_of_a_claim_is_stored_when_the_writer_stops() {
+    let file = std::env::temp_dir().join(format!("harbormaster-answered-{}", std::process::id()));
+    let url = format!("turso://{}", file.display());
+    let made = stopped_once_answered(&url, async |q| {
+        q.store().migrate().await?;
+        let task = NewTask::new("t", "x", "lead");
+        Ok(q.create_task(&task, 0).await?.created)
+    });
+    assert_eq!(made, ("open".into(), 0, None));
+    let claimed = stopped_once_answered(&url, async |q| {
+        q.claim_task_leased("t", "ann", 0, 5, 30).await
+    });
+    assert_eq!(claimed, ("claimed".into(), 1, Some(35)));
+    let renewed = stopped_once_answered(&url, async |q| q.renew_lease("t", "ann", 1, 6, 60).await);
+    assert_eq!(renewed, ("claimed".into(), 1, Some(66)));
+    let taken_over = stopped_once_answered(&url, async |q| {
+        q.reclaim_expired("t", "bob", 1, 66, 30).await
+    });
+    assert_eq!(taken_over, ("claimed".into(), 2, Some(96)));
+    let released = stopped_once_answered(&url, async |q| q.release_task("t", "bob", 2, 70).await);
+    assert_eq!(released, ("open".into(), 3, None));
+    let finished = stopped_once_answered(&url, async |q| {
+        q.claim_task_leased("t", "ann", 3, 71, 30).await?;
+        q.finish_task("t", "ann", 4, 72, "done").await
+    });
+    assert_eq!(finished, ("done".into(), 4, None));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", file.display()));
+    }
+}
