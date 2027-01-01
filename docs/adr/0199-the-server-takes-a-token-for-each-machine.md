@@ -35,3 +35,5 @@ Whoever can reach the server's port can read and change the whole board. Two mac
 - The number of connections is still not limited. One without a token now ends after about 5 seconds.
 
 Revisit: if tokens must expire or be removed without a restart; the change is in `Tokens` and in `greet` in `server.rs`. The request, its answer, the code, the variable name and the command are hard to change once published.
+
+Edit (2027-01-01): the names of the machines are now bound to what a connection may write ([ADR 0200](0200-a-token-writes-only-under-its-machines-name.md)).
