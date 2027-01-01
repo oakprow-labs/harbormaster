@@ -156,12 +156,25 @@ pub fn tasks_to_count(config: &Config, state: &State, notes: &[Note]) -> BTreeSe
     found
 }
 
+/// `state`, with the pings that are there at the first look for a session taken as handled.
+pub(crate) fn after_first_looks(config: &Config, state: &State, notes: &[Note]) -> State {
+    let mut state = state.clone();
+    for session in &config.sessions {
+        if !state.sessions.contains_key(&session.name) {
+            let past = state.sessions.entry(session.name.clone()).or_default();
+            let pings = new_pings(past, session, notes);
+            past.remember(pings.into_iter().map(Ping::handled));
+        }
+    }
+    state
+}
+
 /// Decides whom to start, if anybody. `now` is in Unix seconds, by this machine's clock.
 ///
 /// Once a run has ended, take a new look at the board first: an old one may still show the
 /// task that the run has done.
 pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decision {
-    let mut state = state.clone();
+    let mut state = after_first_looks(config, state, &board.notes);
     let mut held = BTreeSet::new();
     let mut hold = |session: Option<&Session>, cause| {
         let session = session.map(|session| session.name.clone());
@@ -189,12 +202,8 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
 
     let mut ready = Vec::new();
     for session in &config.sessions {
-        let is_first_look = !state.sessions.contains_key(&session.name);
         let past = state.sessions.entry(session.name.clone()).or_default();
         let mut pings = new_pings(past, session, &board.notes);
-        if is_first_look {
-            past.remember(pings.drain(..).map(Ping::handled));
-        }
         let past = past.clone();
         let mut hold = |cause| hold(Some(session), cause);
 
