@@ -17,8 +17,9 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 /// How long a tool call waits for its answers once connected, over all the
 /// requests it makes.
 pub const CALL_LIMIT: Duration = Duration::from_secs(30);
-/// How long a claim that was granted waits for its task's notes, within `CALL_LIMIT`.
-const NOTES_LIMIT: Duration = Duration::from_secs(5);
+/// How long a call that has its answer from the server waits for what is read to add to
+/// it, within `CALL_LIMIT`: a task's notes, or why a claim was refused.
+const EXTRA_LIMIT: Duration = Duration::from_secs(5);
 /// The longest line that [`serve`] reads from the client, in bytes, without the newline.
 pub const MAX_LINE_BYTES: usize = 1 << 20;
 
@@ -119,7 +120,7 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web; if the reply has a `hint`, check the spelling"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "blocked_by": {"type": "array", "items": {"type": "string"}, "description": "ids of existing tasks, at most 100; it cannot be claimed until all are done. No link can be added later"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over one whose lease expired. The reply has its brief (what to do) and how many notes task_notes will show.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
-        {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned.",
+        {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned. The reply counts the task's notes.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
         {"name": "task_get", "description": "Read a task: its brief, repo, assignee, blockers, state, owner, version, lease expiry, when it was made and last changed.",
          "inputSchema": s(json!({"id": {"type": "string"}}), &["id"])},
@@ -258,11 +259,25 @@ fn version_arg(args: &Map<String, Value>) -> Result<i64, String> {
         .ok_or_else(|| "`version` must be the integer task_claim returned".to_owned())
 }
 
-fn not_your_claim(owner: &str, id: &str, version: i64) -> String {
-    format!(
-        "{owner} holds no live claim on {} at version {version}; it expired, was taken over, or is already final",
-        shown_id(id)
-    )
+/// Why `owner` has no live claim at `version` on a task that looks like this now. `None`
+/// if the task does not say.
+fn why_not_held(t: &Task, owner: &str, version: i64) -> Option<String> {
+    let (id, state, now_at) = (shown_id(&t.id), t.state.as_str(), t.version);
+    let this_claim = t.owner.as_deref() == Some(owner) && now_at == version;
+    match state {
+        "claimed" if this_claim => t.lease_until.map(|until| {
+            format!("its lease ended at {until}; claim the task again with task_claim")
+        }),
+        "claimed" => {
+            (t.owner.as_ref()).map(|by| format!("{id} is now held by {by} at version {now_at}"))
+        }
+        "done" | "failed" if this_claim => Some(format!("{id} is already {state}, by this claim")),
+        "done" | "failed" | "cancelled" => Some(format!("{id} is already {state}")),
+        "open" | "waiting" => Some(format!(
+            "{id} is {state} at version {now_at} and nobody holds it"
+        )),
+        _ => None,
+    }
 }
 
 /// An id that may be on no task, so it can be anything and as long as a request. It is
@@ -408,6 +423,19 @@ fn no_answer(tool: &str) -> String {
     )
 }
 
+/// Like [`fail`], for a claim or a renewal: the server's refusal of a lease length is
+/// about the caller's argument, not about a configuration.
+fn fail_lease(tool: &str, e: &Error) -> String {
+    let about_ttl = match e {
+        Error::Server(said) => said.strip_prefix("bad configuration: ttl "),
+        _ => None,
+    };
+    about_ttl.map_or_else(
+        || fail(tool, e),
+        |rest| format!("server: `ttl_seconds` {rest}"),
+    )
+}
+
 /// Whether a client error happened after the request may have reached the server, so a
 /// write may have been applied even though no reply was read. A server error is a definite
 /// refusal, and an interrupted client sent nothing on this call. Any future error is
@@ -480,10 +508,16 @@ impl McpServer {
         }
     }
 
-    /// Takes the open connection, or opens one. The caller puts it back only
+    /// Takes the open connection, or opens one, also in place of one that the server has
+    /// closed since the last call. Nothing has been sent on that one. The caller puts it back only
     /// when every reply has been read, so a late one is never taken for the
     /// answer to a later request.
     async fn take_client(&mut self) -> Result<Client, String> {
+        if self.addr.is_some() && self.client.is_some() {
+            // Lets the runtime hear of a close before the connection is asked about it.
+            tokio::task::yield_now().await;
+            self.client = self.client.take().filter(|c| !c.is_closed_by_server());
+        }
         match (self.client.take(), self.addr) {
             (Some(client), _) => Ok(client),
             (None, Some(addr)) => open(addr)
@@ -498,14 +532,13 @@ impl McpServer {
     async fn run_limited(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
         let mut client = self.take_client().await?;
         let deadline = Instant::now() + CALL_LIMIT;
-        let mut outcome = timeout_at(deadline, Self::run_tool(&mut client, name, args))
+        let mut outcome = timeout_at(deadline, Self::run_tool(&mut client, name, args, deadline))
             .await
             .map_err(|_| no_answer(name))?;
-        if name == "task_claim"
-            && let Ok(claim) = &mut outcome
+        if matches!(name, "task_claim" | "task_renew" | "task_done")
+            && let Ok(reply) = &mut outcome
         {
-            let deadline = deadline.min(Instant::now() + NOTES_LIMIT);
-            claim["notes"] = json!(Self::count_notes(&mut client, args, deadline).await);
+            reply["notes"] = json!(Self::count_notes(&mut client, args, deadline).await);
         }
         self.client = Some(client).filter(Client::is_usable);
         outcome
@@ -600,7 +633,12 @@ impl McpServer {
         Ok(tool_result(self.run_limited(name, args).await))
     }
 
-    async fn run_tool(client: &mut Client, name: &str, args: &Map<String, Value>) -> ToolOutcome {
+    async fn run_tool(
+        client: &mut Client,
+        name: &str,
+        args: &Map<String, Value>,
+        deadline: Instant,
+    ) -> ToolOutcome {
         match name {
             "note_add" => {
                 only_args(
@@ -634,7 +672,9 @@ impl McpServer {
                         .await
                     {
                         Ok(true) => Ok(json!({"id": note.id})),
-                        Ok(false) => Err(not_your_claim(&author, &task, version)),
+                        Ok(false) => {
+                            Err(Self::refused(client, &task, &author, version, deadline).await)
+                        }
                         Err(e) => Err(fail(name, &e)),
                     };
                 }
@@ -645,6 +685,7 @@ impl McpServer {
                     .map_err(|e| fail(name, &e))
             }
             "note_get" => {
+                only_args(args, &["id"])?;
                 let id = str_arg(args, "id")?;
                 match client.get_note(&id).await {
                     Ok(Some(n)) => Ok(note_json(&n)),
@@ -653,6 +694,7 @@ impl McpServer {
                 }
             }
             "note_search" => {
+                only_args(args, &["keyword"])?;
                 let keyword = str_arg(args, "keyword")?;
                 client
                     .search_notes(&keyword)
@@ -699,15 +741,18 @@ impl McpServer {
                 }
             }
             "task_get" => {
+                only_args(args, &["id"])?;
                 let id = str_arg(args, "id")?;
                 Self::read_task(client, &id).await.map(|t| task_json(&t))
             }
             "task_claim" => {
+                only_args(args, &["id", "owner", "ttl_seconds"])?;
                 let (id, owner) = (str_arg(args, "id")?, session_arg(args, "owner")?);
                 let ttl = ttl_arg(args, Some(DEFAULT_TTL))?;
                 Self::claim(client, &id, &owner, ttl).await
             }
             "task_renew" => {
+                only_args(args, &["id", "owner", "version", "ttl_seconds"])?;
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let ttl = ttl_arg(args, None)?;
                 let version = version_arg(args)?;
@@ -718,7 +763,7 @@ impl McpServer {
                     Ok(_) => Err(format!(
                         "{owner} has no live lease on {id} at version {version}"
                     )),
-                    Err(e) => Err(fail(name, &e)),
+                    Err(e) => Err(fail_lease(name, &e)),
                 }
             }
             "task_list" => {
@@ -761,6 +806,7 @@ impl McpServer {
                 }
             }
             "task_done" | "task_fail" => {
+                only_args(args, &["id", "owner", "version"])?;
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let version = version_arg(args)?;
                 let (outcome, label) = if name == "task_done" {
@@ -770,16 +816,17 @@ impl McpServer {
                 };
                 match client.finish_task(&id, &owner, version, outcome).await {
                     Ok(true) => Ok(json!({"state": label})),
-                    Ok(false) => Err(not_your_claim(&owner, &id, version)),
+                    Ok(false) => Err(Self::refused(client, &id, &owner, version, deadline).await),
                     Err(e) => Err(fail(name, &e)),
                 }
             }
             "task_release" => {
+                only_args(args, &["id", "owner", "version"])?;
                 let (id, owner) = (str_arg(args, "id")?, str_arg(args, "owner")?);
                 let version = version_arg(args)?;
                 match client.release_task(&id, &owner, version).await {
                     Ok(true) => Ok(json!({"state": "open"})),
-                    Ok(false) => Err(not_your_claim(&owner, &id, version)),
+                    Ok(false) => Err(Self::refused(client, &id, &owner, version, deadline).await),
                     Err(e) => Err(fail(name, &e)),
                 }
             }
@@ -845,14 +892,38 @@ impl McpServer {
         }
     }
 
-    /// How many notes the task has, for the reply to a claim; `None` if that is not known
-    /// by `deadline`. It cannot fail: only that reply has the version of the claim.
+    /// The refusal of a write that needs a live claim, with the reason if the task can be
+    /// read in time. It only reads: the server has refused the write.
+    async fn refused(
+        client: &mut Client,
+        id: &str,
+        owner: &str,
+        version: i64,
+        deadline: Instant,
+    ) -> String {
+        let deadline = deadline.min(Instant::now() + EXTRA_LIMIT);
+        let why = match timeout_at(deadline, client.get_task(id)).await {
+            Ok(Ok(Some(t))) => why_not_held(&t, owner, version),
+            _ => None,
+        };
+        let why = why.as_deref();
+        format!(
+            "{owner} holds no live claim on {} at version {version}; {}",
+            shown_id(id),
+            why.unwrap_or("it expired, was taken over, or is already final")
+        )
+    }
+
+    /// How many notes the task has, for the reply to a claim, a renewal or `task_done`;
+    /// `None` if that is not known by `deadline` or within `EXTRA_LIMIT`. It cannot fail:
+    /// the write has been made, and only the reply to a claim has its version.
     async fn count_notes(
         client: &mut Client,
         args: &Map<String, Value>,
         deadline: Instant,
     ) -> Option<usize> {
         let id = str_arg(args, "id").ok()?;
+        let deadline = deadline.min(Instant::now() + EXTRA_LIMIT);
         let notes = timeout_at(deadline, client.list_notes(&id)).await.ok()?;
         notes.ok().map(|notes| notes.len())
     }
@@ -877,7 +948,7 @@ impl McpServer {
             ("claimed", Some(_)) => client.reclaim_expired_until(id, owner, version, ttl).await,
             _ => return Err(why_refused(&task)),
         }
-        .map_err(|e| fail("task_claim", &e))?;
+        .map_err(|e| fail_lease("task_claim", &e))?;
         if lease.granted {
             Ok(json!({"claimed": true, "owner": owner, "ttl_seconds": ttl,
                 "version": version + 1, "lease_until": lease.lease_until,

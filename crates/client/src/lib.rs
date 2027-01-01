@@ -6,10 +6,11 @@
 //! later calls return [`Error::Interrupted`]. Connect again.
 
 use std::net::SocketAddr;
+use std::task::{Context, Poll, Waker};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
@@ -253,6 +254,23 @@ impl Client {
     /// every later call returns [`Error::Interrupted`]. Connect again.
     pub fn is_usable(&self) -> bool {
         !self.awaiting_reply
+    }
+
+    /// Whether the server is already seen to have closed the connection, as a restarted
+    /// server has. Ask before sending on a connection that was idle: on true, connect
+    /// again, and nothing has been sent. It waits for nothing and takes no byte.
+    ///
+    /// It sees what the tokio runtime has been told of, so yield to the runtime first.
+    /// False is no promise: the server may close just afterwards.
+    pub fn is_closed_by_server(&self) -> bool {
+        let stream: &TcpStream = self.reader.get_ref().as_ref();
+        let mut byte = [0];
+        let mut context = Context::from_waker(Waker::noop());
+        match stream.poll_peek(&mut context, &mut ReadBuf::new(&mut byte)) {
+            Poll::Ready(Ok(read)) => read == 0,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        }
     }
 
     async fn call(&mut self, request: Value) -> Result<Value, Error> {
