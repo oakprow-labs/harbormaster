@@ -116,6 +116,36 @@ fn another_http_version_is_named_as_such() {
 }
 
 #[test]
+fn a_version_that_is_not_of_http_is_a_bad_request() {
+    for version in ["HTTP", "HTTP1.1", "HTTPS/1.1"] {
+        let line = format!("GET / {version}");
+        assert_eq!(first_line(&line), Err(Status::BadRequest), "{line:?}");
+    }
+}
+
+/// The marks of a token in RFC 9110, section 5.6.2, and those it leaves out.
+#[test]
+fn a_method_and_a_header_name_take_the_marks_of_a_token_and_no_others() {
+    for mark in '!'..='~' {
+        let in_method = first_line(&format!("X{mark}Y / HTTP/1.1"));
+        let in_name = headers(&format!("Host: localhost\r\nX{mark}Y: v\r\n"));
+        if mark.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(mark) {
+            assert_eq!(in_method, Err(Status::MethodNotAllowed), "{mark}");
+            assert_eq!(in_name, BOARD, "{mark}");
+        } else {
+            assert_eq!(in_method, Err(Status::BadRequest), "{mark}");
+            // A colon ends the name, and the rest is the value.
+            let refused = if mark == ':' {
+                BOARD
+            } else {
+                Err(Status::BadRequest)
+            };
+            assert_eq!(in_name, refused, "{mark}");
+        }
+    }
+}
+
+#[test]
 fn an_unfinished_head_waits_for_more() {
     let whole = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
     for length in 0..whole.len() {
@@ -330,6 +360,13 @@ fn a_reply_head_is_exactly_this() {
             "\r\n",
         )
     );
+}
+
+#[test]
+fn a_reply_to_another_version_has_the_code_505() {
+    let head = response_head(Status::VersionNotSupported, Content::Text, 0);
+    let line = "HTTP/1.1 505 HTTP Version Not Supported\r\n";
+    assert!(head.starts_with(line), "{head}");
 }
 
 #[test]

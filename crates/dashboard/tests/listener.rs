@@ -9,7 +9,8 @@ use harbormaster_dashboard::http::{Content, MAX_HEAD, Route, Status, response_he
 use harbormaster_dashboard::listener::{Limits, Listener, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
-use tokio::time::{sleep, timeout};
+use tokio::task::yield_now;
+use tokio::time::{advance, sleep, timeout};
 
 const PAGE: &str = "<p>board</p>";
 const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
@@ -134,6 +135,28 @@ mod address {
             let request = format!("GET / HTTP/1.1\r\nHost: {host}:{}\r\n\r\n", addr.port());
             assert_eq!(ask(addr, request.as_bytes()).await, page(), "{listen}");
         }
+    }
+
+    /// The system remembers the connections of a program that has ended for a while. A
+    /// dashboard that is started again must get its port all the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_address_can_be_taken_again_right_after_a_reply() {
+        let listener = Listener::bind("127.0.0.1:0".parse().unwrap(), RELAXED)
+            .await
+            .unwrap();
+        let addr = listener.local_addr();
+        let serving = tokio::spawn(listener.serve(|_| {
+            ready(Reply {
+                status: Status::Ok,
+                content: Content::Html,
+                body: PAGE.into(),
+            })
+        }));
+        assert_eq!(ask(addr, GET).await, page());
+        serving.abort();
+        assert!(serving.await.unwrap_err().is_cancelled());
+        Listener::bind(addr, RELAXED).await.unwrap();
     }
 
     #[tokio::test]
@@ -373,6 +396,33 @@ mod connections {
         let next = timeout(LONG / 2, ask(addr, GET)).await;
         assert_eq!(next.unwrap(), page());
         drop(kept);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_never_closes_keeps_its_place_for_1_second_after_the_reply() {
+        // The clock must not jump ahead while the network is waited for. A test that
+        // hangs lets it go in the end.
+        let (_hold, held) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || held.recv_timeout(LONG));
+        let addr = start(Limits {
+            connections: 1,
+            ..RELAXED
+        })
+        .await;
+        let mut kept = connect(addr).await;
+        kept.write_all(GET).await.unwrap();
+        assert_eq!(rest(&mut kept).await, page());
+
+        let replied = tokio::time::Instant::now();
+        let next = tokio::spawn(ask(addr, GET));
+        advance(ms(999)).await;
+        for _ in 0..100 {
+            yield_now().await;
+        }
+        assert!(!next.is_finished(), "too early");
+        advance(ms(1)).await;
+        assert_eq!(next.await.unwrap(), page());
+        assert_eq!(replied.elapsed(), ms(1_000));
     }
 
     #[tokio::test]

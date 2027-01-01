@@ -619,6 +619,19 @@ fn a_task_without_a_change_time_comes_after_all_that_have_one() {
 }
 
 #[test]
+fn the_order_is_known_if_only_a_done_task_that_is_not_shown_has_no_change_time() {
+    let ids = ids(51);
+    let mut tasks = ended(&ids, "done");
+    tasks[50].changed_at = None;
+    let done = newest_done(&tasks);
+    assert_eq!(done.newest, (0..50).rev().collect::<Vec<_>>());
+    assert!(done.order_known);
+
+    tasks[49].changed_at = None;
+    assert!(!newest_done(&tasks).order_known);
+}
+
+#[test]
 fn failed_tasks_are_cut_once_50_have_a_change_time() {
     let ids = ids(60);
     let with_times = |count: usize| {

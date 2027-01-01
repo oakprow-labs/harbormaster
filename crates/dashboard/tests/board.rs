@@ -399,6 +399,29 @@ mod retry {
         }
     }
 
+    /// Only a connection that has died is replaced within the same read.
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_connection_that_falls_silent_is_replaced_by_the_next_read() {
+        let mut fake = Fake::start([
+            Act::Send(list("t1")),
+            Act::Send(Vec::new()),
+            Act::Send(list("t2")),
+        ])
+        .await;
+        let board = fake.board();
+        let last = current(board.look().await);
+        advance(secs(5)).await;
+        let looking = look(&board);
+        fake.arrived(2).await;
+        let shown = fails_after(secs(10), looking).await;
+        assert_eq!(shown, (Trouble::Slow, Some(last)));
+        assert_eq!(fake.requests(), [1, 1]);
+
+        advance(secs(5)).await;
+        assert_eq!(ids(&current(board.look().await)), ["t2"]);
+        assert_eq!(fake.requests(), [1, 1, 2]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_new_connection_that_dies_is_not_tried_again() {
         let fake = Fake::start([
