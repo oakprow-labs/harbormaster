@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::future::poll_fn;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::process::Stdio;
@@ -392,6 +393,56 @@ async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
 
         let next = read_note(&mut m).await.unwrap();
         assert!(next.contains("hello"), "{next}");
+    }
+}
+
+/// Passes one connection on to `to`. Everything needs at least `delay` of real time.
+fn slow_link(to: SocketAddr, delay: Duration) -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (near, _) = listener.accept().unwrap();
+        let far = std::net::TcpStream::connect(to).unwrap();
+        let ways = [
+            (near.try_clone().unwrap(), far.try_clone().unwrap()),
+            (far, near),
+        ];
+        for (mut from, mut to) in ways {
+            std::thread::spawn(move || {
+                let mut bytes = [0; 4096];
+                while let Ok(n @ 1..) = from.read(&mut bytes) {
+                    std::thread::sleep(delay);
+                    if to.write_all(&bytes[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    addr
+}
+
+/// The clock that is stopped for a call must not run on while bytes are on their way.
+#[tokio::test]
+async fn the_time_that_bytes_need_on_a_slow_link_is_not_counted() {
+    let delay = Duration::from_millis(5);
+    for (reply, deliveries) in [(FROZEN, 5), (r#"{"notes":["#, 6)] {
+        let replies = vec![line(OPEN), line(CLAIMED), reply.into()];
+        let (addr, seen) = scripted(vec![replies]).await;
+        let mut m = McpServer::connect(slow_link(addr, delay)).await.unwrap();
+        let claim = json!({"id": "t1", "owner": "pc/a"});
+        let start = std::time::Instant::now();
+        let limit = Duration::from_secs(5);
+        let said = call_timed(&mut m, &seen, "task_claim", claim, limit).await;
+        assert!(
+            start.elapsed() >= delay * deliveries,
+            "the limit passed before the last bytes had arrived"
+        );
+        let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+        assert_eq!(said["claimed"], true, "{said}");
+        assert_eq!(said.get("notes"), Some(&Value::Null), "{said}");
+        assert_eq!(ops(&seen), ["get_task", "claim_task_leased", "list_notes"]);
     }
 }
 
