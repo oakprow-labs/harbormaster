@@ -7,14 +7,17 @@ It is built to do too little rather than too much. Whenever something is unknown
 It runs on Linux and macOS, not on Windows, where it could not end an agent with everything that the agent started. **It has only been run on Linux so far.** From a Windows machine, `stop` and `switch-on` work.
 
 ## What starts an agent
-Only the sessions in the config file can be started, each at most once at a time. Two things start one:
+Only the sessions in the config file can be started, each at most once at a time. Three things start one:
 
 - **An open task whose `assignee` is the session**, such as `pc/alice`. A task for the bare machine `pc` starts nobody, unless one session has `machine-tasks = yes`. A task for nobody starts nobody.
+- **A task whose claim has ended**: a task that is for the session in the same way, that the session itself claimed, and whose lease ended a minute ago or more. So an agent that died with a task is followed by another, which [takes it over](USAGE.md).
 - **A ping**: a note whose text begins with `@pc/alice`, followed by white space, `:`, `,` or nothing. Put it on the task that it is about (`insert_note_on_task`, or `note_add` with `about`).
 
 A session's own note does not start it. The same text again, by the same author and about the same task, does not either. What arrives during a run is put together into one more run.
 
-When the waker looks for the first time for a session, the pings that are already there count as handled. Open tasks still start it.
+When the waker looks for the first time for a session, the pings that are already there count as handled. Open tasks and ended claims still start it.
+
+Whether a claim has ended is decided by the clock of the server, never by the one of the waker's machine. A live claim starts nobody, however long it has been since anybody renewed it. A server up to `0.2.0-alpha.2` does not say its time, and with one no ended claim starts anybody. A claim by another session starts nobody, so a task for the machine `pc` that `pc/bob` held does not start `pc/alice`. Neither does a claim on a task that is for nobody, or a claim without a lease, which an old server may have stored.
 
 ## Set it up
 1. Build it on the machine with the agents, from the same commit as the server. It is not on crates.io:
@@ -66,7 +69,7 @@ The server is an IP address and a port, never a name. `--dry-run` looks once, sa
 | Variable | Value |
 |---|---|
 | `HARBORMASTER_WAKER_SESSION` | its name, such as `pc/alice` |
-| `HARBORMASTER_WAKER_TASK` | the id of one open task for it, if there is one |
+| `HARBORMASTER_WAKER_TASK` | the id of one task for it, open or with an ended claim, if there is one |
 | `HARBORMASTER_WAKER_TASKS` | how many there are |
 | `HARBORMASTER_WAKER_NOTE` | the id of the first ping, if there is one |
 | `HARBORMASTER_WAKER_NOTE_TASK` | the task that this ping is about, if any |
@@ -129,12 +132,13 @@ One thing differs for such a session: its errors go into a socket, so a script t
 | Runs of all sessions in any 60 minutes | `runs-per-hour` at the top | 20 | all wait |
 | Runs in any 60 minutes because of pings about no task | `taskless-ping-runs-per-hour` | 2 | such pings wait |
 | Pings on one task, by anybody and for anybody | `pings-per-task` | 10 | from the 11th on, pings on it start nobody |
-| Starts for one open task at the same version | `starts-per-task` | 3 | it is left alone until it changes |
+| Starts for one task at the same version, where a claim is no change | `starts-per-task` | 3 | it is left alone until it changes |
 | Failures in a row | `failures` | 5 | the session is left alone until a person uses `reset` |
 | Time of one run, in minutes | `run-minutes` | 60 | the run is ended, with its whole process group |
 | Time between two looks, in seconds | `poll-seconds` | 10 | at least ten times as long as the last look took |
 
 - A run fails if it cannot start, ends with an error or takes too long. After a failure the session waits one minute, then two, four and so on, up to an hour.
+- An agent that claims its task and dies every time is stopped by `starts-per-task`: the count stays when the task is claimed and taken over. An agent that ends with an error is also slowed by the waits above.
 - The pings on a task are counted on the board, so that limit also holds between two machines. The others are for one waker.
 - The counts are in the state folder and hold after a restart. If the clock is set back, earlier runs still count.
 - If the board cannot be read, nobody is started. The waker tries again, after longer and longer waits.
@@ -190,6 +194,7 @@ It shows the switch, the waker, the runs, how much of each limit is used, and wh
 
 | What it says | What to do |
 |---|---|
+| task "t1" at version 3 had all its starts | see why its agents end, then give it out again: `task_assign` to the same name, once no claim on it is live |
 | failed too often in a row | read the `output-….log` of the session, see to the cause, end the waker, then `harbormaster-waker reset <folder> pc/alice` |
 | held back: process group 4321 is in use | see below |
 | the state file is damaged | see to it that no agent runs any more, then move the file `state` away. All counts start again, and a stop is forgotten too |
@@ -226,6 +231,7 @@ WantedBy=default.target
 `KillMode=mixed` lets the waker end its runs itself. **Not run:** the unit was only checked with `systemd-analyze verify`, and nothing was tried with launchd.
 
 ## Known limits
+- A task of an agent that died waits until its claim has ended, which can be 8 hours after the last claim or renewal.
 - **There is no login yet.** Whoever can reach the board can assign a task to a listed session, ping it, and turn the switch on or off.
 - **A ping gives no permission.** Notes and briefs come from other agents. What the agent may do is up to how you start it.
 - An agent runs as the same user as the waker. `run`, `switch-on`, `start`, `reset` and `forget-run` refuse if an agent of a waker calls them, but that only prevents mistakes. An agent that means it can get round it, or change the config and the state.
