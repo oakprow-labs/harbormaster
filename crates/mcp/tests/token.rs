@@ -100,7 +100,7 @@ async fn scripted(connections: Vec<Vec<&'static str>>) -> (SocketAddr, Seen) {
 }
 
 const WELCOME: &str = r#"{"ok":true,"machine":"pc"}"#;
-const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"a","kind":"k","body":"hello"}}"#;
+const TASKS: &str = r#"{"tasks":[]}"#;
 
 fn sent(token: &str) -> Value {
     json!({"op": "authenticate", "token": token})
@@ -127,8 +127,8 @@ async fn call(m: &mut McpServer, name: &str, args: Value) -> Result<String, Stri
     }
 }
 
-async fn read_note(m: &mut McpServer) -> Result<String, String> {
-    call(m, "note_get", json!({"id": "n1"})).await
+async fn list_tasks(m: &mut McpServer) -> Result<String, String> {
+    call(m, "task_list", json!({})).await
 }
 
 fn assert_clean(said: &str) {
@@ -142,8 +142,8 @@ async fn a_server_with_tokens_serves_a_call_once_the_file_is_named() {
     let dir = Dir::new();
     for content in [PC.to_owned(), format!("{PC}\n"), format!("{PC}\r\n")] {
         let mut m = mcp(server_with_list().await, &dir.token(&content));
-        read_note(&mut m).await.unwrap();
-        read_note(&mut m).await.unwrap();
+        list_tasks(&mut m).await.unwrap();
+        list_tasks(&mut m).await.unwrap();
     }
 }
 
@@ -155,20 +155,20 @@ async fn a_connection_that_was_made_without_the_token_is_not_used() {
         .await
         .unwrap()
         .with_token_file(dir.token(PC));
-    read_note(&mut m).await.unwrap();
+    list_tasks(&mut m).await.unwrap();
 }
 
 #[tokio::test]
 async fn the_file_is_read_again_for_each_new_connection() {
     let dir = Dir::new();
     let file = dir.token(PC);
-    let (addr, seen) = scripted(vec![vec![WELCOME, NOTE], vec![WELCOME, NOTE]]).await;
+    let (addr, seen) = scripted(vec![vec![WELCOME, TASKS], vec![WELCOME, TASKS]]).await;
     let mut m = mcp(addr, &file);
-    read_note(&mut m).await.unwrap();
+    list_tasks(&mut m).await.unwrap();
     dir.token(NEXT_PC);
     // The peer has closed, so this call finds the connection lost.
-    read_note(&mut m).await.unwrap_err();
-    read_note(&mut m).await.unwrap();
+    list_tasks(&mut m).await.unwrap_err();
+    list_tasks(&mut m).await.unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(seen[0], sent(PC));
     assert_eq!(seen[2], sent(NEXT_PC));
@@ -180,7 +180,7 @@ async fn refused_file(file: &Path) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut m = mcp(listener.local_addr().unwrap(), file);
-    let said = read_note(&mut m).await.unwrap_err();
+    let said = list_tasks(&mut m).await.unwrap_err();
     assert!(
         listener.accept().is_err(),
         "a connection was opened: {said}"
@@ -224,9 +224,9 @@ async fn a_file_over_4096_bytes_is_refused() {
     let said = refused_file(&dir.token(&"1".repeat(4097))).await;
     assert!(said.contains("too long"), "{said}");
 
-    let (addr, seen) = scripted(vec![vec![WELCOME, NOTE]]).await;
+    let (addr, seen) = scripted(vec![vec![WELCOME, TASKS]]).await;
     let mut m = mcp(addr, &dir.token(&"1".repeat(4096)));
-    read_note(&mut m).await.unwrap();
+    list_tasks(&mut m).await.unwrap();
     assert_eq!(seen.lock().unwrap()[0], sent(&"1".repeat(4096)));
 }
 
@@ -243,7 +243,7 @@ async fn a_file_that_others_have_rights_to_is_refused() {
     for mode in [0o400, 0o600, 0o700] {
         set_mode(&file, mode);
         let mut m = mcp(server_with_list().await, &file);
-        read_note(&mut m).await.expect("only its user");
+        list_tasks(&mut m).await.expect("only its user");
     }
 }
 
@@ -252,7 +252,7 @@ async fn a_wrong_token_gets_a_message_that_says_what_to_check() {
     let dir = Dir::new();
     let mut m = mcp(server_with_list().await, &dir.token(WRONG));
     for _ in 0..2 {
-        let said = read_note(&mut m).await.unwrap_err();
+        let said = list_tasks(&mut m).await.unwrap_err();
         assert!(said.contains("did not accept the token"), "{said}");
         assert_clean(&said);
     }
@@ -263,9 +263,9 @@ async fn a_server_that_is_too_old_for_tokens_gets_a_clear_message_and_no_request
     const TOO_OLD: &str =
         r#"{"error":"bad request: unknown variant `authenticate`, expected one of `insert_note`"}"#;
     let dir = Dir::new();
-    let (addr, seen) = scripted(vec![vec![TOO_OLD, NOTE]]).await;
+    let (addr, seen) = scripted(vec![vec![TOO_OLD, TASKS]]).await;
     let mut m = mcp(addr, &dir.token(PC));
-    let said = read_note(&mut m).await.unwrap_err();
+    let said = list_tasks(&mut m).await.unwrap_err();
     assert!(said.contains("too old for tokens"), "{said}");
     assert!(said.contains("HARBORMASTER_TOKEN_FILE"), "{said}");
     assert_clean(&said);
@@ -293,7 +293,7 @@ async fn the_limit_of_a_call_covers_the_token() {
     let dir = Dir::new();
     let mut m = mcp(addr, &dir.token(PC));
     let start = Instant::now();
-    read_note(&mut m).await.unwrap_err();
+    list_tasks(&mut m).await.unwrap_err();
     let took = start.elapsed();
     assert!(
         (CALL_LIMIT..CALL_LIMIT + Duration::from_secs(1)).contains(&took),
@@ -357,7 +357,7 @@ async fn the_binary_reads_the_file_named_by_the_variable() {
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"note_get","arguments":{"id":"n1"}}});
+        "params":{"name":"task_list","arguments":{}}});
     stdin
         .write_all(format!("{request}\n").as_bytes())
         .await
