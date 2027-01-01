@@ -1709,3 +1709,46 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         assert!(!text.contains("wait_for_previous"), "{tool}: {text}");
     }
 }
+
+#[test]
+fn an_unknown_field_error_is_only_recognized_at_the_start() {
+    let reply = r#"{"error":"disk full; bad request: unknown field `blocked_by`"}"#;
+    check_call(
+        "task_create",
+        r#"{"id":"t1","title":"x","created_by":"pc/a"}"#,
+        &[(
+            r#"{"op":"create_task","id":"t1","title":"x","created_by":"pc/a"}"#,
+            reply,
+        )],
+        &Says::Error("server: disk full; bad request: unknown field `blocked_by`"),
+    );
+}
+
+#[test]
+fn a_legacy_version_in_modern_metadata_is_refused() {
+    let mut mcp = Mcp::start(&[]);
+    let meta = META.replace("2026-07-28", "2025-11-25");
+    let reply = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{meta}}}}}"#
+    ));
+    mcp.finish();
+    assert_eq!(
+        reply,
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32022,
+            "message":"Unsupported protocol version",
+            "data":{"supported":["2026-07-28"],"requested":"2025-11-25"}}})
+    );
+}
+
+#[test]
+fn reopening_an_older_version_says_what_version_it_is_at() {
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":4}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"failed","owner":"pc/ann","version":3,"lease_until":null}}"#;
+    check_call(
+        "task_reopen",
+        r#"{"id":"t1","expected_version":4}"#,
+        &[(reopen, r#"{"reopened":false}"#), (get, task)],
+        &Says::Error("t1 is at version 3 now, not 4; read it again with task_get"),
+    );
+}
