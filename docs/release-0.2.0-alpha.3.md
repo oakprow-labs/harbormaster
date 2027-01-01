@@ -98,7 +98,7 @@ An upgrade that is cut off loses nothing: the next start of this version finishe
 - **No authentication.** Whoever can reach the port can read and change the whole board, under any name: claim, assign, cancel, reopen, unblock, change limits, ask for a backup. Nothing records who assigned, unblocked, cancelled or reopened a task, or changed a limit. Notes, briefs and backup files are plain text, so put no secrets in them.
 - A link cannot be added after a task is made. A failed or cancelled blocker holds its tasks until it is reopened and done, or the link is removed.
 - A brief cannot be changed. Put a correction on the task as a note.
-- A task whose agent died while holding it starts nobody in the waker: free it with `task_assign` once its lease has ended, or ping the session.
+- A task whose agent died while holding it starts nobody in the waker: free it with `task_assign` to that session once its lease has ended, or ping the session.
 - A server started on a path with no database makes a new, empty board without a message, so give an absolute path.
 - Nothing tells a session that a task is ready, unless you run the waker: it has to ask with `task_list`.
 - The records of how a reopened task had ended can only be read in a backup file.
@@ -126,7 +126,12 @@ An upgrade that is cut off loses nothing: the next start of this version finishe
 All on one Linux machine, with scripted clients, on Turso, Turso with `?mvcc` and Postgres.
 
 ### 12-hour load run, final commit
-RUN-1-RESULT
+**Passed with one explained false alarm of the test kit, on `45e45387`** (debug build, 12 hours, December 31, 2026 to January 1, 2027), on all three databases. Each server was stopped or killed and started again 219 to 230 times in the first eight hours, and then ran for four hours without a stop.
+
+- **Found:** 1.0 to 1.4 million requests on each, 0.4 to 0.6 million of them on what this release adds. At the end each database, read without harbormaster, had the notes and tasks that the clients' record says it should. Both Turso files passed SQLite's integrity check. 304 to 339 backups on each were checked, and 39 to 44 restores made.
+- **The false alarm,** and the reason why the run's own report says FAIL: on Turso with `?mvcc`, one search was refused while the server was being restarted on purpose. It was sent before the new server listened, but the kit looked at whether the server was up only when it read the answer, 90 ms later. Two checks, each on its own, came to this from the logs and the code. The kit is repaired for later runs.
+- **Slowest small request of all:** 2.5 s on Postgres, 3.6 s on Turso and 5.8 s on Turso with `?mvcc`, all in the sixth hour. 99% of the small requests took at most 0.46 s in the worst hour.
+- **Upgrades:** 1,140 checks, none failed, for 18 databases filled by the three released versions. In all 18 the new server was also killed while it started, 10 to 13 times.
 
 ### Upgrades, earlier commit
 **Passed, on `85adbe73`** (December 27, 2026): 1,140 checks, none failed. `0.1.0-alpha.1`, `0.2.0-alpha.1` and `0.2.0-alpha.2` each filled a database of each of the three kinds, and was stopped once cleanly and once by kill -9: 18 upgrades. In all 18 the new server was also killed by kill -9 while it started, 8 to 12 times, before it listened. Afterwards every row was as the old server had shown it, and a backup restored into another kind of database was equal. `0.2.0-alpha.2` refused each upgraded database. Going back to `0.2.0-alpha.2` with its backup was not a part of this run.
