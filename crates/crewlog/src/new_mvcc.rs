@@ -61,7 +61,7 @@ fn is_empty(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|metadata| metadata.len() == 0)
 }
 
-/// Makes the database at `path` and its WAL for their owner alone, where they are new.
+/// Makes the database at `path` for its owner alone where it is new, and then its WAL.
 /// A file that holds no page has no database in it yet, so the WAL beside it is new too.
 pub(crate) fn make_private(path: &str) {
     let [database, _, _, wal] = files(path);
@@ -73,7 +73,7 @@ pub(crate) fn make_private(path: &str) {
         if left_over {
             private::empty(&wal);
         } else {
-            private::create(&wal);
+            private::create_or_restrict(&wal);
         }
     }
 }
@@ -82,7 +82,7 @@ pub(crate) fn make_private(path: &str) {
 pub(crate) fn make_log_private(path: &str) {
     let [database, log, ..] = files(path);
     if is_empty(&database) {
-        private::create(&log);
+        private::create_or_restrict(&log);
     }
 }
 
@@ -227,8 +227,8 @@ async fn make(
     if let [log, _, wal] = logs
         && database.symlink_metadata().is_err()
     {
-        private::create(log);
-        private::create(wal);
+        private::create_or_restrict(log);
+        private::create_or_restrict(wal);
     }
     // A rename would replace a file that another program has made here in the meantime.
     if let Err(e) = fs::hard_link(file, database)

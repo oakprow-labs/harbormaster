@@ -9,12 +9,14 @@ const USAGE: &str = "usage: harbormaster-mcp <127.0.0.1:port>   (or set HARBORMA
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let argument = std::env::args().nth(1);
+    let mut arguments = std::env::args().skip(1);
+    let argument = arguments.next();
+    let alone = arguments.next().is_none();
     match argument.as_deref() {
-        Some("--version") => {
+        Some("--version") if alone => {
             return print(concat!("harbormaster-mcp ", env!("CARGO_PKG_VERSION")));
         }
-        Some("--help") => return print(USAGE),
+        Some("--help") if alone => return print(USAGE),
         _ => {}
     }
     let Some(addr) = argument.or_else(|| std::env::var("HARBORMASTER_ADDR").ok()) else {
