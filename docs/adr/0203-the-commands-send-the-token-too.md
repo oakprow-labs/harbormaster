@@ -29,3 +29,5 @@ A server with a list of tokens refused `harbormaster backup`, `set-repo-limit` a
 - The dashboard and the waker send no token yet.
 
 Revisit: if a third program outside these two crates reads the file, or `harbormaster-client` gets a public way to read it; then the copies go and `token.rs` and `hello.rs` call it.
+
+Edit (2027-01-01): the dashboard and the waker send the token too. They are not published, so they take `token_file.rs` of `harbormaster-mcp` with `#[path]`, and there are still two copies of it ([ADR 0204](0204-the-dashboard-and-the-waker-send-the-token-too.md)).

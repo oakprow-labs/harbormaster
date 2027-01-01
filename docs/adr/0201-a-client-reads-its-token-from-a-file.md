@@ -34,3 +34,5 @@ Revisit: if systemd's files are refused, or a second program reads the file; the
 Edit (2027-01-01): a file that starts with a UTF-8 byte order mark is refused with a message that says so, because the mark would be sent as part of the token. A program on the server's port can answer with an error that repeats the token, so `harbormaster-mcp` replaces the token in the text of every failed tool call before it shows it.
 
 Edit (2027-01-01): `backup`, `set-repo-limit` and `list-repos` send the token too ([ADR 0203](0203-the-commands-send-the-token-too.md)). The reading of the file is now in `token_file.rs`, of which `harbormaster` has a copy.
+
+Edit (2027-01-01): the dashboard and the waker send the token too ([ADR 0204](0204-the-dashboard-and-the-waker-send-the-token-too.md)).
