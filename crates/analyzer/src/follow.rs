@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -55,6 +56,8 @@ struct Run {
 struct Reading {
     reader: Reader<Cursor<Vec<u8>>>,
     rules: Rules,
+    /// The device and inode of the file that was read.
+    file: Option<(u64, u64)>,
     /// The bytes of the log that are read.
     at: u64,
     /// The last of those bytes ended no line.
@@ -71,6 +74,7 @@ impl Reading {
         Self {
             reader: Reader::new(Cursor::default()),
             rules: Rules::new(),
+            file: None,
             at: 0,
             mid_line: false,
             waiting: None,
@@ -300,14 +304,20 @@ impl Reading {
         let found = match fs::symlink_metadata(log) {
             Ok(found) if found.is_file() => found,
             Ok(_) => return Err("its log is not a plain file"),
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // A new file can get the inode number of the removed one.
+                *self = Self::new();
+                return Ok(false);
+            }
             Err(_) => return Err(CANNOT_READ),
         };
         let length = found.len();
         let seen = (length, found.modified().ok());
-        if length < self.at {
+        let file = (found.dev(), found.ino());
+        if length < self.at || self.file.is_some_and(|read| read != file) {
             *self = Self::new();
         }
+        self.file = Some(file);
         if self.refused || length == self.at || self.waiting == Some(seen) {
             return Ok(false);
         }

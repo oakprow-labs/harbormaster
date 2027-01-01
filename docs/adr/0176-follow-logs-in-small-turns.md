@@ -43,3 +43,5 @@ These alternatives are the author's own; no outside source gives them.
 - Revisit: a real agent nests `multi` deeper than 4; raise `MAX_MULTI_DEPTH` in `crates/atif/src/read.rs` and measure again.
 - Revisit: flags come late with many large logs; lower `TURN` or share the time between logs in `crates/analyzer/src/follow.rs`.
 - Changing the form of `flags.jsonl` later needs a new format number.
+
+Edit (2027-01-01): A log that was gone at a look, or whose device or inode number changed, is also read again from its start, with fresh rules. A flag that was printed is not printed again. Nothing in harbormaster replaces a log that it follows; this is for a log that somebody else replaces. Rejected: comparing digests of the bytes already read, to notice a file that was written anew under the same inode number: about a hundred lines and more reads for a case no program here makes, which stays unnoticed unless the log got shorter.

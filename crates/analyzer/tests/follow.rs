@@ -279,6 +279,41 @@ fn a_log_cut_back_is_read_again_from_its_start() {
     assert_eq!(written(&logs, "a"), records);
 }
 
+#[test]
+fn a_log_replaced_by_a_new_file_is_read_again_from_its_start() {
+    let logs = logs("replaced");
+    put(&logs, "a", &format!("{META}{}", filler(2000)));
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+
+    // All four failures lie before where the old file was read to.
+    let next = logs.join("a/next");
+    let new = format!("{META}{}{}", failures("a", 0..4), filler(4000));
+    fs::write(&next, new).unwrap();
+    fs::rename(&next, logs.join("a/log.atif-e.jsonl")).unwrap();
+
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
+fn a_log_that_was_gone_for_a_look_is_read_again_from_its_start() {
+    let logs = logs("gone");
+    put(&logs, "a", &format!("{META}{}", filler(2000)));
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+
+    // The same inode comes back, as a new file can get the number of a
+    // removed one.
+    let (log, aside) = (logs.join("a/log.atif-e.jsonl"), logs.join("a/aside"));
+    fs::rename(&log, &aside).unwrap();
+    assert!(look(&mut follow).is_empty());
+    let new = format!("{META}{}{}", failures("a", 0..4), filler(4000));
+    fs::write(&aside, new).unwrap();
+    fs::rename(&aside, &log).unwrap();
+
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
 /// A line of `bytes` bytes and its end, which says nothing of an action.
 fn filler(bytes: usize) -> String {
     let line = r#"{"type":"other","pad":""}"#;
