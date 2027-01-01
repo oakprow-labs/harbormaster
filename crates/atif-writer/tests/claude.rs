@@ -844,6 +844,19 @@ fn a_yes_or_no_under_a_secret_name_is_masked_only_for_a_password() {
 }
 
 #[test]
+fn an_argument_under_any_name_of_a_secret_is_masked_whatever_its_case() {
+    let mut fed = Fed::new();
+    let input = json!({"api_token": "hidden-word", "DB_PASSWORD": 12345,
+        "password": -1.5, "my_PASSWORD_on": false});
+    fed.line(call(1, "call-1", "Tool", input));
+    assert_eq!(
+        fed.action("call-1")["arguments"],
+        json!({"api_token": "[REDACTED]", "DB_PASSWORD": "[REDACTED]",
+            "password": "[REDACTED]", "my_PASSWORD_on": "[REDACTED]"})
+    );
+}
+
+#[test]
 fn a_line_of_500_000_values_is_read_and_one_more_is_not() {
     let line = |ones: usize| format!("{{\"type\":\"odd\",\"a\":[{}1]}}", "1,".repeat(ones));
     let over = |ones| has_more_values(line(ones).as_bytes(), 500_000);
@@ -930,6 +943,11 @@ fn the_mark_of_an_argument_tells_what_changed_in_its_name_and_in_its_value() {
             json!({"redactions": [masked("key_prefix", 2)]}),
         ),
         (long(300), json!(long(500)), json!({"truncation": cut(500)})),
+        (
+            [secret(), secret()].join(" "),
+            json!([secret(), secret(), secret()].join(" ")),
+            json!({"redactions": [masked("key_prefix", 5)]}),
+        ),
     ] {
         assert_eq!(only_mark(name, value), mark);
     }
@@ -937,9 +955,12 @@ fn the_mark_of_an_argument_tells_what_changed_in_its_name_and_in_its_value() {
 
 #[test]
 fn values_masked_for_a_name_beside_them_or_in_their_text_are_counted_together() {
-    let value = json!({"password": "hidden-one", "note": "PASSWORD=hidden-two"});
-    let mark = json!({"redactions": [masked("named_value", 2)]});
+    let text = "PASSWORD=hidden-c PASSWORD=hidden-d PASSWORD=hidden-e";
+    let value = json!({"password": "hidden-a", "token": "hidden-b", "note": text});
+    let mark = json!({"redactions": [masked("named_value", 5)]});
     assert_eq!(only_mark("env".to_owned(), value), mark);
+    let mark = json!({"redactions": [masked("named_value", 1)]});
+    assert_eq!(only_mark("password".to_owned(), json!("hidden-word")), mark);
 }
 
 fn status(results: &[(&str, bool)]) -> Value {
@@ -1113,7 +1134,7 @@ fn a_secret_in_a_tool_name_is_masked() {
 fn the_id_of_a_message_is_masked_and_otherwise_kept_in_full() {
     for (id, kept) in [
         (secret(), "[REDACTED]".to_owned()),
-        ("n".repeat(500), "n".repeat(500)),
+        ("n".repeat(64 << 10), "n".repeat(64 << 10)),
     ] {
         let mut fed = Fed::new();
         let mut line = call(1, "call-1", "Bash", json!({"command": "ls"}));

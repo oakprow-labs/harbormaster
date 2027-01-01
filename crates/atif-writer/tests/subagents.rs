@@ -657,6 +657,16 @@ fn a_replayed_line_of_a_subagent_repeats_no_result() {
 }
 
 #[test]
+fn a_line_that_says_it_is_no_replay_gives_its_result() {
+    let mut fed = Fed::new();
+    fed.line(of(bash("call-2", "ls"), "agent-1", "call-1"));
+    let mut line = of(result("call-2", false, Value::Null), "agent-1", "call-1");
+    line["isReplay"] = json!(false);
+    fed.line(line);
+    assert_eq!(fed.action(HELPER, "call-2")["errored"], false);
+}
+
+#[test]
 fn a_replayed_line_neither_starts_nor_resumes_a_subagent() {
     let mut fed = Fed::new();
     let replayed = |agent, call| {
