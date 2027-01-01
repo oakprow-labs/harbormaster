@@ -53,7 +53,7 @@ Run `.\rustup-init.exe` only if that says `True`, and accept its defaults. The c
 The released version:
 
 ```powershell
-cargo install --locked harbormaster@0.2.0-alpha.2 harbormaster-mcp@0.2.0-alpha.2
+cargo install --locked harbormaster@0.2.0-alpha.3 harbormaster-mcp@0.2.0-alpha.3
 ```
 
 Or a commit of this repository that you have chosen:
