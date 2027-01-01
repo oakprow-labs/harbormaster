@@ -80,6 +80,42 @@ fn characters_that_reorder_text_are_replaced_and_their_neighbours_are_not() {
     }
 }
 
+/// Otherwise a title could look empty, and two ids could look the same.
+#[test]
+fn characters_that_show_nothing_and_shape_nothing_are_replaced() {
+    let single = ['\u{200b}', '\u{2800}', '\u{3164}', '\u{feff}', '\u{ffa0}'];
+    for c in single
+        .into_iter()
+        .chain('\u{115f}'..='\u{1160}')
+        .chain('\u{2060}'..='\u{2064}')
+        .chain('\u{e0000}'..='\u{e007f}')
+    {
+        assert_eq!(text(&c.to_string(), 100), "<bdi>\u{fffd}</bdi>", "{c:?}");
+        assert_eq!(
+            text(&format!("t{c}1"), 100),
+            "<bdi>t\u{fffd}1</bdi>",
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn characters_that_shape_the_text_around_them_are_unchanged() {
+    for s in [
+        "\u{2764}\u{fe0f}",
+        "1\u{fe0f}\u{20e3}",
+        "\u{845b}\u{e0100}",
+        "\u{645}\u{6cc}\u{200c}\u{62e}",
+        "co\u{ad}operate",
+        "\u{1820}\u{180b}\u{1821}",
+        "\u{115e}\u{1161}",
+        "\u{27ff}\u{2801}",
+        "\u{3163}\u{3165}",
+    ] {
+        assert_eq!(text(s, 100), format!("<bdi>{s}</bdi>"), "{s:?}");
+    }
+}
+
 #[test]
 fn text_is_cut_only_when_it_is_longer_than_the_limit() {
     assert_eq!(text("abcd", 5), "<bdi>abcd</bdi>");

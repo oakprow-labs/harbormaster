@@ -35,9 +35,9 @@ impl Html {
     /// Adds at most `limit` characters of `text`, then [`CUT`] if there were more.
     ///
     /// Markup characters are escaped, line breaks and tabs become spaces, and other
-    /// control characters and those that change the direction of text become U+FFFD.
-    /// The text sits in its own `<bdi>`, so it cannot reorder what is around it. Call
-    /// this only between tags, never inside one.
+    /// control characters, those that change the direction of text and those that show and
+    /// shape nothing become U+FFFD. The text sits in its own `<bdi>`, so it cannot reorder
+    /// what is around it. Call this only between tags, never inside one.
     pub fn text(&mut self, text: &str, limit: usize) -> &mut Self {
         let mut chars = text.chars();
         self.0.push_str("<bdi>");
@@ -79,7 +79,23 @@ fn clean(c: char) -> char {
         '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
             char::REPLACEMENT_CHARACTER
         }
-        c if c.is_control() => char::REPLACEMENT_CHARACTER,
+        c if c.is_control() || shows_nothing(c) => char::REPLACEMENT_CHARACTER,
         c => c,
     }
+}
+
+/// Invisible or blank characters that ordinary text does without. Those that shape the
+/// text around them stay, such as joiners, variation selectors and the soft hyphen.
+fn shows_nothing(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115f}'..='\u{1160}'
+            | '\u{200b}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }

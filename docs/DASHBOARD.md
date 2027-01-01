@@ -123,6 +123,8 @@ This key can read the page and cannot change the board. The line goes to the `tu
 
 A task is in one section. Its row has the title, the id, the badges, the state, the holder, the end of the claim, how often it was changed (claimed, taken over, released, assigned, cancelled or reopened), and when it last changed, as a time ago such as `5 minutes ago`. A task from before the server kept `updated_at` says `not known` in that column until its next change.
 
+A `�` in a title, an id, a state or a holder stands for a character that would not be seen, or that could change the order of the text. Two ids that look the same can still differ, for example in a soft hyphen.
+
 ### Badges
 
 | Badge | What it means | What to do |

@@ -429,6 +429,17 @@ mod contents {
         }
     }
 
+    #[tokio::test]
+    async fn a_title_that_would_look_empty_shows_a_mark_for_each_character() {
+        let page = board(&[Row {
+            title: "\u{200b}\u{3164}",
+            ..open("t1")
+        }])
+        .await;
+        let cell = "<td><strong><bdi>\u{fffd}\u{fffd}</bdi></strong> <code>";
+        assert!(page.contains(cell), "{page}");
+    }
+
     /// The labels are all that names a cell in the phone layout.
     #[tokio::test]
     async fn each_cell_has_the_label_of_its_column() {
