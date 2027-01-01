@@ -331,16 +331,16 @@ async fn has_index(place: &Place, name: &str) -> bool {
     texts(place, sql).await.iter().any(|n| n == name)
 }
 
+async fn has_the_index(place: &Place) -> bool {
+    has_index(place, "tasks_unfinished").await
+}
+
 /// An earlier build of this version left the same number and no index.
 #[tokio::test]
 async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_index() {
     for place in Place::all("no_index") {
         let s = place.store().await;
-        assert!(
-            has_index(&place, "tasks_unfinished").await,
-            "{}: a new one",
-            place.name()
-        );
+        assert!(has_the_index(&place).await, "{}: a new one", place.name());
         s.create_task(&new_task("t", Some("web")), 0).await.unwrap();
         let before = s.snapshot().await.unwrap();
         let columns_before = columns(&place).await;
@@ -348,11 +348,7 @@ async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_in
         drop(s);
 
         let s = place.store().await;
-        assert!(
-            has_index(&place, "tasks_unfinished").await,
-            "{}",
-            place.name()
-        );
+        assert!(has_the_index(&place).await, "{}", place.name());
         assert_eq!(s.snapshot().await.unwrap(), before);
         assert_eq!(columns(&place).await, columns_before);
         let number = texts(&place, "SELECT CAST(version AS TEXT) FROM schema_version").await;
