@@ -56,6 +56,11 @@ fn is_at_most(bytes: u64, file: &Path) -> bool {
     }
 }
 
+/// Whether the database at `path` is missing or an empty file, so that its logs are new too.
+pub(crate) fn is_new(path: &str) -> bool {
+    is_at_most(0, &files(path)[0])
+}
+
 fn cannot_make(database: &Path, why: impl Display) -> Error {
     Error::Backend(format!("cannot make {}: {why}", database.display()))
 }

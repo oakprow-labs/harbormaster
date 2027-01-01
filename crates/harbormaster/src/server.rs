@@ -9,7 +9,7 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::watch;
 
 use crate::{Access, WriterQueue, backup, hint};
@@ -640,6 +640,56 @@ fn log(message: impl Display) {
 /// How long `serve` waits for the last replies once the writer task has stopped.
 const LAST_REPLIES: Duration = Duration::from_secs(5);
 
+/// An address that is taken and not yet listened on; see [`Server::reserve`].
+pub struct Reserved {
+    socket: TcpSocket,
+    access: Access,
+}
+
+impl Reserved {
+    /// Starts to accept connections, for a server on `queue`.
+    pub fn listen(self, queue: WriterQueue) -> Result<Server, Error> {
+        let failed = |e: std::io::Error| Error::Backend(e.to_string());
+        let listener = self.socket.listen(BACKLOG).map_err(failed)?;
+        let addr = listener.local_addr().map_err(failed)?;
+        Ok(Server {
+            listener,
+            addr,
+            queue,
+            access: self.access,
+        })
+    }
+}
+
+/// As many as the standard library lets wait to be accepted.
+const BACKLOG: u32 = 128;
+
+/// A socket bound to the first of `addresses` that can be had.
+fn bind_first(addresses: &[SocketAddr]) -> std::io::Result<TcpSocket> {
+    let mut failed = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+    for &address in addresses {
+        match bind_one(address) {
+            Ok(socket) => return Ok(socket),
+            Err(e) => failed = e,
+        }
+    }
+    Err(failed)
+}
+
+fn bind_one(address: SocketAddr) -> std::io::Result<TcpSocket> {
+    let socket = if address.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // So that a restart can take the port while old connections fade, as
+    // `TcpListener::bind` does. On Windows it would let another program take a busy port.
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    Ok(socket)
+}
+
 /// Newline-delimited JSON over TCP, bound to loopback only.
 pub struct Server {
     listener: TcpListener,
@@ -662,6 +712,12 @@ impl Server {
     /// public addresses are always refused. The address is checked before
     /// anything is bound.
     pub async fn bind_with(addr: &str, queue: WriterQueue, access: Access) -> Result<Self, Error> {
+        Self::reserve(addr, access).await?.listen(queue)
+    }
+
+    /// The first half of [`Server::bind_with`]: takes the address, so that a busy one is
+    /// known before anything else is done, and lets nobody connect yet.
+    pub async fn reserve(addr: &str, access: Access) -> Result<Reserved, Error> {
         let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
             .await
             .map_err(|e| Error::Config(format!("cannot resolve {addr}: {e}")))?
@@ -685,16 +741,8 @@ impl Server {
                 )));
             }
         }
-        let listener = TcpListener::bind(resolved.as_slice())
-            .await
-            .map_err(|e| Error::Backend(e.to_string()))?;
-        let bound = listener
-            .local_addr()
-            .map_err(|e| Error::Backend(e.to_string()))?;
-        Ok(Self {
-            listener,
-            addr: bound,
-            queue,
+        Ok(Reserved {
+            socket: bind_first(&resolved).map_err(|e| Error::Backend(e.to_string()))?,
             access,
         })
     }
