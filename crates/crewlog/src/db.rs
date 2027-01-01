@@ -336,6 +336,22 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_letter_message_shows_no_password() {
+        for rest in [
+            "/a:MADEUP@host/db",
+            "/C:/x?u:MADEUP",
+            "/C:/x?password=MADEUP?mvcc",
+            "/C://u:MADEUP@host/db",
+        ] {
+            let Err(Error::Config(said)) = check_drive_letter("turso", rest) else {
+                panic!("{rest} was accepted");
+            };
+            assert!(!said.contains("MADEUP"), "{said}");
+            assert!(said.contains("straight after the two slashes"), "{said}");
+        }
+    }
+
+    #[test]
     fn other_paths_pass_the_drive_letter_check() {
         for rest in [
             "C:/crew.db",

@@ -185,3 +185,21 @@ fn an_address_it_may_not_listen_on_is_refused() {
         assert!(error.contains("not a loopback address"), "{error}");
     }
 }
+
+#[test]
+fn a_database_url_for_an_address_is_not_shown() {
+    for url in [
+        "postgres://u:MADEUP@host/db",
+        "u:MADEUP@host:1",
+        "u:MADEUP",
+        "host?password=MADEUP",
+    ] {
+        for args in [[url, "127.0.0.1:0"], ["127.0.0.1:7878", url]] {
+            let output = run(&args);
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(!error.contains("MADEUP"), "{error}");
+            assert_eq!(output.status.code(), Some(2), "{error}");
+            assert!(error.contains("is not an address with a port"), "{error}");
+        }
+    }
+}
