@@ -76,6 +76,15 @@ Where `/bin/sh` is dash, as on Debian and Ubuntu, environment variables whose na
 
 It reads everything else from the board itself. It must work under the name in `HARBORMASTER_WAKER_SESSION`: a task for `pc/alice` cannot be claimed by `pc/alice-7f3c`. Its standard input is empty. What it prints goes to a file `output-….log` in the waker's folder, which holds the last run only, and at most its first 1 MiB. A session can [keep its standard output apart](#keep-what-an-agent-prints).
 
+## With tokens
+On a server with a list of [tokens](USAGE.md#tokens) (in no release yet), set `HARBORMASTER_TOKEN_FILE` for the waker: every command that asks the board needs it, `check` does not. It is the machine's own token, so the sessions in the config must be named `pc/...` for the token of `pc`.
+
+```sh
+export HARBORMASTER_TOKEN_FILE="$HOME/.config/harbormaster/token"
+```
+
+An agent that the waker starts gets the variable, with the whole path of the file, so its `harbormaster-mcp` uses the same token. It can read the file.
+
 ## Keep what an agent prints
 The waker can keep the standard output of each run in a folder of its own, for other programs to read. It is meant for Claude Code, which prints one line of JSON for each step, and [ATIF.md](ATIF.md) says how to make a log of each run from it and flag loops. It is off unless you ask for it with two keys:
 
@@ -165,7 +174,7 @@ grep -lsz '^HARBORMASTER_WAKER_SESSION=' /proc/[0-9]*/environ
 
 If a service manager starts the waker again at once, stop the service first. Otherwise `stop --now` can fail after a minute, and then the stop is not noted on this machine.
 
-Without the program, any client that cancels `harbormaster-waker-switch` does the same as `stop`. The switch is a task for `nobody:waker-switch`, so that nobody claims it by mistake.
+Without the program, any client that cancels `harbormaster-waker-switch` does the same as `stop`; with tokens, a session's `task_cancel` does. The switch is a task for `nobody:waker-switch`, so that nobody claims it by mistake.
 
 ### Start again
 A waker that has seen the switch off stays stopped, also if somebody opens the switch again. A person has to start it on its machine:
@@ -218,6 +227,8 @@ ExecStart=%h/.cargo/bin/harbormaster-waker run 127.0.0.1:7878 %h/waker.conf %h/.
 Restart=on-failure
 RestartSec=60
 KillMode=mixed
+# On a server with tokens:
+Environment=HARBORMASTER_TOKEN_FILE=%h/.config/harbormaster/token
 
 [Install]
 WantedBy=default.target
@@ -226,7 +237,7 @@ WantedBy=default.target
 `KillMode=mixed` lets the waker end its runs itself. **Not run:** the unit was only checked with `systemd-analyze verify`, and nothing was tried with launchd.
 
 ## Known limits
-- **There is no login yet.** Whoever can reach the board can assign a task to a listed session, ping it, and turn the switch on or off.
+- **A token does not limit this.** Any machine with one, or anyone who can reach a server without tokens, can assign a task to a listed session, ping it, and turn the switch on or off.
 - **A ping gives no permission.** Notes and briefs come from other agents. What the agent may do is up to how you start it.
 - An agent runs as the same user as the waker. `run`, `switch-on`, `start`, `reset` and `forget-run` refuse if an agent of a waker calls them, but that only prevents mistakes. An agent that means it can get round it, or change the config and the state.
 - The same ping in other words is a new one. Only the limits hold it.

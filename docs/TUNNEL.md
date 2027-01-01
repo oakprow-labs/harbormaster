@@ -4,7 +4,7 @@ The server stays on loopback. The PC runs `ssh`, which listens on the PC's own `
 
 Do the sections in order. Real tasks come in section 4, after the trial has passed on the PC itself.
 
-harbormaster has no authentication: whoever can reach the port can read and change the whole board. That includes every program and local user on the PC while the tunnel is up, and every local user on the server.
+Without a list of [tokens](USAGE.md#tokens), and in every released version, whoever can reach the port can read and change the whole board. That includes every program and local user on the PC while the tunnel is up, and every local user on the server. Section 4 turns tokens on; **no release has them yet**.
 
 ## What has been run
 On one Linux machine (OpenSSH 9.6p1, harbormaster built from commit `621eb90`), with an `sshd` started by an ordinary account on a high loopback port, throwaway keys in a temporary directory and throwaway servers on Turso files:
@@ -16,6 +16,8 @@ On one Linux machine (OpenSSH 9.6p1, harbormaster built from commit `621eb90`), 
 - keep-alive (with an earlier build, `aeebdd1`, as were the refusals above): with the server's side stopped, `ssh` gave up after 46 seconds; with `ssh` stopped, the server dropped the session after 117 seconds.
 
 The script has changed since those runs: it names its sessions `trial/a` and `trial/b` and sends `created_by`, as `harbormaster-mcp` now requires ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). With that change it has been run only by `scripts/test_tunnel_trial.py`, on one machine, not through `ssh`.
+
+The token steps of section 4 have not been run through `ssh` or on Windows; their commands were run on one Linux machine, over loopback.
 
 **Not run: anything on Windows.** No PowerShell command here, `tunnel.ps1`, the scheduled task, a Windows build of `harbormaster-mcp` or the trial script on Windows. Also not run: a system `sshd`, `sudo`, a separate `tunnel` user with a `nologin` shell, two machines, a real sleep, and sessions of Claude Code or any other MCP client (the script drives `harbormaster-mcp` itself). The test `sshd` needed `StrictModes no` and `UsePAM no`; leave your server's settings for both as they are. Refusal of a *local* Unix-socket forward is not proven: an `sshd` without root refused it whatever its settings.
 
@@ -77,7 +79,7 @@ Each name that is not found is something to install.
 > **Nothing in this box happens without the owner's yes.** Each item changes the PC.
 >
 > - **OpenSSH client**, a Windows feature, from an administrator PowerShell ([Microsoft's page](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)): `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`. The server feature is not needed.
-> - **`harbormaster-mcp`**, built from source: [Rust](https://rustup.rs) 1.95 or newer with the Visual Studio C++ build tools, then `cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-mcp`, with the same commit as the server. For a server that is the released version, `cargo install --locked harbormaster-mcp@0.2.0-alpha.2` does. **It has not been run on a Windows PC yet**; an optional CI job builds and tests it on Windows ([ADR 0061](adr/0061-windows.md)). If it does not build, stop here.
+> - **`harbormaster-mcp`**, built from source: [Rust](https://rustup.rs) 1.95 or newer with the Visual Studio C++ build tools, then `cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-mcp`, with the same commit as the server. For a server that is the released version, `cargo install --locked harbormaster-mcp@0.2.0-alpha.2` does. **It has not been run on a Windows PC yet**; an optional CI job builds and tests it on Windows ([ADR 0061](adr/0061-windows.md)). If it does not build, stop here. For tokens, add the package `harbormaster` to the same command: it makes the PC's token. It needs more to build on Windows ([WINDOWS.md](WINDOWS.md#1-microsofts-c-tools)).
 > - **Python 3**, for the trial script only ([python.org](https://www.python.org/downloads/windows/)).
 
 ### Make a key
@@ -204,12 +206,27 @@ Afterwards stop the tunnel and the trial server, and delete `~/tunnel-trial` on 
 Only after section 3 passed on the PC.
 
 ### Switch
-1. On the server, check that the real server (section 1) is running: `printf '{"op":"count_notes"}\n' | timeout 2 nc 127.0.0.1 7878` replies with a count.
+1. On the server, check that the real server (section 1) is running: `harbormaster list-repos 127.0.0.1:7878` exits 0. If it has a list of tokens already, set `HARBORMASTER_TOKEN_FILE` for the command. A released version has no `list-repos` and no tokens: there, `printf '{"op":"count_notes"}\n' | timeout 2 nc 127.0.0.1 7878` replies with a count.
 2. In `authorized_keys`, change the PC's line to `permitopen="127.0.0.1:7878"`. It applies to new connections, so stop the trial's tunnel.
 3. If the PC has a board of its own: two boards cannot be merged. List its open tasks (`task_list`), create them again on the server's board by hand, stop the PC's server and keep its database file.
 4. Start `tunnel.ps1` without `-Port` (or register the scheduled task).
 5. Change the port in `.mcp.json`, or in your program's own file, to 7878 and restart the program.
 6. Ask a session to list tasks: it should show the server's tasks.
+
+### Turn tokens on
+Do this once the server and the PC both run a version with tokens, and the board works as above.
+
+1. On the server, make tokens for its own sessions and backup ([RUNBOOK.md](RUNBOOK.md), section 2).
+2. On the PC, make its token. Your user folder is what keeps others from reading the file:
+
+   ```powershell
+   harbormaster new-token pc "$env:USERPROFILE\harbormaster\token"
+   ```
+3. Give each program its file: in `.mcp.json`, beside `args`, `"env": {"HARBORMASTER_TOKEN_FILE": "C:\\Users\\me\\harbormaster\\token"}`. Restart the programs. The sessions' names must begin with `pc/`.
+4. Finish or release claims under other names ([USAGE.md](USAGE.md#turn-tokens-on)).
+5. On the server, put the printed lines in `HARBORMASTER_TOKENS` and restart it.
+
+The order keeps the sessions working: until step 5 the server takes them with or without a token.
 
 To see the board in a browser as well, the PC's key needs a second `permitopen`: [DASHBOARD.md](DASHBOARD.md), section 3.
 
@@ -218,7 +235,7 @@ To see the board in a browser as well, the PC's key needs a second `permitopen`:
 2. Create whatever is still open on the other board by hand. Tasks and notes stay on the server.
 3. Put the old entry back in `.mcp.json`, or in your program's own file (or remove it), and restart the program.
 4. On the PC: `Stop-ScheduledTask harbormaster-tunnel; Unregister-ScheduledTask harbormaster-tunnel -Confirm:$false`, then end the tunnel's `ssh.exe` (found as in section 2).
-5. To shut the PC out, remove its line from `authorized_keys`, then `sudo pkill -u tunnel`, which ends the open connections of every PC.
+5. To shut the PC out, remove its line from `authorized_keys`, then `sudo pkill -u tunnel`, which ends the open connections of every PC. Take its line out of `HARBORMASTER_TOKENS` too, and restart the server.
 
 ## 5. When something fails
 ### A call failed
@@ -246,6 +263,7 @@ A claim lasts 900 seconds unless you ask for more, and the time runs while the P
 | Message | Likely cause | Do |
 |---|---|---|
 | "cannot reach harbormaster" | the tunnel is not running | look at the tunnel's window, or start it |
+| "this server needs a token", "did not accept the token" | the variable is not set, or the token's line is not in the server's list | see [Tokens](USAGE.md#tokens) |
 | "closed the connection", "io:", "protocol:", or "the reply is over the limit" | the link broke, the tunnel is up and the server is down, or the reply was cut or not what was expected | look at the board as above; on the server, `systemctl status harbormaster`, and `journalctl -u harbormaster` for why it stopped (another server holds the database, or a newer schema: [RUNBOOK.md](RUNBOOK.md)) |
 | "did not answer ... within 30s" | the link is hanging | wait: `ssh` gives up after about 45 s and restarts |
 | "must not contain U+0000", or "must be at most 1024 bytes" | the server refused the text ([ADR 0060](adr/0060-refusal-codes-and-portable-text.md)) and wrote nothing | change the text; sending it again will not help |

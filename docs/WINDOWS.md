@@ -88,6 +88,15 @@ Press Ctrl+C or Ctrl+Break in its window: it finishes the writes in progress, ch
 
 Closing the window, signing out, shutting down or restarting is not a clean stop. It counts as a crash: the next start reads the log, and writes the server had confirmed should still be there.
 
+## Tokens
+On one PC with its own board you need none. To set them anyway, or for a board that others reach, see [USAGE.md](USAGE.md#tokens) (in no release yet). In PowerShell, make the token in a folder under your user folder, and put the printed line in `HARBORMASTER_TOKENS` before the server starts:
+
+```powershell
+harbormaster new-token pc "$env:LOCALAPPDATA\harbormaster\token"
+```
+
+Windows does not get the check of the file's rights that Linux and macOS do: the file has its folder's rights, so keep it where only your user can read. Nobody has run this on a PC.
+
 ## When something fails
 | It says | Why | What to do |
 |---|---|---|

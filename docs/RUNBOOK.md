@@ -1,6 +1,6 @@
 # Running a per-org harbormaster on a private mesh
 
-For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run agent sessions, in Claude Code or another MCP client, that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
+For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run agent sessions, in Claude Code or another MCP client, that reach the server through `harbormaster-mcp`. The mesh and the allowlist are the outer gate ([ADR 0042](adr/0042-mesh-bind-and-allowlist.md)), and each machine has a [token](USAGE.md#tokens). Put on the mesh only machines you trust. **No release has tokens yet**: with a released version, leave out every step about them, and the mesh and the allowlist are the only gate.
 
 ## What has been run
 On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. The request that frees a stuck claim (section 4) was run against a server on loopback with a Turso file. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
@@ -8,6 +8,8 @@ On 2026-12-22 the database, server, health check, backup and restore steps below
 On 2026-12-23 the steps "Back up", "Check a backup" and "Restore" of section 5 were run on one Linux machine, with the same changes: a board went from a Turso file to Postgres 16.2 and back, and both copies were compared with the first through `sqlite3` and `psql`, not harbormaster. Cron, a second machine and the other steps of "Move a board to another machine" were not part of it.
 
 On 2026-12-24 the commands of sections 5 and 6 and of "Back up" in [USAGE.md](USAGE.md) were run once on one Linux machine, on Turso and on Postgres 16.2, with a debug build of `0211dd9`: with other paths and ports, small scripts in place of `sudo` and `systemctl`, and without cron, `journalctl` and `scp`. The upgrades started from databases written by the released `0.2.0-alpha.1` (on Turso also with `?mvcc`) and `0.1.0-alpha.1`. Every row was there afterwards, going back to `0.2.0-alpha.1` from the backup worked, and no command had to be corrected.
+
+On 2027-01-01 the token commands of sections 2 to 5 were run on one Linux machine, on Turso files, with a debug build of the code that brought tokens, its own paths, loopback and private addresses, and without `sudo`, cron or systemd. Releasing a claim of no machine was run as section 4 says, with a Turso file. **Not run with tokens:** the upgrade from an older version (section 6), Postgres from this page, a second machine, a mesh.
 
 **Not run:** the systemd unit (only checked with `systemd-analyze verify`), anything with `sudo` or a system user, the host firewall, the mesh, and a second machine. The SSH tunnel has its own list in [TUNNEL.md](TUNNEL.md).
 
@@ -45,13 +47,30 @@ The database URL is then `postgres://harbormaster@localhost/harbormaster?host=/v
 If you must use a password, never put it in the URL: the URL is on the server's command line, where any local user can read it with `ps`. Set it with `sudo -u postgres createuser --pwprompt harbormaster` in place of the `createuser` line above, use `postgres://harbormaster@127.0.0.1:5432/harbormaster` as the URL, and add `PGPASSWORD=...` to the root-only environment file below. The `sudo -u harbormaster pg_dump` and `pg_restore` lines in section 5 use the local socket, so keep `peer` authentication for it (the default).
 
 ## 2. The server
-Run it as that user, bound to the hub's mesh address. List the addresses that may connect, the hub's own included: without it, sessions and checks on the hub are closed with no reply.
+The server on a mesh address needs the list of [tokens](USAGE.md#tokens), so make the hub's own first. One is for the hourly backup, in a file that only the server's user can read:
+
+```sh
+sudo install -d -o harbormaster -g harbormaster -m 700 /etc/harbormaster
+sudo -u harbormaster harbormaster new-token backup /etc/harbormaster/backup.token
+```
+
+For the sessions on the hub, as the user who runs them:
+
+```sh
+mkdir -p -m 700 ~/.config/harbormaster
+harbormaster new-token hub ~/.config/harbormaster/token
+```
+
+Each command prints a line `NAME=HASH` for `HARBORMASTER_TOKENS`. The other machines add theirs in section 3.
+
+Run the server as its user, bound to the hub's mesh address. List the addresses that may connect, the hub's own included: without it, sessions and checks on the hub are closed with no reply.
 
 ```sh
 # /etc/harbormaster.env (chmod 600, owned by root)
 HARBORMASTER_URL=postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql
 HARBORMASTER_ADDR=100.64.0.10:7878
 HARBORMASTER_ALLOW=100.64.0.10/32,100.64.0.21/32,100.64.0.22/32
+HARBORMASTER_TOKENS=backup=HASH,hub=HASH
 ```
 
 The address must be a private one (127/8, 10/8, 172.16/12, 192.168/16, 100.64/10, or their IPv6 equivalents). Wildcard and public addresses are refused. On a WireGuard mesh a peer's source address is tied to its key, so a list of single addresses names machines.
@@ -91,17 +110,26 @@ Also block the port with the host firewall for anything but the mesh interface a
 To see the tasks in a browser, run the dashboard beside the server: [DASHBOARD.md](DASHBOARD.md).
 
 ## 3. Each machine
+Make the machine's token on the machine itself, as the user who runs the sessions:
+
+```sh
+mkdir -p -m 700 ~/.config/harbormaster
+harbormaster new-token pc ~/.config/harbormaster/token
+```
+
+Add the line it prints to `HARBORMASTER_TOKENS` on the hub, after a comma, and restart the server (`sudo systemctl restart harbormaster`).
+
 Add `harbormaster-mcp` to the MCP client, pointing at the hub's mesh address. The address must be an IP and port, not a host name. For Claude Code, that is the project's `.mcp.json` (or the user's config); for other programs, see [CLIENTS.md](CLIENTS.md), which also says which were tried:
 
 ```json
-{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["100.64.0.10:7878"]}}}
+{"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["100.64.0.10:7878"], "env": {"HARBORMASTER_TOKEN_FILE": "/home/me/.config/harbormaster/token"}}}}
 ```
 
 `harbormaster-mcp` starts and lists its tools even when the server is not up; calls fail until the server answers.
 
 Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/` for Claude Code, or to `.agents/skills/harbormaster/` for other programs, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
-Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `AGENTS.md` (`CLAUDE.md` for Claude Code), the same for every session on that machine.
+Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `AGENTS.md` (`CLAUDE.md` for Claude Code), the same for every session on that machine. With tokens, `machine` must be the name in that machine's line of the list.
 
 ### Before the mesh is up: an SSH tunnel
 The server stays on loopback and each machine forwards one port to it over SSH, with a key that can do nothing else. [TUNNEL.md](TUNNEL.md) has the steps for a Windows PC, a trial to run first on a throwaway board, and what to do when something fails.
@@ -109,26 +137,36 @@ The server stays on loopback and each machine forwards one port to it over SSH, 
 A session may start before the server or the tunnel is up: the tools are listed, and calls fail until the server answers.
 
 ## 4. Check it works
-From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From the shell, a quick check is one request:
+From any machine, with the MCP server configured, ask a session to create a task, claim it and list tasks. From a shell on a machine that has the `harbormaster` program and a token:
+
+```sh
+HARBORMASTER_TOKEN_FILE="$HOME/.config/harbormaster/token" harbormaster list-repos 100.64.0.10:7878
+```
+
+Exit 0 means that the server took the token and can read its database (it does not test a write). A board with no repo to list says so. A peer outside the allowlist is closed at once. On a server without a list of tokens, which includes every released version (they have no `list-repos`), this works too and a reply of `{"count":N}` means the same:
 
 ```sh
 printf '{"op":"count_notes"}\n' | timeout 2 nc 100.64.0.10 7878
 ```
 
-A reply of `{"count":N}` means the server can read the database (it does not test a write). The server keeps the connection open, so `timeout` ends the check; look at the reply, not the exit status. A peer outside the allowlist is closed at once with no reply.
-
 ### Free a stuck claim
-A claim stored without a lease, by `0.1.0-alpha.1` or older, never expires. If its holder is gone, free it by hand. First read the holder's name and the claim's current version:
+A claim stored without a lease, by `0.1.0-alpha.1` or older, never expires. If its holder is gone, free it by hand. Ask a session for the claimed tasks (`task_list` with `state` `claimed`) and read the holder's name and the claim's current version. A claim with `"lease_until":null` has no lease. Make sure its holder has really stopped.
+
+If the holder's name begins with a machine's name, a session on that machine can end it: `task_release` with that `owner` and `version`. Otherwise, as for most claims from before tokens, no token may write that name. Then, on the hub, stop the server and start it by hand on a loopback port without the list. While it runs, every local user can use that port without a token:
 
 ```sh
-printf '{"op":"list_tasks","state":"claimed"}\n' | timeout 2 nc 100.64.0.10 7878
+sudo systemctl stop harbormaster
+sudo -u harbormaster harbormaster 'DATABASE-URL' 127.0.0.1:7999
 ```
 
-A claim with `"lease_until":null` has no lease. Make sure its holder has really stopped, then release it with that `owner` and `version`:
+In a second terminal:
 
 ```sh
-printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' | timeout 2 nc 100.64.0.10 7878
+printf '{"op":"list_tasks","state":"claimed"}\n' | timeout 2 nc 127.0.0.1 7999
+printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' | timeout 2 nc 127.0.0.1 7999
 ```
+
+Then stop that server with Ctrl-C and run `sudo systemctl start harbormaster`. The server keeps each connection open, so `timeout` ends `nc`; look at the reply, not the exit status.
 
 `{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released. Claim the task again (`task_claim` takes it over), under a name that the task is for. If nobody with such a name is left, assign it to another name or to anyone first (`assign_task`, see [A task for someone](USAGE.md#a-task-for-someone)).
 
@@ -142,10 +180,16 @@ The server keeps running. The address is the one it listens on:
 
 ```sh
 sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
-sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
+sudo -u harbormaster env HARBORMASTER_TOKEN_FILE=/etc/harbormaster/backup.token harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
 ```
 
-It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Take one every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. For cron, put this line in the crontab of the server's user (`sudo crontab -u harbormaster -e`); there `%` is written `\%`:
+
+```
+0 * * * * HARBORMASTER_TOKEN_FILE=/etc/harbormaster/backup.token /usr/local/bin/harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +\%F-\%H\%M).backup
+```
+
+On a server with tokens, a backup without the variable fails. Remove old backups yourself.
 
 The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
 
@@ -177,7 +221,7 @@ For a server that uses Postgres, also try it once in a scratch database, as "Res
    ```
 
    Add `?mvcc` to the Turso URL if the server uses it. If you restore a second time, for example because it was the wrong backup, run all of these lines again. The time in the name gives each old database a place of its own; never move one into a directory that has another in it.
-4. Start the server, check `count_notes` (section 4), then start the sessions.
+4. Start the server, check it (section 4), then start the sessions.
 
 What it refuses, and what to do:
 
@@ -215,7 +259,7 @@ The same steps move a board from Turso to Postgres or back.
    sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
    sudo install -o harbormaster -g harbormaster -m 600 move.backup /var/backups/harbormaster/
    ```
-5. On the new machine, make the database (section 1), restore into it, and start the server (section 2).
+5. On the new machine, make the database (section 1), restore into it, and start the server (section 2). The other machines' lines of `HARBORMASTER_TOKENS` can be copied from the old one.
 6. Point every MCP client (for Claude Code, every `.mcp.json`) at the new address, and start the sessions.
 7. Keep the old database until the new board has been used for a while, but never start a server on it again. Then delete it and `move.backup`.
 
@@ -275,6 +319,18 @@ Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` 
 Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names, make them owned by `harbormaster` again (`sudo chown harbormaster:harbormaster /var/lib/harbormaster/crew.db*`) and start it. The server cannot open a file it may not write.
 
 ## 6. Upgrades
+### To a version with tokens
+On a mesh the new server does not start without a list, and the unit would try again for ever. So:
+
+1. Finish or release the claims, and assign the tasks, that are under names which do not begin with their machine's name ([USAGE.md](USAGE.md#turn-tokens-on)).
+2. Stop the sessions, every `harbormaster-mcp`, the wakers, the dashboard and the backup's cron line. Take a backup, without the variable, and stop the server.
+3. Install the new programs everywhere.
+4. Make the tokens (sections 2 and 3), put `HARBORMASTER_TOKENS` in `/etc/harbormaster.env` and start the server.
+5. Set `HARBORMASTER_TOKEN_FILE` for every client (section 3, section 5, [DASHBOARD.md](DASHBOARD.md#with-tokens), [WAKER.md](WAKER.md#with-tokens)), start them, and check (section 4).
+
+[Replacing and removing a token](USAGE.md#replace-or-remove-a-token) works the same here: edit the file and restart the server.
+
+### Any upgrade
 Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.2.md) list what breaks. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
@@ -292,13 +348,15 @@ Two release notes list what breaks: those of [`0.2.0-alpha.1`](release-0.2.0-alp
 
 For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
 
+With a list of tokens no token may write such a name: send these as "Free a stuck claim" says, to a server started by hand without the list.
+
 ```
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}
 {"op":"release_task","id":"t2","owner":"oakprow","version":1}
 ```
 
 ## 7. Known limits
-- No authentication or per-machine identity yet; per-machine tokens are planned for 0.3.0 (ADR 0016, proposed).
+- A token names a machine, not a session, and any token can read and change almost everything ([what it does not protect](USAGE.md#what-a-token-does-not-protect)). Released versions have no authentication.
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
 - `harbormaster-mcp` gives up after 5 seconds connecting and 30 seconds on a call (ADR 0055); the client library has no time limit of its own.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.

@@ -28,12 +28,18 @@ things: read its release notes and back up first.
 
 ## What is in scope
 
-The server has no authentication, so it is built to be reached only over
-loopback, or over a private network by the peers you list. We care most about:
+The server is built to be reached only over loopback, or over a private network
+by the peers you list. Released versions have no authentication. Newer code
+in this repository can have a token for each machine, which no release has yet
+([Tokens](docs/USAGE.md#tokens)). We care most about:
 
 - Getting served when you should not be: a peer outside `HARBORMASTER_ALLOW`,
   or the server accepting a wildcard or public address or a range that reaches
   public addresses.
+- With a list of tokens: a request served without a token of the list, or a name
+  written that the token's machine may not write.
+- A token that harbormaster writes into a reply, a log, an error message or the
+  dashboard's page.
 - A web page in a browser making the server run an operation.
 - A request, a reply or a backup file that makes a program crash or hang, or
   use far more memory than its size explains. Very large input is a known limit,
@@ -54,11 +60,15 @@ loopback, or over a private network by the peers you list. We care most about:
 
 These are how harbormaster works today. They are not vulnerabilities to report:
 
-- No authentication and no identity. Whoever can reach the port can read and
-  change the whole board, under any name. That includes every local user on the
-  server's machine and, while an SSH tunnel is up, on the machine at its other
-  end. Authentication is [proposed](docs/adr/0016-authentication-proposal.md),
-  not built.
+- Without a list of tokens, which only loopback permits and which is the only way
+  in released versions, whoever can reach the port can read and change the whole
+  board, under any name. That includes every local user on the server's machine
+  and, while an SSH tunnel is up, on the machine at its other end.
+- A token proves a machine, not a person or a session, and any program that can
+  read its file has it. Any token can read and back up the whole board and
+  change almost all of it; tokens do not limit the dashboard's page, and the
+  server does not prove who it is to a client
+  ([the full list](docs/USAGE.md#what-a-token-does-not-protect)).
 - No TLS. Requests and replies are plain text, and so is the connection to
   Postgres. Off one machine, use a private network or an SSH tunnel that
   encrypts them.

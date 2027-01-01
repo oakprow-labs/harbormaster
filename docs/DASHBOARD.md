@@ -72,6 +72,34 @@ sudo systemctl stop harbormaster-dashboard
 journalctl -u harbormaster-dashboard
 ```
 
+### With tokens
+On a server with a list of [tokens](USAGE.md#tokens) (in no release yet), the dashboard needs one. By hand:
+
+```sh
+mkdir -p -m 700 ~/.config/harbormaster
+harbormaster new-token dashboard ~/.config/harbormaster/dashboard.token
+HARBORMASTER_TOKEN_FILE="$HOME/.config/harbormaster/dashboard.token" harbormaster-dashboard 127.0.0.1:7878 127.0.0.1:7880
+```
+
+Put the printed line in the server's list and restart the server. For the service, use a fixed user that owns the file, in place of `DynamicUser=yes`:
+
+```sh
+sudo useradd --system --shell /usr/sbin/nologin harbormaster-dashboard
+sudo install -d -o harbormaster-dashboard -g harbormaster-dashboard -m 700 /etc/harbormaster-dashboard
+sudo -u harbormaster-dashboard harbormaster new-token dashboard /etc/harbormaster-dashboard/token
+```
+
+and in the unit, under `[Service]`:
+
+```ini
+User=harbormaster-dashboard
+Environment=HARBORMASTER_TOKEN_FILE=/etc/harbormaster-dashboard/token
+```
+
+**Not run:** the `sudo` lines and this service. systemd's `LoadCredential` could hand the file to a `DynamicUser`, but nobody has tried it, and such a file may be refused for its rights.
+
+The token is the dashboard's, not the viewer's: the page shows the board to anyone who can open it.
+
 ## 3. From another machine
 The page listens on loopback only, so another machine reaches it through SSH. No port is opened for it.
 
@@ -148,6 +176,7 @@ While the server is away, the page says so above the last copy it has, with the 
 
 | What you see | Likely cause | Do |
 |---|---|---|
+| "something is wrong with the token of this program" | no token, or one that the server does not take | read the program's log, and see [With tokens](#with-tokens) |
 | "Cannot reach the board" | the server is not running, or the first address is wrong | `systemctl status harbormaster` |
 | "Cannot read the whole board: the connection was lost", again and again | `HARBORMASTER_ALLOW` does not list the address the dashboard comes from | add it and restart the server |
 | "Cannot read the whole board: the server took too long", or "the server reported an error" | the server or its database is in trouble | `journalctl -u harbormaster` |
