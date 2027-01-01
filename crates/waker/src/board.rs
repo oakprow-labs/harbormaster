@@ -55,6 +55,7 @@ impl Reader {
         let names = config.sessions.iter().map(|session| session.name.as_str());
         let pattern = ping::search_pattern(names);
         let open_tasks = in_time(client.list_tasks(Some("open"))).await?;
+        let claimed = in_time(client.list_tasks_with_time(Some("claimed"))).await?;
         let notes = in_time(client.search_notes_pattern(&pattern)).await?;
         let limits = config.sessions.iter().map(|s| s.limits.pings_per_task);
         let highest = limits.max().unwrap_or(0) as usize;
@@ -74,6 +75,8 @@ impl Reader {
             open_tasks,
             notes,
             pings_on_task,
+            claimed_tasks: claimed.tasks,
+            server_time: claimed.server_time,
         })
     }
 }

@@ -201,6 +201,16 @@ pub struct Created {
     pub hint: Option<String>,
 }
 
+/// The answer of [`Client::list_tasks_with_time`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TimedTasks {
+    pub tasks: Vec<Task>,
+    /// Unix seconds by the server's clock, read before the tasks. A claim whose
+    /// `lease_until` is not after it has ended. `None` from a server up to `0.2.0-alpha.2`.
+    pub server_time: Option<i64>,
+}
+
 /// The answer to a request for a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -621,11 +631,28 @@ impl Client {
     /// Tasks in id order, without their briefs; with `state`, only those in that state. A
     /// task that waits for another one is in `waiting` and not in `open`.
     pub async fn list_tasks(&mut self, state: Option<&str>) -> Result<Vec<Task>, Error> {
-        let mut request = json!({"op": "list_tasks"});
-        if let Some(state) = state {
-            request["state"] = state.into();
+        self.field(list_request(state), "tasks").await
+    }
+
+    /// Like [`list_tasks`](Self::list_tasks), with the server's clock, so that the ends of
+    /// claims can be judged by it and not by the clock of this machine.
+    pub async fn list_tasks_with_time(&mut self, state: Option<&str>) -> Result<TimedTasks, Error> {
+        let mut request = list_request(state);
+        request["with_time"] = true.into();
+        let mut reply = self.call(request).await?;
+        let tasks = reply
+            .get_mut("tasks")
+            .map(Value::take)
+            .ok_or_else(|| Error::Protocol("reply has no `tasks`".into()))?;
+        let tasks =
+            serde_json::from_value(tasks).map_err(|e| Error::Protocol(format!("`tasks`: {e}")))?;
+        let time = reply.get("time").unwrap_or(&Value::Null);
+        let server_time = Option::<i64>::deserialize(time)
+            .map_err(|e| Error::Protocol(format!("`time`: {e}")))?;
+        if server_time.is_some_and(|time| time < 0) {
+            return Err(Error::Protocol("`time`: negative".into()));
         }
-        self.field(request, "tasks").await
+        Ok(TimedTasks { tasks, server_time })
     }
 
     /// Ends the owner's live claim as `outcome` (`done` or `failed`); `version` is
@@ -717,4 +744,12 @@ impl Client {
         )
         .await
     }
+}
+
+fn list_request(state: Option<&str>) -> Value {
+    let mut request = json!({"op": "list_tasks"});
+    if let Some(state) = state {
+        request["state"] = state.into();
+    }
+    request
 }
