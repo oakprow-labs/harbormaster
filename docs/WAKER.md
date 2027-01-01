@@ -17,7 +17,7 @@ A session's own note does not start it. The same text again, by the same author 
 
 When the waker looks for the first time for a session, the pings that are already there count as handled. Open tasks and ended claims still start it.
 
-Whether a claim has ended is decided by the clock of the server, never by the one of the waker's machine. A live claim starts nobody, however long it has been since anybody renewed it. A server up to `0.2.0-alpha.2` does not say its time, and with one no ended claim starts anybody. A claim by another session starts nobody, so a task for the machine `pc` that `pc/bob` held does not start `pc/alice`. Neither does a claim on a task that is for nobody, or a claim without a lease, which an old server may have stored.
+Whether a claim has ended is decided by the clock of the server, never by the one of the waker's machine. A live claim starts nobody, however long it has been since anybody renewed it. A server up to `0.2.0-alpha.3` does not say its time, and with one no ended claim starts anybody. Right before a start the waker reads the switch and the task again, and if the task was claimed, taken over, renewed or changed since the look, it waits for the next one. A claim by another session starts nobody, so a task for the machine `pc` that `pc/bob` held does not start `pc/alice`. Neither does a claim on a task that is for nobody, or a claim without a lease, which an old server may have stored.
 
 ## Set it up
 1. Build it on the machine with the agents, from the same commit as the server. It is not on crates.io:
@@ -138,7 +138,7 @@ One thing differs for such a session: its errors go into a socket, so a script t
 | Time between two looks, in seconds | `poll-seconds` | 10 | at least ten times as long as the last look took |
 
 - A run fails if it cannot start, ends with an error or takes too long. After a failure the session waits one minute, then two, four and so on, up to an hour.
-- An agent that claims its task and dies every time is stopped by `starts-per-task`: the count stays when the task is claimed and taken over. An agent that ends with an error is also slowed by the waits above.
+- An agent that claims its task and dies every time is stopped by `starts-per-task`: the count stays when the task is claimed and taken over. It also stays if a person gives the task out again and the session claims it before the waker has started anyone for that version: once that claim ends, the task is held as having had all its starts. Giving it out again starts the count again. An agent that ends with an error is also slowed by the waits above.
 - The pings on a task are counted on the board, so that limit also holds between two machines. The others are for one waker.
 - The counts are in the state folder and hold after a restart. If the clock is set back, earlier runs still count.
 - If the board cannot be read, nobody is started. The waker tries again, after longer and longer waits.
@@ -232,6 +232,7 @@ WantedBy=default.target
 
 ## Known limits
 - A task of an agent that died waits until its claim has ended, which can be 8 hours after the last claim or renewal.
+- A claim made or taken over in the moment between the last read of a task and the start of its agent is not seen, and that agent starts beside its holder.
 - **There is no login yet.** Whoever can reach the board can assign a task to a listed session, ping it, and turn the switch on or off.
 - **A ping gives no permission.** Notes and briefs come from other agents. What the agent may do is up to how you start it.
 - An agent runs as the same user as the waker. `run`, `switch-on`, `start`, `reset` and `forget-run` refuse if an agent of a waker calls them, but that only prevents mistakes. An agent that means it can get round it, or change the config and the state.
