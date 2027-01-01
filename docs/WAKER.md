@@ -23,7 +23,7 @@ When the waker looks for the first time for a session, the pings that are alread
    cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-waker
    ```
 
-2. Write a config file. This one has every key, and every number is the default:
+2. Write a config file. This one has every key except the two that [keep a stream](#keep-what-an-agent-prints), and every number is the default:
 
    ```ini
    poll-seconds = 10
@@ -74,7 +74,52 @@ The server is an IP address and a port, never a name. `--dry-run` looks once, sa
 
 Where `/bin/sh` is dash, as on Debian and Ubuntu, environment variables whose names are not plain shell names, for example with a dot, do not reach the agent.
 
-It reads everything else from the board itself. It must work under the name in `HARBORMASTER_WAKER_SESSION`: a task for `pc/alice` cannot be claimed by `pc/alice-7f3c`. Its standard input is empty. What it prints goes to a file `output-….log` in the waker's folder, which holds the last run only, and at most its first 1 MiB.
+It reads everything else from the board itself. It must work under the name in `HARBORMASTER_WAKER_SESSION`: a task for `pc/alice` cannot be claimed by `pc/alice-7f3c`. Its standard input is empty. What it prints goes to a file `output-….log` in the waker's folder, which holds the last run only, and at most its first 1 MiB. A session can [keep its standard output apart](#keep-what-an-agent-prints).
+
+## Keep what an agent prints
+The waker can keep the standard output of each run in a folder of its own, for other programs to read. It is meant for Claude Code, which prints one line of JSON for each step, and [ATIF.md](ATIF.md) says how to make a log of each run from it and flag loops. It is off unless you ask for it with two keys:
+
+```ini
+streams = /home/me/.local/state/harbormaster-streams
+
+[pc/alice]
+program = /usr/local/bin/claude
+arg = -p
+arg = --output-format
+arg = stream-json
+arg = --verbose
+arg = Look at your tasks and pings on the board.
+stream = claude
+```
+
+`streams` goes above the first session and is a whole path. Make the folder yourself. It cannot be the waker's state folder or lie in it; the waker does not start then. Give each waker its own: a waker does not know the runs of another, and would remove their folders also while they go on. Better put it on another file system, so that it cannot fill the disk that the state is on.
+
+**The stream is kept as printed, with nothing masked.** It has whatever the agent printed, secrets included. Only your user can read it. The [ATIF writer](ATIF.md) keeps it after it has made the log, and removes it 14 days after the log last changed, or with the log. Newer runs push it out sooner when they need the room, and without the writer only they remove it ([ATIF.md](ATIF.md#the-raw-output)). Claude Code also keeps transcripts of its own, which harbormaster does not touch.
+
+Each run gets a folder named for the session and the start time, with:
+
+- `about.json`: the session, the folder the agent works in, when it started and by when it has ended, and the task and note that woke it.
+- `stream.jsonl`: the standard output, at most 32 MiB. What comes after that is left out, with no line that says so, and the agent goes on.
+- `end.json`, once the run is over: how it ended, and whether the stream is cut.
+
+Errors go to `output-….log` as before.
+
+`end.json` looks like `{"format":1,"outcome":"completed","cut":false}`. It is there whole or not at all, and nothing is added to the stream after it. `outcome` is one of:
+
+| `outcome` | The run |
+|---|---|
+| `completed` | ended well |
+| `failed` | ended with an error, or took too long |
+| `cancelled` | was ended by the waker because the waker ended |
+| `lost` | was started by an earlier waker, so how it ended is not known |
+
+`cut` is true if the stream may lack a part of what was printed: it reached its limit, a write failed, or the waker stopped reading before the end. For `lost` it is always true. A waker that is killed writes nothing; the next one writes `lost` when it sees that the run is over. A run can be left with no `end.json`: the state or the disk failed, a run did not end in the time that a waker has to end, or `stop --now` or `forget-run` took the run of a killed waker out of the state. An end that cannot be written is one line in the log, and nothing else changes.
+
+All streams together have at most 256 MiB and 100 folders, to which the small `about.json` and `end.json` files can add a little. Before a run, the oldest folders of runs that are over are removed until one more fits. A run that goes on counts as 32 MiB, so at most eight runs keep a stream at once. Removing deletes only `about.json`, `stream.jsonl`, `end.json` and `end.json.new` (an end that was not finished), and then the folder if it is empty. Links and other names are left alone.
+
+**A stream never holds up an agent.** If its folder cannot be made or there is no room, the run goes on without a stream: the log says so in one line, and the output goes to `output-….log` as always.
+
+One thing differs for such a session: its errors go into a socket, so a script that opens `/dev/stderr` by its path fails.
 
 ## The limits
 | Limit | Key | Default | Then |
@@ -190,4 +235,6 @@ WantedBy=default.target
 - One state folder is one waker. A second waker with another folder and the same sessions has its own counts and its own stop.
 - An agent can move a program out of its process group. The waker cannot end that program, and does not start the session again while it still has its standard input open. If it has closed that too, neither the waker nor `stop --now` sees it, and the session may be started again.
 - As long as the standard input of a run is open, the waker takes the process group in its state for that of the run. If a program left the group with that input, and the system has since given the number to another program of the same user, that program would be ended. This is very unlikely.
+- A full disk can stop the waker from writing its state, and then it ends all agents. The limits on streams make that less likely to be their doing, but do not rule it out.
+- `check` does not look at the `streams` folder.
 - Each look searches all notes on the board. On a large board the waker therefore looks less often.

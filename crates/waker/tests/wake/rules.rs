@@ -294,6 +294,14 @@ fn all_sessions_together_have_a_limit_and_share_it() {
 }
 
 #[test]
+fn no_all_runs_cause_when_every_session_is_held_for_another_reason() {
+    let mut waker = Waker::new(config("runs-per-hour = 1", &[("pc/alice", "")]));
+    let seen = tasks(&[("t1", "pc/alice", 0)]);
+    assert!(waker.look(&seen, 1000).is_some());
+    assert_eq!(waker.causes(&seen, 1000), [Cause::Running]);
+}
+
+#[test]
 fn two_sessions_can_run_side_by_side() {
     let mut waker = Waker::new(config("", &[("pc/a", ""), ("pc/b", "")]));
     let seen = tasks(&[("a1", "pc/a", 0), ("b1", "pc/b", 0)]);
@@ -429,6 +437,44 @@ fn pings_about_no_task_have_two_runs_in_an_hour() {
     waker.state.run_ended("pc/alice", true, 1004);
     assert!(waker.runs(&seen(3), 1001 + HOUR));
     assert!(!waker.runs(&seen(4), 1001 + HOUR));
+}
+
+#[test]
+fn a_task_ping_still_starts_after_the_taskless_runs_are_used_up() {
+    let mut waker = Waker::new(alice());
+    let taskless = |n: i64| {
+        pings(vec![note(
+            &format!("n{n}"),
+            "x",
+            "",
+            n,
+            &format!("@pc/alice {n}"),
+        )])
+    };
+    assert!(waker.runs(&taskless(1), 1000));
+    assert!(waker.runs(&taskless(2), 1001));
+    let on_task = pings(vec![note("n3", "x", "t1", 1002, "@pc/alice look")]);
+    let start = waker.look(&on_task, 1002).unwrap();
+    assert_eq!((start.note.as_deref(), start.pings), (Some("n3"), 1));
+}
+
+#[test]
+fn a_ping_on_a_task_does_not_use_up_the_taskless_runs() {
+    let mut waker = Waker::new(alice());
+    let on_task = |n: i64| {
+        pings(vec![note(
+            &format!("n{n}"),
+            "x",
+            "t1",
+            n,
+            &format!("@pc/alice {n}"),
+        )])
+    };
+    assert!(waker.runs(&on_task(1), 1000));
+    assert!(waker.runs(&on_task(2), 1001));
+    let taskless = pings(vec![note("n3", "x", "", 1002, "@pc/alice look")]);
+    let start = waker.look(&taskless, 1002).unwrap();
+    assert_eq!((start.note.as_deref(), start.pings), (Some("n3"), 1));
 }
 
 #[test]
@@ -628,6 +674,23 @@ fn the_oldest_pings_are_forgotten_and_stay_too_old() {
     assert!(waker.runs(&seen, 1006));
 }
 
+/// A note from before the server kept the time of arrival is older than every note that has one.
+#[test]
+fn a_ping_with_no_arrival_is_forgotten_with_the_old_pings() {
+    let mut waker = Waker {
+        config: loose(""),
+        state: State::default(),
+    };
+    let ping = |n: i64| note(&format!("n{n}"), "x", "", n, &format!("@pc/alice {n}"));
+    let mut seen = pings((0..=REMEMBERED_PINGS as i64).map(ping).collect());
+    seen.notes[0].received_at = None;
+    assert_eq!(waker.look(&seen, 1000), None);
+
+    let later = pings(vec![note("again", "x", "", 9000, "@pc/alice 0")]);
+    let start = waker.look(&later, 1001).unwrap();
+    assert_eq!(start.note.as_deref(), Some("again"));
+}
+
 /// With more pings than are remembered, the last copy of a text counts, not the first.
 #[test]
 fn a_copy_of_a_forgotten_ping_that_was_there_too_starts_nobody() {
@@ -778,4 +841,135 @@ fn a_note_without_a_time_does_not_move_the_arrival_back_to_zero() {
     assert_eq!(start.pings, REMEMBERED_PINGS + 1);
     waker.state.run_ended("pc/alice", true, 1001);
     assert!(!waker.runs(&seen, 1002), "the ping does not start twice");
+}
+
+/// No more than the highest hourly limit can matter.
+#[test]
+fn only_so_many_starts_are_remembered() {
+    let mut waker = Waker::new(loose(""));
+    let seen = |n: i64| tasks(&[(&format!("t{n}"), "pc/alice", 0)]);
+    for n in 0..150 {
+        assert!(waker.runs(&seen(n), n * (HOUR + 1)), "{n}");
+    }
+    let state = serde_json::to_value(&waker.state).unwrap();
+    let starts = state["sessions"]["pc/alice"]["starts"].as_array();
+    assert_eq!(starts.unwrap().len(), 100);
+}
+
+#[test]
+fn an_id_limit_is_counted_in_bytes_not_characters() {
+    let fits = "é".repeat(512);
+    let too_long = "é".repeat(513);
+    let mut waker = Waker::new(alice());
+    assert!(
+        waker
+            .look(&tasks(&[(fits.as_str(), "pc/alice", 0)]), 1000)
+            .is_some()
+    );
+    let waker = Waker::new(alice());
+    let decision = waker.decide(&tasks(&[(too_long.as_str(), "pc/alice", 0)]), 1000);
+    assert_eq!(decision.start, None);
+    assert_eq!(
+        Vec::from_iter(decision.held.into_iter().map(|held| held.cause)),
+        [Cause::OddId { id: too_long }]
+    );
+}
+
+#[test]
+fn the_failure_limit_is_named_before_the_wait_after_a_failure() {
+    let mut waker = Waker::new(loose("failures = 5"));
+    let seen = tasks(&[("t1", "pc/alice", 0)]);
+    let mut now = 1_000_000;
+    for wait in [60, 120, 240, 480] {
+        assert!(waker.look(&seen, now).is_some(), "{wait}");
+        waker.state.run_ended("pc/alice", false, now);
+        now += wait + 1;
+    }
+    assert!(waker.look(&seen, now).is_some());
+    waker.state.run_ended("pc/alice", false, now);
+    assert_eq!(waker.causes(&seen, now + 1), [Cause::Failures]);
+}
+
+#[test]
+fn tasks_to_count_collects_tasks_for_every_listed_session() {
+    let waker = Waker::new(config("", &[("pc/alice", ""), ("pc/bob", "")]));
+    let notes = vec![
+        note("n1", "x", "t1", 90, "@pc/alice look"),
+        note("n2", "x", "t2", 91, "@pc/bob look"),
+    ];
+    assert_eq!(
+        Vec::from_iter(tasks_to_count(&waker.config, &waker.state, &notes)),
+        ["t1", "t2"]
+    );
+}
+
+#[test]
+fn a_taskless_ping_with_an_odd_note_id_is_held() {
+    let bad = "bad\nid";
+    let seen = pings(vec![note(bad, "x", "", 9, "@pc/alice look")]);
+    let decision = Waker::new(alice()).decide(&seen, 1000);
+    assert_eq!(decision.start, None);
+    assert_eq!(
+        Vec::from_iter(decision.held.into_iter().map(|held| held.cause)),
+        [Cause::OddId { id: bad.to_owned() }]
+    );
+}
+
+#[test]
+fn the_pings_per_task_setting_is_used() {
+    let on_task = |count: usize| {
+        let notes = (1..=count).map(|n| {
+            note(
+                &format!("n{n}"),
+                "pc/eve",
+                "t1",
+                90 + n as i64,
+                &format!("@pc/alice {n}"),
+            )
+        });
+        pings(notes.collect())
+    };
+    let mut waker = Waker::new(loose("pings-per-task = 2"));
+    let start = waker.look(&on_task(2), 1000).unwrap();
+    assert_eq!(start.pings, 2);
+    let waker = Waker::new(loose("pings-per-task = 2"));
+    let decision = waker.decide(&on_task(3), 1000);
+    assert_eq!(decision.start, None);
+    assert_eq!(
+        Vec::from_iter(decision.held.into_iter().map(|held| held.cause)),
+        [Cause::PingsOnTask {
+            task: "t1".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn the_taskless_ping_run_limit_setting_is_used() {
+    let mut waker = Waker::new(loose("taskless-ping-runs-per-hour = 1"));
+    let taskless = |n: i64| {
+        pings(vec![note(
+            &format!("n{n}"),
+            "x",
+            "",
+            n,
+            &format!("@pc/alice {n}"),
+        )])
+    };
+    assert!(waker.runs(&taskless(1), 1000));
+    assert!(!waker.runs(&taskless(2), 1001));
+    assert_eq!(waker.causes(&taskless(2), 1001), [Cause::TasklessPingRuns]);
+}
+
+/// A copy that arrived earlier than the remembered one does not make the ping old again.
+#[test]
+fn an_older_copy_does_not_lower_the_remembered_time() {
+    let first = note("n1", "pc/bob", "t1", 1000, "@pc/alice look");
+    let mut waker = Waker::new(alice());
+    assert!(waker.look(&pings(vec![first.clone()]), 1000).is_some());
+    let older = note("n2", "pc/bob", "t1", 500, "@pc/alice look");
+    assert_eq!(waker.look(&pings(vec![older]), 1001), None);
+    let state = serde_json::to_value(&waker.state).unwrap();
+    let pings = state["sessions"]["pc/alice"]["pings"].as_object().unwrap();
+    let arrivals: Vec<i64> = pings.values().map(|at| at.as_i64().unwrap()).collect();
+    assert_eq!(arrivals, [1000]);
 }

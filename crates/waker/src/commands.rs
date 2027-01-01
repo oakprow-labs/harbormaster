@@ -21,7 +21,7 @@ use crate::rules::{Cause, Held, Start, decide, is_switch_on};
 use crate::shown;
 use crate::state::State;
 use crate::state_file::{self, StateError, StateFile};
-use crate::waker::{now, reason};
+use crate::waker::{now, reason, refuse_streams};
 
 /// How long a waker has to end its runs and itself.
 const WAKER_ENDS: Duration = Duration::from_secs(60);
@@ -133,6 +133,7 @@ pub async fn dry_run(
     folder: &Path,
     mut say: impl FnMut(&str),
 ) -> Answer {
+    refuse_streams(config, folder)?;
     let state = state_file::read(&folder.join("state"))?;
     let look = look(server, config, &state).await?;
     for start in &look.starts {

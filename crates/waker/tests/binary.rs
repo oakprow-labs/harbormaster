@@ -124,3 +124,20 @@ fn a_run_needs_an_address_and_a_config() {
         "{error}"
     );
 }
+
+/// A program that is there but cannot be run is not ready.
+#[cfg(unix)]
+#[test]
+fn a_check_refuses_a_program_that_cannot_be_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let name = format!("harbormaster-waker-no-program-{}", std::process::id());
+    let program = std::env::temp_dir().join(name);
+    fs::write(&program, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).unwrap();
+    let text = format!("[pc/a]\nprogram = {}\n", program.display());
+    let (code, _, error) = check("noexec", &text);
+    fs::remove_file(&program).unwrap();
+    assert_eq!(code, Some(1));
+    assert!(error.contains("pc/a: the program "), "{error}");
+}

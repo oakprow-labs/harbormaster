@@ -1,23 +1,26 @@
 //! The loop: look at the board, decide, write the state, start.
 
 use std::collections::BTreeSet;
+use std::env;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use harbormaster_atif::{About, End as RunEnd, Outcome};
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::agent::{self, Files, How, Left, OldRun, Run};
+use crate::agent::{self, Files, Finished, How, Left, OldRun, Run};
 use crate::board::{Failure, Reader};
-use crate::config::{Config, Limits};
+use crate::config::{Config, Limits, Session, Stream};
 use crate::pace::next_look;
 use crate::rules::{Held, Start, decide};
 use crate::run::{End, RunError};
 use crate::shown;
 use crate::state::State;
 use crate::state_file::{StateError, StateFile};
+use crate::streams::{self, RunStream};
 
 /// How long the runs have to end when the waker ends. One that is not over then stays in the
 /// state as running.
@@ -29,6 +32,16 @@ const LONGEST_REST: Duration = Duration::from_secs(24 * 60 * 60);
 /// The most lines about sessions that are held back after one decision.
 const MOST_LINES: usize = 20;
 
+/// What came of a run that was watched.
+struct Watched {
+    session: String,
+    how: How,
+    /// Why its stream is not whole, if a write of it failed.
+    not_whole: Option<String>,
+    /// The folder of its stream, if it may have one, and what to write there.
+    end: Option<(PathBuf, RunEnd)>,
+}
+
 struct Waker<'a, S> {
     config: &'a Config,
     folder: PathBuf,
@@ -36,8 +49,8 @@ struct Waker<'a, S> {
     /// What is on disk.
     state: State,
     reader: Reader,
-    /// Each gives the session's name when its run is over.
-    runs: JoinSet<(String, How)>,
+    /// Each ends when its run is over.
+    runs: JoinSet<Watched>,
     cut: watch::Sender<bool>,
     /// What the last decision held back.
     held: BTreeSet<Held>,
@@ -51,6 +64,7 @@ pub(crate) async fn run<S: FnMut(&str)>(
     say: S,
     quit: impl Future<Output = ()>,
 ) -> Result<End, RunError> {
+    refuse_streams(config, folder)?;
     let file = StateFile::open(&folder.join("state"))?;
     file.sign().map_err(StateError::Io)?;
     let state = file.load()?;
@@ -79,6 +93,16 @@ pub(crate) async fn run<S: FnMut(&str)>(
     let end = end?;
     cut_off?;
     Ok(end)
+}
+
+/// An error if the streams could fill the disk that the state is on, in its own folder.
+pub(crate) fn refuse_streams(config: &Config, folder: &Path) -> Result<(), RunError> {
+    match &config.streams {
+        Some(streams) if streams::is_within(streams, folder) => {
+            Err(RunError::Streams(streams.clone()))
+        }
+        _ => Ok(()),
+    }
 }
 
 impl<S: FnMut(&str)> Waker<'_, S> {
@@ -173,11 +197,24 @@ impl<S: FnMut(&str)> Waker<'_, S> {
             return Ok(());
         };
         let files = Files::new(&self.folder, name);
-        let waiting = match Run::prepare(session, start, files) {
+        let stream = self.stream(session, start);
+        let folder = stream.as_ref().map(|stream| stream.folder.clone());
+        let prepared = match stream {
+            Some(stream) => Run::prepare_streamed(session, start, files, stream),
+            None => Run::prepare(session, start, files),
+        };
+        let waiting = match prepared {
             Ok(waiting) => waiting,
             Err(e) => {
-                let how = How::Failed(format!("could not start: {e}"));
-                return self.over(Ok((name.clone(), how)));
+                if let Some(folder) = folder {
+                    streams::remove(&folder);
+                }
+                return self.over(Ok(Watched {
+                    session: name.clone(),
+                    how: How::Failed(format!("could not start: {e}")),
+                    not_whole: None,
+                    end: None,
+                }));
             }
         };
         let mut state = self.state.clone();
@@ -187,9 +224,66 @@ impl<S: FnMut(&str)> Waker<'_, S> {
         let run = waiting.go();
         self.say(&format!("{name}: started for {}", reason(start)));
         let (name, limit, cut) = (name.clone(), session.limits.run_time, self.cut.subscribe());
-        self.runs
-            .spawn(async move { (name, run.finish(limit, cut).await) });
+        self.runs.spawn(async move {
+            let Finished {
+                how,
+                not_whole,
+                cut,
+            } = run.finish(limit, cut).await;
+            let end = folder.map(|folder| {
+                let outcome = match how {
+                    How::Well => Outcome::Completed,
+                    How::Failed(_) => Outcome::Failed,
+                    How::CutOff => Outcome::Cancelled,
+                };
+                (folder, RunEnd { outcome, cut })
+            });
+            Watched {
+                session: name,
+                how,
+                not_whole,
+                end,
+            }
+        });
         Ok(())
+    }
+
+    /// The folder for the stream of the run that the state says is started, if the session
+    /// keeps one. A run goes on without it after any error.
+    fn stream(&mut self, session: &Session, start: &Start) -> Option<RunStream> {
+        let kind = match session.stream? {
+            Stream::Claude => "claude",
+        };
+        let streams = self.config.streams.as_deref()?;
+        let mut going = BTreeSet::new();
+        let mut started = 0;
+        for (name, at, _) in self.state.runs() {
+            going.insert(streams::run_id(&name, at));
+            if name == start.session {
+                started = at;
+            }
+        }
+        let seconds = u64::try_from(started).unwrap_or_default();
+        let longest = session.limits.run_time.saturating_add(agent::GRACE);
+        // Without a `dir` the agent starts where the waker is.
+        let work_folder = session.dir.clone().or_else(|| env::current_dir().ok());
+        let about = About {
+            run_id: streams::run_id(&start.session, started),
+            session: start.session.clone(),
+            stream: kind.to_owned(),
+            work_folder: work_folder.unwrap_or_default(),
+            started: seconds,
+            latest_end: seconds.saturating_add(longest.as_secs()),
+            task: start.task.clone(),
+            note: start.note.clone(),
+        };
+        let opened = streams::open(streams, &self.folder, &about, &going);
+        opened
+            .map_err(|e| {
+                let name = &start.session;
+                self.say(&format!("{name}: runs without a stream: {streams:?}: {e}"));
+            })
+            .ok()
     }
 
     /// Watches the runs that the state says are going on, which an earlier waker started.
@@ -219,8 +313,24 @@ impl<S: FnMut(&str)> Waker<'_, S> {
                 .run_time
                 .saturating_sub(Duration::from_secs(had.unsigned_abs()));
             let cut = self.cut.subscribe();
-            self.runs
-                .spawn(async move { (name, run.finish(left, cut).await) });
+            let streams = self.config.streams.as_ref();
+            // Also for a session that no longer keeps a stream: the folder shows whether this
+            // run did.
+            let folder = streams.map(|streams| streams.join(streams::run_id(&name, started)));
+            self.runs.spawn(async move {
+                let how = run.finish(left, cut).await;
+                // Its output went to the waker that is gone.
+                let lost = RunEnd {
+                    outcome: Outcome::Lost,
+                    cut: true,
+                };
+                Watched {
+                    session: name,
+                    how,
+                    not_whole: None,
+                    end: folder.map(|folder| (folder, lost)),
+                }
+            });
         }
     }
 
@@ -262,12 +372,29 @@ impl<S: FnMut(&str)> Waker<'_, S> {
         written
     }
 
-    fn over(&mut self, over: Result<(String, How), JoinError>) -> Result<(), StateError> {
-        let Ok((name, how)) = over else {
+    fn over(&mut self, over: Result<Watched, JoinError>) -> Result<(), StateError> {
+        let Ok(Watched {
+            session: name,
+            how,
+            not_whole,
+            end,
+        }) = over
+        else {
             // Its session stays marked as running, so it is not started again.
             self.say("a run is not watched any more");
             return Ok(());
         };
+        if let Some(why) = not_whole {
+            self.say(&format!("{name}: the stream is not whole: {why}"));
+        }
+        // Before the state: a waker that dies in between finds the end there.
+        if let Some((folder, end)) = end
+            && let Err(e) = streams::write_end(&folder, &end)
+        {
+            self.say(&format!(
+                "{name}: the end of the run is not written: {folder:?}: {e}"
+            ));
+        }
         let mut state = self.state.clone();
         match &how {
             How::CutOff => state.run_cut_off(&name),

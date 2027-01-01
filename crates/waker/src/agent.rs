@@ -10,15 +10,20 @@
 //!
 //! The next waker has to know that group whenever this one dies. So a run begins as a shell
 //! that waits: it becomes the program once the group is on disk, and ends if the waker does.
+//!
+//! A run that keeps its stream has its standard output and its errors apart, as `streams`
+//! says.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, PipeWriter, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
@@ -30,10 +35,11 @@ use crate::fnv;
 use crate::rules::Start;
 use crate::run;
 use crate::state_file::private;
+use crate::streams::{MOST_STREAM, RunStream};
 use crate::waker::now;
 
 /// How long a run has between the request to end and the end by force.
-const GRACE: Duration = Duration::from_secs(5);
+pub(crate) const GRACE: Duration = Duration::from_secs(5);
 
 /// How long to wait before another look at whether a run is over.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
@@ -42,14 +48,34 @@ const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// of the state is between the two.
 const START_TAKES: i64 = 10;
 
-/// How much of a run's output is kept, in bytes.
-const MOST_OUTPUT: usize = 1 << 20;
+/// How much is kept of one output of a run, in bytes, and what says that there was more.
+#[derive(Clone, Copy)]
+struct Cap {
+    most: usize,
+    note: &'static [u8],
+}
+
+const LOG: Cap = Cap {
+    most: 1 << 20,
+    note: b"\n[the rest is left out]\n",
+};
+
+/// A stream is read line by line, so no line is added to it.
+const STREAM: Cap = Cap {
+    most: MOST_STREAM,
+    note: b"",
+};
 
 /// Waits for the word, then becomes the program, which has the same process id. If the waker
 /// is gone there is no word, and it ends. The program and its arguments are parameters, so
 /// the shell reads nothing in them. Until the word the lock is where errors go, as a program
 /// can be given no other open file.
 const WAIT_FOR_THE_WORD: &str = r#"read -r word && [ "$word" = go ] && exec "$@" <&2 2>&1"#;
+
+/// The same for a run that keeps its stream. The word comes through a socket, which then
+/// takes the errors.
+const WAIT_WITH_A_STREAM: &str =
+    r#"read -r word && [ "$word" = go ] && exec "$@" 3<&0 <&2 2>&3 3<&-"#;
 
 /// How a run went.
 #[derive(Debug)]
@@ -70,13 +96,18 @@ pub(crate) struct Files {
     output: PathBuf,
 }
 
+/// The part of the names of a session's files that is its own. A session's name can have
+/// `..`, `\` and the like in it, so this has only its letters and digits. The hash keeps two
+/// names apart, also where `A` and `a` are one.
+pub(crate) fn file_name(session: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+    let start: String = session.chars().take(40).map(plain).collect();
+    format!("{start}-{}", fnv::hash(session.as_bytes()))
+}
+
 impl Files {
-    /// A session's name can have `..`, `\` and the like in it, so the file has only its
-    /// letters and digits. The hash keeps two names apart, also where `A` and `a` are one.
     pub(crate) fn new(folder: &Path, session: &str) -> Self {
-        let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
-        let start: String = session.chars().take(40).map(plain).collect();
-        let name = format!("{start}-{}", fnv::hash(session.as_bytes()));
+        let name = file_name(session);
         Self {
             lock: folder.join(format!("run-{name}.lock")),
             output: folder.join(format!("output-{name}.log")),
@@ -108,14 +139,39 @@ impl Files {
 pub(crate) struct Run {
     child: Child,
     group: u32,
-    output: JoinHandle<()>,
+    /// Gives whether it left out a part of what was printed.
+    output: JoinHandle<bool>,
+    /// Reads the errors of a run whose output is its stream alone.
+    errors: Option<JoinHandle<()>>,
+    /// Why the stream is not whole, if a write of it failed.
+    failed: Arc<OnceLock<io::Error>>,
     files: Files,
+}
+
+/// A run that is over.
+pub(crate) struct Finished {
+    pub(crate) how: How,
+    /// Why the output is not whole, if a write of its stream failed.
+    pub(crate) not_whole: Option<String>,
+    /// Whether a part of the output was left out, or may have been.
+    pub(crate) cut: bool,
 }
 
 /// A run whose program has not begun. Dropping it ends it.
 pub(crate) struct Waiting {
     run: Run,
-    word: PipeWriter,
+    word: Word,
+}
+
+/// Where the word to begin goes.
+enum Word {
+    Pipe(PipeWriter),
+    /// The errors of the agent come back the same way, and go to the log.
+    Socket {
+        word: UnixStream,
+        errors: tokio::net::UnixStream,
+        log: File,
+    },
 }
 
 impl Waiting {
@@ -126,7 +182,22 @@ impl Waiting {
     /// Lets the program begin. The state on disk must have the group by now.
     pub(crate) fn go(mut self) -> Run {
         // An error means that the shell has ended, which `finish` sees.
-        let _ = self.word.write_all(b"go\n");
+        match self.word {
+            Word::Pipe(mut word) => {
+                let _ = word.write_all(b"go\n");
+            }
+            Word::Socket {
+                mut word,
+                errors,
+                log,
+            } => {
+                let _ = word.write_all(b"go\n");
+                self.run.errors = Some(tokio::spawn(async move {
+                    // As for all output of a run without a stream, nothing is said.
+                    keep(errors, log, LOG, |_| {}).await;
+                }));
+            }
+        }
         self.run
     }
 }
@@ -134,6 +205,25 @@ impl Waiting {
 impl Run {
     /// Prepares the session's program. What woke it is only in its environment.
     pub(crate) fn prepare(session: &Session, start: &Start, files: Files) -> io::Result<Waiting> {
+        Self::launch(session, start, files, None)
+    }
+
+    /// The same for a run that keeps its stream.
+    pub(crate) fn prepare_streamed(
+        session: &Session,
+        start: &Start,
+        files: Files,
+        stream: RunStream,
+    ) -> io::Result<Waiting> {
+        Self::launch(session, start, files, Some(stream))
+    }
+
+    fn launch(
+        session: &Session,
+        start: &Start,
+        files: Files,
+        stream: Option<RunStream>,
+    ) -> io::Result<Waiting> {
         run::can_be_started(&session.program)?;
         let input = files.take()?;
         let mut options = OpenOptions::new();
@@ -142,11 +232,27 @@ impl Run {
         let (from, to) = io::pipe()?;
         let from = Receiver::from_owned_fd(OwnedFd::from(from))?;
 
-        let (wait, word) = io::pipe()?;
+        let is_stream = stream.is_some();
+        let (text, wait, word, kept, cap) = match stream {
+            None => {
+                let (wait, word) = io::pipe()?;
+                let wait = Stdio::from(wait);
+                (WAIT_FOR_THE_WORD, wait, Word::Pipe(word), log, LOG)
+            }
+            Some(stream) => {
+                let wait = Stdio::from(OwnedFd::from(stream.theirs));
+                let word = Word::Socket {
+                    word: stream.word,
+                    errors: stream.errors,
+                    log,
+                };
+                (WAIT_WITH_A_STREAM, wait, word, stream.file, STREAM)
+            }
+        };
 
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", WAIT_FOR_THE_WORD, "sh"])
+            .args(["-c", text, "sh"])
             .arg(&session.program)
             .args(&session.args)
             .stdin(wait)
@@ -175,10 +281,20 @@ impl Run {
         let group = child
             .id()
             .ok_or_else(|| io::Error::other("it has no process id"))?;
+        let failed = Arc::new(OnceLock::new());
+        let failure = Arc::clone(&failed);
+        let output = tokio::spawn(copy(from, kept, cap, move |e| {
+            // The log is where a failed write to it would be said.
+            if is_stream {
+                let _ = failure.set(e);
+            }
+        }));
         let run = Self {
             child,
             group,
-            output: tokio::spawn(keep(from, log)),
+            output,
+            errors: None,
+            failed,
             files,
         };
         Ok(Waiting { run, word })
@@ -186,7 +302,7 @@ impl Run {
 
     /// Waits for the end of the run, or ends it after `limit` or on `cut`. When this
     /// returns, nothing of the run has its input open any more.
-    pub(crate) async fn finish(mut self, limit: Duration, mut cut: Cut) -> How {
+    pub(crate) async fn finish(mut self, limit: Duration, mut cut: Cut) -> Finished {
         let how = tokio::select! {
             status = self.child.wait() => match status {
                 Ok(status) if status.success() => How::Well,
@@ -205,14 +321,30 @@ impl Run {
         end_group(self.group).await;
         let _ = self.child.wait().await;
         // Something that left the group may still have the output open.
-        if timeout(Duration::from_secs(1), &mut self.output)
-            .await
-            .is_err()
-        {
+        let mut output_cut = None;
+        let read = async {
+            output_cut = Some((&mut self.output).await.unwrap_or(true));
+            if let Some(errors) = &mut self.errors {
+                let _ = errors.await;
+            }
+        };
+        if timeout(Duration::from_secs(1), read).await.is_err() {
             self.output.abort();
+            if let Some(errors) = &self.errors {
+                errors.abort();
+            }
         }
+        // A reading that was stopped is waited for, so that nothing is written after this.
+        let output_cut = match output_cut {
+            Some(output_cut) => output_cut,
+            None => (&mut self.output).await.unwrap_or(true),
+        };
         self.files.free().await;
-        how
+        Finished {
+            how,
+            not_whole: self.failed.get().map(ToString::to_string),
+            cut: output_cut,
+        }
     }
 }
 
@@ -296,18 +428,39 @@ async fn is_cut(cut: &mut Cut) {
     let _ = cut.wait_for(|cut| *cut).await;
 }
 
+/// [`copy`] for an output of which nobody asks whether it is whole.
+async fn keep(from: impl AsyncRead + Unpin, to: File, cap: Cap, failed: impl FnMut(io::Error)) {
+    copy(from, to, cap, failed).await;
+}
+
 /// Copies the output of a run up to the limit, and reads the rest so that the run can go on.
-async fn keep(mut from: Receiver, mut to: File) {
-    let mut left = Some(MOST_OUTPUT);
+/// Returns when the output ends, and whether a part of it was left out. A write that fails is
+/// told to `failed` at once, as the end may never be seen.
+async fn copy(
+    mut from: impl AsyncRead + Unpin,
+    mut to: File,
+    cap: Cap,
+    mut failed: impl FnMut(io::Error),
+) -> bool {
+    // None once something was left out.
+    let mut left = Some(cap.most);
     let mut buffer = [0; 8 * 1024];
-    while let Ok(read @ 1..) = from.read(&mut buffer).await {
+    loop {
+        let read = match from.read(&mut buffer).await {
+            Ok(0) => return left.is_none(),
+            Ok(read) => read,
+            Err(_) => return true,
+        };
         let Some(room) = left else { continue };
         let kept = &buffer[..read.min(room)];
         let mut written = to.write_all(kept);
         if read > room {
-            written = written.and_then(|()| to.write_all(b"\n[the rest is left out]\n"));
+            written = written.and_then(|()| to.write_all(cap.note));
         }
         left = (written.is_ok() && read <= room).then(|| room - read);
+        if let Err(e) = written {
+            failed(e);
+        }
     }
 }
 
@@ -455,8 +608,11 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{Files, Run, ask_waker_to_end, seconds};
+    #[cfg(target_os = "linux")]
+    use super::{STREAM, keep};
     use crate::config::Config;
     use crate::rules::Start;
+    use crate::streams::RunStream;
 
     /// As when the waker is killed before it has written the group.
     #[tokio::test]
@@ -487,6 +643,54 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(!ended.unwrap().unwrap().success());
         assert!(!began && is_free);
+    }
+
+    /// The same for a run that keeps its stream, where the word goes through a socket.
+    #[tokio::test]
+    async fn a_program_with_a_stream_does_not_begin_if_its_waker_dies_first() {
+        let name = format!("harbormaster-waker-agent-stream-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let streams = folder.join("streams");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&streams).unwrap();
+        let dir = folder.display();
+        let text = format!("[pc/a]\nprogram = /bin/sh\narg = -c\narg = touch began\ndir = {dir}");
+        let session = &Config::parse(&text).unwrap().sessions[0];
+        let start = Start {
+            session: "pc/a".into(),
+            task: None,
+            tasks: 0,
+            note: None,
+            note_task: None,
+            pings: 0,
+        };
+        let files = Files::new(&folder, "pc/a");
+        let stream = RunStream::in_folder(&streams).unwrap();
+        let waiting = Run::prepare_streamed(session, &start, files.clone(), stream).unwrap();
+        let mut run = waiting.run;
+        drop(waiting.word);
+        let ended = timeout(Duration::from_secs(60), run.child.wait()).await;
+        let began = folder.join("began").exists();
+        let is_free = files.is_free();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!ended.unwrap().unwrap().success());
+        assert!(!began && is_free);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_reader_reads_on_after_a_write_that_failed() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut to, from) = tokio::net::UnixStream::pair().unwrap();
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+        let send = async move { to.write_all(&vec![0; 3 << 20]).await };
+        let mut failed = None;
+        let keeps = keep(from, full.unwrap(), STREAM, |e| failed = Some(e));
+        let both = async { tokio::join!(keeps, send) };
+        let ((), sent) = timeout(Duration::from_secs(60), both).await.unwrap();
+        assert!(failed.is_some());
+        sent.unwrap();
     }
 
     #[tokio::test]
