@@ -456,7 +456,6 @@ impl TursoStore {
         if path == ":memory:" {
             return Err(Error::Unsupported("MVCC mode on :memory:".into()));
         }
-        let new = new_mvcc::is_new(path);
         new_mvcc::make_if_missing(path).await?;
         let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
         let store = match panic_as_corrupt(Self::build(path)).await {
@@ -482,8 +481,8 @@ impl TursoStore {
             store.journal_mode_set("mvcc").await?;
         }
         // Not sooner: until the mode is set, the log may turn out to be in use.
-        // A start that was cut off can have left a database with a header but no table.
-        if new || matches!(store.count_board(0).await, Ok(None)) {
+        // A database without a board is new, or the start that made it was cut off.
+        if matches!(store.count_board(0).await, Ok(None)) {
             private::restrict(&log);
             private::restrict(&wal);
         }
