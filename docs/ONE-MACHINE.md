@@ -185,7 +185,7 @@ mv "$old"/new/crew.db* "$d"/ && rmdir "$old/new" &&
 systemctl --user start harbormaster harbormaster-backup.timer
 ```
 
-The old board is then in the `old-` folder. If the restore fails, for example because the name is wrong, the board stays where it was and the server goes on. Each failed try leaves an `old-` folder with nothing in it but an empty `new/`, which you can delete. Correct the fault and paste the block again. If a later step fails, the server stays stopped: look at the message and at both folders before you start it.
+The old board is then in the `old-` folder. If the restore fails, for example because the name is wrong, the board stays where it was and the server goes on. Each failed try leaves an `old-` folder with nothing in it but an empty `new/`, which you can delete. Correct the fault and paste the block again. If a later step fails, look at the message and at both folders before you start the server or restart the machine: a server that finds no `crew.db` makes a new, empty board.
 
 [RUNBOOK.md](RUNBOOK.md#restore) says what a restore changes and what it refuses.
 

@@ -127,8 +127,14 @@ class BackupScript(StandIns):
 class Restore(StandIns):
     def setUp(self):
         super().setUp()
-        self.program("systemctl", '#!/bin/sh\necho "$*" >> "$HOME/systemctl"\n')
-        self.board = self.dir.parent / "crew.db"
+        board = self.dir.parent / "crew.db"
+        self.program(
+            "systemctl",
+            "#!/bin/sh\n"
+            f'[ -e "{board}" ] && at=there || at=away\n'
+            'echo "$* ($at)" >> "$HOME/systemctl"\n',
+        )
+        self.board = board
         self.board.write_text("now")
         (self.dir.parent / "crew.db-wal").write_text("now, not yet in the file")
         (self.dir / "crew-20000101-000000.backup").write_text("then")
@@ -152,8 +158,8 @@ class Restore(StandIns):
         self.assertEqual(
             (self.home / "systemctl").read_text().splitlines(),
             [
-                "--user stop harbormaster-backup.timer harbormaster",
-                "--user start harbormaster harbormaster-backup.timer",
+                "--user stop harbormaster-backup.timer harbormaster (there)",
+                "--user start harbormaster harbormaster-backup.timer (there)",
             ],
         )
 

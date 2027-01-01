@@ -8,7 +8,7 @@ Reviews of the everyday changes left a few points open. The restore steps of the
 ## Decision
 - The page restores into a folder beside the board first. It stops the server and swaps the files only if that worked.
 - The waker saves what it saw at its first look before it starts anything.
-- A write that is refused on a task that does not exist says that there is no such task.
+- A `task_done`, `task_fail`, `task_release` or `note_add` that is refused on a task that does not exist says that there is no such task.
 
 ## Rejected
 - Moving the board away first and chaining the steps with `&&`: a reboot after a failed restore would start the enabled server on a new, empty board.
