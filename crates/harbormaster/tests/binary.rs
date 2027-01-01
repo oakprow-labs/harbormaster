@@ -21,7 +21,6 @@ impl Drop for Server {
 fn listening_line(stderr: &mut impl BufRead) -> String {
     let mut line = String::new();
     loop {
-        line.clear();
         let mut next = String::new();
         if stderr.read_line(&mut next).unwrap() == 0 {
             return line;
