@@ -294,6 +294,23 @@ fn a_later_answer_that_repeats_the_token_is_not_shown_with_it() {
     }
 }
 
+#[test]
+fn a_peer_that_closes_without_an_answer_is_said_to_have_done_so() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        BufReader::new(socket)
+            .read_line(&mut String::new())
+            .unwrap();
+    });
+    let said = fails(&["list-repos", &addr], Some(&file));
+    assert!(said.contains("closed the connection"), "{said}");
+    assert!(said.contains("Nothing was changed"), "{said}");
+}
+
 /// Neither program can take the reading of the file from the other without a new public
 /// name, so each has a copy.
 #[test]
