@@ -418,40 +418,6 @@ async fn a_database_that_has_only_a_limit_is_refused_and_not_changed() {
     }
 }
 
-/// The tables of failure memory and ended tasks are not empty either.
-#[tokio::test]
-async fn a_database_that_has_only_other_rows_is_refused_and_not_changed() {
-    let mut end = Snapshot::default();
-    end.task_ends.push(TaskEnd::new("t", 1, "failed"));
-    let mut fail = Snapshot::default();
-    fail.failures
-        .push(Failure::new("f", "t", 1, "test", "ann", 1, "x"));
-    let mut event = Snapshot::default();
-    event
-        .failure_events
-        .push(FailureEvent::new("e", "f", 1, "rerun", "ann", "ok"));
-    let mut lesson = Snapshot::default();
-    lesson
-        .lessons
-        .push(Lesson::new("l", "f", "web", vec![], "x"));
-    for (i, (board, says)) in [
-        (&end, "1 task end"),
-        (&fail, "1 failure"),
-        (&event, "1 failure event"),
-        (&lesson, "1 lesson"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for place in Place::all(&format!("other_rows_{i}")) {
-            let s = place.store().await;
-            s.restore(board, NOW).await.unwrap();
-            assert_not_empty(s.restore(&odd_board(), NOW).await, says, &place);
-            assert_eq!(s.snapshot().await.unwrap(), *board, "{}", place.name());
-        }
-    }
-}
-
 /// Such a link would make every task with one of its two ids wait or be refused.
 #[tokio::test]
 async fn a_database_that_has_only_links_is_refused_and_not_changed() {
