@@ -1060,7 +1060,7 @@ async fn a_claim_that_is_not_held_is_answered_with_the_id_shown_by_the_same_rule
     let mut m = mcp().await;
     for (id, shown) in ids_and_how_they_are_shown() {
         let expected = json!(format!(
-            "pc/a holds no live claim on {shown} at version 1; it expired, was taken over, or is already final"
+            "pc/a holds no live claim on {shown} at version 1; there is no task {shown}"
         ));
         let claim = json!({"id": id, "owner":"pc/a", "version":1});
         let note = json!({"author":"pc/a","kind":"k","body":"b","task":id,"version":1});
@@ -1461,6 +1461,40 @@ async fn a_refusal_says_who_holds_a_task_that_was_taken_over() {
             format!("{id} is now held by pc/b at version 2"),
             "{name}"
         );
+    }
+}
+
+/// The same owner, but the claim of the new version is another one.
+#[tokio::test]
+async fn a_refusal_of_an_owners_old_version_does_not_take_it_for_the_new_claim() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    claimed_for(&mut m, &id, "pc/a", 0).await;
+    claimed_for(&mut m, &id, "pc/a", 600).await;
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        let held = format!("{id} is now held by pc/a at version 2");
+        assert_eq!(why, held, "{name}");
+    }
+    let done = json!({"id": id, "owner": "pc/a", "version": 2});
+    assert!(!is_error(&call(&mut m, tool("task_done", done)).await));
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        assert_eq!(why, format!("{id} is already done"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_says_that_the_task_was_cancelled() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    claimed_for(&mut m, &id, "pc/a", 0).await;
+    let cancel = json!({"id": id, "expected_version": 1});
+    let r = call(&mut m, tool("task_cancel", cancel)).await;
+    assert!(!is_error(&r), "{r}");
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        assert_eq!(why, format!("{id} is already cancelled"), "{name}");
     }
 }
 
