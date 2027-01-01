@@ -5,16 +5,17 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{sleep, spawn};
-use std::time::{Duration, Instant};
+use std::thread::spawn;
 
 use crewlog::{Store, connect};
 use harbormaster::{Access, Server, Tokens, WriterQueue};
 use harbormaster_client::{Client, NewTask, Task};
 use harbormaster_waker::rules::SWITCH_TASK;
+use harbormaster_waker::state::State;
+use harbormaster_waker::state_file::StateFile;
 use tokio::runtime::Runtime;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_harbormaster-waker");
@@ -48,12 +49,19 @@ impl Dir {
         path
     }
 
+    #[cfg(unix)]
     fn read(&self, name: &str) -> String {
         std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
     }
 
     fn path(&self, name: &str) -> String {
         self.0.join(name).to_str().unwrap().to_owned()
+    }
+
+    /// Leaves what a waker that has run leaves, which `start` asks for.
+    fn used_by_a_waker(&self) {
+        let file = StateFile::open(&self.0.join("state")).unwrap();
+        file.save(&State::default()).unwrap();
     }
 
     /// The path of a config with the session `pc/alice`, whose program runs this script
@@ -117,6 +125,7 @@ impl Running {
         })
     }
 
+    #[cfg(unix)]
     fn task_for_alice(&self) {
         self.runtime.block_on(async {
             let mut client = self.client().await;
@@ -186,6 +195,7 @@ fn the_commands_that_read_the_board_work_with_the_token() {
     let (addr, config, folder) = (&server.addr, dir.config("true"), dir.path(""));
     well(&["switch-on", addr], &file);
     server.task_for_alice();
+    dir.used_by_a_waker();
     let said = well(&["status", addr, &config, &folder], &file);
     assert!(said.contains("the switch on the board: on"), "{said}");
     let said = well(&["run", "--dry-run", addr, &config, &folder], &file);
@@ -201,6 +211,7 @@ fn a_missing_or_wrong_token_fails_every_command_and_changes_nothing() {
     let right = dir.token(PC);
     let server = Running::new(true);
     well(&["switch-on", &server.addr], &right);
+    dir.used_by_a_waker();
     let other = Dir::new();
     let wrong = other.token(WRONG);
     let (addr, config, folder) = (&server.addr, dir.config("true"), dir.path(""));
@@ -232,77 +243,6 @@ fn a_missing_or_wrong_token_fails_every_command_and_changes_nothing() {
     assert_eq!(server.switch().unwrap().state, "open");
 }
 
-/// A `run` that goes on until the value is dropped. Its log is the file `said`.
-struct Run(Child);
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        // Asked first, so that it ends its runs.
-        #[cfg(unix)]
-        let _ = Command::new("kill").arg(self.0.id().to_string()).status();
-        #[cfg(not(unix))]
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Starts `run` in the folder above `dir`, with the state and the log in `dir`.
-#[cfg(unix)]
-fn run(server: &str, config: &str, token_file: Option<&Path>, dir: &Dir) -> Run {
-    let said = std::fs::File::create(dir.0.join("said")).unwrap();
-    let mut command = waker(&["run", server, config, &dir.path("")], token_file);
-    command.current_dir(dir.0.parent().unwrap()).stderr(said);
-    Run(command.spawn().unwrap())
-}
-
-#[cfg(unix)]
-fn until(what: &str, is_so: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !is_so() {
-        assert!(Instant::now() < deadline, "waited too long for {what}");
-        sleep(Duration::from_millis(20));
-    }
-}
-
-/// The agent's `harbormaster-mcp` needs the path of the file, from whatever folder the
-/// agent starts in, and never the token.
-#[cfg(unix)]
-#[test]
-fn an_agent_gets_the_whole_path_of_the_token_file_and_not_the_token() {
-    let (dir, work) = (Dir::new(), Dir::new());
-    let file = dir.token(PC);
-    let server = Running::new(true);
-    well(&["switch-on", &server.addr], &file);
-    server.task_for_alice();
-    // From the folder where the waker starts. The agent starts in `work`.
-    let relative = Path::new(dir.0.file_name().unwrap()).join("token");
-    let config = work.config("echo $0 $@ > args; env > env.part; mv env.part env");
-    let waker = run(&server.addr, &config, Some(&relative), &dir);
-    until("the agent", || !work.read("env").is_empty());
-    drop(waker);
-    let env = work.read("env");
-    let expected = format!("{VARIABLE}={}", dir.path("token"));
-    assert!(env.lines().any(|line| line == expected), "{env}");
-    hides_the_tokens(&env);
-    hides_the_tokens(&work.read("args"));
-    hides_the_tokens(&dir.read("said"));
-}
-
-#[cfg(unix)]
-#[test]
-fn without_the_variable_an_agent_has_none() {
-    let dir = Dir::new();
-    let server = Running::new(false);
-    let (well, said) = command(&["switch-on", &server.addr], None);
-    assert!(well, "{said}");
-    server.task_for_alice();
-    let config = dir.config("env > env.part; mv env.part env");
-    let waker = run(&server.addr, &config, None, &dir);
-    until("the agent", || !dir.read("env").is_empty());
-    drop(waker);
-    assert!(!dir.read("env").contains(VARIABLE));
-}
-
 type Seen = Arc<Mutex<Vec<String>>>;
 
 /// Answers the first line of each connection with `reply` and closes it, keeping the lines.
@@ -323,31 +263,6 @@ fn peer(reply: &str) -> (String, Seen) {
     (addr, seen)
 }
 
-#[cfg(unix)]
-#[test]
-fn a_running_waker_says_a_refused_token_once_and_waits_longer() {
-    let dir = Dir::new();
-    let file = dir.token(WRONG);
-    let (addr, seen) = peer(r#"{"error":"no","code":"unauthorized"}"#);
-    let config = dir.config("true");
-    let waker = run(&addr, &config, Some(&file), &dir);
-    until("a second try", || seen.lock().unwrap().len() >= 2);
-    let begun = Instant::now();
-    // The second wait is twice the first, which was 4 seconds.
-    until("a third try", || seen.lock().unwrap().len() >= 3);
-    assert!(begun.elapsed() >= Duration::from_secs(7));
-    drop(waker);
-    let said = dir.read("said");
-    assert_eq!(
-        said.matches("did not accept the token").count(),
-        1,
-        "{said}"
-    );
-    hides_the_tokens(&said);
-    let sent = format!(r#"{{"op":"authenticate","token":"{WRONG}"}}"#);
-    assert!(seen.lock().unwrap().iter().all(|line| *line == sent));
-}
-
 #[test]
 fn an_answer_that_repeats_the_token_is_said_without_it() {
     let dir = Dir::new();
@@ -356,4 +271,106 @@ fn an_answer_that_repeats_the_token_is_said_without_it() {
     let (well, said) = command(&["stop", &addr], Some(&file));
     assert!(!well, "{said}");
     assert!(said.contains("heard [the token]"), "{said}");
+}
+
+/// What `run` does, which starts agents only where there are process groups.
+#[cfg(unix)]
+mod running {
+    use std::process::Child;
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// A `run` that goes on until the value is dropped. Its log is the file `said`.
+    struct Run(Child);
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            // Asked first, so that it ends its runs.
+            let _ = Command::new("kill").arg(self.0.id().to_string()).status();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Starts `run` in the folder above `dir`, with the state and the log in `dir`.
+    fn run(server: &str, config: &str, token_file: Option<&Path>, dir: &Dir) -> Run {
+        let said = std::fs::File::create(dir.0.join("said")).unwrap();
+        let mut command = waker(&["run", server, config, &dir.path("")], token_file);
+        command.current_dir(dir.0.parent().unwrap()).stderr(said);
+        Run(command.spawn().unwrap())
+    }
+
+    fn until(what: &str, is_so: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !is_so() {
+            assert!(Instant::now() < deadline, "waited too long for {what}");
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The agent's `harbormaster-mcp` needs the path of the file, from whatever folder the
+    /// agent starts in, and never the token.
+    #[test]
+    fn an_agent_gets_the_whole_path_of_the_token_file_and_not_the_token() {
+        let (dir, work) = (Dir::new(), Dir::new());
+        let file = dir.token(PC);
+        let server = Running::new(true);
+        well(&["switch-on", &server.addr], &file);
+        server.task_for_alice();
+        // From the folder where the waker starts. The agent starts in `work`.
+        let relative = Path::new(dir.0.file_name().unwrap()).join("token");
+        let config = work.config("echo $0 $@ > args; env > env.part; mv env.part env");
+        let waker = run(&server.addr, &config, Some(&relative), &dir);
+        until("the agent", || !work.read("env").is_empty());
+        drop(waker);
+        let env = work.read("env");
+        let prefix = format!("{VARIABLE}=");
+        let given = env.lines().find_map(|line| line.strip_prefix(&prefix));
+        let given = Path::new(given.unwrap_or_else(|| panic!("{env}")));
+        assert!(given.is_absolute(), "{env}");
+        // Not as text: the temporary folder of macOS is behind a link.
+        assert_eq!(given.canonicalize().unwrap(), file.canonicalize().unwrap());
+        hides_the_tokens(&env);
+        hides_the_tokens(&work.read("args"));
+        hides_the_tokens(&dir.read("said"));
+    }
+
+    #[test]
+    fn without_the_variable_an_agent_has_none() {
+        let dir = Dir::new();
+        let server = Running::new(false);
+        let (well, said) = command(&["switch-on", &server.addr], None);
+        assert!(well, "{said}");
+        server.task_for_alice();
+        let config = dir.config("env > env.part; mv env.part env");
+        let waker = run(&server.addr, &config, None, &dir);
+        until("the agent", || !dir.read("env").is_empty());
+        drop(waker);
+        assert!(!dir.read("env").contains(VARIABLE));
+    }
+
+    #[test]
+    fn a_running_waker_says_a_refused_token_once_and_waits_longer() {
+        let dir = Dir::new();
+        let file = dir.token(WRONG);
+        let (addr, seen) = peer(r#"{"error":"no","code":"unauthorized"}"#);
+        let config = dir.config("true");
+        let waker = run(&addr, &config, Some(&file), &dir);
+        until("a second try", || seen.lock().unwrap().len() >= 2);
+        let begun = Instant::now();
+        // The second wait is twice the first, which was 4 seconds.
+        until("a third try", || seen.lock().unwrap().len() >= 3);
+        assert!(begun.elapsed() >= Duration::from_secs(7));
+        drop(waker);
+        let said = dir.read("said");
+        assert_eq!(
+            said.matches("did not accept the token").count(),
+            1,
+            "{said}"
+        );
+        hides_the_tokens(&said);
+        let sent = format!(r#"{{"op":"authenticate","token":"{WRONG}"}}"#);
+        assert!(seen.lock().unwrap().iter().all(|line| *line == sent));
+    }
 }
