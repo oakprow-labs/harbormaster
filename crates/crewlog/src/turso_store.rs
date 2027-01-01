@@ -202,10 +202,10 @@ impl Drop for CheckpointTask {
 pub struct TursoStore {
     db: Database,
     conn: Connection,
-    /// For what goes through every note: searches, snapshots and the newest notes.
+    /// For what reads many notes: searches, snapshots, the newest notes and the last note
+    /// of each task, whose whole body is read.
     searches: Arc<Readers>,
-    /// For the other lists and counts, which must not wait for searches. Most are short,
-    /// but `list_notes` goes through every note, since there is no index on `notes.task`.
+    /// For the other lists and counts, which must not wait for searches. Most are short.
     lists: Arc<Readers>,
     /// For checkpoints, which must wait for no read. They run one at a time, so that
     /// one which only tries for its turn is not refused by another, as at a stop, when

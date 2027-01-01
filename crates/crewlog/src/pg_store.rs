@@ -2176,5 +2176,11 @@ mod tests {
         sqlx::query(drop).execute(&s.pool).await.unwrap();
         assert!(plan.contains("using notes_last_by_task on notes"), "{plan}");
         assert!(!plan.contains("Seq Scan on notes"), "{plan}");
+        // The index gives the order, so only entries of one second with the same start of
+        // their ids are sorted by the whole id.
+        let (_, below) = plan.split_once("->  Limit").expect("a Limit in the plan");
+        assert!(!below.contains("->  Sort "), "{plan}");
+        let presorted = below.lines().find(|l| l.contains("Presorted Key:"));
+        assert!(presorted.is_none_or(|l| l.contains("l.id, 256")), "{plan}");
     }
 }
