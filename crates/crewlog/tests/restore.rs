@@ -347,9 +347,17 @@ async fn a_number_above_the_time_rises_by_one() {
             t.version = version;
             board.tasks.push(t);
         }
+        let mut last = Task::new("last", "");
+        last.version = i64::MAX;
+        board.tasks.push(last);
         let s = place.store().await;
         s.restore(&board, 10).await.unwrap();
-        for (id, version) in [("below", 10_000), ("same", 10_001), ("over", 10_002)] {
+        for (id, version) in [
+            ("below", 10_000),
+            ("same", 10_001),
+            ("over", 10_002),
+            ("last", i64::MAX),
+        ] {
             let t = s.get_task(id).await.unwrap().unwrap();
             assert_eq!(t.version, version, "{} {id}", place.name());
         }
