@@ -254,7 +254,7 @@ sudo -u harbormaster pg_restore --exit-on-error --dbname=harbormaster /var/backu
 sudo systemctl start harbormaster
 ```
 
-The `&&` at the end of each line keeps the server stopped if a step fails. Leave it stopped then: started on a half-restored database, it would serve a board with parts missing. Find the cause, then run the block again from the top.
+The `&&` at the end of each line keeps the server stopped if a step fails. Leave it stopped then: started on a half-restored database, it would serve a board with parts missing. A reboot would start it too, so run `sudo systemctl disable harbormaster`. Find the cause and run the block again from the top; once it has worked, run `sudo systemctl enable harbormaster`.
 
 A restored dump brings the old versions of the tasks back, so stop every session before it: one that goes on with an old claim is not always refused.
 
