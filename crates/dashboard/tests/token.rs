@@ -237,6 +237,9 @@ fn sent(token: &str) -> String {
 const WELCOME: &str = r#"{"ok":true,"machine":"pc"}"#;
 const TASKS: &str = r#"{"tasks":[]}"#;
 const LIST: &str = r#"{"op":"list_tasks"}"#;
+const REFUSAL: &str = r#"{"error":"no","code":"unauthorized"}"#;
+/// Longer than a copy of the board is kept, so that it is read again.
+const STALE: Duration = Duration::from_millis(5200);
 
 #[test]
 fn every_new_connection_starts_with_the_token_as_the_file_has_it_then() {
@@ -278,4 +281,129 @@ fn an_answer_that_repeats_the_token_is_logged_without_it() {
     page.board();
     let log = page.log();
     assert!(log.contains("heard [the token]"), "{log}");
+}
+
+#[test]
+fn a_later_answer_that_repeats_the_token_is_logged_without_it() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let echo = format!(r#"{{"error":"heard {PC}"}}"#);
+    let (addr, _) = scripted(vec![vec![WELCOME.to_owned(), echo]]);
+    let page = Page::start(&addr, Some(&file));
+    page.board();
+    let log = page.log();
+    assert!(log.contains("heard [the token]"), "{log}");
+}
+
+#[test]
+fn a_token_the_file_had_before_is_not_logged_either() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let echo = format!(r#"{{"error":"heard {PC} and {NEXT_PC}"}}"#);
+    let (addr, _) = scripted(vec![
+        vec![WELCOME.to_owned(), TASKS.to_owned()],
+        vec![WELCOME.to_owned(), echo],
+    ]);
+    let page = Page::start(&addr, Some(&file));
+    page.board();
+    dir.token(NEXT_PC);
+    sleep(STALE);
+    page.board();
+    let log = page.log();
+    assert!(log.contains("heard [the token] and [the token]"), "{log}");
+}
+
+#[test]
+fn text_of_the_server_is_logged_escaped_and_short() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let long = "y".repeat(100_000);
+    let forged = r"x\nharbormaster-dashboard: forged\n\u001b[2J";
+    let at_once = format!(r#"{{"error":"{forged}{long}"}}"#);
+    let later = format!(r#"{{"error":"{forged}{PC}{long}"}}"#);
+    for replies in [vec![at_once], vec![WELCOME.to_owned(), later]] {
+        let (addr, _) = scripted(vec![replies]);
+        let page = Page::start(&addr, Some(&file));
+        page.board();
+        let log = page.log();
+        assert!(log.len() < 1000, "{} bytes", log.len());
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(!log.contains('\u{1b}'), "{log:?}");
+    }
+}
+
+#[test]
+fn a_token_refused_again_after_a_good_read_is_said_again() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let (addr, _) = scripted(vec![
+        vec![REFUSAL.to_owned()],
+        vec![WELCOME.to_owned(), TASKS.to_owned()],
+        vec![REFUSAL.to_owned()],
+    ]);
+    let page = Page::start(&addr, Some(&file));
+    for status in ["503 ", "200 ", "503 "] {
+        let board = page.board();
+        assert!(board.starts_with(&format!("HTTP/1.1 {status}")), "{board}");
+        sleep(STALE);
+    }
+    let log = page.log();
+    assert_eq!(log.matches("did not accept the token").count(), 2, "{log}");
+}
+
+/// The page and the log after one look at the board of the peer at `addr`.
+fn one_look(addr: &str) -> (String, String) {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let page = Page::start(addr, Some(&file));
+    (page.board(), page.log())
+}
+
+#[test]
+fn a_server_too_old_for_tokens_is_named_so() {
+    let old = r#"{"error":"bad request: unknown variant `authenticate`, expected one of `x`"}"#;
+    let (addr, _) = scripted(vec![vec![old.to_owned()]]);
+    let (board, log) = one_look(&addr);
+    assert!(board.contains(TOKEN_TROUBLE), "{board}");
+    assert!(log.contains("is too old for tokens"), "{log}");
+}
+
+#[test]
+fn a_connection_lost_over_the_token_is_not_blamed_on_the_token() {
+    let (addr, _) = scripted(vec![]);
+    let (board, log) = one_look(&addr);
+    assert!(board.contains("the connection was lost"), "{board}");
+    assert!(log.contains("cannot show harbormaster"), "{log}");
+}
+
+#[test]
+fn an_answer_to_the_token_that_is_too_large_is_not_blamed_on_the_token() {
+    let (addr, _) = scripted(vec![vec!["a".repeat(17 * 1024 * 1024)]]);
+    let (board, log) = one_look(&addr);
+    assert!(board.contains("too large"), "{board}");
+    assert!(log.contains("over the limit"), "{log}");
+}
+
+#[test]
+fn a_server_slow_to_answer_the_token_is_not_blamed_on_the_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    spawn(move || {
+        let _held: Vec<_> = listener.incoming().collect();
+    });
+    let (board, log) = one_look(&addr);
+    assert!(board.contains("the server took too long"), "{board}");
+    assert!(log.contains("did not answer the token within 5s"), "{log}");
+}
+
+#[test]
+fn a_bad_token_file_opens_no_connection() {
+    let dir = Dir::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    let page = Page::start(&addr, Some(&dir.0.join("none")));
+    assert!(page.board().contains(TOKEN_TROUBLE));
+    let connection = listener.accept().map(|_| ()).map_err(|e| e.kind());
+    assert_eq!(connection, Err(std::io::ErrorKind::WouldBlock));
 }

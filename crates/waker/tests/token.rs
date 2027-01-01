@@ -2,7 +2,7 @@
 //! file that `HARBORMASTER_TOKEN_FILE` names, and neither its output nor the agents it
 //! starts get it.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -271,6 +271,141 @@ fn an_answer_that_repeats_the_token_is_said_without_it() {
     let (well, said) = command(&["stop", &addr], Some(&file));
     assert!(!well, "{said}");
     assert!(said.contains("heard [the token]"), "{said}");
+}
+
+/// Reads one line for each reply and answers with it, on every connection.
+fn scripted(replies: &[&str]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let replies: Vec<String> = replies.iter().map(|&reply| reply.to_owned()).collect();
+    spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            for reply in &replies {
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                // A command that has read enough may be gone.
+                let _ = writeln!(stream.get_mut(), "{reply}");
+            }
+        }
+    });
+    addr
+}
+
+const WELCOME: &str = r#"{"ok":true,"machine":"pc"}"#;
+
+/// The commands that connect, one for each way there is to connect.
+fn connecting(addr: &str, dir: &Dir) -> Vec<Vec<String>> {
+    let mut commands = vec![vec!["stop".into(), addr.to_owned()]];
+    if cfg!(unix) {
+        dir.used_by_a_waker();
+        let (config, folder) = (dir.config("true"), dir.path(""));
+        commands.push(vec!["status".into(), addr.to_owned(), config, folder]);
+    }
+    commands
+}
+
+/// What a command that fails says.
+fn refused(args: &[String], token_file: &Path) -> String {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (well, said) = command(&args, Some(token_file));
+    assert!(!well, "{args:?}: {said}");
+    said
+}
+
+#[test]
+fn text_of_the_server_is_said_escaped_and_short() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let long = "y".repeat(100_000);
+    let error = format!(r#"{{"error":"x\nharbormaster-waker: forged\n\u001b[2J{long}"}}"#);
+    for replies in [&[error.as_str()][..], &[WELCOME, &error]] {
+        for args in connecting(&scripted(replies), &dir) {
+            let said = refused(&args, &file);
+            assert!(said.len() < 1000, "{args:?}: {} bytes", said.len());
+            assert!(!said.contains('\u{1b}'), "{args:?}: {said:?}");
+            let forged = |line: &str| line.starts_with("harbormaster-waker: forged");
+            assert!(!said.lines().any(forged), "{args:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_later_answer_that_repeats_the_token_is_said_without_it() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let echo = format!(r#"{{"error":"heard {PC}"}}"#);
+    for args in connecting(&scripted(&[WELCOME, &echo]), &dir) {
+        let said = refused(&args, &file);
+        assert!(said.contains("heard [the token]"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_server_too_old_for_tokens_is_named_so() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let old = r#"{"error":"bad request: unknown variant `authenticate`, expected one of `x`"}"#;
+    for args in connecting(&scripted(&[old]), &dir) {
+        let said = refused(&args, &file);
+        assert!(said.contains("is too old for tokens"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn an_answer_to_the_token_has_a_size_limit() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    spawn(move || {
+        let chunk = vec![b'a'; 1024 * 1024];
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            // More than any answer may be, and no end of the line.
+            for _ in 0..80 {
+                if stream.get_mut().write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    for args in connecting(&addr, &dir) {
+        let said = refused(&args, &file);
+        assert!(said.contains("over the limit"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_server_that_does_not_answer_the_token_is_not_waited_for_long() {
+    let dir = Dir::new();
+    let file = dir.token(PC);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    spawn(move || {
+        let _held: Vec<_> = listener.incoming().collect();
+    });
+    let said = refused(&["stop".into(), addr], &file);
+    assert!(
+        said.contains("did not answer the token within 20s"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_bad_token_file_opens_no_connection() {
+    let dir = Dir::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    for args in connecting(&addr, &dir) {
+        let said = refused(&args, &dir.0.join("none"));
+        assert!(said.contains("cannot read the token file"), "{said}");
+        let connection = listener.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(connection, Err(ErrorKind::WouldBlock), "{args:?}");
+    }
 }
 
 /// What `run` does, which starts agents only where there are process groups.
