@@ -90,6 +90,7 @@ fn known_key_prefixes_are_masked() {
         ["np", "m_"],
         ["py", "pi-"],
         ["h", "f_"],
+        ["shp", "at_"],
     ];
     for prefix in prefixes {
         let key = prefix.concat() + &made_up(36);
@@ -284,6 +285,7 @@ fn a_scheme_word_on_its_own_is_not_followed() {
         );
     }
     assert_masks("API_TOKEN: token ", &made_up(14), "", "named_value");
+    assert_masks("API_TOKEN: token\t", &made_up(14), "", "named_value");
 }
 
 #[test]
@@ -332,6 +334,7 @@ fn typed_declarations_and_strict_comparisons_hide_the_value() {
         "token: String = \"",
         "password: str = '",
         "password === \"",
+        "password == \"",
     ] {
         assert_masks(before, &secret, &before[before.len() - 1..], "named_value");
     }
@@ -372,6 +375,9 @@ fn a_value_that_only_starts_like_a_type_is_masked_whole() {
         assert_masks("token: \"", value, "\"", "named_value");
     }
     assert_masks("token: \"", "str=", "\"", "named_value");
+    for value in ["hunter", "strong"] {
+        assert_masks("token: ", value, " = x", "named_value");
+    }
 }
 
 #[test]
@@ -430,6 +436,14 @@ fn a_password_with_a_colon_or_after_escaped_slashes_is_masked() {
         "url_password",
     );
     assert_keeps(r"https:\/\/host.example:8080\/a@b");
+}
+
+#[test]
+fn an_address_ends_before_an_at_sign_that_is_not_its_own() {
+    for end in [' ', '\t', '?', '#', '"', '\'', '<', '>'] {
+        assert_keeps(&format!("https://host.example:8080{end}me@example.com"));
+    }
+    assert_keeps("https://me:@host.example");
 }
 
 #[test]
@@ -500,6 +514,7 @@ fn a_prefixed_string_is_masked_inside_its_quotes() {
         assert_masks(before, &secret, &before[before.len() - 1..], "named_value");
     }
     assert_masks("password = r#\"", &secret, "\"#", "named_value");
+    assert_masks("password = r##\"", &secret, "\"##", "named_value");
 }
 
 #[test]

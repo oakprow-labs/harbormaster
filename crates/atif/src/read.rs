@@ -188,7 +188,8 @@ pub(crate) fn too_many_values(line: &[u8]) -> bool {
 }
 
 /// Whether a line of JSON holds more than `limit` values, counted without
-/// parsing it, so that a caller can refuse it before it takes the memory.
+/// parsing it, so that a caller can refuse it before it takes the memory. An
+/// empty list or object counts as two.
 pub fn has_more_values(line: &[u8], limit: usize) -> bool {
     values_and_depth(line, limit).0 > limit
 }
