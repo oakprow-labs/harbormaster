@@ -689,6 +689,18 @@ fn a_path_and_another_argument_keep_their_limits_at_each_end() {
 }
 
 #[test]
+fn a_path_under_any_of_its_names_is_kept_in_full() {
+    for key in ["file_path", "notebook_path", "path"] {
+        let path = format!("/work/{}", "p".repeat(300));
+        let mut fed = Fed::new();
+        let mut input = json!({});
+        input[key] = json!(path);
+        fed.line(call(1, "call-1", "Grep", input));
+        assert_eq!(fed.action("call-1")["arguments"][key], path, "{key}");
+    }
+}
+
+#[test]
 fn a_thousand_calls_without_a_result_are_remembered_and_no_more() {
     for (open, remembered) in [(1000, true), (1001, false)] {
         let mut fed = Fed::new();
@@ -821,6 +833,17 @@ fn a_number_under_a_secret_name_is_masked_only_for_a_password() {
 }
 
 #[test]
+fn a_yes_or_no_under_a_secret_name_is_masked_only_for_a_password() {
+    let mut fed = Fed::new();
+    let input = json!({"api_token": true, "bypass_token": false, "db_password": true});
+    fed.line(call(1, "call-1", "Tool", input));
+    assert_eq!(
+        fed.action("call-1")["arguments"],
+        json!({"api_token": true, "bypass_token": false, "db_password": "[REDACTED]"})
+    );
+}
+
+#[test]
 fn a_line_of_500_000_values_is_read_and_one_more_is_not() {
     let line = |ones: usize| format!("{{\"type\":\"odd\",\"a\":[{}1]}}", "1,".repeat(ones));
     let over = |ones| has_more_values(line(ones).as_bytes(), 500_000);
@@ -941,6 +964,8 @@ fn a_result_fails_by_its_error_mark_or_by_an_error_subtype() {
     }
     assert_eq!(status(&[("success", true)]), "failed");
     assert_eq!(status(&[("success", false)]), "completed");
+    assert_eq!(status(&[("error", false)]), "failed");
+    assert_eq!(status(&[("no_error", false)]), "completed");
 }
 
 #[test]
@@ -1082,6 +1107,27 @@ fn a_secret_in_a_tool_name_is_masked() {
     fed.line(call(1, "call-1", &secret(), json!({})));
     assert_eq!(fed.action("call-1")["name"], "[REDACTED]");
     assert!(!fed.all().contains("hidden"), "{}", fed.all());
+}
+
+#[test]
+fn the_id_of_a_message_is_masked_and_otherwise_kept_in_full() {
+    for (id, kept) in [
+        (secret(), "[REDACTED]".to_owned()),
+        ("n".repeat(500), "n".repeat(500)),
+    ] {
+        let mut fed = Fed::new();
+        let mut line = call(1, "call-1", "Bash", json!({"command": "ls"}));
+        line["message"]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "text", "text": "Looking."}));
+        line["message"]["id"] = json!(id);
+        fed.line(init());
+        for event in fed.line(line) {
+            assert_eq!(event["response_id"], kept);
+        }
+        assert!(!fed.all().contains("hidden"), "{}", fed.all());
+    }
 }
 
 #[test]

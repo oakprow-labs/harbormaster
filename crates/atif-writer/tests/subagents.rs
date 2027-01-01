@@ -683,6 +683,19 @@ fn a_secret_in_the_id_of_a_subagent_or_task_is_masked() {
 }
 
 #[test]
+fn a_secret_in_the_type_of_a_subagent_is_masked() {
+    let secret = ["ghp_", "hidden0123456789abcdef"].concat();
+    let mut fed = Fed::new();
+    let mut line = of(prompt(), "agent-1", "call-1");
+    line["subagent_type"] = json!(secret);
+    fed.line(line);
+    assert_eq!(
+        fed.patches(HELPER, "agent"),
+        [json!({"name": "[REDACTED]"})]
+    );
+}
+
+#[test]
 fn a_notification_finds_a_call_whose_id_is_masked() {
     let secret = ["ghp_", "hidden0123456789abcdef"].concat();
     let mut fed = Fed::new();
