@@ -21,6 +21,7 @@ use crate::rules::{Cause, Held, Start, decide, is_switch_on};
 use crate::shown;
 use crate::state::State;
 use crate::state_file::{self, StateError, StateFile};
+use crate::token;
 use crate::waker::{now, reason, refuse_streams};
 
 /// How long a waker has to end its runs and itself.
@@ -121,7 +122,7 @@ fn switch_text(task: Option<&Task>) -> String {
     match task {
         None => "off, as there is none".into(),
         Some(_) if is_switch_on(task) => "on".into(),
-        Some(task) => format!("off, its task is {}", shown(&task.state)),
+        Some(task) => format!("off, its task is {}", token::said(&task.state)),
     }
 }
 

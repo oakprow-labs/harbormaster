@@ -17,10 +17,10 @@ use crate::config::{Config, Limits, Session, Stream};
 use crate::pace::next_look;
 use crate::rules::{Held, Start, decide};
 use crate::run::{End, RunError};
-use crate::shown;
 use crate::state::State;
 use crate::state_file::{StateError, StateFile};
 use crate::streams::{self, RunStream};
+use crate::token;
 
 /// How long the runs have to end when the waker ends. One that is not over then stays in the
 /// state as running.
@@ -428,10 +428,10 @@ impl<S: FnMut(&str)> Waker<'_, S> {
 pub(crate) fn reason(start: &Start) -> String {
     let mut reasons = Vec::new();
     if let Some(task) = &start.task {
-        reasons.push(format!("task {} (of {})", shown(task), start.tasks));
+        reasons.push(format!("task {} (of {})", token::said(task), start.tasks));
     }
     if let Some(note) = &start.note {
-        reasons.push(format!("note {} (of {})", shown(note), start.pings));
+        reasons.push(format!("note {} (of {})", token::said(note), start.pings));
     }
     reasons.join(" and ")
 }

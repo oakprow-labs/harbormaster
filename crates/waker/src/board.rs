@@ -10,13 +10,10 @@ use crate::config::Config;
 use crate::ping;
 use crate::rules::{Board, SWITCH_TASK, is_switch_on, tasks_to_count};
 use crate::state::State;
-use crate::{MOST_BYTES, token, told};
+use crate::{MOST_BYTES, TOKEN_ANSWER, token, told};
 
 /// A server that takes longer for one answer does not answer.
 const PATIENCE: Duration = Duration::from_secs(120);
-
-/// How long the server has to answer the token.
-const TOKEN_ANSWER: Duration = Duration::from_secs(20);
 
 pub(crate) struct Reader {
     server: SocketAddr,

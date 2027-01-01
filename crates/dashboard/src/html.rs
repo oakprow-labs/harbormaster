@@ -39,6 +39,8 @@ impl Html {
     /// The text sits in its own `<bdi>`, so it cannot reorder what is around it. Call
     /// this only between tags, never inside one.
     pub fn text(&mut self, text: &str, limit: usize) -> &mut Self {
+        // A program on the server's port can put the token it was sent on the board.
+        let text = crate::token::hidden(text);
         let mut chars = text.chars();
         self.0.push_str("<bdi>");
         for c in chars.by_ref().take(limit) {

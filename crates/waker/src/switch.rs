@@ -7,7 +7,7 @@ use std::time::Duration;
 use harbormaster_client::{Client, Error, NewTask, Task};
 
 use crate::rules::SWITCH_TASK;
-use crate::{MOST_BYTES, shown, token, told};
+use crate::{MOST_BYTES, TOKEN_ANSWER, shown, token, told};
 
 /// Whom the switch is for: nobody. No session can be listed under this name, because of the
 /// `:`, nor under one that starts with it and a `/`.
@@ -15,9 +15,6 @@ const ASSIGNEE: &str = "nobody:waker-switch";
 
 /// Whoever waits for a stop has to learn soon that it did not work.
 const PATIENCE: Duration = Duration::from_secs(30);
-
-/// How long of that the server has to answer the token.
-const TOKEN_ANSWER: Duration = Duration::from_secs(20);
 
 /// How often the task is read again after somebody else changed it.
 const TRIES: usize = 5;
@@ -97,7 +94,7 @@ pub async fn turn_on(server: SocketAddr) -> Result<bool, SwitchError> {
                     "open" => return Ok(false),
                     "failed" | "cancelled" => client.reopen_task(SWITCH_TASK, task.version).await?,
                     "claimed" => return Err(claimed(task)),
-                    _ => return Err(SwitchError::Stuck(task.state)),
+                    _ => return Err(SwitchError::Stuck(token::hidden(&task.state))),
                 },
             };
             if changed {
@@ -128,7 +125,7 @@ fn switch() -> NewTask {
 }
 
 fn claimed(task: Task) -> SwitchError {
-    SwitchError::Claimed(task.owner.unwrap_or_default())
+    SwitchError::Claimed(token::hidden(&task.owner.unwrap_or_default()))
 }
 
 async fn in_time(

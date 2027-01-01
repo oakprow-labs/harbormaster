@@ -33,6 +33,9 @@ pub use shown::shown;
 /// The longest answer of the server that is read.
 const MOST_BYTES: usize = 64 * 1024 * 1024;
 
+/// How long the server has to answer the token.
+const TOKEN_ANSWER: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// An error of the server or of the link to it, as it may be said.
 fn told(e: &harbormaster_client::Error) -> String {
     if token::needs_token(e) {

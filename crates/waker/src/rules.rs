@@ -7,8 +7,8 @@ use harbormaster_client::{Note, Task};
 
 use crate::config::{Config, Session};
 use crate::ping::pinged;
-use crate::shown;
 use crate::state::{SessionState, State, ping_key};
+use crate::token;
 
 /// The id of the task that is the switch: agents are started only while it is open.
 pub const SWITCH_TASK: &str = "harbormaster-waker-switch";
@@ -103,19 +103,21 @@ impl fmt::Display for Held {
             Cause::TasklessPingRuns => {
                 write!(f, "had its runs for pings about no task for this hour")
             }
-            Cause::PingsOnTask { task } => write!(f, "too many pings on task {}", shown(task)),
+            Cause::PingsOnTask { task } => {
+                write!(f, "too many pings on task {}", token::said(task))
+            }
             Cause::PingsNotCounted { task } => {
-                write!(f, "the pings on task {} are not counted", shown(task))
+                write!(f, "the pings on task {} are not counted", token::said(task))
             }
             Cause::TaskStarts { task, version } => write!(
                 f,
                 "task {} at version {version} had all its starts",
-                shown(task)
+                token::said(task)
             ),
             Cause::NoArrival { note } => {
-                write!(f, "note {} has no time of arrival", shown(note))
+                write!(f, "note {} has no time of arrival", token::said(note))
             }
-            Cause::OddId { id } => write!(f, "the id {} is not handed on", shown(id)),
+            Cause::OddId { id } => write!(f, "the id {} is not handed on", token::said(id)),
         }
     }
 }
@@ -339,5 +341,9 @@ fn is_for(task: &Task, session: &Session) -> bool {
 }
 
 fn is_plain_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.contains(char::is_control)
+    !id.is_empty()
+        && id.len() <= MAX_ID_BYTES
+        && !id.contains(char::is_control)
+        // A program on the server's port can give an id the token that it was sent.
+        && token::hidden(id) == id
 }
