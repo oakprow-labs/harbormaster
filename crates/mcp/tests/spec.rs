@@ -2260,6 +2260,9 @@ fn a_failure_is_shown_whole_up_to_64_kib_and_then_cut() {
     assert_eq!(got["cut"], true);
     assert_eq!(got["id"], failure["id"]);
     assert_eq!(got["files"].as_array().unwrap().len(), 32);
+    for text in ["kind", "author", "start_commit", "fingerprint", "summary"] {
+        assert_eq!(got[text].as_str().unwrap().chars().count(), 200, "{text}");
+    }
 
     for file in failure["files"].as_array_mut().unwrap() {
         file["name"] = "x".repeat(1024).into();

@@ -653,7 +653,21 @@ async fn an_over_limit_reply_gives_retry_advice_and_does_not_reuse_the_connectio
 
 #[tokio::test]
 async fn an_already_interrupted_client_does_not_say_a_write_may_have_gone_through() {
-    let (addr, seen) = scripted(vec![vec![line(r#"{"ok":true}"#)]]).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let after_the_first = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        socket.read_line(&mut String::new()).await.unwrap();
+        socket
+            .write_all(line(r#"{"ok":true}"#).as_bytes())
+            .await
+            .unwrap();
+        // The client leaves part of the reply unread, so closing may reset the connection.
+        let mut rest = Vec::new();
+        let _ = socket.read_to_end(&mut rest).await;
+        String::from_utf8(rest).unwrap()
+    });
     let mut client = Client::connect(addr).await.unwrap();
     client.set_reply_limit(Some(4));
     assert!(client.get_note("n1").await.is_err());
@@ -661,11 +675,9 @@ async fn an_already_interrupted_client_does_not_say_a_write_may_have_gone_throug
     let add = json!({"author": "a", "kind": "k", "body": "hello"});
     let said = call(&mut m, "note_add", add).await.unwrap_err();
     assert_eq!(said, "an earlier call was interrupted; connect again");
-    assert_eq!(
-        ops(&seen),
-        ["get_note"],
-        "the interrupted client sends nothing"
-    );
+    drop(m);
+    let sent = after_the_first.await.unwrap();
+    assert_eq!(sent, "", "the interrupted client sends nothing");
 }
 
 #[tokio::test]
