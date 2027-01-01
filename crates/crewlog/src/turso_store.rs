@@ -479,11 +479,11 @@ impl TursoStore {
                     "{path} was created without MVCC (journal mode {mode:?}); it is never switched"
                 )));
             }
-            private::create(&log);
             store.journal_mode_set("mvcc").await?;
         }
         // Not sooner: until the mode is set, the log may turn out to be in use.
-        if new {
+        // A start that was cut off can have left a database with a header but no table.
+        if new || matches!(store.count_board(0).await, Ok(None)) {
             private::restrict(&log);
             private::restrict(&wal);
         }
