@@ -9,22 +9,22 @@ One Linux computer, one board, one port. The server runs as your own user, start
 | Backups | `~/.local/share/harbormaster/backups/` |
 | Address | `127.0.0.1:7878` |
 
-This page describes the code after `0.2.0-alpha.2`.
+This page is for the first release after `0.2.0-alpha.3`. Where `0.2.0-alpha.3` differs, it says so.
 
 ## What has been run
-On 2027-01-01 the commands were run on one Linux x86-64 machine (systemd 255), in a new, empty home folder, with debug builds and an archive packed there by the release script. **Not run:** the download, `gh attestation verify`, `cargo install`, every `systemctl`, `loginctl` and `journalctl` line, and Claude Code itself. The unit files were only checked with `systemd-analyze verify`. The programs that the units start were run by hand. No reboot was tried.
+On 2027-01-01 the commands were run on one Linux x86-64 machine (systemd 255), in a new, empty home folder, with debug builds of the code before `0.2.0-alpha.3` was numbered and an archive packed there by the release script. **Not run:** the download, `gh attestation verify`, `cargo install`, every `systemctl`, `loginctl` and `journalctl` line, and Claude Code itself. The unit files were only checked with `systemd-analyze verify`. The programs that the units start were run by hand. No reboot was tried.
 
 ## 1. Install
-The [release page](https://github.com/oakprow-labs/harbormaster/releases) has ready programs for Linux x86-64 with glibc 2.34 or newer, from `0.2.0-alpha.3` on. That release is not out yet. Until it is, build from a commit that you have chosen (Rust 1.95 or newer), and take `skills/harbormaster/SKILL.md` from the same commit:
+The [release page](https://github.com/oakprow-labs/harbormaster/releases) has ready programs for Linux x86-64 with glibc 2.34 or newer, from `0.2.0-alpha.3` on. If the one you want is not there, build from a commit that you have chosen (Rust 1.95 or newer), and take `skills/harbormaster/SKILL.md` from the same commit:
 
 ```sh
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT --root ~/.local harbormaster harbormaster-mcp
 ```
 
-With a release, set `V` to its version:
+With a release, set `V` to its version in place of `VERSION`:
 
 ```sh
-V=0.2.0-alpha.3
+V=VERSION
 A=harbormaster-$V-x86_64-linux
 mkdir -p ~/harbormaster-install && cd ~/harbormaster-install
 curl -fLO https://github.com/oakprow-labs/harbormaster/releases/download/v$V/$A.tar.gz
@@ -68,6 +68,8 @@ journalctl --user -u harbormaster
 
 The log says which board the server serves, before `listening on`. The first time it is `made a new, empty board in /home/you/.local/share/harbormaster/crew.db`. Later it must say `opened the board`, with that path. Keep the path absolute: a relative one names another board from another folder.
 
+`0.2.0-alpha.3` logs only `listening on`: it does not name the board, and says nothing when it makes a new, empty one. With it, check the counts that the backup of step 4 prints.
+
 There is no login yet: every user of this computer can reach the port and change the board.
 
 ## 3. Each project
@@ -88,6 +90,12 @@ mkdir -p ~/.claude/skills/harbormaster
 cp $A/skills/harbormaster/SKILL.md ~/.claude/skills/harbormaster/
 ```
 
+The archive of `0.2.0-alpha.3` has no skill file. For that release, take the file from its tag instead of the `cp` line:
+
+```sh
+curl -fL -o ~/.claude/skills/harbormaster/SKILL.md https://raw.githubusercontent.com/oakprow-labs/harbormaster/v0.2.0-alpha.3/skills/harbormaster/SKILL.md
+```
+
 If you built with `cargo install`, copy `skills/harbormaster/SKILL.md` of that commit there instead.
 
 Agents do not always open a skill by themselves: [CLIENTS.md](CLIENTS.md#agentsmd) has lines to paste into the project's instructions.
@@ -105,11 +113,18 @@ dir="$HOME/.local/share/harbormaster/backups"
 mkdir -p -m 700 "$dir"
 file="$dir/crew-$(date -u +%Y%m%d-%H%M%S).backup"
 
-made=$("$hm" backup 127.0.0.1:7878 "$file")
+find "$dir" -name 'crew-*.backup.partial' -mtime +0 -exec rm -f -- {} +
+tries=0
+until made=$("$hm" backup 127.0.0.1:7878 "$file"); do
+  tries=$((tries + 1))
+  [ "$tries" -lt 6 ] || exit 1
+  sleep 5
+done
 echo "$made"
 made=${made#backed up }
 made=${made%% to *}
 if ! read=$("$hm" restore "$file" turso://:memory:) || [ "${read#restored }" != "$made" ]; then
+  rm -f -- "$dir"/crew-*.backup.bad
   mv "$file" "$file.bad"
   echo "check failed, kept as $file.bad: $read" >&2
   exit 1
@@ -126,7 +141,7 @@ chmod 755 ~/.local/bin/harbormaster-backup
 ~/.local/bin/harbormaster-backup
 ```
 
-It says `backed up N tasks and M notes to ...` and then `restored N tasks and M notes`. Old backups go only after a new one has passed. The timer runs it every hour:
+It says `backed up N tasks and M notes to ...` and then `restored N tasks and M notes`. Old backups go only after a new one has passed. Of the failed ones, only the newest stays, as `.bad`. A part left by a stopped backup goes after a day. If the server does not answer, as it may not right after a reboot, the script tries six times, five seconds apart. The timer runs it every hour:
 
 ```sh
 cat > ~/.config/systemd/user/harbormaster-backup.service <<'EOF'
@@ -172,15 +187,15 @@ systemctl --user start harbormaster harbormaster-backup.timer
 
 ## 5. Upgrade
 1. Read the release notes. Stop your agent sessions, so that no `harbormaster-mcp` is left running.
-2. With the server still running, take a backup that the script will not remove. Set `V` to the new version:
+2. With the server still running, take a backup that the script will not remove. Set `V` to the new version in place of `VERSION`:
 
    ```sh
-   V=0.2.0-alpha.3
+   V=VERSION
    ~/.local/bin/harbormaster backup 127.0.0.1:7878 ~/.local/share/harbormaster/before-$V.backup
    ```
-3. `systemctl --user stop harbormaster`
+3. `systemctl --user stop harbormaster-backup.timer harbormaster`
 4. Do step 1 again with the new `V`, and copy the skill again (step 3).
-5. `systemctl --user start harbormaster`, then look at the log: the new version, `opened the board`, your path and your counts.
+5. `systemctl --user start harbormaster harbormaster-backup.timer`, then look at the log: the new version, `opened the board`, your path and your counts. `0.2.0-alpha.3` shows none of these: run `~/.local/bin/harbormaster-backup` and compare its counts with those of step 2.
 
 An older server does not open a board whose schema is newer. To go back, install the old version and restore the backup of step 2. [RUNBOOK.md](RUNBOOK.md#6-upgrades) has the limits of older versions.
 

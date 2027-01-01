@@ -12,7 +12,7 @@ How a version of `crewlog`, `harbormaster`, `harbormaster-client` and `harbormas
 The checks around the tag are in [ADR 0029](adr/0029-release-workflow.md) and [ADR 0036](adr/0036-publish-on-the-crates-io-environment.md).
 
 ## Programs on the release page
-From `0.2.0-alpha.3` on, a release has `harbormaster` and `harbormaster-mcp` ready to run on Linux x86-64 (glibc 2.34 or newer): one `.tar.gz`, which also holds the skill file for agents, and its `.sha256` file. There are none for Mac, Arm Linux or Windows.
+From `0.2.0-alpha.3` on, a release has `harbormaster` and `harbormaster-mcp` ready to run on Linux x86-64 (glibc 2.34 or newer): one `.tar.gz` and its `.sha256` file. There are none for Mac, Arm Linux or Windows. From the first release after `0.2.0-alpha.3`, the `.tar.gz` also holds the skill file for agents.
 
 - **Build.** On a tag, the `binaries` job runs [binaries.yml](../.github/workflows/binaries.yml) once `verify` has passed, beside the dry run and the publish. It builds the tagged commit in an AlmaLinux 9 container, writes the licence texts of the linked crates, packs the archive, unpacks it and passes a note through both programs. It may only read.
 - **Attach.** Only after the publish, `attach` puts the two files on the release of the tag. If you made the release on GitHub (which also makes the tag), they appear there, and its title and text stay as they are. If there is no release, it makes a **draft**: open Releases, edit the draft, write the text and click **Publish release**.
