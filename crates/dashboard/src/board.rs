@@ -176,18 +176,20 @@ impl Board {
                 Err(other) => return Err(other),
             }
         }
-        let mut no_token = |said| {
+        let token = token::read().map_err(|said| {
             *why = Some(said);
             Trouble::Token
-        };
-        let token = token::read().map_err(&mut no_token)?;
+        })?;
         let connecting = Reads::connect(self.server, MAX_READ);
         let Ok(Ok(mut connection)) = timeout(CONNECT_TIME, connecting).await else {
             return Err(Trouble::Unreachable);
         };
         if let Some(token) = token {
             let shown = connection.show_token(self.server, &token, CONNECT_TIME);
-            shown.await.map_err(&mut no_token)?;
+            shown.await.map_err(|(error, said)| {
+                *why = Some(said);
+                unshown(error)
+            })?;
         }
         match connection.list_tasks().await {
             Ok(tasks) => Ok((connection, tasks)),
@@ -198,13 +200,22 @@ impl Board {
             Err(e) => {
                 // An answer that repeats the token says more than the page may.
                 let said = e.to_string();
-                let hidden = token::hidden(&said);
-                if hidden != said {
-                    *why = Some(format!("the server answered: {hidden:?}"));
+                if token::hidden(&said) != said {
+                    *why = Some(format!("the server answered: {}", token::said(&said)));
                 }
                 Err(trouble(e))
             }
         }
+    }
+}
+
+/// What a failure to show the token is to the page. A server that is slow, gone or sends
+/// too much says nothing about the token.
+fn unshown(error: Option<Error>) -> Trouble {
+    match error.map(trouble) {
+        None => Trouble::Slow,
+        Some(other @ (Trouble::Cut | Trouble::TooLarge)) => other,
+        Some(_) => Trouble::Token,
     }
 }
 

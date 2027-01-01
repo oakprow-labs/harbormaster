@@ -14,6 +14,7 @@ pub mod pace;
 pub mod ping;
 pub mod rules;
 pub mod run;
+mod shown;
 pub mod state;
 pub mod state_file;
 #[cfg(unix)]
@@ -27,23 +28,16 @@ mod token_file;
 #[cfg(unix)]
 mod waker;
 
-/// Text from the board or the config as a log line may show it: in quotes, with everything
-/// that does not show written as an escape, and at most 100 characters of it.
-pub fn shown(text: &str) -> String {
-    const MOST: usize = 100;
-    let start: String = text.chars().take(MOST).collect();
-    if start.len() == text.len() {
-        format!("{start:?}")
-    } else {
-        format!("{start:?}... ({} bytes)", text.len())
-    }
-}
+pub use shown::shown;
+
+/// The longest answer of the server that is read.
+const MOST_BYTES: usize = 64 * 1024 * 1024;
 
 /// An error of the server or of the link to it, as it may be said.
 fn told(e: &harbormaster_client::Error) -> String {
     if token::needs_token(e) {
         token::NEEDS_TOKEN.into()
     } else {
-        shown(&token::hidden(&e.to_string()))
+        token::said(&e.to_string())
     }
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use harbormaster_client::{Client, Error, NewTask, Task};
 
 use crate::rules::SWITCH_TASK;
-use crate::{shown, token, told};
+use crate::{MOST_BYTES, shown, token, told};
 
 /// Whom the switch is for: nobody. No session can be listed under this name, because of the
 /// `:`, nor under one that starts with it and a `/`.
@@ -112,9 +112,10 @@ pub async fn turn_on(server: SocketAddr) -> Result<bool, SwitchError> {
 async fn connect(server: SocketAddr) -> Result<Client, SwitchError> {
     let token = token::read().map_err(SwitchError::Board)?;
     let mut client = Client::connect(server).await?;
+    client.set_reply_limit(Some(MOST_BYTES));
     if let Some(token) = token {
         let shown = token::show(&mut client, server, &token, TOKEN_ANSWER).await;
-        shown.map_err(SwitchError::Board)?;
+        shown.map_err(|(_, why)| SwitchError::Board(why))?;
     }
     Ok(client)
 }

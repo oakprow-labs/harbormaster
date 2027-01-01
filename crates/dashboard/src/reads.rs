@@ -2,7 +2,6 @@
 //! use it to change the board.
 
 use std::net::SocketAddr;
-
 use std::time::Duration;
 
 use harbormaster_client::{Client, Error, Task};
@@ -26,7 +25,7 @@ impl Reads {
         server: SocketAddr,
         token: &str,
         limit: Duration,
-    ) -> Result<(), String> {
+    ) -> Result<(), (Option<Error>, String)> {
         token::show(&mut self.0, server, token, limit).await
     }
 

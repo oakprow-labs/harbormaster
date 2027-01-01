@@ -9,8 +9,10 @@ A server with a list of tokens refused `harbormaster-dashboard` and `harbormaste
 ## Decision
 
 - The dashboard, and every command of the waker that connects, read the file that `HARBORMASTER_TOKEN_FILE` names and send the token as the first line of each new connection, also after a reconnect. The checks and messages are those of `harbormaster-mcp`. Without the variable nothing changes.
-- Both are never published, so they take `token_file.rs` from `harbormaster-mcp` with `#[path]`, and the dashboard takes the waker's `token.rs`.
-- The dashboard's page says only that something is wrong with the token. Its log says what, once until a read goes well. A failed read is kept as long as a good one, so viewers cannot make it try faster.
+- Both are never published, so they take `token_file.rs` from `harbormaster-mcp` with `#[path]`, and the dashboard takes the waker's `token.rs` and `shown.rs`.
+- An answer to the token is read under the same size limit as every later one.
+- Text of the server in what these programs log about it has the token taken out, and is then escaped and cut to 100 characters. Every token sent since the program started is taken out, not only the one the file has now.
+- The dashboard's page says only that something is wrong with the token. If the connection is lost, the server is slow or the answer is too large while the token is shown, the page says that instead. The log says what, and does not repeat the same line until a read goes well. A failed read is kept as long as a good one, so viewers cannot make it try faster.
 - The waker waits longer after each failed look, as for any server that fails, and says the same failure once.
 - An agent gets `HARBORMASTER_TOKEN_FILE` with the whole path of the file, because its `harbormaster-mcp` reads the file itself and may start in another folder. It does not get the token: the waker puts it in no argument and no variable. Without the variable the waker sets none.
 - The waker writes the switch as `harbormaster-waker`, a name that the server allows from every machine ([ADR 0200](0200-a-token-writes-only-under-its-machines-name.md)). The agents write under their machine's name.
@@ -27,7 +29,7 @@ A server with a list of tokens refused `harbormaster-dashboard` and `harbormaste
 
 - An agent that the waker starts can read the token, as can every program of that user.
 - A `path` into another crate's directory stops working if one of these two crates is ever published.
-- The token is replaced by `[the token]` in errors. What a server sends as data, such as a task id, is shown and passed to agents as it is.
+- The token is replaced by `[the token]` in errors, which are escaped and shortened. What a server sends as data, such as a task id, is shown and passed to agents as it is.
 - The dashboard's page still shows the board to anyone who can open it.
 - A service needs the variable set for the dashboard or the waker. Handing the file over with systemd's `LoadCredential` has not been tried.
 

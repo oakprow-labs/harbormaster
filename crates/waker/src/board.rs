@@ -10,16 +10,13 @@ use crate::config::Config;
 use crate::ping;
 use crate::rules::{Board, SWITCH_TASK, is_switch_on, tasks_to_count};
 use crate::state::State;
-use crate::{token, told};
+use crate::{MOST_BYTES, token, told};
 
 /// A server that takes longer for one answer does not answer.
 const PATIENCE: Duration = Duration::from_secs(120);
 
 /// How long the server has to answer the token.
 const TOKEN_ANSWER: Duration = Duration::from_secs(20);
-
-/// The longest answer that is read.
-const MOST_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) struct Reader {
     server: SocketAddr,
@@ -45,10 +42,11 @@ impl Reader {
     pub(crate) async fn connect(&self) -> Result<Connection, Failure> {
         let token = token::read()?;
         let mut client = in_time(Client::connect(self.server)).await?;
-        if let Some(token) = token {
-            token::show(&mut client, self.server, &token, TOKEN_ANSWER).await?;
-        }
         client.set_reply_limit(Some(MOST_BYTES));
+        if let Some(token) = token {
+            let shown = token::show(&mut client, self.server, &token, TOKEN_ANSWER).await;
+            shown.map_err(|(_, why)| why)?;
+        }
         Ok(Connection(client))
     }
 
