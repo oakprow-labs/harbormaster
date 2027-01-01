@@ -3,8 +3,10 @@ use tokio::io::BufReader;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let Some(addr) = std::env::args()
+    // `args` would panic on an argument that is not UTF-8, and quote it.
+    let Some(addr) = std::env::args_os()
         .nth(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
         .or_else(|| std::env::var("HARBORMASTER_ADDR").ok())
     else {
         eprintln!("usage: harbormaster-mcp <127.0.0.1:port>   (or set HARBORMASTER_ADDR)");

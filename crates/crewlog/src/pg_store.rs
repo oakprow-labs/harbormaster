@@ -153,9 +153,12 @@ fn options(url: &str) -> Result<PgConnectOptions, Error> {
 /// The server's own reason for refusing a connection repeats the user, database and
 /// options of the URL, so a fixed text goes by its code instead.
 fn refused(e: sqlx::Error) -> Error {
-    let Some(server) = e.as_database_error() else {
-        return backend(e);
-    };
+    refusal(&e).map_or_else(|| backend(e), Error::Backend)
+}
+
+/// The text for [`refused`]. `None` if the error is not the server's own.
+fn refusal(e: &sqlx::Error) -> Option<String> {
+    let server = e.as_database_error()?;
     let code = server.code().unwrap_or_default();
     let why = match &*code {
         "28000" | "28P01" => "refused the login; check the user and password in the database URL",
@@ -165,7 +168,7 @@ fn refused(e: sqlx::Error) -> Error {
         "53300" => "has too many connections",
         _ => "refused the connection",
     };
-    Error::Backend(format!("the server {why} (SQLSTATE {code})"))
+    Some(format!("the server {why} (SQLSTATE {code})"))
 }
 
 fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
@@ -367,7 +370,11 @@ impl PgStore {
     }
 
     async fn try_lock(&self) -> Result<Option<PgConnection>, sqlx::Error> {
-        let mut conn = self.pool.connect_options().connect().await?;
+        let connected = self.pool.connect_options().connect().await;
+        let mut conn = connected.map_err(|e| match refusal(&e) {
+            Some(why) => sqlx::Error::Configuration(why.into()),
+            None => e,
+        })?;
         let locked: Option<bool> = sqlx::query_scalar(
             "SELECT pg_try_advisory_lock($1, (
                SELECT oid::int4 FROM pg_namespace WHERE nspname = current_schema()))",
