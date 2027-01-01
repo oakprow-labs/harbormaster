@@ -883,3 +883,45 @@ async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open()
     c.insert_task("t1", "x").await.unwrap();
     finish(c, server);
 }
+
+const AUTHENTICATE: &str = r#"{"op":"authenticate","token":"t0"}"#;
+
+#[tokio::test]
+async fn the_token_is_sent_as_one_request_and_the_machine_is_read() {
+    let (mut c, server) = scripted(vec![
+        (AUTHENTICATE, r#"{"ok":true,"machine":"pc"}"#),
+        (AUTHENTICATE, r#"{"ok":true,"machine":null}"#),
+    ])
+    .await;
+    assert_eq!(c.authenticate("t0").await.unwrap(), Some("pc".to_owned()));
+    assert_eq!(c.authenticate("t0").await.unwrap(), None);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_know_the_token_request_gives_its_error() {
+    let (mut c, server) = scripted(vec![(
+        AUTHENTICATE,
+        r#"{"error":"bad request: unknown variant `authenticate`, expected one of `insert_note`"}"#,
+    )])
+    .await;
+    let e = c.authenticate("t0").await.unwrap_err();
+    assert!(matches!(e, Error::Server(_)), "{e:?}");
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn an_answer_to_the_token_without_ok_and_machine_is_a_protocol_error() {
+    for reply in [
+        r#"{"ok":true}"#,
+        r#"{"machine":"pc"}"#,
+        r#"{"ok":false,"machine":"pc"}"#,
+        r#"{"ok":true,"machine":7}"#,
+    ] {
+        let (mut c, server) = scripted(vec![(AUTHENTICATE, reply)]).await;
+        let e = c.authenticate("t0").await.unwrap_err();
+        assert!(matches!(e, Error::Protocol(_)), "{reply}: {e:?}");
+        finish(c, server);
+    }
+}
