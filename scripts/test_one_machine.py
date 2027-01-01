@@ -131,8 +131,8 @@ class Restore(StandIns):
         self.program(
             "systemctl",
             "#!/bin/sh\n"
-            f'[ -e "{board}" ] && at=there || at=away\n'
-            'echo "$* ($at)" >> "$HOME/systemctl"\n',
+            f'board=$(cat "{board}" 2>/dev/null || echo away)\n'
+            'echo "$* ($board)" >> "$HOME/systemctl"\n',
         )
         self.board = board
         self.board.write_text("now")
@@ -158,8 +158,8 @@ class Restore(StandIns):
         self.assertEqual(
             (self.home / "systemctl").read_text().splitlines(),
             [
-                "--user stop harbormaster-backup.timer harbormaster (there)",
-                "--user start harbormaster harbormaster-backup.timer (there)",
+                "--user stop harbormaster-backup.timer harbormaster (now)",
+                "--user start harbormaster harbormaster-backup.timer (then)",
             ],
         )
 
