@@ -130,3 +130,5 @@ Edit (2026-12-29): `list_recent_notes` ([ADR 0163](0163-list-the-newest-notes-wi
 Edit (2026-12-30): failure memory ([ADR 0164](0164-failure-memory.md)) follows the same rules. `get_failure` and `get_lesson` are reads by id that give way first, and its writes that read by id to see why they changed nothing do not give way again. `list_failures`, `list_failure_events` and `list_lessons` run on the threads of the lists.
 
 Edit (2026-12-31): a backup now writes its rows to a temporary file while it reads them, on its thread for searches and backups, and lets that go before the first byte is sent ([ADR 0197](0197-a-backup-and-a-restore-go-row-by-row.md)). So it has its thread, and holds up a checkpoint, for the time of the read and the write together.
+
+Edit (2027-01-01): on Turso `list_notes` searches the index `notes_last_by_task` for its task ([ADR 0199](0199-the-last-note-of-each-task.md)), so it no longer holds up other lists and counts for a scan of the whole table, as Limits says it does.
