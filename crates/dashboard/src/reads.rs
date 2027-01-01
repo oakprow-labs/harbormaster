@@ -3,7 +3,11 @@
 
 use std::net::SocketAddr;
 
+use std::time::Duration;
+
 use harbormaster_client::{Client, Error, Task};
+
+use crate::token;
 
 /// One connection to the server.
 pub struct Reads(Client);
@@ -14,6 +18,16 @@ impl Reads {
         let mut client = Client::connect(server).await?;
         client.set_reply_limit(Some(reply_limit));
         Ok(Self(client))
+    }
+
+    /// Shows the server the machine's token, which has to come before anything is read.
+    pub async fn show_token(
+        &mut self,
+        server: SocketAddr,
+        token: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
+        token::show(&mut self.0, server, token, limit).await
     }
 
     pub async fn list_tasks(&mut self) -> Result<Vec<Task>, Error> {

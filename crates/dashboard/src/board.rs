@@ -1,6 +1,6 @@
 //! The server's tasks, in one copy that everyone who looks at the page shares.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout};
 
 use crate::reads::Reads;
+use crate::token;
 
 /// A copy is read again once it is this old, counted from the end of the last read.
 pub const MAX_AGE: Duration = Duration::from_secs(5);
@@ -46,6 +47,8 @@ pub enum Trouble {
     Refused,
     /// The reply was not a list of tasks.
     Wrong,
+    /// The token of this program is missing or no good, or the server did not take it.
+    Token,
 }
 
 impl Trouble {
@@ -58,6 +61,10 @@ impl Trouble {
             Self::TooLarge => "Cannot read the whole board: too large",
             Self::Refused => "Cannot read the whole board: the server reported an error",
             Self::Wrong => "Cannot read the whole board: the server did not answer with tasks",
+            Self::Token => {
+                "Cannot read the board: something is wrong with the token of this program. \
+                 Its log says why"
+            }
         }
     }
 }
@@ -87,6 +94,8 @@ struct State {
     kept: Option<Reads>,
     /// What the last read led to, and when it ended.
     shown: Option<(Arc<View>, Instant)>,
+    /// What the log last said is wrong with the token, until a read goes well.
+    said: Option<String>,
 }
 
 impl Board {
@@ -111,8 +120,18 @@ impl Board {
         // Taken out, so a look that is dropped midway also drops the connection, on which
         // a reply may still come.
         let kept = state.kept.take();
-        let view = match self.read(kept).await {
+        let mut why = None;
+        let read = self.read(kept, &mut why).await;
+        if why.is_some() && why != state.said {
+            if let Some(why) = &why {
+                // A log that cannot be written is no reason to stop serving.
+                let _ = writeln!(io::stderr(), "harbormaster-dashboard: {why}");
+            }
+            state.said = why;
+        }
+        let view = match read {
             Ok((connection, snapshot)) => {
+                state.said = None;
                 state.kept = Some(connection);
                 View::Current(Arc::new(snapshot))
             }
@@ -130,9 +149,14 @@ impl Board {
         view
     }
 
-    async fn read(&self, kept: Option<Reads>) -> Result<(Reads, Snapshot), Trouble> {
+    /// `why` gets what the log should say about the token.
+    async fn read(
+        &self,
+        kept: Option<Reads>,
+        why: &mut Option<String>,
+    ) -> Result<(Reads, Snapshot), Trouble> {
         let (now, began) = (unix_now(), Instant::now());
-        let (connection, tasks) = timeout(READ_TIME, self.list_tasks(kept))
+        let (connection, tasks) = timeout(READ_TIME, self.list_tasks(kept, why))
             .await
             .unwrap_or(Err(Trouble::Slow))?;
         let snapshot = Snapshot { tasks, now, began };
@@ -140,7 +164,11 @@ impl Board {
     }
 
     /// Asks on the kept connection, and once more on a new one if that has died.
-    async fn list_tasks(&self, kept: Option<Reads>) -> Result<(Reads, Vec<Task>), Trouble> {
+    async fn list_tasks(
+        &self,
+        kept: Option<Reads>,
+        why: &mut Option<String>,
+    ) -> Result<(Reads, Vec<Task>), Trouble> {
         if let Some(mut kept) = kept {
             match kept.list_tasks().await.map_err(trouble) {
                 Ok(tasks) => return Ok((kept, tasks)),
@@ -148,12 +176,35 @@ impl Board {
                 Err(other) => return Err(other),
             }
         }
+        let mut no_token = |said| {
+            *why = Some(said);
+            Trouble::Token
+        };
+        let token = token::read().map_err(&mut no_token)?;
         let connecting = Reads::connect(self.server, MAX_READ);
         let Ok(Ok(mut connection)) = timeout(CONNECT_TIME, connecting).await else {
             return Err(Trouble::Unreachable);
         };
-        let tasks = connection.list_tasks().await.map_err(trouble)?;
-        Ok((connection, tasks))
+        if let Some(token) = token {
+            let shown = connection.show_token(self.server, &token, CONNECT_TIME);
+            shown.await.map_err(&mut no_token)?;
+        }
+        match connection.list_tasks().await {
+            Ok(tasks) => Ok((connection, tasks)),
+            Err(e) if token::needs_token(&e) => {
+                *why = Some(token::NEEDS_TOKEN.into());
+                Err(Trouble::Token)
+            }
+            Err(e) => {
+                // An answer that repeats the token says more than the page may.
+                let said = e.to_string();
+                let hidden = token::hidden(&said);
+                if hidden != said {
+                    *why = Some(format!("the server answered: {hidden:?}"));
+                }
+                Err(trouble(e))
+            }
+        }
     }
 }
 

@@ -14,11 +14,12 @@
 //! A run that keeps its stream has its standard output and its errors apart, as `streams`
 //! says.
 
+use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, PipeWriter, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -31,12 +32,12 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::config::Session;
-use crate::fnv;
 use crate::rules::Start;
 use crate::run;
 use crate::state_file::private;
 use crate::streams::{MOST_STREAM, RunStream};
 use crate::waker::now;
+use crate::{fnv, token};
 
 /// How long a run has between the request to end and the end by force.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
@@ -276,6 +277,13 @@ impl Run {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
             };
+        }
+        // The agent's `harbormaster-mcp` reads the token itself, so it gets the path of the
+        // file, whole because the agent may start in another folder (ADR 0204).
+        if let Some(file) = env::var_os(token::VARIABLE)
+            && let Ok(file) = path::absolute(file)
+        {
+            command.env(token::VARIABLE, file);
         }
         let child = command.spawn()?;
         let group = child

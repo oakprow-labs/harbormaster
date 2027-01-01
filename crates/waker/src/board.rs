@@ -9,11 +9,14 @@ use harbormaster_client::{Client, Error, Task};
 use crate::config::Config;
 use crate::ping;
 use crate::rules::{Board, SWITCH_TASK, is_switch_on, tasks_to_count};
-use crate::shown;
 use crate::state::State;
+use crate::{token, told};
 
 /// A server that takes longer for one answer does not answer.
 const PATIENCE: Duration = Duration::from_secs(120);
+
+/// How long the server has to answer the token.
+const TOKEN_ANSWER: Duration = Duration::from_secs(20);
 
 /// The longest answer that is read.
 const MOST_BYTES: usize = 64 * 1024 * 1024;
@@ -40,7 +43,11 @@ impl Reader {
     }
 
     pub(crate) async fn connect(&self) -> Result<Connection, Failure> {
+        let token = token::read()?;
         let mut client = in_time(Client::connect(self.server)).await?;
+        if let Some(token) = token {
+            token::show(&mut client, self.server, &token, TOKEN_ANSWER).await?;
+        }
         client.set_reply_limit(Some(MOST_BYTES));
         Ok(Connection(client))
     }
@@ -91,7 +98,7 @@ impl Connection {
 
 async fn in_time<T>(ask: impl Future<Output = Result<T, Error>>) -> Result<T, Failure> {
     match tokio::time::timeout(PATIENCE, ask).await {
-        Ok(answer) => answer.map_err(|e| shown(&e.to_string())),
+        Ok(answer) => answer.map_err(|e| told(&e)),
         Err(_) => Err("no answer in time".into()),
     }
 }

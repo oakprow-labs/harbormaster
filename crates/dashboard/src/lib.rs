@@ -9,3 +9,9 @@ pub mod page;
 mod reads;
 pub mod rules;
 pub mod site;
+// The connection with the machine's token, as the waker and `harbormaster-mcp` have it.
+// A `path` can leave the directory of a crate that is never published (ADR 0204).
+#[path = "../../waker/src/token.rs"]
+mod token;
+#[path = "../../mcp/src/token_file.rs"]
+mod token_file;

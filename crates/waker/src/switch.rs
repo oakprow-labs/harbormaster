@@ -7,7 +7,7 @@ use std::time::Duration;
 use harbormaster_client::{Client, Error, NewTask, Task};
 
 use crate::rules::SWITCH_TASK;
-use crate::shown;
+use crate::{shown, token, told};
 
 /// Whom the switch is for: nobody. No session can be listed under this name, because of the
 /// `:`, nor under one that starts with it and a `/`.
@@ -15,6 +15,9 @@ const ASSIGNEE: &str = "nobody:waker-switch";
 
 /// Whoever waits for a stop has to learn soon that it did not work.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long of that the server has to answer the token.
+const TOKEN_ANSWER: Duration = Duration::from_secs(20);
 
 /// How often the task is read again after somebody else changed it.
 const TRIES: usize = 5;
@@ -57,7 +60,7 @@ impl std::error::Error for SwitchError {}
 
 impl From<Error> for SwitchError {
     fn from(e: Error) -> Self {
-        Self::Board(shown(&e.to_string()))
+        Self::Board(told(&e))
     }
 }
 
@@ -65,7 +68,7 @@ impl From<Error> for SwitchError {
 /// stays missing: it could only be made as open, which is on.
 pub async fn turn_off(server: SocketAddr) -> Result<bool, SwitchError> {
     in_time(async {
-        let mut client = Client::connect(server).await?;
+        let mut client = connect(server).await?;
         for _ in 0..TRIES {
             let Some(task) = client.get_task(SWITCH_TASK).await? else {
                 return Ok(false);
@@ -86,7 +89,7 @@ pub async fn turn_off(server: SocketAddr) -> Result<bool, SwitchError> {
 /// seen it off stays stopped until a person starts it on its machine.
 pub async fn turn_on(server: SocketAddr) -> Result<bool, SwitchError> {
     in_time(async {
-        let mut client = Client::connect(server).await?;
+        let mut client = connect(server).await?;
         for _ in 0..TRIES {
             let changed = match client.get_task(SWITCH_TASK).await? {
                 None => client.create_task(&switch()).await?.created,
@@ -104,6 +107,16 @@ pub async fn turn_on(server: SocketAddr) -> Result<bool, SwitchError> {
         Err(SwitchError::Changing)
     })
     .await
+}
+
+async fn connect(server: SocketAddr) -> Result<Client, SwitchError> {
+    let token = token::read().map_err(SwitchError::Board)?;
+    let mut client = Client::connect(server).await?;
+    if let Some(token) = token {
+        let shown = token::show(&mut client, server, &token, TOKEN_ANSWER).await;
+        shown.map_err(SwitchError::Board)?;
+    }
+    Ok(client)
 }
 
 fn switch() -> NewTask {

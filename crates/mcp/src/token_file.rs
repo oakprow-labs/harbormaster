@@ -4,6 +4,7 @@
 //!
 //! `harbormaster-mcp` and `harbormaster` each have a copy of this file, because one could
 //! share it with the other only under a new public name. A test keeps the two the same.
+//! The dashboard and the waker, which are not published, take the one of `harbormaster-mcp`.
 
 use std::fs::{self, File, Metadata};
 use std::io::Read;

@@ -19,6 +19,11 @@ pub mod state_file;
 #[cfg(unix)]
 mod streams;
 pub mod switch;
+mod token;
+// The same reading of the file and the same messages as in `harbormaster-mcp`. A `path`
+// can leave the directory of a crate that is never published (ADR 0204).
+#[path = "../../mcp/src/token_file.rs"]
+mod token_file;
 #[cfg(unix)]
 mod waker;
 
@@ -31,5 +36,14 @@ pub fn shown(text: &str) -> String {
         format!("{start:?}")
     } else {
         format!("{start:?}... ({} bytes)", text.len())
+    }
+}
+
+/// An error of the server or of the link to it, as it may be said.
+fn told(e: &harbormaster_client::Error) -> String {
+    if token::needs_token(e) {
+        token::NEEDS_TOKEN.into()
+    } else {
+        shown(&token::hidden(&e.to_string()))
     }
 }
