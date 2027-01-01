@@ -22,6 +22,7 @@ backup)
     echo "backed up 3 tasks and 1 notes to $3"
     ;;
 restore)
+    [ "$3" = turso://:memory: ] || { [ -f "$2" ] || exit 1; cp "$2" "${3#turso://}"; }
     echo "restored $(cat "$HOME/restored" 2>/dev/null || echo 3) tasks and 1 notes"
     ;;
 esac
@@ -32,7 +33,9 @@ def block(start):
     return next(b for b in re.findall(r"```sh\n(.*?)```", PAGE, re.S) if start in b)
 
 
-class BackupScript(unittest.TestCase):
+class StandIns(unittest.TestCase):
+    """A home folder in which the programs that the page calls are stand-ins."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -43,21 +46,53 @@ class BackupScript(unittest.TestCase):
         self.dir.mkdir(parents=True)
         self.program("harbormaster", STAND_IN)
         self.program("sleep", "#!/bin/sh\n")
-        text = block("harbormaster-backup <<'EOF'")
-        self.script = text.split("<<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0] + "\n"
 
     def program(self, name, text):
         (self.bin / name).write_text(text)
         (self.bin / name).chmod(0o755)
 
-    def run_script(self):
+    def sh(self, text):
         env = {"HOME": str(self.home), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
-        return subprocess.run(
-            ["sh", "-c", self.script], env=env, capture_output=True, text=True, timeout=60
-        )
+        return subprocess.run(["sh", "-c", text], env=env, capture_output=True, text=True, timeout=60)
 
     def names(self, pattern):
         return sorted(p.name for p in self.dir.glob(pattern))
+
+
+class BackupScript(StandIns):
+    def setUp(self):
+        super().setUp()
+        text = block("harbormaster-backup <<'EOF'")
+        self.script = text.split("<<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0] + "\n"
+
+    def run_script(self):
+        return self.sh(self.script)
+
+    def old_backups(self, count):
+        """Makes this many old backups and returns their names, the oldest first."""
+        names = [f"crew-20000101-{n:06}.backup" for n in range(count)]
+        for name in names:
+            (self.dir / name).write_text("old")
+        return names
+
+    def test_48_backups_are_all_kept(self):
+        old = self.old_backups(47)
+        self.assertEqual(self.run_script().returncode, 0)
+        kept = self.names("crew-*.backup")
+        self.assertEqual(len(kept), 48)
+        self.assertEqual(kept[:47], old)
+
+    def test_of_49_backups_the_oldest_goes_and_other_files_stay(self):
+        old = self.old_backups(48)
+        other = ["before-1.backup", "crew.backup", "notes.txt"]
+        for name in other:
+            (self.dir / name).write_text("other")
+        self.assertEqual(self.run_script().returncode, 0)
+        kept = self.names("crew-*.backup")
+        self.assertEqual(len(kept), 48)
+        self.assertEqual(kept[:47], old[1:])
+        for name in other:
+            self.assertTrue((self.dir / name).exists(), name)
 
     def test_only_the_newest_failed_copy_is_kept(self):
         older = self.dir / "crew-20000101-000000.backup.bad"
@@ -87,6 +122,49 @@ class BackupScript(unittest.TestCase):
         (self.home / "refusals").write_text("6")
         self.assertEqual(self.run_script().returncode, 1)
         self.assertEqual(self.names("*"), [])
+
+
+class Restore(StandIns):
+    def setUp(self):
+        super().setUp()
+        self.program("systemctl", '#!/bin/sh\necho "$*" >> "$HOME/systemctl"\n')
+        self.board = self.dir.parent / "crew.db"
+        self.board.write_text("now")
+        (self.dir.parent / "crew.db-wal").write_text("now, not yet in the file")
+        (self.dir / "crew-20000101-000000.backup").write_text("then")
+
+    def restore(self, name):
+        return self.sh(block("NAME.backup").replace("NAME", name))
+
+    def started(self):
+        log = self.home / "systemctl"
+        return log.exists() and "start " in log.read_text()
+
+    def old_boards(self):
+        return sorted(p.read_text() for p in self.dir.parent.glob("old-*/crew.db*"))
+
+    def test_the_backup_takes_the_place_of_the_board_and_the_server_starts(self):
+        done = self.restore("crew-20000101-000000")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.board.read_text(), "then")
+        self.assertFalse((self.dir.parent / "crew.db-wal").exists())
+        self.assertEqual(self.old_boards(), ["now", "now, not yet in the file"])
+        self.assertTrue(self.started())
+
+    def test_a_mistyped_name_leaves_the_board_and_starts_nothing_on_an_empty_one(self):
+        done = self.restore("crew-20000101-00000")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.board.read_text(), "now")
+        self.assertTrue((self.dir.parent / "crew.db-wal").exists())
+        self.assertFalse(self.started())
+
+    def test_a_board_that_is_gone_can_be_restored(self):
+        for file in self.dir.parent.glob("crew.db*"):
+            file.unlink()
+        done = self.restore("crew-20000101-000000")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.board.read_text(), "then")
+        self.assertTrue(self.started())
 
 
 class Commands(unittest.TestCase):
