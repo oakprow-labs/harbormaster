@@ -4,6 +4,7 @@
 //! and the per-request metadata of 2026-07-28. It keeps no session state.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +12,8 @@ use harbormaster_client::{Client, Error, NewTask, Note, Task};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
+
+mod token;
 
 /// How long a tool call waits for a connection to the harbormaster server.
 pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
@@ -450,6 +453,7 @@ pub struct McpServer {
     /// left the connection out of step.
     client: Option<Client>,
     addr: Option<SocketAddr>,
+    token_file: Option<PathBuf>,
 }
 
 impl McpServer {
@@ -459,6 +463,7 @@ impl McpServer {
         Ok(Self {
             client: Some(open(addr).await?),
             addr: Some(addr),
+            token_file: None,
         })
     }
 
@@ -468,6 +473,7 @@ impl McpServer {
         Self {
             client: None,
             addr: Some(addr),
+            token_file: None,
         }
     }
 
@@ -477,18 +483,39 @@ impl McpServer {
         Self {
             client: Some(client),
             addr: None,
+            token_file: None,
         }
+    }
+
+    /// Sends the token in the file at `path` first on each connection that this server
+    /// opens, reading the file each time. A connection that it opened before is closed.
+    /// One given to [`McpServer::new`] is used as it is: authenticate it yourself.
+    ///
+    /// The file holds the token, is at most 4096 bytes and, on Unix, gives no rights to
+    /// group or others. On Windows its rights are not checked. A file that cannot be used
+    /// fails the tool call, with a message that repeats neither the token nor the path.
+    pub fn with_token_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.token_file = Some(path.into());
+        if self.addr.is_some() {
+            self.client = None;
+        }
+        self
     }
 
     /// Takes the open connection, or opens one. The caller puts it back only
     /// when every reply has been read, so a late one is never taken for the
-    /// answer to a later request.
-    async fn take_client(&mut self) -> Result<Client, String> {
+    /// answer to a later request. With a new connection comes the token to send
+    /// on it, if there is a token file: read first, so that a bad file opens none.
+    async fn take_client(&mut self) -> Result<(Client, Option<(SocketAddr, String)>), String> {
         match (self.client.take(), self.addr) {
-            (Some(client), _) => Ok(client),
-            (None, Some(addr)) => open(addr)
-                .await
-                .map_err(|e| format!("cannot reach harbormaster at {addr}: {e}")),
+            (Some(client), _) => Ok((client, None)),
+            (None, Some(addr)) => {
+                let token = self.token_file.as_deref().map(token::read).transpose()?;
+                let client = open(addr)
+                    .await
+                    .map_err(|e| format!("cannot reach harbormaster at {addr}: {e}"))?;
+                Ok((client, token.map(|token| (addr, token))))
+            }
             (None, None) => Err(Error::Interrupted.to_string()),
         }
     }
@@ -496,8 +523,11 @@ impl McpServer {
     /// Runs one tool within the limits. It is never run twice: a call that got no
     /// answer may have been applied (ADR 0038).
     async fn run_limited(&mut self, name: &str, args: &Map<String, Value>) -> ToolOutcome {
-        let mut client = self.take_client().await?;
+        let (mut client, token) = self.take_client().await?;
         let deadline = Instant::now() + CALL_LIMIT;
+        if let Some((addr, token)) = token {
+            token::send(&mut client, addr, &token, deadline).await?;
+        }
         let mut outcome = timeout_at(deadline, Self::run_tool(&mut client, name, args))
             .await
             .map_err(|_| no_answer(name))?;

@@ -4,6 +4,9 @@
 //! Replies carry no request id, so a call that is dropped (for example by a
 //! timeout) or fails before its reply is read leaves the connection unusable:
 //! later calls return [`Error::Interrupted`]. Connect again.
+//!
+//! A server with a list of tokens serves a connection only after
+//! [`Client::authenticate`].
 
 use std::net::SocketAddr;
 
@@ -24,7 +27,7 @@ pub enum Error {
     /// The server answered `{"error": ..., "code": ...}`: asking again at once will not
     /// help, and the text says what has to change. `code` is a word such as `invalid`,
     /// and a newer server may send words this client does not know. The connection stays
-    /// usable.
+    /// usable, except after the code `unauthorized`: the server closes it.
     Refused { code: String, message: String },
     /// The reply was not the JSON the operation expects.
     Protocol(String),
@@ -255,6 +258,29 @@ impl Client {
         !self.awaiting_reply
     }
 
+    /// Shows the server the token of this machine, and returns the name of that machine,
+    /// or `None` from a server that has no list of tokens.
+    ///
+    /// A server with a list serves a connection only after this. Call it first after each
+    /// [`connect`](Self::connect): such a server waits 5 seconds for it. A token it does
+    /// not have is [`Error::Refused`] with the code `unauthorized`, as is any request sent
+    /// without one; the server then closes the connection, so connect again.
+    ///
+    /// A server that is too old to know this request gives [`Error::Server`].
+    pub async fn authenticate(&mut self, token: &str) -> Result<Option<String>, Error> {
+        let mut reply = self
+            .call(json!({"op": "authenticate", "token": token}))
+            .await?;
+        if reply.get("ok") != Some(&Value::Bool(true)) {
+            return Err(Error::Protocol("`ok` is not true".into()));
+        }
+        let machine = reply
+            .get_mut("machine")
+            .map(Value::take)
+            .ok_or_else(|| Error::Protocol("reply has no `machine`".into()))?;
+        serde_json::from_value(machine).map_err(|e| Error::Protocol(format!("`machine`: {e}")))
+    }
+
     async fn call(&mut self, request: Value) -> Result<Value, Error> {
         if self.awaiting_reply {
             return Err(Error::Interrupted);
@@ -268,6 +294,8 @@ impl Client {
         let value: Value =
             serde_json::from_str(&reply).map_err(|e| Error::Protocol(e.to_string()))?;
         if let Some(err) = value.get("error") {
+            // The server closes a connection that it calls unauthorized.
+            self.awaiting_reply = value["code"] == "unauthorized";
             let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
             return Err(match value.get("code").and_then(Value::as_str) {
                 Some(code) => Error::Refused {

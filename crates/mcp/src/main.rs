@@ -18,8 +18,12 @@ async fn main() {
 
 async fn run(addr: &str) -> Result<(), Box<dyn std::error::Error>> {
     let addr = addr.parse()?;
+    let mut server = McpServer::connect_lazy(addr);
+    if let Some(file) = std::env::var_os("HARBORMASTER_TOKEN_FILE") {
+        server = server.with_token_file(file);
+    }
     serve(
-        McpServer::connect_lazy(addr),
+        server,
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
     )
