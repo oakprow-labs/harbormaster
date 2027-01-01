@@ -14,7 +14,7 @@ On 2026-12-24 the commands of sections 5 and 6 and of "Back up" in [USAGE.md](US
 ## What you need
 - A Linux host for the server (the "hub"). It can be a small cloud machine.
 - Postgres on the hub, reached over its local socket.
-- Rust 1.95 or newer, to build `harbormaster` and `harbormaster-mcp`.
+- Rust 1.95 or newer, to build `harbormaster` and `harbormaster-mcp`, or their release archive for Linux x86-64.
 - The mesh up, with the hub's mesh address known (for example `100.64.0.10`).
 
 Install from a commit of this repository that you have chosen, on the hub and on every machine:
@@ -30,6 +30,8 @@ On the hub, put the server where the unit below expects it:
 ```sh
 sudo install -m 755 ~/.cargo/bin/harbormaster /usr/local/bin/harbormaster
 ```
+
+In place of building, you can take both programs from the release archive, on the [release page](https://github.com/oakprow-labs/harbormaster/releases) from `0.2.0-alpha.3` on. [Install in the README](../README.md#install) says how to check and unpack it. Put `harbormaster-mcp` in a folder on the `PATH` of every machine. On the hub, use the line above with the path of the unpacked `harbormaster` in place of `~/.cargo/bin/harbormaster`.
 
 ## 1. Postgres
 Create a system user for the server, and a role and database of the same name. Postgres then knows the user by its local account (`peer` authentication, the default for the local socket on Debian and Ubuntu), so there is no password to store or leak:
@@ -145,7 +147,7 @@ sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
 sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
 ```
 
-It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself. Before you delete old ones, compare the task and note counts that the new backup printed with those of the last one. A server on a wrong or lost database may have an empty board, and backs that up without an error.
 
 The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
 

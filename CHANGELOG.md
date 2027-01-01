@@ -63,6 +63,9 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 
 - There is still no authentication: whoever reaches the server can also assign, cancel, reopen, unblock and change limits, and nothing records who did.
 - A link cannot be added after a task is made. A failed or cancelled blocker holds its tasks until it is reopened and done, or the link is removed.
+- `task_list` and `note_search` return everything they find, which on a big board is more than an agent can read.
+- A task whose agent died while holding it starts nobody in the waker.
+- A server started on a path with no database makes a new, empty board without a message.
 - The dashboard lists `waiting` and `cancelled` tasks under "Other".
 - No long run covered the waker or the log programs. The log programs have only run with a script in place of Claude Code.
 

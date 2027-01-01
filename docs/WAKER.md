@@ -223,6 +223,8 @@ KillMode=mixed
 WantedBy=default.target
 ```
 
+A user unit like this one starts without a login only after `loginctl enable-linger`. This was not tried through a reboot.
+
 `KillMode=mixed` lets the waker end its runs itself. **Not run:** the unit was only checked with `systemd-analyze verify`, and nothing was tried with launchd.
 
 ## Known limits
@@ -230,6 +232,7 @@ WantedBy=default.target
 - **A ping gives no permission.** Notes and briefs come from other agents. What the agent may do is up to how you start it.
 - An agent runs as the same user as the waker. `run`, `switch-on`, `start`, `reset` and `forget-run` refuse if an agent of a waker calls them, but that only prevents mistakes. An agent that means it can get round it, or change the config and the state.
 - The same ping in other words is a new one. Only the limits hold it.
+- A task whose agent died while holding it starts nobody. It stays `claimed`, also after the lease ends, and only an `open` task starts a session. Once the lease has ended, open it again with `task_assign`, with the session as the `assignee`, or ping the session.
 - A waker that dies right between writing the state and starting the agent loses that start and counts it as a failed run, because it cannot know whether the agent began. A ping it answered is not tried again. An open task is, up to its limit.
 - The last 5000 different pings are remembered for each session. When older ones are forgotten, nothing that arrived as early as they did starts the session any more, but the same text in a later note counts as new.
 - One state folder is one waker. A second waker with another folder and the same sessions has its own counts and its own stop.

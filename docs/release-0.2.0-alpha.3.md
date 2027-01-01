@@ -98,11 +98,13 @@ An upgrade that is cut off loses nothing: the next start of this version finishe
 - **No authentication.** Whoever can reach the port can read and change the whole board, under any name: claim, assign, cancel, reopen, unblock, change limits, ask for a backup. Nothing records who assigned, unblocked, cancelled or reopened a task, or changed a limit. Notes, briefs and backup files are plain text, so put no secrets in them.
 - A link cannot be added after a task is made. A failed or cancelled blocker holds its tasks until it is reopened and done, or the link is removed.
 - A brief cannot be changed. Put a correction on the task as a note.
+- A task whose agent died while holding it starts nobody in the waker: free it with `task_assign` once its lease has ended, or ping the session.
+- A server started on a path with no database makes a new, empty board without a message, so give an absolute path.
 - Nothing tells a session that a task is ready, unless you run the waker: it has to ask with `task_list`.
 - The records of how a reopened task had ended can only be read in a backup file.
 - The client library has no `set_repo_limit` or `list_repos`.
 - The dashboard lists `waiting` and `cancelled` tasks under "Other". It does not show notes, questions to a person, or a holder that went quiet. On a very large board, for example 5,000 tasks that each wait for 100, the list is too long for it.
-- Lists have no size limit. The server holds everything a reply is made from in memory, and a backup and a restore hold the whole board.
+- Lists have no size limit. `task_list` and `note_search` return everything they find, which on a big board is more than an agent can read. The server holds everything a reply is made from in memory, and a backup and a restore hold the whole board.
 - Stop every session before a restore. If one file is restored twice, a session that was left running in between is not always refused ([ADR 0063](adr/0063-backup-file.md)).
 - A new `?mvcc` database needs a file system with hard links, which exFAT and FAT32 do not have.
 - **Turso: `checkpoint failed: database busy after 8 attempts`.** A scheduled checkpoint can fail while searches, lists, backups or writes keep the database busy. Nothing is lost, and the log beside the database grows until a later one succeeds. A request that arrives during a checkpoint waits for it.
