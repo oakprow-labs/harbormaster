@@ -369,6 +369,20 @@ fn a_typed_declaration_hides_its_value_however_it_is_spaced() {
 }
 
 #[test]
+fn a_scheme_word_after_a_type_is_followed() {
+    let secret = made_up(14);
+    for before in [
+        "token: str= bearer ",
+        "password: String = Basic ",
+        "token: str == Bearer ",
+        "api_key: &str= token ",
+        "secret: string === \\\n bearer\t",
+    ] {
+        assert_masks(before, &secret, "", "named_value");
+    }
+}
+
+#[test]
 fn a_value_that_only_starts_like_a_type_is_masked_whole() {
     for value in ["str=q7Rz", "str=12345678", "strq7Rz=q7Rz"] {
         assert_masks("token: ", value, "", "named_value");

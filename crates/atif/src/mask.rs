@@ -312,6 +312,14 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
         return None;
     }
     let mut value = value_at(text, at);
+    // Before the scheme words, which may also follow a type.
+    if separator == Some(":")
+        && let Some(typed) = typed_value(text, at)
+        // One such as `str=abc` is masked whole.
+        && typed.end > value.end
+    {
+        value = typed;
+    }
     let first = &text[value.clone()];
     if ["bearer", "basic", "token"]
         .iter()
@@ -324,12 +332,6 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
             // As in `"token_type": "bearer"`.
             return None;
         }
-    } else if separator == Some(":")
-        && let Some(typed) = typed_value(text, at)
-        // One such as `str=abc` is masked whole.
-        && typed.end > value.end
-    {
-        value = typed;
     }
     let secret = &text[value.clone()];
     let empty = ["null", "true", "false", "None", "nil"];
