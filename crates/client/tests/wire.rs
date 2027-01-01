@@ -712,6 +712,43 @@ async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
 }
 
 #[tokio::test]
+async fn a_refused_lease_reply_is_checked_like_any_other() {
+    let leased =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
+    let (mut c, server) = scripted(vec![
+        (leased, r#"{"claimed":false,"lease_until":-1}"#),
+        (leased, r#"{"claimed":false,"lease_until":"1766275500"}"#),
+    ])
+    .await;
+    for case in 0..2 {
+        let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
+        assert!(
+            matches!(&got, Err(Error::Protocol(said)) if said.starts_with("`lease_until`: ")),
+            "case {case}: {got:?}"
+        );
+        assert!(c.is_usable());
+    }
+    finish(c, server);
+}
+
+/// USAGE.md tells readers to know a failed socket by this start.
+#[test]
+fn an_error_of_the_socket_starts_with_io() {
+    let said = Error::Io(std::io::Error::other("boom")).to_string();
+    assert!(said.starts_with("io: "), "{said}");
+}
+
+#[tokio::test]
+async fn a_lesson_filter_sends_all_of_its_paths() {
+    let list = r#"{"op":"list_lessons","repo":"web","paths":["src/a.rs","src/b.rs"]}"#;
+    let (mut c, server) = scripted(vec![(list, r#"{"lessons":[]}"#)]).await;
+    let mut filter = LessonFilter::new("web");
+    filter.paths = vec!["src/a.rs".into(), "src/b.rs".into()];
+    assert_eq!(c.list_lessons(&filter).await.unwrap(), []);
+    finish(c, server);
+}
+
+#[tokio::test]
 async fn a_lease_reply_without_its_grant_is_a_protocol_error() {
     let leased =
         r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
