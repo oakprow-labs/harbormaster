@@ -246,8 +246,6 @@ async fn last_notes_are_the_last_of_each_task() {
 
     let bad = c.ask(json!({"op":"list_last_notes","extra":true})).await;
     let text = bad["error"].as_str().unwrap();
-    let bad = c.ask(json!({"op":"list_last_notes","extra":true})).await;
-    let text = bad["error"].as_str().unwrap();
     assert!(text.contains("unknown field `extra`"), "{bad}");
 }
 
