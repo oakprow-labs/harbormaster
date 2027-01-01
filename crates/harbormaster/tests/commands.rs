@@ -1749,6 +1749,7 @@ fn clients_that_do_not_read_their_backup_hold_up_nobody() {
             c.0.get_mut().write_all(b"{\"op\":\"backup\"}\n").unwrap();
             let header = br#"{"backup""#;
             let mut start = [0; 9];
+            let since = Instant::now();
             loop {
                 let n = c.0.get_ref().peek(&mut start).unwrap();
                 assert!(
@@ -1760,6 +1761,13 @@ fn clients_that_do_not_read_their_backup_hold_up_nobody() {
                 if n == start.len() {
                     break;
                 }
+                // `peek` gives the same bytes again at once, so the read timeout does not apply.
+                assert!(
+                    since.elapsed() < Duration::from_secs(60),
+                    "{}, client {i}: only {n} bytes",
+                    db.kind
+                );
+                std::thread::sleep(Duration::from_millis(1));
             }
             stalled.push(c);
         }
@@ -1783,6 +1791,31 @@ fn clients_that_do_not_read_their_backup_hold_up_nobody() {
         drop(stalled);
         let count = c.ask(&json!({"op":"count_notes"}));
         assert_eq!(count, json!({"count":8000}), "{}", db.kind);
+    }
+}
+
+/// Backups that run at the same time do not wait for one another. There are more of them
+/// than the store has connections or threads, of a board small enough that speed decides
+/// nothing.
+#[test]
+fn backups_asked_for_at_once_all_come_whole() {
+    let clients = 8 + std::thread::available_parallelism().unwrap().get();
+    for db in Database::all() {
+        let files = Dir::new("files");
+        let file = files.file("board");
+        write(&file, &large_board(200));
+        succeeds(&["restore", &file, &db.url]);
+        let server = Server::start(&db.url);
+        let mut open: Vec<Conn> = (0..clients).map(|_| Conn::open(&server.addr)).collect();
+        for c in &mut open {
+            c.0.get_mut().write_all(b"{\"op\":\"backup\"}\n").unwrap();
+            c.0.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        for (i, c) in open.into_iter().enumerate() {
+            let read = backup::read(c.0).map(|b| without_versions(b.snapshot));
+            let read = read.unwrap_or_else(|e| panic!("{}, client {i}: {e}", db.kind));
+            assert_eq!(read, large_board(200), "{}", db.kind);
+        }
     }
 }
 
