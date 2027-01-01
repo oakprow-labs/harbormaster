@@ -870,7 +870,10 @@ impl<R: BufRead> Reader<R> {
                 if row.state == "waiting" {
                     return Err(Error::BadLine {
                         line: number,
-                        reason: "the state `waiting` is not stored; it follows from `links`".into(),
+                        reason: format!(
+                            "the task {:?} has the state `waiting`, which is never stored",
+                            row.id
+                        ),
                     });
                 }
                 let blocked_by = std::mem::take(&mut row.blocked_by);

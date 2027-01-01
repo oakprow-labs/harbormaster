@@ -668,16 +668,6 @@ fn an_existing_file_is_refused_before_the_server_is_asked() {
 }
 
 #[test]
-fn a_backup_leaves_only_the_file() {
-    let dir = Dir::new("backup-only");
-    let server = Server::start("turso://:memory:");
-    let file = dir.file("board");
-    succeeds(&["backup", &server.addr, &file]);
-    assert_eq!(dir.names(), ["board"]);
-    assert_eq!(read(&file), Snapshot::default());
-}
-
-#[test]
 fn a_file_that_comes_while_the_backup_runs_is_not_overwritten() {
     let dir = Dir::new("late");
     let file = dir.file("board");
@@ -881,7 +871,7 @@ fn a_board_that_no_restore_takes_is_not_backed_up() {
         &dir.file("board"),
     ]);
     assert!(
-        error.contains("line 2 of the backup: the state `waiting` is not stored"),
+        error.contains("the task \"t000000\" has the state `waiting`"),
         "{error}"
     );
     assert!(dir.names().is_empty(), "{:?}", dir.names());

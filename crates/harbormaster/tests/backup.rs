@@ -973,6 +973,6 @@ fn a_task_that_is_waiting_is_refused_in_a_file() {
     assert_eq!(line, 2);
     assert_eq!(
         reason,
-        "the state `waiting` is not stored; it follows from `links`"
+        "the task \"t\" has the state `waiting`, which is never stored"
     );
 }
