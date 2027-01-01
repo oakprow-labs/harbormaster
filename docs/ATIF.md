@@ -66,7 +66,7 @@ It removes a run only if the last line of its log ends the run. The logs stay, a
 ## Set it up
 You need a waker that works, as [WAKER.md](WAKER.md) says, on Linux or macOS. **This has only been run on Linux, with a script in the place of Claude Code.**
 
-1. Build the two programs from the same commit as the waker. They are not on crates.io:
+1. Build the two programs from the same commit as the waker. They are not on crates.io. For the released version, write `--tag v0.2.0-alpha.3` in place of `--rev COMMIT`:
 
    ```sh
    cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster-atif-writer harbormaster-analyzer
@@ -92,7 +92,7 @@ You need a waker that works, as [WAKER.md](WAKER.md) says, on Linux or macOS. **
    arg = --output-format
    arg = stream-json
    arg = --verbose
-   arg = Look at your tasks and pings on the board.
+   arg = Your name on the board is in HARBORMASTER_WAKER_SESSION. Look at your tasks and pings on the board.
    stream = claude
    ```
 
@@ -231,7 +231,7 @@ systemctl --user enable --now harbormaster-atif-writer harbormaster-analyzer
 journalctl --user -u harbormaster-atif-writer -u harbormaster-analyzer
 ```
 
-**Not run:** the units were only checked with `systemd-analyze --user verify`, never started, so the `systemctl` and `journalctl` commands here and below have not been tried. Nothing was tried with launchd.
+**Not run:** the units were only checked with `systemd-analyze --user verify`, never started, so the `systemctl` and `journalctl` commands here and below have not been tried. Nothing was tried with launchd. User units like these start without a login only after `loginctl enable-linger`. This was not tried through a reboot.
 
 ## Try it for a week
 The counts 4 and 10 and the sizes above are first guesses, not measurements. Before you rely on a flag:
