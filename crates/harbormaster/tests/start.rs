@@ -352,6 +352,29 @@ mod modes {
         }
     }
 
+    /// A clean stop leaves empty logs with the usual mode, which the new database would fill.
+    #[test]
+    fn empty_logs_beside_a_lost_or_empty_database_are_made_private() {
+        for (tag, query, logs) in [
+            ("mode-left", "", &["crew.db-wal"][..]),
+            ("mode-left-mvcc", "?mvcc", &["crew.db-log", "crew.db-wal"]),
+        ] {
+            for database in [None, Some("")] {
+                let folder = Folder::new(tag);
+                if let Some(content) = database {
+                    std::fs::write(folder.database(), content).unwrap();
+                }
+                for log in logs {
+                    let log = folder.0.join(log);
+                    std::fs::write(&log, "").unwrap();
+                    set_permissions(&log, Permissions::from_mode(0o644)).unwrap();
+                }
+                let url = format!("{}{query}", folder.url());
+                write_and_look(&url, || assert_private(&folder, logs));
+            }
+        }
+    }
+
     #[test]
     fn a_new_database_behind_a_link_is_for_its_owner_alone() {
         for (tag, mode) in [("mode-link", ""), ("mode-link-mvcc", "?mvcc")] {
