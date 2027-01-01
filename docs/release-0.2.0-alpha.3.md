@@ -108,7 +108,7 @@ An upgrade that is cut off loses nothing: the next start of this version finishe
 - Stop every session before a restore. If one file is restored twice, a session that was left running in between is not always refused ([ADR 0063](adr/0063-backup-file.md)).
 - A new `?mvcc` database needs a file system with hard links, which exFAT and FAT32 do not have.
 - **Turso: `checkpoint failed: database busy after 8 attempts`.** A scheduled checkpoint can fail while searches, lists, backups or writes keep the database busy. Nothing is lost, and the log beside the database grows until a later one succeeds. A request that arrives during a checkpoint waits for it.
-- **Waker:** Linux and macOS only, and run on Linux only. It cannot end a program that an agent moved out of its process group. There are [more](WAKER.md#known-limits).
+- **Waker:** Linux and macOS only, and used on Linux only. It cannot end a program that an agent moved out of its process group. There are [more](WAKER.md#known-limits).
 - **Run logs:** the raw output is not masked, masking in the logs cannot find every secret, and the flags find accidents, not an agent that means to hide ([ATIF.md](ATIF.md#what-cannot-be-seen)). The flag counts 4 and 10 are first guesses.
 
 ## Not tested
