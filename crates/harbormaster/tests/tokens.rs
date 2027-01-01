@@ -748,3 +748,34 @@ async fn without_a_list_any_name_is_written() {
     let claim = json!({"op":"claim_task","id":"t","owner":"person","expected_version":0});
     assert_eq!(client.ask(&claim).await["claimed"], true);
 }
+
+/// Each connection in the block under "On the wire" of docs/USAGE.md, sent to a server with a
+/// list. `TOKEN` stands for the token of `pc`, and an empty line ends a connection.
+#[tokio::test]
+async fn a_server_with_a_list_answers_as_usage_md_shows() {
+    let usage = include_str!("../../../docs/USAGE.md");
+    let (_, section) = usage.split_once("\n### On the wire\n").unwrap();
+    let (_, rest) = section.split_once("```\n").unwrap();
+    let (block, _) = rest.split_once("```").unwrap();
+    let (addr, _db) = serve().await;
+    let mut codes = Vec::new();
+    for connection in block.trim_end().split("\n\n") {
+        let mut client = Client::connect(addr).await;
+        for line in connection.lines() {
+            let (request, shown) = line.split_once("->").unwrap();
+            let request = request.trim().replace("TOKEN", PC);
+            let reply = client.ask(&serde_json::from_str(&request).unwrap()).await;
+            let shown: Value = serde_json::from_str(shown.trim()).unwrap();
+            assert_eq!(reply, shown, "{line}");
+            codes.extend(reply["code"].as_str().map(str::to_owned));
+        }
+    }
+    assert_eq!(codes, ["unauthorized", "wrong_machine"]);
+    for code in codes {
+        let row = format!("\n| `{code}` |");
+        assert!(
+            usage.contains(&row),
+            "no row for {code} in the table of all codes"
+        );
+    }
+}
