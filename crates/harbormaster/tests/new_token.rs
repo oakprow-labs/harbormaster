@@ -312,8 +312,12 @@ fn files(dir: &Dir) -> BTreeMap<OsString, Vec<u8>> {
 
 /// The refusals that must come before the database: address, list, allowlist and what the
 /// message holds.
-fn starts_without_a_database() -> Vec<(&'static str, Option<String>, Option<&'static str>, &'static str)>
-{
+fn starts_without_a_database() -> Vec<(
+    &'static str,
+    Option<String>,
+    Option<&'static str>,
+    &'static str,
+)> {
     const MESH: &str = "10.255.255.254:0";
     const RANGE: Option<&str> = Some("10.0.0.0/8");
     let twice = format!("pc={HASH},hub={HASH}");
@@ -386,9 +390,8 @@ fn a_list_that_is_not_utf_8_is_refused_without_repeating_it() {
 #[test]
 fn a_mesh_address_needs_tokens() {
     let dir = Dir::new();
-    let out = ended(
-        command(&[&dir.url(), "10.255.255.254:0"]).env("HARBORMASTER_ALLOW", "10.0.0.0/8"),
-    );
+    let out =
+        ended(command(&[&dir.url(), "10.255.255.254:0"]).env("HARBORMASTER_ALLOW", "10.0.0.0/8"));
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(text(&out.stderr).contains("HARBORMASTER_TOKENS"), "{out:?}");
 }
