@@ -5,9 +5,9 @@ use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crewlog::{Db, Error, Store, connect};
+use crewlog::{Db, Error, NewTask, Snapshot, Store, connect};
 use harbormaster::{Access, Server, Tokens, WriterQueue};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -466,6 +466,263 @@ async fn on_postgres_a_caller_without_a_token_changes_nothing() {
     assert_eq!(db.snapshot().await.unwrap(), before);
     let mut client = Client::connect(addr).await;
     assert_eq!(client.ask(&hello(PC)).await["machine"], "pc");
+    let claim = json!({"op":"claim_task","id":"t","owner":"hub/a","expected_version":0});
+    assert_eq!(client.ask(&claim).await["code"], "wrong_machine");
+    assert_eq!(db.snapshot().await.unwrap(), before);
     assert_eq!(client.ask(&write).await, json!({"ok":true}));
     psql(&base, &format!("DROP SCHEMA {schema} CASCADE"));
+}
+
+/// Each request of the server, with every name in it written as `pc/a`, and the fields that
+/// may hold only a name of the token's machine.
+fn requests() -> Vec<(Value, &'static [&'static str])> {
+    let note = |more: Value| {
+        let mut req = json!({"id":"n","ts":1,"author":"pc/a","kind":"k","body":"b"});
+        let fields = more.as_object().unwrap().clone();
+        req.as_object_mut().unwrap().extend(fields);
+        req
+    };
+    let held = |op: &str| json!({"op":op,"id":"held","owner":"pc/a","version":1});
+    let mut renew = held("renew_lease");
+    renew["ttl"] = 900.into();
+    let mut finish = held("finish_task");
+    finish["outcome"] = "done".into();
+    vec![
+        (hello(PC), &[]),
+        (note(json!({"op":"insert_note"})), &["author"]),
+        (
+            note(json!({"op":"insert_note_fenced","task":"held","owner":"pc/a","version":1})),
+            &["author", "owner"],
+        ),
+        (
+            note(json!({"op":"insert_note_on_task","task":"open"})),
+            &["author"],
+        ),
+        (json!({"op":"list_notes","task":"open"}), &[]),
+        (json!({"op":"get_note","id":"n"}), &[]),
+        (json!({"op":"count_notes"}), &[]),
+        (json!({"op":"search_notes","keyword":"b"}), &[]),
+        (json!({"op":"search_notes_pattern","pattern":"b"}), &[]),
+        (json!({"op":"insert_task","id":"new","title":"x"}), &[]),
+        (
+            json!({"op":"create_task","id":"made","title":"x","created_by":"pc/a",
+                "assignee":"hub/a"}),
+            &["created_by"],
+        ),
+        (json!({"op":"get_task","id":"open"}), &[]),
+        (
+            json!({"op":"claim_task","id":"open","owner":"pc/a","expected_version":0}),
+            &["owner"],
+        ),
+        (
+            json!({"op":"claim_task_leased","id":"open","owner":"pc/a","expected_version":0}),
+            &["owner"],
+        ),
+        (renew, &["owner"]),
+        (
+            json!({"op":"reclaim_expired","id":"over","owner":"pc/a","version":1,"ttl":900}),
+            &["owner"],
+        ),
+        (json!({"op":"list_tasks","state":"open"}), &[]),
+        (finish, &["owner"]),
+        (held("release_task"), &["owner"]),
+        (
+            json!({"op":"assign_task","id":"open","assignee":"hub/a","expected_version":0}),
+            &[],
+        ),
+        (
+            json!({"op":"remove_blocker","id":"waits","blocker":"open"}),
+            &[],
+        ),
+        (
+            json!({"op":"cancel_task","id":"open","expected_version":0}),
+            &[],
+        ),
+        (
+            json!({"op":"reopen_task","id":"open","expected_version":0}),
+            &[],
+        ),
+        (json!({"op":"set_repo_limit","repo":"web","limit":1}), &[]),
+        (json!({"op":"list_repos"}), &[]),
+        (json!({"op":"backup"}), &[]),
+    ]
+}
+
+/// The names our own commands write that `field` takes from every machine.
+fn own_commands(field: &str) -> &'static [&'static str] {
+    match field {
+        "created_by" => &["harbormaster", "harbormaster-waker"],
+        "author" => &["harbormaster"],
+        _ => &[],
+    }
+}
+
+/// A board with a task to claim, one that `pc/a` holds, one whose claim has run out and one
+/// that waits.
+async fn board() -> (SocketAddr, Arc<Db>) {
+    let (addr, db) = serve().await;
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(since.as_secs()).unwrap();
+    for id in ["open", "held", "over"] {
+        db.insert_task(id, "x", now).await.unwrap();
+    }
+    for (id, at) in [("held", now), ("over", 0)] {
+        assert!(db.claim_task_leased(id, "pc/a", 0, at, 900).await.unwrap());
+    }
+    let mut waits = NewTask::new("waits", "x", "pc/a");
+    waits.blocked_by = vec!["open".into()];
+    db.create_task(&waits, now).await.unwrap();
+    (addr, db)
+}
+
+/// The first line of the reply to `req` on a new connection with `token`.
+async fn ask_as(addr: SocketAddr, token: &str, req: &Value) -> Value {
+    let mut client = Client::connect(addr).await;
+    client.ask(&hello(token)).await;
+    client.ask(req).await
+}
+
+fn wrong_machine(machine: &str, field: &str) -> Value {
+    json!({"code":"wrong_machine","error":format!(
+        "this token is for the machine {machine}: write `{field}` as {machine}, or as \
+         {machine}/ and a session, for example {machine}/alice"
+    )})
+}
+
+/// A new request fails here until it is in the table, with the fields it writes.
+#[tokio::test]
+async fn every_request_of_the_server_is_in_the_table() {
+    let (addr, _db) = serve().await;
+    let reply = ask_as(addr, PC, &json!({"op":"no_such"})).await;
+    let said = reply["error"].as_str().unwrap();
+    let mut known: Vec<&str> = said.split('`').skip(1).step_by(2).skip(1).collect();
+    let table = requests();
+    let mut listed: Vec<&str> = table
+        .iter()
+        .map(|(r, _)| r["op"].as_str().unwrap())
+        .collect();
+    // Serde may leave an alias out of the names it expects.
+    if !known.contains(&"claim_task_leased") {
+        known.push("claim_task_leased");
+    }
+    known.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, known);
+}
+
+#[tokio::test]
+async fn a_token_writes_under_no_name_but_its_machines() {
+    let (addr, db) = board().await;
+    let before: Snapshot = db.snapshot().await.unwrap();
+    let others = [
+        "",
+        "p",
+        "pc2",
+        "pc2/a",
+        "PC",
+        "PC/a",
+        " pc",
+        "pc ",
+        "pc\\a",
+        "/pc",
+        "hub",
+        "hub/pc",
+        "alice",
+        "harbormaster",
+        "harbormaster/a",
+        "person",
+        "person/a",
+        "harbormaster-waker",
+        "harbormaster-waker/a",
+    ];
+    for (req, fields) in requests() {
+        for field in fields {
+            for name in others {
+                if own_commands(field).contains(&name) {
+                    continue;
+                }
+                let mut req = req.clone();
+                req[*field] = name.into();
+                let reply = ask_as(addr, PC, &req).await;
+                assert_eq!(reply, wrong_machine("pc", field), "{req}");
+            }
+        }
+    }
+    assert_eq!(db.snapshot().await.unwrap(), before);
+}
+
+/// `true` if the server took the request as it is written and did not refuse a name.
+fn name_taken(reply: &Value) -> bool {
+    let bad = reply["error"]
+        .as_str()
+        .is_some_and(|e| e.starts_with("bad request: unknown"));
+    reply["code"] != "wrong_machine" && !bad
+}
+
+#[tokio::test]
+async fn the_machines_name_and_its_sessions_are_taken() {
+    let (addr, _db) = board().await;
+    for (req, fields) in requests() {
+        for field in fields {
+            let names = ["pc", "pc/", "pc/a", "pc/a/b"];
+            for name in names.iter().chain(own_commands(field)) {
+                let mut req = req.clone();
+                req[*field] = (*name).into();
+                let reply = ask_as(addr, PC, &req).await;
+                assert!(name_taken(&reply), "{req}: {reply}");
+            }
+        }
+    }
+}
+
+/// An assignee is not bound, and a request with no name in it is any machine's.
+#[tokio::test]
+async fn requests_that_write_no_name_are_served_as_before() {
+    let (addr, _db) = board().await;
+    for (req, fields) in requests() {
+        if fields.is_empty() {
+            let reply = ask_as(addr, HUB, &req).await;
+            assert!(name_taken(&reply), "{req}: {reply}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_machine_cannot_act_on_a_claim_of_another() {
+    let (addr, db) = board().await;
+    let before = db.snapshot().await.unwrap();
+    for (req, fields) in requests() {
+        if fields == ["owner"] {
+            let reply = ask_as(addr, HUB, &req).await;
+            assert_eq!(reply, wrong_machine("hub", "owner"), "{req}");
+        }
+    }
+    assert_eq!(db.snapshot().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_machine_claims_notes_and_finishes_under_its_own_name() {
+    let (addr, db) = board().await;
+    let mut client = Client::connect(addr).await;
+    client.ask(&hello(HUB)).await;
+    let claim = json!({"op":"claim_task","id":"open","owner":"hub/b","expected_version":0});
+    assert_eq!(client.ask(&claim).await["claimed"], true);
+    let note = json!({"op":"insert_note_fenced","id":"n","ts":1,"author":"hub","kind":"k",
+        "body":"b","task":"open","owner":"hub/b","version":1});
+    assert_eq!(client.ask(&note).await, json!({"written":true}));
+    let finish = json!({"op":"finish_task","id":"open","owner":"hub/b","version":1,
+        "outcome":"done"});
+    assert_eq!(client.ask(&finish).await, json!({"finished":true}));
+    assert_eq!(db.count_notes().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn without_a_list_any_name_is_written() {
+    let db = database().await;
+    let addr = serve_with(Arc::clone(&db), Access::default()).await;
+    let mut client = Client::connect(addr).await;
+    let task = json!({"op":"create_task","id":"t","title":"x","created_by":"alice"});
+    assert_eq!(client.ask(&task).await["created"], true);
+    let claim = json!({"op":"claim_task","id":"t","owner":"person","expected_version":0});
+    assert_eq!(client.ask(&claim).await["claimed"], true);
 }
