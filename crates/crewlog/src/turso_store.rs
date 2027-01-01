@@ -10,6 +10,7 @@ use turso::transaction::{Transaction, TransactionBehavior};
 use turso::{Connection, Database, Row, Value};
 
 use crate::new_mvcc;
+use crate::private;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
@@ -400,14 +401,21 @@ fn claims(row: &Row) -> Result<Claims, turso::Error> {
 impl TursoStore {
     /// Opens (creating if needed) the database at `path`; `:memory:` works too.
     pub async fn open(path: &str) -> Result<Self, Error> {
-        panic_as_corrupt(Self::build(path))
+        let new = path != ":memory:" && new_mvcc::is_new(path);
+        let store = panic_as_corrupt(Self::build(path))
             .await
-            .map_err(|e| cannot_open(path, &e))
+            .map_err(|e| cannot_open(path, &e))?;
+        if new {
+            let [.., wal] = new_mvcc::files(path);
+            private::restrict(&wal);
+        }
+        Ok(store)
     }
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
         if path != ":memory:" {
-            new_mvcc::make_private(path);
+            let [database, ..] = new_mvcc::files(path);
+            private::create(&database);
         }
         Self::from_builder(turso::Builder::new_local(path)).await
     }
@@ -448,11 +456,9 @@ impl TursoStore {
         if path == ":memory:" {
             return Err(Error::Unsupported("MVCC mode on :memory:".into()));
         }
+        let new = new_mvcc::is_new(path);
         new_mvcc::make_if_missing(path).await?;
         let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
-        if !existed {
-            new_mvcc::make_log_private(path);
-        }
         let store = match panic_as_corrupt(Self::build(path)).await {
             Ok(store) => store,
             Err(turso::Error::Corrupt(said)) if new_mvcc::holds_nothing(path) => {
@@ -465,16 +471,22 @@ impl TursoStore {
             }
             Err(e) => return Err(cannot_open(path, &e)),
         };
+        let [_, log, _, wal] = new_mvcc::files(path);
         let mode = store.journal_mode().await?;
-        if mode == "mvcc" {
-            return Ok(store);
+        if mode != "mvcc" {
+            if existed {
+                return Err(Error::Config(format!(
+                    "{path} was created without MVCC (journal mode {mode:?}); it is never switched"
+                )));
+            }
+            private::create(&log);
+            store.journal_mode_set("mvcc").await?;
         }
-        if existed {
-            return Err(Error::Config(format!(
-                "{path} was created without MVCC (journal mode {mode:?}); it is never switched"
-            )));
+        // Not sooner: until the mode is set, the log may turn out to be in use.
+        if new {
+            private::restrict(&log);
+            private::restrict(&wal);
         }
-        store.journal_mode_set("mvcc").await?;
         Ok(store)
     }
 

@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::{Error, TursoStore, private};
+use crate::{Error, TursoStore};
 
 /// About 10 seconds; making a database takes a few flushes to the disk.
 const LOCK_ATTEMPTS: u32 = 1000;
@@ -56,34 +56,9 @@ fn is_at_most(bytes: u64, file: &Path) -> bool {
     }
 }
 
-/// Whether `file` is there and holds nothing.
-fn is_empty(file: &Path) -> bool {
-    fs::metadata(file).is_ok_and(|metadata| metadata.len() == 0)
-}
-
-/// Makes the database at `path` for its owner alone where it is new, and then its WAL.
-/// A file that holds no page has no database in it yet, so the WAL beside it is new too.
-pub(crate) fn make_private(path: &str) {
-    let [database, _, _, wal] = files(path);
-    // Read before the database: Turso writes the first page before it fills the WAL, so
-    // no running server has a WAL with data beside an empty database.
-    let left_over = !is_at_most(0, &wal);
-    if private::create(&database) || is_empty(&database) {
-        // Turso drops such a WAL and makes it again with the usual mode.
-        if left_over {
-            private::empty(&wal);
-        } else {
-            private::create_or_restrict(&wal);
-        }
-    }
-}
-
-/// Makes the MVCC log of an empty database file for its owner alone.
-pub(crate) fn make_log_private(path: &str) {
-    let [database, log, ..] = files(path);
-    if is_empty(&database) {
-        private::create_or_restrict(&log);
-    }
+/// Whether the database at `path` is missing or an empty file, so that its logs are new too.
+pub(crate) fn is_new(path: &str) -> bool {
+    is_at_most(0, &files(path)[0])
 }
 
 fn cannot_make(database: &Path, why: impl Display) -> Error {
@@ -222,14 +197,6 @@ async fn make(
         .and_then(|file| file.sync_all())
         .map_err(|e| failed(database, file, &e))?;
 
-    // Only a new database gets here, so the logs that Turso will use for it are new too.
-    // A name that is taken, by a link loop too, is not a new database.
-    if let [log, _, wal] = logs
-        && database.symlink_metadata().is_err()
-    {
-        private::create_or_restrict(log);
-        private::create_or_restrict(wal);
-    }
     // A rename would replace a file that another program has made here in the meantime.
     if let Err(e) = fs::hard_link(file, database)
         && e.kind() != ErrorKind::AlreadyExists
