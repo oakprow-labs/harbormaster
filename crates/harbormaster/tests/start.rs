@@ -9,7 +9,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crewlog::{Db, Note, Store, connect};
+use crewlog::{Db, Note, Store, TursoStore, connect};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_harbormaster");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -372,6 +372,28 @@ mod modes {
                 let url = format!("{}{query}", folder.url());
                 write_and_look(&url, || assert_private(&folder, logs));
             }
+        }
+    }
+
+    /// The first start was cut off after the database had its name and before the modes of
+    /// its logs were set. The database has its header by then, but no table.
+    #[tokio::test]
+    async fn the_start_after_one_that_was_cut_off_makes_the_logs_private() {
+        for (tag, empty_file) in [("mode-cut", false), ("mode-cut-empty", true)] {
+            let folder = Folder::new(tag);
+            let database = folder.database();
+            if empty_file {
+                std::fs::write(&database, "").unwrap();
+            }
+            let store = TursoStore::open_mvcc(database.to_str().unwrap()).await;
+            drop(store.unwrap());
+            assert!(size(&database) > 0, "{tag}: the database has no header");
+            let logs = ["crew.db-log", "crew.db-wal"];
+            for log in logs {
+                set_permissions(folder.0.join(log), Permissions::from_mode(0o644)).unwrap();
+            }
+            let url = format!("{}?mvcc", folder.url());
+            write_and_look(&url, || assert_private(&folder, &logs));
         }
     }
 
