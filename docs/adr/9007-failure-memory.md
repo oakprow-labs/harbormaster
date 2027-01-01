@@ -84,7 +84,7 @@ Requests, tools and commands:
 - Agent tools `failure_report`, `failure_list`, `failure_get`, `lesson_propose`.
 - In Rust, `crewlog` and the client: `Failure`, `FailureFile`, `FailureFilter`, `FailureEvent`, `Lesson`, `LessonFilter`; the client has a method for each request.
 - In `crewlog` only: the store methods under Breaks, `check_failure`, `check_failure_event`, `check_lesson`, `MAX_FAILURE_SUMMARY_BYTES`, `MAX_FAILURE_FILES`, `MAX_EVENT_RESULT_BYTES`, `MAX_LESSON_TEXT_BYTES`, `MAX_LESSON_LINES`, `MAX_LESSON_PATHS`, `OWN_FAILURE_PREFIX`, `FAILURE_EVENTS` and `LESSON_STATES`. The last two are slices, so a further word breaks no caller that names their type.
-- A list of failures has 20, at most 200, and the tool shows at most 64 KiB. Rejected: the whole table.
+- A list of failures or of lessons has 20, at most 200, and the tool shows at most 64 KiB. Rejected: the whole table.
 - `reject-result <address> <task> <summary>` records a failure of the kind `rejected` by `person`. It works on a task that is not finished too, does not reopen the task, and records again each time it is run. Rejected: refusing an unfinished task.
 
 Lessons at a claim:
@@ -93,7 +93,7 @@ Lessons at a claim:
 - `harbormaster-mcp` shows the first 3 of a repo, in the order of the file, in `lessons` of the claim's reply, with `about` and `shown`. Rejected: all of them.
 - `show_lessons` counts a lesson as shown, so anyone can raise that count. Nothing decides by it. Rejected: a count that only some callers can raise, which needs a login.
 - Whoever can write the file or its directory can approve. The server refuses a file that everyone may write, on Linux and macOS. It does not look at a group's right or the directory, and on Windows it checks none of this.
-- In Rust: `lessons::read`, `lessons::Approval`, `lessons::MAX_BYTES` and `Server::with_lessons_file`.
+- In the `harbormaster` library: `lessons::read`, `lessons::Approval`, `lessons::MAX_BYTES`, `Server::with_lessons_file`; in `WriterQueue` `insert_failure`, `insert_failure_event`, `insert_lesson` and `count_lesson_shown`; in `backup::Error` `FailureCount`, `FailureEventCount` and `LessonCount`.
 
 ## Breaks
 
