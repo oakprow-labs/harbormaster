@@ -1456,7 +1456,11 @@ async fn a_refusal_says_who_holds_a_task_that_was_taken_over() {
     claimed_for(&mut m, &id, "pc/b", 600).await;
     for name in CLAIM_TOOLS {
         let why = why_not(&mut m, name, &id, "pc/a", 1).await;
-        assert_eq!(why, format!("{id} is now held by pc/b at version 2"), "{name}");
+        assert_eq!(
+            why,
+            format!("{id} is now held by pc/b at version 2"),
+            "{name}"
+        );
     }
 }
 

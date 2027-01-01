@@ -241,7 +241,9 @@ async fn a_peer_that_stops_half_way_through_a_reply_fails_the_call_and_the_next_
 
 #[tokio::test]
 async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
-    let claim = json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60});
+    let claim = json!({"id": "t1", "owner": "pc/a", "ttl_seconds": 60});
+    let renew = json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60});
+    let held = json!({"id": "t1", "owner": "pc/a", "version": 1});
     let cases = [
         ("note_get", json!({"id": "n1"}), false),
         ("note_search", json!({"keyword": "k"}), false),
@@ -263,11 +265,11 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
             json!({"title": "x", "created_by": "pc/a"}),
             true,
         ),
-        ("task_claim", claim.clone(), true),
-        ("task_renew", claim.clone(), true),
-        ("task_done", claim.clone(), true),
-        ("task_fail", claim.clone(), true),
-        ("task_release", claim, true),
+        ("task_claim", claim, true),
+        ("task_renew", renew, true),
+        ("task_done", held.clone(), true),
+        ("task_fail", held.clone(), true),
+        ("task_release", held, true),
         (
             "task_assign",
             json!({"id": "t1", "assignee": "box", "expected_version": 1}),
@@ -820,11 +822,7 @@ async fn a_connection_closed_while_idle_is_reopened_before_anything_is_sent() {
 #[tokio::test]
 async fn a_write_is_not_repeated_when_the_server_closes_as_it_is_sent() {
     let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
-    let (addr, seen) = scripted(vec![
-        vec![line(NOTE), HANGS_UP.into()],
-        vec![line(NOTE)],
-    ])
-    .await;
+    let (addr, seen) = scripted(vec![vec![line(NOTE), HANGS_UP.into()], vec![line(NOTE)]]).await;
     let mut m = McpServer::connect(addr).await.unwrap();
     assert!(read_note(&mut m).await.unwrap().contains("hello"));
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -854,7 +852,11 @@ async fn a_renewal_and_a_finish_stand_when_the_notes_cannot_be_read() {
             json!({"state": "done", "notes": null}),
         ),
     ] {
-        for failure in [HANGS_UP.to_owned(), line(r#"{"error":"bad request"}"#), FROZEN.into()] {
+        for failure in [
+            HANGS_UP.to_owned(),
+            line(r#"{"error":"bad request"}"#),
+            FROZEN.into(),
+        ] {
             let frozen = failure == FROZEN;
             let (addr, seen) = scripted(vec![vec![line(reply), failure]]).await;
             let mut m = McpServer::connect(addr).await.unwrap();
