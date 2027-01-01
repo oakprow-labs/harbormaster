@@ -1,17 +1,23 @@
 //! The backup file: a whole board as text, one JSON object on each line, the same for
 //! every database (ADR 0063).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Read};
 use std::iter;
 
-use crewlog::{Note, SCHEMA_NUMBER, Snapshot, Task};
+use crewlog::{Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Task, TaskEnd};
 use serde::{Deserialize, Serialize};
 
 /// The number in the first line. A file with another number is refused.
 const FORMAT: i64 = 1;
 /// The schema number from which there are backups (ADR 0062).
 const FIRST_SCHEMA: i64 = 2;
+/// The schema number from which a board has limits (ADR 0066).
+const LIMITS_SCHEMA: i64 = 3;
+/// The schema number from which a task can have blockers (ADR 0067).
+const LINKS_SCHEMA: i64 = 4;
+/// The schema number from which a board has records of ended tasks (ADR 0068).
+const ENDS_SCHEMA: i64 = 6;
 /// The highest version of a task in a file: 2^53, as far as every reader of JSON counts
 /// exactly. Above the highest number the databases know there is no next claim. A restore
 /// makes a version of `taken_at` in milliseconds, so that has a limit too.
@@ -26,6 +32,8 @@ enum Line {
     Backup(Header),
     Task(TaskRow),
     Note(NoteRow),
+    RepoLimit(RepoLimitRow),
+    TaskEnd(TaskEndRow),
     End(End),
 }
 
@@ -55,6 +63,9 @@ struct TaskRow {
     created_at: Option<i64>,
     updated_at: Option<i64>,
     brief: Option<String>,
+    /// The ids of its blockers. The snapshot has them in `links`.
+    #[serde(default)]
+    blocked_by: Vec<String>,
 }
 
 /// As for `TaskRow`, a column that is added later must have a default.
@@ -72,14 +83,37 @@ struct NoteRow {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RepoLimitRow {
+    repo: String,
+    max_claims: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskEndRow {
+    task: String,
+    version: i64,
+    state: String,
+    owner: Option<String>,
+    ended_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct End {
     tasks: usize,
     notes: usize,
+    /// Files with schema 2 do not have it: there were no limits.
+    #[serde(default)]
+    repo_limits: usize,
+    /// Files with a schema below 6 do not have it: nothing was reopened.
+    #[serde(default)]
+    task_ends: usize,
     checksum: String,
 }
 
-impl From<&Task> for TaskRow {
-    fn from(t: &Task) -> Self {
+impl TaskRow {
+    fn new(t: &Task, blocked_by: Vec<String>) -> Self {
         Self {
             id: t.id.clone(),
             title: t.title.clone(),
@@ -93,6 +127,7 @@ impl From<&Task> for TaskRow {
             created_at: t.created_at,
             updated_at: t.updated_at,
             brief: t.brief.clone(),
+            blocked_by,
         }
     }
 }
@@ -137,6 +172,42 @@ impl From<NoteRow> for Note {
     }
 }
 
+impl From<&RepoLimit> for RepoLimitRow {
+    fn from(l: &RepoLimit) -> Self {
+        Self {
+            repo: l.repo.clone(),
+            max_claims: l.max_claims,
+        }
+    }
+}
+
+impl From<RepoLimitRow> for RepoLimit {
+    fn from(row: RepoLimitRow) -> Self {
+        Self::new(row.repo, row.max_claims)
+    }
+}
+
+impl From<&TaskEnd> for TaskEndRow {
+    fn from(e: &TaskEnd) -> Self {
+        Self {
+            task: e.task.clone(),
+            version: e.version,
+            state: e.state.clone(),
+            owner: e.owner.clone(),
+            ended_at: e.ended_at,
+        }
+    }
+}
+
+impl From<TaskEndRow> for TaskEnd {
+    fn from(row: TaskEndRow) -> Self {
+        let mut e = TaskEnd::new(row.task, row.version, row.state);
+        e.owner = row.owner;
+        e.ended_at = row.ended_at;
+        e
+    }
+}
+
 /// 64-bit FNV-1a. It finds damage; it does not stop someone who wants to deceive.
 struct Checksum(u64);
 
@@ -157,7 +228,8 @@ impl Checksum {
 }
 
 /// The lines of the file, each with its newline. `taken_at` is the time of the snapshot
-/// in Unix seconds.
+/// in Unix seconds. A link is in the line of the task that waits, so one that is left of a
+/// task without a row is not in the file.
 pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Result<String>> {
     let header = Line::Backup(Header {
         format: FORMAT,
@@ -165,9 +237,24 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
         made_by: VERSION.into(),
         taken_at,
     });
-    let tasks = snapshot.tasks.iter().map(|t| Line::Task(t.into()));
+    let mut blockers: HashMap<_, Vec<_>> = HashMap::new();
+    for link in &snapshot.links {
+        let of_task = blockers.entry(link.task.as_str()).or_default();
+        of_task.push(link.blocker.clone());
+    }
+    let tasks = snapshot.tasks.iter().map(move |t| {
+        let blocked_by = blockers.remove(t.id.as_str()).unwrap_or_default();
+        Line::Task(TaskRow::new(t, blocked_by))
+    });
     let notes = snapshot.notes.iter().map(|n| Line::Note(n.into()));
-    let mut before_end = iter::once(header).chain(tasks).chain(notes);
+    let limits = snapshot.repo_limits.iter();
+    let limits = limits.map(|l| Line::RepoLimit(l.into()));
+    let ends = snapshot.task_ends.iter().map(|e| Line::TaskEnd(e.into()));
+    let mut before_end = iter::once(header)
+        .chain(tasks)
+        .chain(notes)
+        .chain(limits)
+        .chain(ends);
     let mut sum = Checksum::new();
     let mut ended = false;
     iter::from_fn(move || {
@@ -179,6 +266,8 @@ pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Res
                 Line::End(End {
                     tasks: snapshot.tasks.len(),
                     notes: snapshot.notes.len(),
+                    repo_limits: snapshot.repo_limits.len(),
+                    task_ends: snapshot.task_ends.len(),
                     checksum: sum.hex(),
                 })
             }
@@ -228,6 +317,10 @@ pub enum Error {
         stated: (usize, usize),
         found: (usize, usize),
     },
+    /// The last line gives another number of limits than the file has.
+    RepoLimitCount { stated: usize, found: usize },
+    /// The last line gives another number of records of ended tasks than the file has.
+    TaskEndCount { stated: usize, found: usize },
     /// The contents were changed after the file was written.
     Checksum,
     /// Something follows the last line of the backup.
@@ -266,6 +359,14 @@ impl std::fmt::Display for Error {
                 f,
                 "the backup should have {} tasks and {} notes, but has {} and {}",
                 stated.0, stated.1, found.0, found.1
+            ),
+            Self::RepoLimitCount { stated, found } => write!(
+                f,
+                "the backup should have {stated} repo limits, but has {found}"
+            ),
+            Self::TaskEndCount { stated, found } => write!(
+                f,
+                "the backup should have {stated} records of ended tasks, but has {found}"
             ),
             Self::Checksum => {
                 f.write_str("the backup is damaged: its contents do not match its checksum")
@@ -341,6 +442,18 @@ fn too_high(line: usize, field: &str) -> Error {
     }
 }
 
+/// The error is what is wrong with them.
+fn check_blockers(blocked_by: &[String], schema: i64) -> Result<(), String> {
+    if schema < LINKS_SCHEMA && !blocked_by.is_empty() {
+        return Err(format!("a board with schema {schema} has no `blocked_by`"));
+    }
+    let mut seen = HashSet::new();
+    match blocked_by.iter().find(|id| !seen.insert(*id)) {
+        Some(id) => Err(format!("`blocked_by` has {id:?} twice")),
+        None => Ok(()),
+    }
+}
+
 /// Reads a whole backup file and checks it. Nothing of a file that fails a check is
 /// returned.
 pub fn read(input: impl BufRead) -> Result<Backup, Error> {
@@ -377,6 +490,8 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let mut snapshot = Snapshot::default();
     let mut task_ids = HashSet::new();
     let mut note_ids = HashSet::new();
+    let mut limited = HashSet::new();
+    let mut ended = HashSet::new();
     let mut sum = Checksum::new();
     let mut number = 1;
     let end = loop {
@@ -390,16 +505,23 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                     reason: "a second `backup` line".into(),
                 });
             }
-            Line::Task(row) => {
+            Line::Task(mut row) => {
                 if row.version > MAX_VERSION {
                     return Err(too_high(number, "version"));
                 }
+                let blocked_by = std::mem::take(&mut row.blocked_by);
+                check_blockers(&blocked_by, header.schema).map_err(|reason| Error::BadLine {
+                    line: number,
+                    reason,
+                })?;
                 if !task_ids.insert(row.id.clone()) {
                     return Err(Error::RepeatedId {
                         line: number,
                         id: row.id,
                     });
                 }
+                let links = blocked_by.into_iter().map(|b| Link::new(&row.id, b));
+                snapshot.links.extend(links);
                 snapshot.tasks.push(row.into());
             }
             Line::Note(row) => {
@@ -411,6 +533,48 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
                 }
                 snapshot.notes.push(row.into());
             }
+            Line::RepoLimit(_) if header.schema < LIMITS_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `repo_limit`", header.schema),
+                });
+            }
+            Line::RepoLimit(row) if row.max_claims < 0 => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("`max_claims` must be 0 or more, not {}", row.max_claims),
+                });
+            }
+            Line::RepoLimit(row) => {
+                if !limited.insert(row.repo.clone()) {
+                    return Err(Error::BadLine {
+                        line: number,
+                        reason: format!("a second limit for the repo {:?}", row.repo),
+                    });
+                }
+                snapshot.repo_limits.push(row.into());
+            }
+            Line::TaskEnd(_) if header.schema < ENDS_SCHEMA => {
+                return Err(Error::BadLine {
+                    line: number,
+                    reason: format!("a board with schema {} has no `task_end`", header.schema),
+                });
+            }
+            Line::TaskEnd(row) if row.version > MAX_VERSION => {
+                return Err(too_high(number, "version"));
+            }
+            Line::TaskEnd(row) => {
+                if !ended.insert((row.task.clone(), row.version)) {
+                    return Err(Error::BadLine {
+                        line: number,
+                        reason: format!(
+                            "a second `task_end` for the task {:?} at version {}",
+                            row.task, row.version
+                        ),
+                    });
+                }
+                snapshot.task_ends.push(row.into());
+            }
             Line::End(end) => break end,
         }
     };
@@ -419,6 +583,14 @@ fn read_up_to(newest: i64, mut input: impl BufRead) -> Result<Backup, Error> {
     let found = (snapshot.tasks.len(), snapshot.notes.len());
     if stated != found {
         return Err(Error::Count { stated, found });
+    }
+    let (stated, found) = (end.repo_limits, snapshot.repo_limits.len());
+    if stated != found {
+        return Err(Error::RepoLimitCount { stated, found });
+    }
+    let (stated, found) = (end.task_ends, snapshot.task_ends.len());
+    if stated != found {
+        return Err(Error::TaskEndCount { stated, found });
     }
     if end.checksum != sum.hex() {
         return Err(Error::Checksum);

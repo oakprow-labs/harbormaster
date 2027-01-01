@@ -1,8 +1,11 @@
 mod commands;
+mod hint;
+mod repos;
 #[cfg(unix)]
 mod signal_mask;
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,25 +17,46 @@ use harbormaster::{Access, Server, WriterQueue};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster backup <127.0.0.1:port> <new-file>
-       harbormaster restore <file> <database-url>";
+       harbormaster restore <file> <database-url>
+       harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
+       harbormaster list-repos <127.0.0.1:port>";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args[..] {
-        ["backup", addr, file] => block_on(commands::backup(addr, Path::new(file))),
-        ["restore", file, url] => block_on(commands::restore(Path::new(file), url)),
-        ["backup" | "restore", ..] | [] | [_] => {
-            eprintln!("{USAGE}");
-            std::process::exit(2);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    // File arguments may be any bytes the OS accepts; everything else must be UTF-8.
+    let text = |at: usize| args[at].to_str().unwrap_or_else(|| exit_with_usage());
+    match words[..] {
+        ["backup", _, _] => block_on(commands::backup(text(1), Path::new(&args[2]))),
+        ["restore", _, _] => block_on(commands::restore(Path::new(&args[1]), text(2))),
+        ["set-repo-limit", _, _, _] => {
+            let (addr, repo, limit) = (text(1), text(2), text(3));
+            match repos::limit(limit) {
+                Ok(limit) => block_on(repos::set_limit(addr, repo, limit)),
+                Err(e) => {
+                    commands::warn(&e);
+                    exit_with_usage()
+                }
+            }
         }
-        [url, addr, ..] => {
+        ["list-repos", _] => block_on(repos::list(text(1))),
+        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] | [_, _, _, ..] => {
+            exit_with_usage()
+        }
+        [_, _] => {
+            let (url, addr) = (text(0), text(1));
             // The runtime starts threads, and each of them must hold the signals back too.
             #[cfg(unix)]
             signal_mask::block().unwrap_or_else(|e| fail(&e));
             block_on(async { Ok(run(url, addr).await?) });
         }
     }
+}
+
+fn exit_with_usage() -> ! {
+    let _ = writeln!(std::io::stderr(), "{USAGE}");
+    std::process::exit(2);
 }
 
 fn block_on(work: impl Future<Output = Result<(), Box<dyn Error>>>) {
@@ -104,7 +128,11 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let queue = WriterQueue::new(Arc::clone(&db));
     let writer = queue.clone();
     let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
-    eprintln!("harbormaster listening on {}", server.local_addr());
+    let _ = writeln!(
+        std::io::stderr(),
+        "harbormaster listening on {}",
+        server.local_addr()
+    );
     let writer_stopped = {
         let mut serving = std::pin::pin!(server.serve());
         tokio::select! {

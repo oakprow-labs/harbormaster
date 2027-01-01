@@ -120,3 +120,15 @@ Revisit:
 - Give the claims a counter of their own, if restored boards need the "passed around" badge. It is a new column and a new schema number; files from before it can still be read.
 
 Edit (2026-12-24): a new `?mvcc` file is now made under `board.db.unfinished.*` in `<path>.restoring` first ([ADR 0084](0084-new-mvcc-database-under-another-name.md)), and the next restore clears those files too. That step needs a hard link and has no rename in its place, so on a file system without hard links `restore` into a new `?mvcc` file fails. A plain Turso file still gets the rename.
+
+Edit (2026-12-24): a board also has the limits of its repos, with schema number 3 ([ADR 0066](0066-a-repo-can-limit-its-claims.md)). They are `repo_limit` lines after the notes, in byte order of the repo, and `end` counts them as `repo_limits`. Files with schema 2 have neither and are still read; one with a `repo_limit` line is refused. `0.2.0-alpha.2` refuses a file with schema 3. A database that has only limits is not empty, so nothing is restored into it.
+
+Edit (2026-12-24): the version also rises when a task is assigned ([ADR 0065](0065-a-task-for-someone-is-kept-for-them.md)). So the dashboard now reads it as how often a task was changed, not how often it was claimed or released. For a raised version it still says "not known".
+
+Edit (2026-12-24): a board also has the links between its tasks, with schema number 4 ([ADR 0067](0067-a-task-can-wait-for-other-tasks.md)). In the file each task line has `blocked_by`, the ids of the tasks it waits for. Files with schema 2 and 3 do not have it and are still read; one that names a blocker is refused. `0.2.0-alpha.2` refuses a file with schema 4. A database that has only links is not empty, so nothing is restored into it. A link of a task whose row was deleted by hand has no line, so it is not in the file.
+
+Edit (2026-12-25): with schema number 5 a task can be `cancelled` ([ADR 0068](0068-a-task-can-be-cancelled.md)). The file has no new kind of line for it: the word is in the `state` of a task line. A build that does not know number 5, `0.2.0-alpha.2` among them, refuses a file with schema 5.
+
+Edit (2026-12-25): a restore now raises the version of every task that is not `done`, because a `failed` task can be reopened and claimed again ([ADR 0068](0068-a-task-can-be-cancelled.md)). With schema number 6 the file also has a `task_end` line for each record of an ended task, after the `repo_limit` lines, and `end` counts them as `task_ends`. Files with an older schema have none and are still read; one with such a line is refused. A database that has only records is not empty.
+
+Edit (2026-12-29): where the path is a link that leads to a database, or to where one is to be, `<path>` in `<path>.restoring` is the place the link leads to, so the directory and its lock lie beside the database and not beside the link.

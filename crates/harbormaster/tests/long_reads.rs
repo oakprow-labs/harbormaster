@@ -134,7 +134,7 @@ fn a_list_is_one_line_whatever_its_length() {
 
     let task = |id: &str| {
         format!(
-            "{{\"assignee\":null,\"created_at\":null,\"created_by\":null,\"id\":\"{id}\",\
+            "{{\"assignee\":null,\"blocked_by\":[],\"created_at\":null,\"created_by\":null,\"id\":\"{id}\",\
              \"lease_until\":null,\"owner\":null,\"repo\":null,\"state\":\"open\",\
              \"title\":\"work \\\"now\\\"\",\"updated_at\":null,\"version\":1}}"
         )
@@ -163,4 +163,33 @@ fn a_list_is_one_line_whatever_its_length() {
         text(json!({"op":"search_notes_pattern","pattern":"line%"})),
         notes
     );
+}
+
+/// A client that asks for a long list and reads none of it does not hold up others.
+#[test]
+fn a_slow_reader_of_a_long_list_does_not_hold_up_others() {
+    let mut board = Snapshot::default();
+    board.tasks.push(Task::new("t", "work"));
+    for i in 0..32 {
+        let mut note = Note::new(format!("n{i}"), 0, "ann", "k", "a".repeat(256 << 10));
+        note.task = Some("t".into());
+        board.notes.push(note);
+    }
+    let (_folder, addr) = serve("slow-list", "", &board);
+    let mut slow = Client::new(addr);
+    slow.send(&json!({"op":"list_notes","task":"t"}));
+    // The server has begun to write the list once its first bytes are here.
+    slow.0.fill_buf().unwrap();
+
+    let mut other = Client::new(addr);
+    for i in 0..20 {
+        let task = other.ask(&json!({"op":"get_task","id":"t"}));
+        assert_eq!(task["task"]["title"], "work", "{task}");
+        let note = json!({"op":"insert_note_on_task","id":format!("s{i}"),"ts":0,
+            "author":"bob","kind":"k","body":"b","task":"t"});
+        assert_eq!(other.ask(&note), json!({"ok":true}));
+        assert_eq!(other.ask(&json!({"op":"count_notes"}))["count"], i + 33);
+        let tasks = other.ask(&json!({"op":"list_tasks"}));
+        assert_eq!(tasks["tasks"][0]["id"], "t", "{tasks}");
+    }
 }

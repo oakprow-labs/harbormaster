@@ -15,6 +15,11 @@ enum Job {
     Reclaim(String, String, i64, i64, i64, Reply<bool>),
     Finish(String, String, i64, i64, String, Reply<bool>),
     Release(String, String, i64, i64, Reply<bool>),
+    Assign(String, Option<String>, i64, i64, Reply<bool>),
+    Cancel(String, i64, i64, Reply<bool>),
+    Reopen(String, i64, i64, Reply<bool>),
+    RemoveBlocker(String, String, Reply<bool>),
+    RepoLimit(String, Option<i64>, Reply<()>),
     FencedNote(Note, String, String, i64, i64, Reply<bool>),
     NoteOnTask(Note, String, i64, Reply<()>),
     #[cfg(test)]
@@ -25,6 +30,9 @@ enum Job {
 /// single writer (ADR 0002, point 6). Reads go straight to the store. The task stops
 /// if the store can no longer hold its database (ADR 0058), also because a newer
 /// version has upgraded it (ADR 0059).
+///
+/// A write whose future is dropped while it waits in the queue is not made. One that has
+/// begun runs to its end, so after a time limit read the task or note to see which it was.
 #[derive(Clone)]
 pub struct WriterQueue {
     tx: mpsc::Sender<Job>,
@@ -35,8 +43,13 @@ fn closed() -> Error {
     Error::Backend("the writer queue has stopped".into())
 }
 
-/// Sends a write's result back. False if this server must not write any more.
-fn answer<T>(reply: Reply<T>, result: Result<T, Error>) -> bool {
+/// Runs a write and sends its result back, or skips it if its caller has stopped waiting
+/// already. False if this server must not write any more.
+async fn answer<T>(reply: Reply<T>, write: impl Future<Output = Result<T, Error>>) -> bool {
+    if reply.is_closed() {
+        return true;
+    }
+    let result = write.await;
     let kept = match &result {
         Err(e @ (Error::NotHeld(_) | Error::Unsupported(_))) => {
             let _ = writeln!(std::io::stderr(), "harbormaster: {e}");
@@ -55,34 +68,44 @@ impl WriterQueue {
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
                 let kept = match job {
-                    Job::InsertNote(n, now, r) => answer(r, worker.insert_note(&n, now).await),
+                    Job::InsertNote(n, now, r) => answer(r, worker.insert_note(&n, now)).await,
                     Job::InsertTask(id, title, now, r) => {
-                        answer(r, worker.insert_task(&id, &title, now).await)
+                        answer(r, worker.insert_task(&id, &title, now)).await
                     }
                     Job::CreateTask(task, now, r) => {
-                        answer(r, worker.create_task(&task, now).await)
+                        answer(r, worker.create_task(&task, now)).await
                     }
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
-                        answer(r, worker.claim_task_leased(&id, &owner, v, now, ttl).await)
+                        answer(r, worker.claim_task_leased(&id, &owner, v, now, ttl)).await
                     }
                     Job::RenewLease(id, owner, v, now, ttl, r) => {
-                        answer(r, worker.renew_lease(&id, &owner, v, now, ttl).await)
+                        answer(r, worker.renew_lease(&id, &owner, v, now, ttl)).await
                     }
                     Job::Reclaim(id, owner, v, now, ttl, r) => {
-                        answer(r, worker.reclaim_expired(&id, &owner, v, now, ttl).await)
+                        answer(r, worker.reclaim_expired(&id, &owner, v, now, ttl)).await
                     }
                     Job::Finish(id, owner, v, now, outcome, r) => {
-                        answer(r, worker.finish_task(&id, &owner, v, now, &outcome).await)
+                        answer(r, worker.finish_task(&id, &owner, v, now, &outcome)).await
                     }
                     Job::Release(id, owner, v, now, r) => {
-                        answer(r, worker.release_task(&id, &owner, v, now).await)
+                        answer(r, worker.release_task(&id, &owner, v, now)).await
                     }
-                    Job::FencedNote(n, task, owner, v, now, r) => answer(
-                        r,
-                        worker.insert_note_fenced(&n, &task, &owner, v, now).await,
-                    ),
+                    Job::Assign(id, to, v, now, r) => {
+                        answer(r, worker.assign_task(&id, to.as_deref(), v, now)).await
+                    }
+                    Job::Cancel(id, v, now, r) => answer(r, worker.cancel_task(&id, v, now)).await,
+                    Job::Reopen(id, v, now, r) => answer(r, worker.reopen_task(&id, v, now)).await,
+                    Job::RemoveBlocker(id, blocker, r) => {
+                        answer(r, worker.remove_blocker(&id, &blocker)).await
+                    }
+                    Job::RepoLimit(repo, limit, r) => {
+                        answer(r, worker.set_repo_limit(&repo, limit)).await
+                    }
+                    Job::FencedNote(n, task, owner, v, now, r) => {
+                        answer(r, worker.insert_note_fenced(&n, &task, &owner, v, now)).await
+                    }
                     Job::NoteOnTask(n, task, now, r) => {
-                        answer(r, worker.insert_note_on_task(&n, &task, now).await)
+                        answer(r, worker.insert_note_on_task(&n, &task, now)).await
                     }
                     #[cfg(test)]
                     Job::Crash(when) => {
@@ -118,6 +141,13 @@ impl WriterQueue {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.tx.max_capacity() - self.tx.capacity()
+    }
+
+    /// Writes go where they went before, and reads go to `store`.
+    #[cfg(test)]
+    pub(crate) fn reading(self, store: Db) -> Self {
+        let store = Arc::new(store);
+        Self { store, ..self }
     }
 
     pub fn store(&self) -> &Db {
@@ -217,6 +247,55 @@ impl WriterQueue {
         now: i64,
     ) -> Result<bool, Error> {
         self.submit(|r| Job::Release(id.to_owned(), owner.to_owned(), version, now, r))
+            .await
+    }
+
+    pub async fn assign_task(
+        &self,
+        id: &str,
+        assignee: Option<&str>,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| {
+            Job::Assign(
+                id.to_owned(),
+                assignee.map(str::to_owned),
+                expected_version,
+                now,
+                r,
+            )
+        })
+        .await
+    }
+
+    pub async fn cancel_task(
+        &self,
+        id: &str,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| Job::Cancel(id.to_owned(), expected_version, now, r))
+            .await
+    }
+
+    pub async fn reopen_task(
+        &self,
+        id: &str,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<bool, Error> {
+        self.submit(|r| Job::Reopen(id.to_owned(), expected_version, now, r))
+            .await
+    }
+
+    pub async fn remove_blocker(&self, id: &str, blocker: &str) -> Result<bool, Error> {
+        self.submit(|r| Job::RemoveBlocker(id.to_owned(), blocker.to_owned(), r))
+            .await
+    }
+
+    pub async fn set_repo_limit(&self, repo: &str, limit: Option<i64>) -> Result<(), Error> {
+        self.submit(|r| Job::RepoLimit(repo.to_owned(), limit, r))
             .await
     }
 

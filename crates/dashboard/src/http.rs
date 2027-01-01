@@ -86,7 +86,11 @@ impl Content {
 /// another site learns nothing about this one.
 pub fn parse(bytes: &[u8], listen: IpAddr) -> Result<Option<Request>, Status> {
     let end = bytes.windows(4).position(|w| w == b"\r\n\r\n");
-    if has_bare_newline(&bytes[..end.unwrap_or(bytes.len())]) {
+    let checked = match end {
+        Some(end) => &bytes[..end + 4],
+        None => bytes,
+    };
+    if has_bare_line_break(checked) {
         return Err(Status::BadRequest);
     }
     let Some(end) = end else {
@@ -193,8 +197,13 @@ pub fn response_head(status: Status, content: Content, length: usize) -> String 
     )
 }
 
-fn has_bare_newline(bytes: &[u8]) -> bool {
-    bytes.first() == Some(&b'\n') || bytes.windows(2).any(|w| w[0] != b'\r' && w[1] == b'\n')
+fn has_bare_line_break(bytes: &[u8]) -> bool {
+    bytes.iter().enumerate().any(|(i, &byte)| match byte {
+        b'\n' => i == 0 || bytes[i - 1] != b'\r',
+        // A final '\r' may still be completed by '\n' in the next read.
+        b'\r' => matches!(bytes.get(i + 1), Some(next) if *next != b'\n'),
+        _ => false,
+    })
 }
 
 /// A `token` of RFC 9110, section 5.6.2.

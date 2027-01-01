@@ -1,14 +1,29 @@
 # Releasing
 
-How a version of `crewlog`, `harbormaster`, `harbormaster-client` and `harbormaster-mcp` gets to crates.io. Tags and publishing wait for GP each time. A publish cannot be undone: a yanked version is only hidden.
+How a version of `crewlog`, `harbormaster`, `harbormaster-client` and `harbormaster-mcp` gets to crates.io. Tags and publishing wait for the maintainer each time. A publish cannot be undone: a yanked version is only hidden.
 
 1. **Raise the version** in a PR: `version` in the root `Cargo.toml`, the exact pins between our crates (`=X.Y.Z`), the release notes `docs/release-X.Y.Z.md`, and the "Next release" line in [PROGRESS.md](PROGRESS.md) if it changes.
-2. **Dry run.** Once that commit is on `main` and CI is green on it, run the `Release` workflow by hand on `main`. It packages every crate and uploads nothing.
+2. **Dry run.** Once that commit is on `main` and CI is green on it, run the `Release` workflow by hand on `main`. It packages and builds every crate and uploads nothing. The tag does the same again (step 5); this early run finds a fault while there is no tag yet.
 3. **Breaking changes.** Run the `Semver` workflow by hand on `main` and read the result (below). Do it before the tag, while the version can still change.
-4. **Tag.** GP pushes the tag `vX.Y.Z` on that commit. It starts `Release` and `Semver`.
-5. **Approve.** `Release` waits for GP's approval of the `crates-io` environment. It does not wait for `Semver`, so wait for that run to end and read it before approving. After the approval `Release` publishes the four crates in order.
+4. **Tag.** The maintainer pushes the tag `vX.Y.Z` on that commit. It starts `Release` and `Semver`.
+5. **Approve.** `Release` does the dry run again on the tag. Only if it passes does it wait for the maintainer's approval of the `crates-io` environment; until it passes, nothing can be published from that run. It does not wait for `Semver`, so wait for that run to end and read it before approving. After the approval `Release` publishes the four crates in order. If that stops half way, look on crates.io before anything else: cargo refuses to publish the workspace once one of its crates has that version, although the dry run only warns, so running it again does not finish the job.
+6. **Check the release page.** After the publish, `Release` attaches the programs (below). If the page was a draft made by the workflow, write its text and click **Publish release**.
 
 The checks around the tag are in [ADR 0029](adr/0029-release-workflow.md) and [ADR 0036](adr/0036-publish-on-the-crates-io-environment.md).
+
+## Programs on the release page
+From `0.2.0-alpha.3` on, a release has `harbormaster` and `harbormaster-mcp` ready to run on Linux x86-64 (glibc 2.34 or newer): one `.tar.gz` and its `.sha256` file. There are none for Mac, Arm Linux or Windows.
+
+- **Build.** On a tag, the `binaries` job runs [binaries.yml](../.github/workflows/binaries.yml) once `verify` has passed, beside the dry run and the publish. It builds the tagged commit in an AlmaLinux 9 container, writes the licence texts of the linked crates, packs the archive, unpacks it and passes a note through both programs. It may only read.
+- **Attach.** Only after the publish, `attach` puts the two files on the release of the tag. If you made the release on GitHub (which also makes the tag), they appear there, and its title and text stay as they are. If there is no release, it makes a **draft**: open Releases, edit the draft, write the text and click **Publish release**.
+- **Attestation.** `attest` has GitHub sign a statement that this run built the archive. To check a download: `gh attestation verify <file> --repo oakprow-labs/harbormaster`.
+- **If something fails**, the publish stands. Use **Re-run failed jobs**, which does not publish again. Do not use "Re-run all jobs": the publish would fail and nothing would be attached. A file that is already attached is never overwritten; if it differs, the job fails, and you delete the file on the release page first.
+- **If a fix needs a new commit**, the tag cannot get it: that release stays without programs.
+- **Immutable releases** (a repository setting, off at the time of writing) would refuse files added to a published release. If it is turned on, push the tag yourself, let the workflow make the draft and publish that.
+
+**Try it without a release:** run the `Binaries` workflow by hand, or open a pull request that changes it, its scripts or the dependencies. The archive is kept with the run only.
+
+**Licence texts.** [third_party_licences.py](../scripts/third_party_licences.py) fails if a crate has no licence text or a licence that `deny.toml` does not allow. Some crates ship no text: theirs are stored in [scripts/licences/](../scripts/licences/), taken from their repositories, and listed in `index.json`. For a new one, add the files and an entry there (`declared` is the `license` of its `Cargo.toml`, `dir` the folder, `source` where the text is from). When a stored crate is updated, check that its texts still hold.
 
 ## A new crate's first publish
 crates.io only takes [trusted publishing](https://crates.io/docs/trusted-publishing) for a crate it already has, so `release.yml` cannot create one. The `First publish` workflow does, once per crate, with a token. It never adds a version to a crate that is already there.

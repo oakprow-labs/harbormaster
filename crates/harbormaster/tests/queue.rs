@@ -3,6 +3,16 @@ use std::sync::Arc;
 use crewlog::{Error, NewTask, Note, Store, connect};
 use harbormaster::WriterQueue;
 
+/// `turso`, and the Postgres server of `HARBORMASTER_TEST_PG_URL` if one is set.
+fn urls(turso: String) -> Vec<String> {
+    let pg = std::env::var("HARBORMASTER_TEST_PG_URL").ok();
+    assert!(
+        pg.is_some() || std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+        "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+    );
+    std::iter::once(turso).chain(pg).collect()
+}
+
 async fn queue() -> WriterQueue {
     let db = connect("turso://:memory:").await.unwrap();
     db.migrate().await.unwrap();
@@ -104,4 +114,157 @@ async fn a_refused_note_on_a_task_does_not_stop_the_queue() {
     let listed = q.store().list_notes("t1").await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].received_at, Some(7));
+}
+
+#[tokio::test]
+async fn a_refused_claim_or_assignment_does_not_stop_the_queue() {
+    let q = queue().await;
+    let mut new = NewTask::new("t1", "x", "lead");
+    new.assignee = Some("pc".into());
+    q.create_task(&new, 0).await.unwrap();
+    for (refused, word) in [
+        (
+            q.claim_task_leased("t1", "box/w3", 0, 5, 30).await,
+            "not_for_you",
+        ),
+        (q.assign_task("t1", Some("a b"), 0, 6).await, "invalid"),
+    ] {
+        let err = refused.unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { code, .. } if code == word),
+            "{err:?}"
+        );
+    }
+    assert!(q.assign_task("t1", Some("box"), 0, 7).await.unwrap());
+    assert!(!q.assign_task("t1", None, 0, 8).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.assignee.as_deref(), t.version), (Some("box"), 1));
+    assert_eq!(t.updated_at, Some(7));
+    let claim = q.claim_task_leased("t1", "box/w3", 1, 9, 30).await;
+    assert!(claim.unwrap());
+}
+
+#[tokio::test]
+async fn a_limit_applies_to_the_next_claim_in_the_queue() {
+    let q = queue().await;
+    for id in ["t1", "t2"] {
+        let mut new = NewTask::new(id, "x", "lead");
+        new.repo = Some("web".into());
+        q.create_task(&new, 0).await.unwrap();
+    }
+    let err = q.set_repo_limit("web", Some(-1)).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "invalid"),
+        "{err:?}"
+    );
+    let (limited, first, second) = tokio::join!(
+        q.set_repo_limit("web", Some(1)),
+        q.claim_task_leased("t1", "ann", 0, 5, 30),
+        q.claim_task_leased("t2", "bob", 0, 5, 30),
+    );
+    limited.unwrap();
+    assert!(first.unwrap());
+    let err = second.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "repo_full"),
+        "{err:?}"
+    );
+    q.set_repo_limit("web", None).await.unwrap();
+    let claim = q.claim_task_leased("t2", "bob", 0, 6, 30).await;
+    assert!(claim.unwrap());
+}
+
+#[tokio::test]
+async fn a_link_that_is_taken_away_does_not_hold_up_the_next_claim_in_the_queue() {
+    let q = queue().await;
+    q.insert_task("a", "x", 0).await.unwrap();
+    let mut new = NewTask::new("t", "x", "lead");
+    new.blocked_by = vec!["gone".into()];
+    let err = q.create_task(&new, 1).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "no_such_task"),
+        "{err:?}"
+    );
+    new.blocked_by = vec!["a".into()];
+    let (made, early, removed, claimed) = tokio::join!(
+        q.create_task(&new, 1),
+        q.claim_task_leased("t", "ann", 0, 5, 30),
+        q.remove_blocker("t", "a"),
+        q.claim_task_leased("t", "ann", 0, 5, 30),
+    );
+    assert!(made.unwrap().created);
+    let err = early.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { code, .. } if code == "waiting"),
+        "{err:?}"
+    );
+    assert!(removed.unwrap() && claimed.unwrap());
+}
+
+#[tokio::test]
+async fn a_cancellation_is_a_write_of_the_queue() {
+    let q = queue().await;
+    q.insert_task("t1", "x", 0).await.unwrap();
+    assert!(q.cancel_task("t1", 0, 7).await.unwrap());
+    assert!(!q.cancel_task("t1", 1, 8).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.state.as_str(), t.version), ("cancelled", 1));
+    assert_eq!(t.updated_at, Some(7));
+}
+
+#[tokio::test]
+async fn a_reopen_is_a_write_of_the_queue() {
+    let q = queue().await;
+    q.insert_task("t1", "x", 0).await.unwrap();
+    assert!(q.cancel_task("t1", 0, 7).await.unwrap());
+    assert!(q.reopen_task("t1", 1, 8).await.unwrap());
+    assert!(!q.reopen_task("t1", 2, 9).await.unwrap());
+    let t = q.store().get_task("t1").await.unwrap().unwrap();
+    assert_eq!((t.state.as_str(), t.version), ("open", 2));
+    assert_eq!(t.updated_at, Some(8));
+}
+
+#[tokio::test]
+async fn a_claim_whose_caller_stops_waiting_in_the_queue_is_not_made() {
+    for url in urls("turso://:memory:".to_owned()) {
+        let db = connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let q = WriterQueue::new(Arc::new(db));
+        let id = format!("dropped-claim-{}", std::process::id());
+        q.insert_task(&id, "x", 0).await.unwrap();
+        // The first poll sends the claim, and the writer has not run when it is dropped.
+        tokio::select! {
+            biased;
+            _ = q.claim_task_leased(&id, "ann", 0, 5, 30) => panic!("answered at once"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(q.claim_task_leased(&id, "bob", 0, 5, 30).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_claim_that_has_begun_runs_to_its_end_when_its_caller_stops_waiting() {
+    // A plain file, where the write is still under way after the writer's first turn.
+    let pid = std::process::id();
+    let file = std::env::temp_dir().join(format!("harbormaster-begun-claim-{pid}"));
+    for url in urls(format!("turso://{}", file.display())) {
+        let db = connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let q = WriterQueue::new(Arc::new(db));
+        let id = format!("begun-claim-{pid}");
+        q.insert_task(&id, "x", 0).await.unwrap();
+        let mut claim = Box::pin(q.claim_task_leased(&id, "ann", 0, 5, 30));
+        tokio::select! {
+            biased;
+            _ = &mut claim => panic!("answered at once"),
+            () = std::future::ready(()) => {}
+        }
+        // The writer takes the claim and begins it.
+        tokio::task::yield_now().await;
+        drop(claim);
+        assert!(!q.claim_task_leased(&id, "bob", 0, 5, 30).await.unwrap());
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", file.display()));
+    }
 }

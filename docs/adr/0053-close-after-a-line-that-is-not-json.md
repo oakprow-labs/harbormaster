@@ -19,3 +19,5 @@ Rejected: closing after any bad request, since a client with one wrong field wou
 Limit: a peer that can send a first line over 1 MiB and then a JSON line, with no other line between, is still served. HTTP cannot.
 
 Revisit: if another protocol can reach an operation through an empty or too long line, close after those too in `connection` in `crates/harbormaster/src/server.rs`.
+
+Edit (2026-12-29): a line that is not UTF-8 closes the connection too: it gets one `bad request` error, and nothing after it is run. Before, the server replaced the bad bytes with U+FFFD and ran the request, so it could store text that the client never sent. A line over 1 MiB is still only too long, whatever bytes it has.

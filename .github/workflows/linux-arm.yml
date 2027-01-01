@@ -1,0 +1,60 @@
+# Optional: the gate in ci.yml does not wait for this. It is a workflow of its
+# own because release.yml publishes only if the whole CI run succeeded.
+name: Linux on Arm
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore: ["docs/**", "*.md"]
+
+concurrency:
+  group: linux-arm-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  linux-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:19.0-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo nextest run --workspace --profile ci
+        env:
+          HARBORMASTER_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+          HARBORMASTER_REQUIRE_PG: "1"
+      # With a Postgres URL the reliability tests, kill -9 among them, run on
+      # Postgres instead of Turso. All other tests cover both in one run.
+      - name: Reliability tests on Turso
+        run: cargo nextest run --workspace --profile ci -E 'binary(reliability)'
+      - name: Doctests
+        run: cargo test --doc --workspace

@@ -1,6 +1,6 @@
 # Running a per-org harbormaster on a private mesh
 
-For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run Claude Code sessions that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
+For one organisation: one server and one Postgres database on a machine every member machine can reach over a private network (a WireGuard mesh such as NetBird or Headscale). The machines run agent sessions, in Claude Code or another MCP client, that reach the server through `harbormaster-mcp`. There is no authentication yet (ADR 0042): the mesh and the allowlist are the only gate, so put on the mesh only machines you trust.
 
 ## What has been run
 On 2026-12-22 the database, server, health check, backup and restore steps below were run once on one Linux machine, with their paths and ports changed: Postgres 16.2 in a temporary directory, loopback addresses in place of mesh addresses, no `sudo`, and an ordinary account mapped to the `harbormaster` role. The install line was run against a local clone. The request that frees a stuck claim (section 4) was run against a server on loopback with a Turso file. Of the password variant, `createuser --pwprompt` (password fed on standard input) and the server's login over TCP with `PGPASSWORD` were run. CI tests Postgres 18.7 and 19.0.
@@ -14,7 +14,7 @@ On 2026-12-24 the commands of sections 5 and 6 and of "Back up" in [USAGE.md](US
 ## What you need
 - A Linux host for the server (the "hub"). It can be a small cloud machine.
 - Postgres on the hub, reached over its local socket.
-- Rust 1.95 or newer, to build `harbormaster` and `harbormaster-mcp`.
+- Rust 1.95 or newer, to build `harbormaster` and `harbormaster-mcp`, or their release archive for Linux x86-64.
 - The mesh up, with the hub's mesh address known (for example `100.64.0.10`).
 
 Install from a commit of this repository that you have chosen, on the hub and on every machine:
@@ -23,13 +23,15 @@ Install from a commit of this repository that you have chosen, on the hub and on
 cargo install --locked --git https://github.com/oakprow-labs/harbormaster --rev COMMIT harbormaster harbormaster-mcp
 ```
 
-`--locked` builds the dependency versions that were tested. The released crates work too (`cargo install --locked harbormaster@0.2.0-alpha.2 harbormaster-mcp@0.2.0-alpha.2`). Older ones are too old for this page: `0.2.0-alpha.1` has no `harbormaster backup`, and `0.1.0-alpha.1` listens on loopback only.
+`--locked` builds the dependency versions that were tested. The released crates work too (`cargo install --locked harbormaster@0.2.0-alpha.3 harbormaster-mcp@0.2.0-alpha.3`). Older ones are too old for this page: `0.2.0-alpha.1` has no `harbormaster backup`, and `0.1.0-alpha.1` listens on loopback only.
 
 On the hub, put the server where the unit below expects it:
 
 ```sh
 sudo install -m 755 ~/.cargo/bin/harbormaster /usr/local/bin/harbormaster
 ```
+
+In place of building, you can take both programs from the release archive, on the [release page](https://github.com/oakprow-labs/harbormaster/releases) from `0.2.0-alpha.3` on. [Install in the README](../README.md#install) says how to check and unpack it. Put `harbormaster-mcp` in a folder on the `PATH` of every machine. On the hub, use the line above with the path of the unpacked `harbormaster` in place of `~/.cargo/bin/harbormaster`.
 
 ## 1. Postgres
 Create a system user for the server, and a role and database of the same name. Postgres then knows the user by its local account (`peer` authentication, the default for the local socket on Debian and Ubuntu), so there is no password to store or leak:
@@ -91,7 +93,7 @@ Also block the port with the host firewall for anything but the mesh interface a
 To see the tasks in a browser, run the dashboard beside the server: [DASHBOARD.md](DASHBOARD.md).
 
 ## 3. Each machine
-Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code config), pointing at the hub's mesh address. The address must be an IP and port, not a host name:
+Add `harbormaster-mcp` to the MCP client, pointing at the hub's mesh address. The address must be an IP and port, not a host name. For Claude Code, that is the project's `.mcp.json` (or the user's config); for other programs, see [CLIENTS.md](CLIENTS.md), which also says which were tried:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["100.64.0.10:7878"]}}}
@@ -99,9 +101,9 @@ Add `harbormaster-mcp` to the project's `.mcp.json` (or the user's Claude Code c
 
 `harbormaster-mcp` starts and lists its tools even when the server is not up; calls fail until the server answers.
 
-Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/`, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
+Copy the skill (`skills/harbormaster/SKILL.md`) to `.claude/skills/harbormaster/` for Claude Code, or to `.agents/skills/harbormaster/` for other programs, so sessions know to claim a task before touching it, renew its lease, and finish with `task_done`, `task_fail` or `task_release`.
 
-Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `CLAUDE.md`, the same for every session on that machine.
+Sessions call themselves `machine/session`, for example `pc/alice` ([ADR 0080](adr/0080-briefs-names-and-filters-in-the-mcp-tools.md)). If the host name will not do as the machine's name, write the name to use in the project's `AGENTS.md` (`CLAUDE.md` for Claude Code), the same for every session on that machine.
 
 ### Before the mesh is up: an SSH tunnel
 The server stays on loopback and each machine forwards one port to it over SSH, with a key that can do nothing else. [TUNNEL.md](TUNNEL.md) has the steps for a Windows PC, a trial to run first on a throwaway board, and what to do when something fails.
@@ -130,7 +132,7 @@ A claim with `"lease_until":null` has no lease. Make sure its holder has really 
 printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' | timeout 2 nc 100.64.0.10 7878
 ```
 
-`{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released; claim the task again (`task_claim` takes it over).
+`{"released":true}` means the task is open again and the old holder's version no longer works. `{"released":false}` means the name or version does not match: read again. A claim whose lease has ended cannot be released. Claim the task again (`task_claim` takes it over), under a name that the task is for. If nobody with such a name is left, assign it to another name or to anyone first (`assign_task`, see [A task for someone](USAGE.md#a-task-for-someone)).
 
 ## 5. Backups
 harbormaster keeps no state outside its database. Keep backups on a second disk or another machine: a backup on the same disk as the database is lost with it. Whoever can read a backup can read every note and brief.
@@ -145,7 +147,7 @@ sudo install -d -o harbormaster -g harbormaster -m 700 /var/backups/harbormaster
 sudo -u harbormaster harbormaster backup 100.64.0.10:7878 /var/backups/harbormaster/$(date +%F-%H%M).backup
 ```
 
-It says how many tasks and notes it wrote, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself.
+It says how many tasks and notes it wrote, and how many repo limits if there are any, and exits 0 only for a whole file that it has read back and checked. Run the second line every hour from cron or a systemd timer: a restore brings back only what was there when the backup was taken. In a crontab, write `%` as `\%`. Remove old backups yourself. Before you delete old ones, compare the task and note counts that the new backup printed with those of the last one. A server on a wrong or lost database may have an empty board, and backs that up without an error.
 
 The command never overwrites a file. If it was killed, `NAME.partial` stays behind; remove it.
 
@@ -196,7 +198,7 @@ What it refuses, and what to do:
 
 A restore that failed or was killed leaves the database empty or, if it was at its very end, whole. Run it again in both cases: "not empty" with the numbers of the backup means that it was whole. For a new Turso file, a restore that was killed also leaves a directory `crew.db.restoring`. It may hold a copy of the board; the next restore into `crew.db` clears it.
 
-**Claims after a restore.** A task that is not finished has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. It can be taken over when its lease has ended, or freed at once as "Free a stuck claim" (section 4) says.
+**Claims after a restore.** A task that is not `done` has a new, much higher version, so nobody can go on with a claim from before the restore. A task that was claimed still shows its owner. When its lease has ended, a name that the task is for can take it over, and `assign_task` opens it for another name. It can also be freed at once, as "Free a stuck claim" (section 4) says.
 
 ### Move a board to another machine
 The same steps move a board from Turso to Postgres or back.
@@ -216,7 +218,7 @@ The same steps move a board from Turso to Postgres or back.
    sudo install -o harbormaster -g harbormaster -m 600 move.backup /var/backups/harbormaster/
    ```
 5. On the new machine, make the database (section 1), restore into it, and start the server (section 2).
-6. Point every `.mcp.json` at the new address, and start the sessions.
+6. Point every MCP client (for Claude Code, every `.mcp.json`) at the new address, and start the sessions.
 7. Keep the old database until the new board has been used for a while, but never start a server on it again. Then delete it and `move.backup`.
 
 ### Postgres dumps
@@ -275,7 +277,9 @@ Do not copy the files while it runs. Stop it with `systemctl stop harbormaster` 
 Copying all three after a clean stop does no harm. To restore, stop the server, move the old files away, put the copies in place under their old names, make them owned by `harbormaster` again (`sudo chown harbormaster:harbormaster /var/lib/harbormaster/crew.db*`) and start it. The server cannot open a file it may not write.
 
 ## 6. Upgrades
-Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.2.md) list what breaks. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
+**From `0.2.0-alpha.2` to `0.2.0-alpha.3` the database goes from schema number 2 to 6, one way.** Back up first, and stop every older server before you start the new one.
+
+Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.3.md) list what breaks. A backup from before the upgrade is the only way back: `0.2.0-alpha.2` refuses the upgraded database. To go back, follow the release notes, not "Restore" alone. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
@@ -288,7 +292,7 @@ No version up to `0.2.0-alpha.1` checks the number or takes the lock of ADR 0058
 The reliability suite (`crates/harbormaster/tests/reliability.rs`) kills the server during writes, on Turso and on Postgres, and checks that no acknowledged note is lost. A crash of Postgres itself and a power loss are not tested.
 
 ### Upgrading from `0.1.0-alpha.1`
-Two release notes list what breaks: those of [`0.2.0-alpha.1`](release-0.2.0-alpha.1.md) and those of [`0.2.0-alpha.2`](release-0.2.0-alpha.2.md). Upgrade the server, the clients and every `harbormaster-mcp` together, restart `harbormaster-mcp` after the server, and never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. Stop every `0.1.0-alpha.1` server on the database first. Like `0.2.0-alpha.1`, it does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
+Three release notes list what breaks: those of [`0.2.0-alpha.1`](release-0.2.0-alpha.1.md), [`0.2.0-alpha.2`](release-0.2.0-alpha.2.md) and [`0.2.0-alpha.3`](release-0.2.0-alpha.3.md). Upgrade the server, the clients and every `harbormaster-mcp` together, restart `harbormaster-mcp` after the server, and never open the database with `0.1.0-alpha.1` again: it can claim finished tasks. Stop every `0.1.0-alpha.1` server on the database first. Like `0.2.0-alpha.1`, it does not take the lock of ADR 0058, so nothing stops it from running beside the new server, and one left running can still make a claim that never ends. The upgrade changes no row, so a claim the old version stored without a lease still has no end, and nobody can take that task over. `0.1.0-alpha.1` could not finish a task, so the work may be long done. After the upgrade, list what is claimed with the command under "Free a stuck claim" in section 4.
 
 For each task with `"lease_until":null` (or one years away), check with its owner, then end the claim with the `owner` and `version` the list shows: `finish_task` if the work was done, `release_task` if it was not.
 
@@ -302,3 +306,4 @@ For each task with `"lease_until":null` (or one years away), check with its owne
 - One server and one database per org. Several orgs on one database with row-level security is a later phase.
 - `harbormaster-mcp` gives up after 5 seconds connecting and 30 seconds on a call (ADR 0055); the client library has no time limit of its own.
 - Agents cannot wait for a task or be told one is ready; a coordinator polls `task_list`.
+- On a Postgres database whose default isolation level is `REPEATABLE READ` or `SERIALIZABLE`, a write that is one statement, such as a renewal, finish, release, assignment or cancellation, can fail with "could not serialize access" where it should answer `false`, if another connection changes the same task at that moment. Claims, takeovers and reopens set their own level. The failed call writes nothing, and asking again is safe. To avoid it, run `sudo -u postgres psql -c "ALTER DATABASE harbormaster SET default_transaction_isolation = 'read committed'"` and restart every program that uses the database. A level set on the role or in the URL's options overrides the database's, so change it there too.

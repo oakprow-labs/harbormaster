@@ -1,6 +1,6 @@
 mod common;
 
-use crewlog::TursoStore;
+use crewlog::{Note, Snapshot, Store, TursoStore};
 
 async fn store() -> TursoStore {
     let s = TursoStore::open(":memory:").await.unwrap();
@@ -16,8 +16,6 @@ macro_rules! contract {
         }
     )*};
 }
-
-use crewlog::Store;
 
 contract!(
     migrate_twice_is_harmless,
@@ -70,6 +68,19 @@ contract!(
     a_repeated_note_on_a_task_changes_nothing,
     a_tasks_notes_are_listed_oldest_first_and_no_others,
     after_a_takeover_the_new_holder_lists_what_the_crashed_one_wrote,
+    a_task_goes_only_to_whom_it_is_for,
+    a_task_for_nobody_goes_to_anyone,
+    a_task_whose_claim_ends_still_waits_for_whom_it_is_for,
+    a_task_given_back_is_still_for_the_same_name,
+    a_holder_that_the_task_is_not_for_can_go_on_until_its_claim_ends,
+    a_claim_that_nobody_could_win_is_false_and_not_a_refusal,
+    a_refusal_shows_an_odd_or_long_name_in_quotes_or_cut,
+    assigning_an_open_task_changes_whom_it_is_for,
+    a_claim_at_the_version_from_before_a_reassignment_is_refused,
+    a_claim_can_be_reassigned_from_the_second_it_ends,
+    a_reassignment_fences_the_old_holder,
+    a_reassignment_that_does_not_fit_changes_nothing,
+    a_new_assignee_that_is_no_name_is_refused_and_changes_nothing,
 );
 
 #[tokio::test]
@@ -145,6 +156,48 @@ async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
     }
 }
 
+/// Old rows may hold U+0000, and a keyword is still looked for in the whole body
+/// (ADR 0060). A pattern sees such a body only up to that character.
+#[tokio::test]
+async fn search_finds_notes_whose_body_holds_a_zero_byte() {
+    let s = store().await;
+    let mut board = Snapshot::default();
+    board.notes.extend([
+        Note::new("nul", 1, "ann", "k", "a\0b"),
+        Note::new("plain", 2, "ann", "k", "ab"),
+        Note::new("cat", 3, "ann", "k", "cat"),
+    ]);
+    s.restore(&board, 10).await.unwrap();
+    let ids = |found: Vec<Note>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(ids(s.search_notes("b").await.unwrap()), ["nul", "plain"]);
+    assert_eq!(ids(s.search_notes("a\0b").await.unwrap()), ["nul"]);
+    assert_eq!(
+        ids(s.search_notes("").await.unwrap()),
+        ["nul", "plain", "cat"]
+    );
+    assert_eq!(ids(s.search_notes_pattern("a").await.unwrap()), ["nul"]);
+    assert_eq!(ids(s.search_notes_pattern("a%b").await.unwrap()), ["plain"]);
+    assert_eq!(
+        ids(s.search_notes_pattern("%").await.unwrap()),
+        ["nul", "plain", "cat"]
+    );
+}
+
+/// Turso's LIKE refuses a pattern over 50,000 bytes, but a search takes any keyword.
+#[tokio::test]
+async fn a_keyword_longer_than_tursos_like_limit_is_still_found() {
+    let s = store().await;
+    for (id, body) in [
+        ("long", "A".repeat(50_001)),
+        ("slashes", "\\".repeat(25_001)),
+    ] {
+        s.insert_note(&common::note(id, 1, &body), 0).await.unwrap();
+        let found = s.search_notes(&body.to_lowercase()).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, id);
+    }
+}
+
 /// Turso folds ASCII letters only (ADR 0050).
 #[tokio::test]
 async fn search_folds_ascii_case_only() {
@@ -163,4 +216,30 @@ async fn search_folds_ascii_case_only() {
         let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids, [id]);
     }
+}
+
+/// Turso panics on some damaged files; opening one must be an error, not a crash.
+#[tokio::test]
+async fn opening_a_damaged_file_is_an_error_not_a_panic() {
+    let path = std::env::temp_dir().join(format!("crewlog-damaged-{}", std::process::id()));
+    let p = path.to_str().unwrap();
+    // What a start cut off before Turso counted the first page left behind.
+    let mut page = vec![0; 4096];
+    page[..16].copy_from_slice(b"SQLite format 3\0");
+    page[16..24].copy_from_slice(&[16, 0, 255, 255, 0, 64, 32, 32]);
+    page[27] = 1;
+    page[100] = 13;
+    page[105] = 16;
+    std::fs::write(p, page).unwrap();
+    let opened = TursoStore::open(p).await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
+    let _ = std::fs::remove_file(path.with_extension("db-log"));
+    let said = match opened {
+        Ok(_) => panic!("the damaged file was opened"),
+        Err(crewlog::Error::Backend(said)) => said,
+        Err(other) => panic!("expected a backend error, got {other}"),
+    };
+    assert!(said.contains(&format!("cannot open {p}: ")), "{said}");
 }

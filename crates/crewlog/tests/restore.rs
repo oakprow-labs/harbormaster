@@ -3,13 +3,16 @@
 
 use std::time::{Duration, Instant};
 
-use crewlog::{Error, Note, PgStore, SCHEMA_NUMBER, Snapshot, Store, Task};
+use crewlog::{
+    Error, Link, NewTask, Note, PgStore, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task,
+};
 
 mod place;
 
 use place::Place;
 
-/// The time of the restore, in Unix seconds, and the number it gives an unfinished task.
+/// The time of the restore, in Unix seconds, and the number it gives each task that is not
+/// `done`.
 const NOW: i64 = 1_767_000_000;
 const RAISED: i64 = 1_767_000_000_000;
 
@@ -53,14 +56,27 @@ fn odd_board() -> Snapshot {
         Note::new("B", 5, "bob", "decision", "long ".repeat(5_000)),
         Note::new("a", i64::MIN, "bob", "decision", "x"),
     ]);
+    board.repo_limits.extend([
+        RepoLimit::new("org/app", 2),
+        RepoLimit::new("é", 0),
+        RepoLimit::new("Web", i64::MAX),
+    ]);
+    // The last two are what a task that was deleted by hand can leave.
+    board.links.extend([
+        Link::new("é", "full"),
+        Link::new("full", ""),
+        Link::new("é", "Done"),
+        Link::new("Gone", "é"),
+        Link::new("", "gone"),
+    ]);
     board
 }
 
 /// `board` as a restore at `NOW` leaves it: in the order of a snapshot, and with a new
-/// number on each task that is not finished.
+/// number on each task that is not done.
 fn restored(mut board: Snapshot) -> Snapshot {
     for t in &mut board.tasks {
-        if t.state == "open" || t.state == "claimed" {
+        if t.state != "done" {
             t.version = RAISED;
         }
     }
@@ -68,6 +84,10 @@ fn restored(mut board: Snapshot) -> Snapshot {
     board
         .notes
         .sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+    board.repo_limits.sort_by(|a, b| a.repo.cmp(&b.repo));
+    board
+        .links
+        .sort_by(|a, b| (&a.task, &a.blocker).cmp(&(&b.task, &b.blocker)));
     board
 }
 
@@ -172,6 +192,59 @@ async fn a_claim_from_before_the_restore_no_longer_counts() {
     }
 }
 
+/// The board has a task for `box`, which was for `pc` first, and one that `pc` holds.
+#[tokio::test]
+async fn a_task_is_still_for_the_same_name_after_a_restore() {
+    for (from, to) in Place::all("for").iter().zip(Place::all("for_again")) {
+        let s = from.store().await;
+        for id in ["open", "held"] {
+            let mut new = NewTask::new(id, "work", "lead");
+            new.assignee = text("pc");
+            s.create_task(&new, 10).await.unwrap();
+        }
+        let claim = s.claim_task_leased("held", "pc/ann", 0, 100, 50).await;
+        assert!(claim.unwrap());
+        assert!(s.assign_task("open", Some("box"), 0, 100).await.unwrap());
+        let board = s.snapshot().await.unwrap();
+
+        let s = to.store().await;
+        s.restore(&board, 110).await.unwrap();
+        let name = to.name();
+        let restored = s.snapshot().await.unwrap();
+        let mut expected = board.clone();
+        for t in &mut expected.tasks {
+            t.version = 110_000;
+        }
+        assert_eq!(restored, expected, "{name}");
+
+        for (id, version) in [("open", 1), ("held", 1), ("held", 110_000)] {
+            let late = s.assign_task(id, Some("lab"), version, 149).await;
+            assert!(!late.unwrap(), "{name}: {id} at {version}");
+        }
+        for refused in [
+            s.claim_task_leased("open", "pc/ann", 110_000, 150, 50)
+                .await,
+            s.reclaim_expired("held", "box/w3", 110_000, 150, 50).await,
+        ] {
+            assert!(
+                matches!(&refused, Err(Error::Refused { code, .. }) if code == "not_for_you"),
+                "{name}: {refused:?}"
+            );
+        }
+        assert_eq!(s.snapshot().await.unwrap(), restored, "{name}");
+
+        let claim = s
+            .claim_task_leased("open", "box/w3", 110_000, 150, 50)
+            .await;
+        assert!(claim.unwrap(), "{name}");
+        assert!(s.assign_task("held", None, 110_000, 150).await.unwrap());
+        let claim = s
+            .claim_task_leased("held", "box/w3", 110_001, 150, 50)
+            .await;
+        assert!(claim.unwrap(), "{name}");
+    }
+}
+
 /// A claim made after the first restore must not count after the second.
 #[tokio::test]
 async fn two_restores_of_one_board_give_different_numbers() {
@@ -246,6 +319,115 @@ async fn a_database_that_is_not_empty_is_refused_and_not_changed() {
             assert_not_empty(s.restore(&odd_board(), NOW).await, says, &place);
             assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
         }
+    }
+}
+
+#[tokio::test]
+async fn a_database_that_has_only_a_limit_is_refused_and_not_changed() {
+    for place in Place::all("limit") {
+        let s = place.store().await;
+        let mut limits = Snapshot::default();
+        limits.repo_limits.push(RepoLimit::new("web", 0));
+        s.restore(&limits, NOW).await.unwrap();
+        let says = "0 tasks and 0 notes, and 1 repo limit";
+        assert_not_empty(s.restore(&odd_board(), NOW).await, says, &place);
+        assert_eq!(s.snapshot().await.unwrap(), limits, "{}", place.name());
+    }
+}
+
+/// Such a link would make every task with one of its two ids wait or be refused.
+#[tokio::test]
+async fn a_database_that_has_only_links_is_refused_and_not_changed() {
+    for place in Place::all("link") {
+        let s = place.store().await;
+        let mut links = Snapshot::default();
+        for (more, says) in [
+            ("a", "0 tasks and 0 notes, and 1 task link"),
+            ("b", "0 tasks and 0 notes, and 2 task links"),
+        ] {
+            place
+                .sql(&[format!("INSERT INTO task_blockers VALUES ('t', '{more}')")])
+                .await;
+            links.links.push(Link::new("t", more));
+            assert_not_empty(s.restore(&odd_board(), NOW).await, says, &place);
+            assert_eq!(s.snapshot().await.unwrap(), links, "{}", place.name());
+        }
+    }
+}
+
+/// Neither is kept with a task, so a restore would lose them or store a word that no
+/// task can have. It is refused before the tables are made.
+#[tokio::test]
+async fn a_board_whose_tasks_are_as_a_reader_sees_them_is_refused() {
+    for place in Place::all("reader") {
+        let s = place.store().await;
+        let waits = ["b", "t"].map(|id| Task::new(id, "x"));
+        let mut board = Snapshot::default();
+        board.tasks.extend(waits);
+        board.links.push(Link::new("t", "b"));
+        s.restore(&board, NOW).await.unwrap();
+        let shown = s.get_task("t").await.unwrap().unwrap();
+        let mut only_state = Task::new("t", "x");
+        only_state.state.clone_from(&shown.state);
+        let mut only_blockers = shown;
+        only_blockers.state = "open".into();
+
+        for (task, says) in [
+            (
+                only_state,
+                "the state `waiting` is not stored; it follows from `links`",
+            ),
+            (
+                only_blockers,
+                "the blockers of a task go in `links`, not in `blocked_by`",
+            ),
+        ] {
+            let empty = Place::all("reader_to");
+            let mut board = Snapshot::default();
+            board.tasks.extend([Task::new("b", "x"), task]);
+            for to in empty {
+                match to.unmigrated().await.restore(&board, NOW).await {
+                    Err(Error::Refused { code, message }) => {
+                        assert_eq!((code.as_str(), message.as_str()), ("invalid", says));
+                    }
+                    other => panic!("{}: {other:?}", to.name()),
+                }
+                assert!(to.columns().await.is_empty(), "{}", to.name());
+            }
+        }
+    }
+}
+
+/// As `set_repo_limit` refuses it, and before the tables are made. 0 pauses the repo.
+#[tokio::test]
+async fn a_limit_below_0_is_refused_and_nothing_is_made() {
+    let board = |limits: [i64; 3]| {
+        let mut board = odd_board();
+        board.repo_limits = ["api", "docs", "web"]
+            .into_iter()
+            .zip(limits)
+            .map(|(repo, limit)| RepoLimit::new(repo, limit))
+            .collect();
+        board
+    };
+    for place in Place::all("below") {
+        let s = place.unmigrated().await;
+        for at in 0..3 {
+            let mut limits = [0, 1, 2];
+            limits[at] = -1;
+            match s.restore(&board(limits), NOW).await {
+                Err(Error::Refused { code, message }) => {
+                    assert_eq!(code, "invalid", "{limits:?}, {}", place.name());
+                    assert_eq!(message, "`limit` must be 0 or more, not -1");
+                }
+                other => panic!("{limits:?}, {}: {other:?}", place.name()),
+            }
+            let made = place.columns().await;
+            assert!(made.is_empty(), "{limits:?}, {}", place.name());
+        }
+        s.restore(&board([0, 1, 2]), NOW).await.unwrap();
+        let left = s.snapshot().await.unwrap();
+        assert_eq!(left, restored(board([0, 1, 2])), "{}", place.name());
     }
 }
 
@@ -379,10 +561,16 @@ async fn rows_that_postgres_cannot_store_go_back_into_turso_only() {
     in_id
         .notes
         .push(Note::new(long_id(), 1, "ann", "k", "long"));
+    let mut in_repo = Snapshot::default();
+    in_repo.repo_limits.push(RepoLimit::new("a\0b", 1));
+    let mut in_link = Snapshot::default();
+    in_link.links.push(Link::new("t", "a\0b"));
     for (board, says) in [
         (in_task, "task \"t\""),
         (in_note, "note \"n\""),
         (in_id, "index row"),
+        (in_repo, r#"repo limit "a\0b""#),
+        (in_link, "task link \"t\""),
     ] {
         for place in Place::all("nul") {
             let s = place.store().await;

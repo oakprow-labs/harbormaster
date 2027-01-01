@@ -13,3 +13,5 @@ GP wants to see progress in the README the way voco-rs shows it: a score, a tree
 
 ## Consequences
 The SVGs have been checked as well-formed XML but not looked at in a browser: this box has none. Revisit: if the layout looks wrong on GitHub, adjust `map_svg`.
+
+Edit (2026-12-27): the footer now links `TRADEMARKS.md`, which the repository has since [PR 149](0149-trademark-note-for-both-licences.md).

@@ -9,7 +9,7 @@ pub const QUIET_SECONDS: i64 = 2 * 60 * 60;
 pub const OLD_SECONDS: i64 = 3 * 24 * 60 * 60;
 /// A task is passed around from this version on, up to [`NO_COUNT_VERSION`].
 pub const PASSED_AROUND_VERSION: i64 = 10;
-/// From this version on it is a time: a restore sets the version of an unfinished task to
+/// From this version on it is a time: a restore sets the version of a task that is not done to
 /// Unix milliseconds (ADR 0063), and no count gets this high.
 pub const NO_COUNT_VERSION: i64 = 1_000_000_000_000;
 /// How many failed, and how many done, tasks the page shows.
@@ -35,13 +35,15 @@ pub enum LastNote {
 pub struct Task<'a> {
     pub id: &'a str,
     pub state: &'a str,
-    /// Rises by one each time the task is claimed, taken over or released, and in a
-    /// restore becomes a time. [`known_count`] tells the two apart.
+    /// Rises by one each time the task is claimed, taken over, released, assigned,
+    /// cancelled or reopened, and in a restore becomes a time. [`known_count`] tells the
+    /// two apart.
     pub version: i64,
     /// When the claim ends; a claimed task without it has a claim that never does.
     pub lease_until: Option<i64>,
-    /// When the task was last made, claimed, taken over, released or finished, if
-    /// known. A renewal is not a change, so for a claimed task this is "held since".
+    /// When the task was last made, claimed, taken over, released, assigned, finished,
+    /// cancelled or reopened, if known. A renewal is not a change, so for a claimed task
+    /// this is "held since".
     pub changed_at: Option<i64>,
     pub last_note: LastNote,
     /// How many questions to a person are unanswered, if known.
@@ -81,7 +83,7 @@ pub enum Badge {
         seconds: i64,
     },
     OldUnknown,
-    /// Claimed, taken over or released this many times in all.
+    /// Claimed, taken over, released, assigned, cancelled or reopened this many times in all.
     PassedAround {
         times: i64,
     },
@@ -100,9 +102,11 @@ pub struct Placement {
     pub badges: Vec<Badge>,
 }
 
-/// How often a task at this version was claimed, taken over or released, if known.
+/// How often a task at this version was claimed, taken over, released, assigned,
+/// cancelled or reopened, if known. The page calls each of these a change. A version
+/// below zero cannot be a count either.
 pub fn known_count(version: i64) -> Option<i64> {
-    (version < NO_COUNT_VERSION).then_some(version)
+    (0..NO_COUNT_VERSION).contains(&version).then_some(version)
 }
 
 /// Places a task: it goes into the first section that fits, with every badge that

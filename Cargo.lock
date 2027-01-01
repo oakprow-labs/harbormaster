@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "crewlog"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "sqlx",
  "tokio",
@@ -1047,7 +1047,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "harbormaster"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "crewlog",
  "libc",
@@ -1057,8 +1057,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "harbormaster-analyzer"
+version = "0.2.0-alpha.3"
+dependencies = [
+ "crewlog",
+ "harbormaster",
+ "harbormaster-atif",
+ "harbormaster-atif-writer",
+ "harbormaster-client",
+ "harbormaster-waker",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "harbormaster-atif"
+version = "0.2.0-alpha.3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "harbormaster-atif-writer"
+version = "0.2.0-alpha.3"
+dependencies = [
+ "harbormaster-analyzer",
+ "harbormaster-atif",
+ "serde_json",
+]
+
+[[package]]
 name = "harbormaster-client"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "crewlog",
  "harbormaster",
@@ -1069,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "harbormaster-dashboard"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "crewlog",
  "harbormaster",
@@ -1079,11 +1111,24 @@ dependencies = [
 
 [[package]]
 name = "harbormaster-mcp"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "crewlog",
  "harbormaster",
  "harbormaster-client",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "harbormaster-waker"
+version = "0.2.0-alpha.3"
+dependencies = [
+ "crewlog",
+ "harbormaster",
+ "harbormaster-atif",
+ "harbormaster-client",
+ "serde",
  "serde_json",
  "tokio",
 ]

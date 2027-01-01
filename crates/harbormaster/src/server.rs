@@ -3,16 +3,16 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Snapshot, Store, Task};
+use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Repo, Snapshot, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup};
+use crate::{Access, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -94,6 +94,12 @@ enum Request {
         owner: String,
         version: i64,
     },
+    AssignTask(AssignTask),
+    RemoveBlocker(RemoveBlocker),
+    CancelTask(TaskAtVersion),
+    ReopenTask(TaskAtVersion),
+    SetRepoLimit(SetRepoLimit),
+    ListRepos(ListRepos),
     Backup,
 }
 
@@ -127,6 +133,7 @@ struct CreateTask {
     brief: Option<String>,
     repo: Option<String>,
     assignee: Option<String>,
+    blocked_by: Option<Vec<String>>,
 }
 
 impl From<CreateTask> for NewTask {
@@ -135,9 +142,52 @@ impl From<CreateTask> for NewTask {
         new.brief = t.brief;
         new.repo = t.repo;
         new.assignee = t.assignee;
+        new.blocked_by = t.blocked_by.unwrap_or_default();
         new
     }
 }
+
+/// Refuses a field it does not know, as `CreateTask` does. `assignee` must be there, and
+/// null is anyone: a sender that forgot it must not open the task to everyone.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignTask {
+    id: String,
+    /// Serde takes a missing `Option` for `None`, unless the field names its function.
+    #[serde(deserialize_with = "Option::deserialize")]
+    assignee: Option<String>,
+    expected_version: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveBlocker {
+    id: String,
+    blocker: String,
+}
+
+/// What `cancel_task` and `reopen_task` take. Refuses a field it does not know, as
+/// `CreateTask` does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskAtVersion {
+    id: String,
+    expected_version: i64,
+}
+
+/// Refuses a field it does not know, as `CreateTask` does. `limit` must be there, and null
+/// is no limit: a sender that forgot it must not lift the limit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetRepoLimit {
+    repo: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRepos {}
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -172,6 +222,18 @@ async fn may_hand_out(q: &WriterQueue, id: &str, shows_brief: Option<bool>) -> R
     Ok(task.is_some())
 }
 
+/// Asks whether a repo that is new beside others is spelled right. Its task is made by then,
+/// so a list that cannot be read is no error.
+async fn spelling_hint(q: &WriterQueue, repo: &str) -> Option<String> {
+    let listed = q.store().list_repos(now()).await.ok()?;
+    let others: Vec<_> = listed
+        .iter()
+        .map(|r| r.repo.as_str())
+        .filter(|name| *name != repo)
+        .collect();
+    hint::about(repo, "has no limit and no other unfinished task", &others)
+}
+
 fn lease_json(key: &str, granted: bool, now: i64, ttl: i64) -> Value {
     let mut reply = json!({ key: granted });
     if granted {
@@ -187,10 +249,13 @@ fn note_json(n: &Note) -> Value {
 
 /// A task as `list_tasks` shows it: a brief can be long, so only `get_task` has it.
 fn listed_json(t: &Task) -> Value {
+    let blockers = t.blocked_by.iter();
+    let blockers = blockers.map(|b| json!({"id": b.id, "state": b.state}));
     json!({"id": t.id, "title": t.title, "state": t.state, "owner": t.owner,
         "version": t.version, "lease_until": t.lease_until, "repo": t.repo,
         "assignee": t.assignee, "created_by": t.created_by,
-        "created_at": t.created_at, "updated_at": t.updated_at})
+        "created_at": t.created_at, "updated_at": t.updated_at,
+        "blocked_by": blockers.collect::<Vec<_>>()})
 }
 
 fn task_json(t: &Task) -> Value {
@@ -199,26 +264,57 @@ fn task_json(t: &Task) -> Value {
     task
 }
 
+fn repo_json(r: &Repo) -> Value {
+    json!({"repo": r.repo, "limit": r.limit, "claimed": r.claimed})
+}
+
 /// How much of a list is written, in bytes, before other tasks get a turn.
 const TURN: usize = 64 * 1024;
 
-/// `{"<name>":[<rows>]}` with its newline. A list can be as long as the board, and
-/// writing one in a single turn would hold up the other connections (ADR 0089).
-async fn list_line<T>(name: &str, rows: &[T], json: fn(&T) -> Value) -> String {
-    let mut line = format!("{{\"{name}\":[");
-    let mut turn_ends = TURN;
-    for (i, row) in rows.iter().enumerate() {
-        if line.len() > turn_ends {
+/// Writes a piece and clears it, in turns of [`TURN`] bytes when one row is much
+/// larger than that.
+async fn write_piece<W: AsyncWrite + Unpin>(
+    write: &mut W,
+    piece: &mut String,
+) -> std::io::Result<()> {
+    let size = if piece.len() <= 2 * TURN {
+        2 * TURN
+    } else {
+        TURN
+    };
+    for (i, chunk) in piece.as_bytes().chunks(size).enumerate() {
+        if i > 0 {
             tokio::task::yield_now().await;
-            turn_ends = line.len() + TURN;
+        }
+        write.write_all(chunk).await?;
+    }
+    piece.clear();
+    Ok(())
+}
+
+/// Writes `{"<name>":[<rows>]}` and its newline in pieces of about [`TURN`] bytes,
+/// giving other tasks a turn between pieces. A list can be as long as the board, and
+/// writing one in a single turn would hold up the other connections, while building
+/// the whole line first would hold the whole reply in memory (ADR 0089).
+async fn write_list<T, W: AsyncWrite + Unpin>(
+    write: &mut W,
+    name: &str,
+    rows: &[T],
+    json: fn(&T) -> Value,
+) -> std::io::Result<()> {
+    let mut piece = format!("{{\"{name}\":[");
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 && piece.len() >= TURN {
+            write_piece(write, &mut piece).await?;
+            tokio::task::yield_now().await;
         }
         if i > 0 {
-            line.push(',');
+            piece.push(',');
         }
-        line += &json(row).to_string();
+        piece += &json(row).to_string();
     }
-    line += "]}\n";
-    line
+    piece += "]}\n";
+    write_piece(write, &mut piece).await
 }
 
 fn error_json(e: &Error) -> Value {
@@ -231,8 +327,10 @@ fn error_json(e: &Error) -> Value {
 
 enum Reply {
     Line(Value),
-    /// One line, with its newline.
-    List(String),
+    // Each list is one line, with its newline, written in pieces as it is made.
+    ListNotes(Vec<Note>),
+    ListTasks(Vec<Task>),
+    ListRepos(Vec<Repo>),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
     Board(Snapshot, i64),
@@ -270,27 +368,35 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             json!({"ok": true})
         }
         Request::ListNotes(NotesOfTask { task }) => {
-            let notes = q.store().list_notes(&task).await?;
-            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
+            return Ok(Reply::ListNotes(q.store().list_notes(&task).await?));
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})
         }
         Request::CountNotes => json!({"count": q.store().count_notes().await?}),
         Request::SearchNotes { keyword } => {
-            let notes = q.store().search_notes(&keyword).await?;
-            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
+            return Ok(Reply::ListNotes(q.store().search_notes(&keyword).await?));
         }
         Request::SearchNotesPattern { pattern } => {
-            let notes = q.store().search_notes_pattern(&pattern).await?;
-            return Ok(Reply::List(list_line("notes", &notes, note_json).await));
+            return Ok(Reply::ListNotes(
+                q.store().search_notes_pattern(&pattern).await?,
+            ));
         }
         Request::InsertTask { id, title } => {
             q.insert_task(&id, &title, now()).await?;
             json!({"ok": true})
         }
         Request::CreateTask(task) => {
-            json!({"created": q.create_task(&task.into(), now()).await?.created})
+            let task = NewTask::from(task);
+            let made = q.create_task(&task, now()).await?;
+            let mut reply = json!({"created": made.created});
+            if made.new_repo
+                && let Some(repo) = &task.repo
+                && let Some(hint) = spelling_hint(q, repo).await
+            {
+                reply["hint"] = hint.into();
+            }
+            reply
         }
         Request::GetTask { id } => {
             json!({"task": q.store().get_task(&id).await?.as_ref().map(task_json)})
@@ -334,8 +440,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             lease_json("reclaimed", reclaimed, now, ttl)
         }
         Request::ListTasks { state } => {
-            let tasks = q.store().list_tasks(state.as_deref()).await?;
-            return Ok(Reply::List(list_line("tasks", &tasks, listed_json).await));
+            return Ok(Reply::ListTasks(
+                q.store().list_tasks(state.as_deref()).await?,
+            ));
         }
         Request::FinishTask {
             id,
@@ -348,6 +455,26 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         Request::ReleaseTask { id, owner, version } => {
             json!({"released": q.release_task(&id, &owner, version, now()).await?})
         }
+        Request::AssignTask(t) => {
+            let to = t.assignee.as_deref();
+            json!({"assigned": q.assign_task(&t.id, to, t.expected_version, now()).await?})
+        }
+        Request::RemoveBlocker(RemoveBlocker { id, blocker }) => {
+            json!({"removed": q.remove_blocker(&id, &blocker).await?})
+        }
+        Request::CancelTask(t) => {
+            json!({"cancelled": q.cancel_task(&t.id, t.expected_version, now()).await?})
+        }
+        Request::ReopenTask(t) => {
+            json!({"reopened": q.reopen_task(&t.id, t.expected_version, now()).await?})
+        }
+        Request::SetRepoLimit(l) => {
+            q.set_repo_limit(&l.repo, l.limit).await?;
+            json!({"ok": true})
+        }
+        Request::ListRepos(ListRepos {}) => {
+            return Ok(Reply::ListRepos(q.store().list_repos(now()).await?));
+        }
         Request::Backup => {
             let taken_at = now();
             return Ok(Reply::Board(q.store().snapshot().await?, taken_at));
@@ -358,7 +485,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
 async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     match reply {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
-        Reply::List(line) => write.write_all(line.as_bytes()).await,
+        Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json).await,
+        Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
+        Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
         Reply::Board(board, taken_at) => {
             let mut write = BufWriter::new(write);
             for line in backup::lines(&board, taken_at) {
@@ -411,6 +540,7 @@ pub const MAX_LINE_BYTES: usize = 1 << 20;
 enum Line {
     Text(String),
     TooLong,
+    NotUtf8(std::str::Utf8Error),
     Closed,
 }
 
@@ -454,7 +584,10 @@ fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
     if too_long || line.len() > MAX_LINE_BYTES {
         return Line::TooLong;
     }
-    Line::Text(String::from_utf8_lossy(&line).into_owned())
+    match String::from_utf8(line) {
+        Ok(text) => Line::Text(text),
+        Err(e) => Line::NotUtf8(e.utf8_error()),
+    }
 }
 
 async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver<()>) {
@@ -473,6 +606,10 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
                 let error = format!("line too long (limit {MAX_LINE_BYTES} bytes)");
                 (Reply::Line(json!({"error": error})), false)
             }
+            Line::NotUtf8(e) => {
+                let error = format!("bad request: request line is not UTF-8: {e}");
+                (Reply::Line(json!({"error": error})), true)
+            }
             Line::Text(text) => answer(&q, &text).await,
         };
         if send(reply, &mut write).await.is_err() {
@@ -482,6 +619,17 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
             return close(reader, write, stop).await;
         }
     }
+}
+
+/// The next connection, with Nagle's algorithm off: it would hold back the small end
+/// of a reply that goes out in several writes (ADR 0089). A failure to turn it off
+/// only makes that connection slower, so it is served all the same.
+async fn accept(listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+    let (stream, peer) = listener.accept().await?;
+    if let Err(e) = stream.set_nodelay(true) {
+        log(format_args!("set_nodelay failed: {e}"));
+    }
+    Ok((stream, peer))
 }
 
 /// Prints to stderr. A failed write must not end the server (ADR 0032).
@@ -573,7 +721,7 @@ impl Server {
         loop {
             tokio::select! {
                 () = queue.stopped() => break,
-                accepted = listener.accept() => match accepted {
+                accepted = accept(&listener) => match accepted {
                     Ok((stream, peer)) => {
                         if access.permits(peer.ip()) {
                             tokio::spawn(connection(queue.clone(), stream, stopping.clone()));
@@ -608,11 +756,25 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
 
     async fn queue() -> WriterQueue {
         let db = connect("turso://:memory:").await.unwrap();
         db.migrate().await.unwrap();
         WriterQueue::new(Arc::new(db))
+    }
+
+    /// A reply goes out in several writes, and Nagle's algorithm would hold a small one
+    /// back until the client has acknowledged the one before.
+    #[tokio::test]
+    async fn an_accepted_stream_does_not_delay_small_writes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted, client) = tokio::join!(accept(&listener), TcpStream::connect(addr));
+        let _client = client.unwrap();
+        assert!(accepted.unwrap().0.nodelay().unwrap());
     }
 
     #[tokio::test]
@@ -682,15 +844,103 @@ mod tests {
         assert_eq!(unanswered, 0, "of {CLIENTS} clients");
     }
 
-    /// `list_line` of `rows`, and how many turns it took.
+    /// A write that went straight to the store would still be done after the writer task died.
+    #[tokio::test]
+    async fn every_write_goes_through_the_writer_task() {
+        let q = queue().await;
+        for id in ["open", "held", "over"] {
+            q.insert_task(id, "x", 0).await.unwrap();
+        }
+        for (id, at) in [("held", now()), ("over", 0)] {
+            assert!(q.claim_task_leased(id, "ann", 0, at, 900).await.unwrap());
+        }
+        let mut waits = NewTask::new("waits", "x", "ann");
+        waits.blocked_by = vec!["open".into()];
+        assert!(q.create_task(&waits, 0).await.unwrap().created);
+        let before = q.store().snapshot().await.unwrap();
+        q.crash().await;
+
+        let note = r#""id":"n","ts":1,"author":"ann","kind":"k","body":"b""#;
+        let held = r#""id":"held","owner":"ann","version":1"#;
+        for write in [
+            format!(r#"{{"op":"insert_note",{note}}}"#),
+            format!(
+                r#"{{"op":"insert_note_fenced",{note},"task":"held","owner":"ann","version":1}}"#
+            ),
+            format!(r#"{{"op":"insert_note_on_task",{note},"task":"open"}}"#),
+            r#"{"op":"insert_task","id":"new","title":"x"}"#.into(),
+            r#"{"op":"create_task","id":"new","title":"x","created_by":"ann"}"#.into(),
+            r#"{"op":"create_task","id":"new","title":"x","created_by":"ann","blocked_by":["open"]}"#
+                .into(),
+            r#"{"op":"remove_blocker","id":"waits","blocker":"open"}"#.into(),
+            r#"{"op":"claim_task","id":"open","owner":"bob","expected_version":0}"#.into(),
+            format!(r#"{{"op":"renew_lease",{held},"ttl":1000}}"#),
+            r#"{"op":"reclaim_expired","id":"over","owner":"bob","version":1,"ttl":9}"#.into(),
+            format!(r#"{{"op":"finish_task",{held},"outcome":"done"}}"#),
+            format!(r#"{{"op":"release_task",{held}}}"#),
+            r#"{"op":"assign_task","id":"open","assignee":"pc","expected_version":0}"#.into(),
+            r#"{"op":"set_repo_limit","repo":"web","limit":1}"#.into(),
+            r#"{"op":"cancel_task","id":"open","expected_version":0}"#.into(),
+            r#"{"op":"reopen_task","id":"open","expected_version":0}"#.into(),
+        ] {
+            let (Reply::Line(reply), _) = answer(&q, &write).await else {
+                panic!("{write}: a backup");
+            };
+            let stopped = json!({"error": "storage error: the writer queue has stopped"});
+            assert_eq!(reply, stopped, "{write}");
+        }
+        assert_eq!(q.store().snapshot().await.unwrap(), before);
+    }
+
+    /// A sink that keeps what is written, for checking the bytes of a list.
+    #[derive(Default)]
+    struct VecWriter {
+        bytes: Vec<u8>,
+        /// How many rows had been made at each write.
+        made: Vec<usize>,
+    }
+
+    impl AsyncWrite for VecWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.made.push(MADE.load(Ordering::SeqCst));
+            self.bytes.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+
+    fn counted_row(row: &usize) -> Value {
+        MADE.fetch_add(1, Ordering::SeqCst);
+        json!({"n": row, "pad": "x".repeat(1000)})
+    }
+
+    /// `write_list` of `rows`, and how many turns it took.
     async fn turns(rows: &[Note]) -> (String, usize) {
-        let mut line = std::pin::pin!(list_line("notes", rows, note_json));
+        let mut out = VecWriter::default();
         let mut turns = 0;
-        let line = std::future::poll_fn(|cx| {
-            turns += 1;
-            line.as_mut().poll(cx)
-        });
-        (line.await, turns)
+        {
+            let mut writing = std::pin::pin!(write_list(&mut out, "notes", rows, note_json));
+            std::future::poll_fn(|cx| {
+                turns += 1;
+                writing.as_mut().poll(cx)
+            })
+            .await
+            .unwrap();
+        }
+        (String::from_utf8(out.bytes).unwrap(), turns)
     }
 
     #[tokio::test]
@@ -699,12 +949,58 @@ mod tests {
             let note = |i: usize| Note::new(format!("n{i}"), 0, "a", "k", "b".repeat(bytes));
             (0..8).map(note).collect()
         };
-        for (rows, expected) in [(vec![], 1), (notes(100), 1), (notes(TURN), 8)] {
+        for (rows, expected) in [
+            (vec![], 1),
+            (notes(100), 1),
+            (notes(TURN), 8),
+            (notes(3 * TURN), 32),
+        ] {
             let whole = json!({"notes": rows.iter().map(note_json).collect::<Vec<_>>()});
             let (line, turns) = turns(&rows).await;
             assert!(line == format!("{whole}\n"), "{} rows", rows.len());
             assert_eq!(turns, expected);
         }
+    }
+
+    /// A list is written as it is made, not only once every row is in memory.
+    #[tokio::test]
+    async fn a_list_is_written_before_all_its_rows_are_made() {
+        MADE.store(0, Ordering::SeqCst);
+        let rows: Vec<usize> = (0..200).collect();
+        let mut out = VecWriter::default();
+        write_list(&mut out, "rows", &rows, counted_row)
+            .await
+            .unwrap();
+        let first = out.made.first().copied().unwrap();
+        assert!(
+            first < rows.len(),
+            "the first write came after all {first} rows were made"
+        );
+        assert!(out.made.len() > 1, "the list was written in one piece");
+        let whole = json!({"rows": rows.iter().map(counted_row).collect::<Vec<_>>()});
+        assert_eq!(String::from_utf8(out.bytes).unwrap(), format!("{whole}\n"));
+    }
+
+    /// The task is made by then, so the caller must not get an error.
+    #[tokio::test]
+    async fn a_new_task_has_no_hint_if_the_list_of_repos_cannot_be_read() {
+        async fn create(q: &WriterQueue, id: &str) -> Value {
+            let task = json!({"op":"create_task","id":id,"title":"x","created_by":"ann","repo":id});
+            let (Reply::Line(reply), _) = answer(q, &task.to_string()).await else {
+                panic!("a backup");
+            };
+            reply
+        }
+        let q = queue().await;
+        q.set_repo_limit("web", Some(1)).await.unwrap();
+        let hinted = create(&q, "Web").await;
+        assert!(hinted["hint"].is_string(), "{hinted}");
+
+        let no_tables = connect("turso://:memory:").await.unwrap();
+        assert!(no_tables.list_repos(0).await.is_err());
+        let blind = q.clone().reading(no_tables);
+        assert_eq!(create(&blind, "wEb").await, json!({"created": true}));
+        assert!(q.store().get_task("wEb").await.unwrap().is_some());
     }
 
     #[tokio::test]

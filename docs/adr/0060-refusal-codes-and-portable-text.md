@@ -24,3 +24,13 @@ Status: accepted, 2026-12-22.
 - Input that Turso accepted is now an error, including a retry of an insert that an older version took.
 - Older clients read only `error`, so they show the text as before.
 - Revisit: the id limit can be raised up to what a Postgres index holds, which breaks nobody.
+
+Edit (2026-12-24): a code can also mean "not now". `repo_full` ([ADR 0066](0066-a-repo-can-limit-its-claims.md)) passes when a lease ends, and its text says when that is. So "asking again will not cure it" is now "asking again at once will not help; the text says what has to change".
+
+Edit (2026-12-26): a correction to when `repo_full` passes. It passes when enough claims of the repo have ended, and its text names the next lease to end, if a claim there has one. For a paused repo it passes only when the limit is raised, and its text names no lease.
+
+Edit (2026-12-26): for a paused repo, `repo_full` passes when its limit is raised or taken away.
+
+Edit (2026-12-26): `waiting` ([ADR 0067](0067-a-task-can-wait-for-other-tasks.md)) can pass by itself too, once every blocker of the task is `done`; its text names at most five of those that are not. If one is `failed` or `missing`, its link has to be removed first.
+
+Edit (2026-12-29): how search treats a note stored before this rule whose `body` holds U+0000, which only Turso can have. `search_notes` finds a keyword anywhere in it, also after that character, since it uses `instr` ([ADR 0011](0011-note-search.md)). `search_notes_pattern` stays with the database's `LIKE`, which reads such a body only up to the first U+0000. Rejected: a second `LIKE` in Rust for these notes, which would have to agree with the database's for ever, for a rare kind of old row; and taking the character out with Turso's `replace()`, which returns the text unchanged if what it looks for starts with U+0000.

@@ -6,12 +6,13 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
+use std::time::Instant;
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Threads for the reads that can take long (ADR 0089). A thread ends when nothing waits
-/// for one. They belong to no runtime, so a read goes on whether or not its future is
-/// polled, and waits for no other work of the caller's.
+/// Threads for the reads that can take long (ADR 0089), and for checkpoints. A thread
+/// ends when nothing waits for one. They belong to no runtime, so a job goes on whether
+/// or not its future is polled, and waits for no other work of the caller's.
 pub(crate) struct Readers {
     most: usize,
     spawn: fn(Job) -> io::Result<()>,
@@ -39,6 +40,11 @@ impl Readers {
     pub(crate) fn new() -> Arc<Self> {
         let processors = thread::available_parallelism().map_or(1, usize::from);
         Self::with(most_at_once(processors), spawn)
+    }
+
+    /// Jobs run one after the other, in the order they came.
+    pub(crate) fn one_at_a_time() -> Arc<Self> {
+        Self::with(1, spawn)
     }
 
     fn with(most: usize, spawn: fn(Job) -> io::Result<()>) -> Arc<Self> {
@@ -105,6 +111,23 @@ pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
             Poll::Ready(out) => return out,
             Poll::Pending => thread::park(),
         }
+    }
+}
+
+/// Like [`block_on`], but gives `f` up and returns `None` at `deadline`.
+pub(crate) fn block_until<F: Future>(deadline: Instant, f: F) -> Option<F::Output> {
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut f = pin!(f);
+    loop {
+        if let Poll::Ready(out) = f.as_mut().poll(&mut cx) {
+            return Some(out);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        thread::park_timeout(left);
     }
 }
 

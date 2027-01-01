@@ -1,0 +1,20 @@
+[package]
+name = "harbormaster-atif-writer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Writes ATIF 2 events logs from the output streams of agent programs"
+
+[lints]
+workspace = true
+
+[dependencies]
+harbormaster-atif = { version = "=0.2.0-alpha.3", path = "../atif" }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+harbormaster-analyzer = { version = "=0.2.0-alpha.3", path = "../analyzer" }

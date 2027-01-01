@@ -20,3 +20,5 @@ Writes still share one connection, so callers must serialise them, as the server
 Sources: the error comes from `turso_sdk_kit` 0.9.0-pre.10, `src/lib.rs` line 100 (`TursoError::Misuse("concurrent use forbidden")`), in the crate on [crates.io](https://crates.io/crates/turso_sdk_kit/0.9.0-pre.10); our reproduction is `crates/harbormaster/tests/read_while_write.rs`.
 
 Edit (2026-12-25): a read that grows with the board (a search, a list, a count, a snapshot) still has a connection of its own, and now also runs on a thread of the store's own ([ADR 0089](0089-long-reads-on-their-own-threads.md)). Reads by id run as described here.
+
+Edit (2026-12-26): the connections are as described here. A private read-write lock now lets a checkpoint take turns with the writes, and in MVCC mode with the reads. Writes share their side of it, so it does not serialise them: callers must still do that.

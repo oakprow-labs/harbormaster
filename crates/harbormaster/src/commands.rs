@@ -13,11 +13,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-type Failure = Box<dyn Error>;
+pub type Failure = Box<dyn Error>;
 
 const CONNECT: Duration = Duration::from_secs(5);
 /// How long the server may send nothing. It reads the whole board before the first line.
-const SILENCE: Duration = Duration::from_secs(60);
+pub const SILENCE: Duration = Duration::from_secs(60);
 
 /// Asks the server at `addr` for its board and writes it to `file`, which must not exist.
 ///
@@ -75,11 +75,11 @@ pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
 
 /// How many seconds this clock is behind the latest time in the backup, if it is. After a
 /// restore the version of a task is a time too, and `Store::restore` adds one to it if the
-/// task is not finished.
+/// task is not done.
 fn seconds_ahead(backup: &Backup, now: i64) -> Option<i64> {
     let tasks = backup.snapshot.tasks.iter();
     let latest = tasks
-        .filter(|t| !matches!(t.state.as_str(), "done" | "failed"))
+        .filter(|t| t.state != "done")
         .map(|t| (t.version + 1) / 1000)
         .fold(backup.taken_at, i64::max);
     (latest > now).then(|| latest - now)
@@ -100,10 +100,11 @@ async fn restore_to_turso_file(
     url: &str,
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
-    let path = Path::new(target.path);
-    let Ok(there) = fs::metadata(path) else {
-        check_no_old_log(path)?;
-        let building = Building::start(path)?;
+    let link = Path::new(target.path);
+    let database = &behind_links(link);
+    let Ok(there) = fs::metadata(database) else {
+        check_no_old_log(link, database)?;
+        let building = Building::start(database)?;
         let built = building.file();
         let db = fill(backup, &target.url_of(&built)).await?;
         let Db::Turso(store) = &db else {
@@ -112,17 +113,17 @@ async fn restore_to_turso_file(
         store.checkpoint().await?;
         drop(db);
         finish(&built)?;
-        return publish(&built, path);
+        return publish(&built, database);
     };
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",
-            path.display()
+            link.display()
         )
         .into());
     }
-    if building_dir(path).exists() {
-        drop(Building::start(path)?);
+    if building_dir(database).exists() {
+        drop(Building::start(database)?);
     }
     if let Db::Turso(store) = fill(backup, url).await?
         && let Err(e) = store.checkpoint().await
@@ -132,6 +133,21 @@ async fn restore_to_turso_file(
         ));
     }
     Ok(())
+}
+
+/// Where the database at `path` lies, or will lie: `path`, or what it leads to as a link.
+/// A copy of the function in crewlog's `new_mvcc.rs`, which does not export it: the two
+/// must match.
+fn behind_links(path: &Path) -> PathBuf {
+    let mut path = path.to_owned();
+    // Linux follows no more than 40 links either.
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(next);
+    }
+    path
 }
 
 /// Makes sure that the database at `built`, which nobody has open, is whole without its
@@ -287,20 +303,25 @@ fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn say(text: &str) {
+pub fn say(text: &str) {
     let _ = writeln!(io::stdout(), "{text}");
 }
 
-fn warn(text: &str) {
+pub fn warn(text: &str) {
     let _ = writeln!(io::stderr(), "harbormaster: {text}");
 }
 
 fn size(board: &Snapshot) -> String {
-    format!(
+    let rows = format!(
         "{} tasks and {} notes",
         board.tasks.len(),
         board.notes.len()
-    )
+    );
+    match board.repo_limits.len() {
+        0 => rows,
+        1 => format!("{rows}, and 1 repo limit"),
+        limits => format!("{rows}, and {limits} repo limits"),
+    }
 }
 
 fn exists(file: &Path) -> Failure {
@@ -331,23 +352,38 @@ fn read(file: &Path) -> Result<Backup, Failure> {
     Ok(backup::read(BufReader::new(input))?)
 }
 
-/// Copies the server's reply to `out` until the server closes the connection, which it
-/// does because nothing more is asked.
-async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
-    let mut socket = timeout(CONNECT, TcpStream::connect(addr))
+pub async fn reach(addr: &str) -> Result<TcpStream, Failure> {
+    timeout(CONNECT, TcpStream::connect(addr))
         .await
         .map_err(|_| "no answer".to_owned())
         .and_then(|c| c.map_err(|e| e.to_string()))
-        .map_err(|e| format!("cannot reach {addr}: {e}"))?;
-    socket.write_all(b"{\"op\":\"backup\"}\n").await?;
-    socket.shutdown().await?;
+        .map_err(|e| format!("cannot reach {addr}: {e}").into())
+}
+
+pub fn silent() -> Failure {
+    format!("the server sent nothing for {} seconds", SILENCE.as_secs()).into()
+}
+
+pub fn broke(e: &io::Error) -> Failure {
+    format!("the connection to the server broke: {e}").into()
+}
+
+/// Copies the server's reply to `out` until the server closes the connection, which it
+/// does because nothing more is asked.
+async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
+    let mut socket = reach(addr).await?;
+    socket
+        .write_all(b"{\"op\":\"backup\"}\n")
+        .await
+        .map_err(|e| broke(&e))?;
+    socket.shutdown().await.map_err(|e| broke(&e))?;
     let mut reply = tokio::io::BufReader::with_capacity(1 << 16, socket);
     let mut any = false;
     loop {
         let chunk = timeout(SILENCE, reply.fill_buf())
             .await
-            .map_err(|_| format!("the server sent nothing for {} seconds", SILENCE.as_secs()))?
-            .map_err(|e| format!("the connection to the server broke: {e}"))?;
+            .map_err(|_| silent())?
+            .map_err(|e| broke(&e))?;
         if chunk.is_empty() {
             break;
         }
@@ -411,9 +447,11 @@ fn logs(path: &Path) -> [PathBuf; 2] {
 }
 
 /// A new Turso file must not lie beside the log of an old one: Turso could take in the
-/// old one's changes.
-fn check_no_old_log(path: &Path) -> Result<(), Failure> {
-    for old in logs(path) {
+/// old one's changes. A link to a missing database puts its log beside the database it
+/// leads to, but its WAL beside the link (ADR 0084).
+fn check_no_old_log(link: &Path, database: &Path) -> Result<(), Failure> {
+    let beside_link = with_ending(link, "-wal");
+    for old in logs(database).into_iter().chain([beside_link]) {
         if old.exists() {
             return Err(format!(
                 "{} is left from another database; move it away first",
@@ -464,12 +502,10 @@ mod tests {
             (1999, Some(2)),
         ] {
             let version = NOW * 1000 + after;
-            for state in ["open", "claimed"] {
+            for state in ["open", "claimed", "failed", "cancelled"] {
                 assert_eq!(ahead(5, state, version), seconds, "{state} {after}");
             }
-            for state in ["done", "failed"] {
-                assert_eq!(ahead(5, state, version), None, "{state} {after}");
-            }
+            assert_eq!(ahead(5, "done", version), None, "{after}");
         }
     }
 

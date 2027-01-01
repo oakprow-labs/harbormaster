@@ -1,10 +1,10 @@
 //! The backup file: what is written, what is read back, and every refusal.
 
-use crewlog::{Note, Snapshot, Store, Task, connect};
+use crewlog::{Link, Note, RepoLimit, Snapshot, Store, Task, TaskEnd, connect};
 use harbormaster::backup::{self, Backup, Error};
 
-/// A whole file, spelled out so that a change to the format is noticed. Its checksum
-/// was worked out by another program.
+/// A whole file as `0.2.0-alpha.2` writes it, spelled out so that a change to the format is
+/// noticed. Its checksum was worked out by another program.
 const FILE: &str = concat!(
     r#"{"backup":{"format":1,"schema":2,"made_by":"0.2.0-alpha.2","taken_at":1767000500}}"#,
     "\n",
@@ -23,6 +23,57 @@ const FILE: &str = concat!(
     r#""received_at":null}}"#,
     "\n",
     r#"{"end":{"tasks":2,"notes":2,"checksum":"58ebc4df552c5679"}}"#,
+    "\n",
+);
+/// The same board with two limits, as a build with schema 3 writes it.
+const WITH_LIMITS: &str = concat!(
+    r#"{"backup":{"format":1,"schema":3,"made_by":"0.2.0-alpha.3","taken_at":1767000500}}"#,
+    "\n",
+    r#"{"task":{"id":"t1","title":"sort mail","state":"claimed","owner":"ann","version":3,"#,
+    r#""lease_until":1766967300,"repo":"org/app","assignee":"pc","created_by":"lead","#,
+    r#""created_at":1766966000,"updated_at":1766966300,"brief":"Run it.\nThen fix it."}}"#,
+    "\n",
+    r#"{"task":{"id":"t2","title":"é \"quoted\"","state":"open","owner":null,"version":0,"#,
+    r#""lease_until":null,"repo":null,"assignee":null,"created_by":null,"#,
+    r#""created_at":null,"updated_at":null,"brief":null}}"#,
+    "\n",
+    r#"{"note":{"id":"n1","ts":-5,"author":"ann","kind":"observation","body":"a\\b\r\n\u0000","#,
+    r#""task":"t1","received_at":1766966100}}"#,
+    "\n",
+    r#"{"note":{"id":"t1","ts":7,"author":"","kind":"","body":"","task":null,"#,
+    r#""received_at":null}}"#,
+    "\n",
+    r#"{"repo_limit":{"repo":"org/app","max_claims":3}}"#,
+    "\n",
+    r#"{"repo_limit":{"repo":"web","max_claims":0}}"#,
+    "\n",
+    r#"{"end":{"tasks":2,"notes":2,"repo_limits":2,"checksum":"2ba8a2f24d7af5aa"}}"#,
+    "\n",
+);
+/// The same board with links as well, as this version writes it.
+const WITH_LINKS: &str = concat!(
+    r#"{"backup":{"format":1,"schema":4,"made_by":"0.2.0-alpha.3","taken_at":1767000500}}"#,
+    "\n",
+    r#"{"task":{"id":"t1","title":"sort mail","state":"claimed","owner":"ann","version":3,"#,
+    r#""lease_until":1766967300,"repo":"org/app","assignee":"pc","created_by":"lead","#,
+    r#""created_at":1766966000,"updated_at":1766966300,"brief":"Run it.\nThen fix it.","#,
+    r#""blocked_by":[]}}"#,
+    "\n",
+    r#"{"task":{"id":"t2","title":"é \"quoted\"","state":"open","owner":null,"version":0,"#,
+    r#""lease_until":null,"repo":null,"assignee":null,"created_by":null,"#,
+    r#""created_at":null,"updated_at":null,"brief":null,"blocked_by":["gone","t1"]}}"#,
+    "\n",
+    r#"{"note":{"id":"n1","ts":-5,"author":"ann","kind":"observation","body":"a\\b\r\n\u0000","#,
+    r#""task":"t1","received_at":1766966100}}"#,
+    "\n",
+    r#"{"note":{"id":"t1","ts":7,"author":"","kind":"","body":"","task":null,"#,
+    r#""received_at":null}}"#,
+    "\n",
+    r#"{"repo_limit":{"repo":"org/app","max_claims":3}}"#,
+    "\n",
+    r#"{"repo_limit":{"repo":"web","max_claims":0}}"#,
+    "\n",
+    r#"{"end":{"tasks":2,"notes":2,"repo_limits":2,"checksum":"f5b2528841d102d9"}}"#,
     "\n",
 );
 const TAKEN_AT: i64 = 1_767_000_500;
@@ -56,6 +107,54 @@ fn board() -> Snapshot {
     board
 }
 
+/// What `WITH_LIMITS` holds.
+fn board_with_limits() -> Snapshot {
+    let mut board = board();
+    board
+        .repo_limits
+        .extend([RepoLimit::new("org/app", 3), RepoLimit::new("web", 0)]);
+    board
+}
+
+/// What `WITH_LINKS` holds.
+fn board_with_links() -> Snapshot {
+    let mut board = board_with_limits();
+    board
+        .links
+        .extend([Link::new("t2", "gone"), Link::new("t2", "t1")]);
+    board
+}
+
+/// What `with_ends_file` holds.
+fn board_with_ends() -> Snapshot {
+    let mut board = board_with_links();
+    let mut failed = TaskEnd::new("t1", 2, "failed");
+    failed.owner = Some("ann".into());
+    failed.ended_at = Some(1_766_966_400);
+    board
+        .task_ends
+        .extend([TaskEnd::new("gone", 1, "cancelled"), failed]);
+    board
+}
+
+/// The same board with records of ended tasks as well, as this version writes it.
+fn with_ends_file() -> String {
+    let header = format!(
+        r#"{{"backup":{{"format":1,"schema":6,"made_by":"{}","taken_at":1767000500}}}}"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut lines = rows_of(WITH_LINKS);
+    lines[0] = &header;
+    lines.extend([
+        r#"{"task_end":{"task":"gone","version":1,"state":"cancelled","owner":null,"ended_at":null}}"#,
+        r#"{"task_end":{"task":"t1","version":2,"state":"failed","owner":"ann","ended_at":1766966400}}"#,
+    ]);
+    sealed_with(
+        &lines,
+        r#""tasks":2,"notes":2,"repo_limits":2,"task_ends":2"#,
+    )
+}
+
 fn written(board: &Snapshot) -> String {
     backup::lines(board, TAKEN_AT).map(Result::unwrap).collect()
 }
@@ -67,20 +166,27 @@ fn read(text: impl AsRef<[u8]>) -> Result<Backup, Error> {
 /// The file with `lines` before its end, which has the right checksum for them, so that
 /// a test meets the refusal it is about.
 fn sealed(lines: &[&str], tasks: usize, notes: usize) -> String {
+    sealed_with(lines, &format!(r#""tasks":{tasks},"notes":{notes}"#))
+}
+
+/// `sealed` with these `counts` in the last line.
+fn sealed_with(lines: &[&str], counts: &str) -> String {
     let mut text = lines.join("\n") + "\n";
     let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.bytes() {
         sum = (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
-    text += &format!(
-        "{{\"end\":{{\"tasks\":{tasks},\"notes\":{notes},\"checksum\":\"{sum:016x}\"}}}}\n"
-    );
+    text += &format!("{{\"end\":{{{counts},\"checksum\":\"{sum:016x}\"}}}}\n");
     text
 }
 
 /// The lines of `FILE` without the last.
 fn rows() -> Vec<&'static str> {
-    let mut lines: Vec<_> = FILE.lines().collect();
+    rows_of(FILE)
+}
+
+fn rows_of(file: &'static str) -> Vec<&'static str> {
+    let mut lines: Vec<_> = file.lines().collect();
     lines.pop();
     lines
 }
@@ -98,17 +204,41 @@ fn a_known_file_is_read() {
     assert_eq!(backup.made_by, "0.2.0-alpha.2");
     assert_eq!(backup.taken_at, TAKEN_AT);
     assert_eq!(backup.snapshot, board());
+
+    let backup = read(WITH_LIMITS).unwrap();
+    assert_eq!(backup.made_by, "0.2.0-alpha.3");
+    assert_eq!(backup.snapshot, board_with_limits());
+
+    assert_eq!(read(WITH_LINKS).unwrap().snapshot, board_with_links());
 }
 
 #[test]
 fn a_board_is_written_as_the_known_file() {
     let header = format!(
-        r#"{{"backup":{{"format":1,"schema":2,"made_by":"{}","taken_at":1767000500}}}}"#,
+        r#"{{"backup":{{"format":1,"schema":6,"made_by":"{}","taken_at":1767000500}}}}"#,
         env!("CARGO_PKG_VERSION")
     );
-    let mut lines = rows();
+    let mut lines = rows_of(WITH_LINKS);
     lines[0] = &header;
-    assert_eq!(written(&board()), sealed(&lines, 2, 2));
+    let counts = r#""tasks":2,"notes":2,"repo_limits":2,"task_ends":0"#;
+    let file = sealed_with(&lines, counts);
+    assert_eq!(written(&board_with_links()), file);
+
+    // A task that was deleted by hand has no line that could hold its links.
+    let mut left = board_with_links();
+    left.links.insert(0, Link::new("t0", "t1"));
+    assert_eq!(written(&left), file);
+}
+
+/// Such a file has no `task_ends` in its last line.
+#[test]
+fn a_known_file_from_before_the_records_is_still_read() {
+    let header = r#"{"backup":{"format":1,"schema":5,"made_by":"9","taken_at":1767000500}}"#;
+    let mut lines = rows_of(WITH_LINKS);
+    lines[0] = header;
+    let counts = r#""tasks":2,"notes":2,"repo_limits":2"#;
+    let backup = read(sealed_with(&lines, counts)).unwrap();
+    assert_eq!(backup.snapshot, board_with_links());
 }
 
 #[test]
@@ -124,9 +254,16 @@ fn what_is_written_is_read_back() {
         task.version = HIGHEST;
         odd.tasks.push(task);
     }
-    for board in [Snapshot::default(), board(), odd] {
+    for board in [
+        Snapshot::default(),
+        board_with_limits(),
+        board_with_links(),
+        board_with_ends(),
+        odd,
+    ] {
         let text = written(&board);
-        let rows = board.tasks.len() + board.notes.len();
+        let rows =
+            board.tasks.len() + board.notes.len() + board.repo_limits.len() + board.task_ends.len();
         assert_eq!(text.matches('\n').count(), rows + 2);
         let backup = read(&text).unwrap();
         assert_eq!(backup.made_by, env!("CARGO_PKG_VERSION"));
@@ -147,8 +284,11 @@ async fn a_board_from_a_database_is_read_back() {
             .await
             .unwrap()
     );
+    assert!(db.finish_task("t", "ann", 1, 22, "failed").await.unwrap());
+    assert!(db.reopen_task("t", 1, 23).await.unwrap());
     let snapshot = db.snapshot().await.unwrap();
     assert_eq!((snapshot.tasks.len(), snapshot.notes.len()), (1, 1));
+    assert_eq!(snapshot.task_ends.len(), 1);
     assert_eq!(read(written(&snapshot)).unwrap().snapshot, snapshot);
 }
 
@@ -167,44 +307,60 @@ fn field_names(debug: &str) -> Vec<&str> {
 /// Here every field of the structs must be in the file, under its own name and not null.
 #[test]
 fn the_file_leaves_out_no_field() {
-    let board = board();
-    let text = written(&board);
-    let lines: Vec<serde_json::Value> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    for (row, debug) in [
-        (&lines[1]["task"], format!("{:#?}", board.tasks[0])),
-        (&lines[3]["note"], format!("{:#?}", board.notes[0])),
-    ] {
-        let row = row.as_object().unwrap();
-        let mut fields = field_names(&debug);
-        fields.sort_unstable();
-        let mut keys: Vec<_> = row.keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, fields);
-        assert!(row.values().all(|v| !v.is_null()), "{row:?}");
+    let mut ends = board_with_ends();
+    // The first record has no owner and no time.
+    ends.task_ends.remove(0);
+    for board in [board_with_limits(), board_with_links(), ends] {
+        let text = written(&board);
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let mut rows = vec![
+            (&lines[1]["task"], format!("{:#?}", board.tasks[0])),
+            (&lines[3]["note"], format!("{:#?}", board.notes[0])),
+            (
+                &lines[5]["repo_limit"],
+                format!("{:#?}", board.repo_limits[0]),
+            ),
+        ];
+        if let Some(end) = board.task_ends.first() {
+            rows.push((&lines[7]["task_end"], format!("{end:#?}")));
+        }
+        for (row, debug) in rows {
+            let row = row.as_object().unwrap();
+            let mut fields = field_names(&debug);
+            fields.sort_unstable();
+            let mut keys: Vec<_> = row.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, fields);
+            assert!(row.values().all(|v| !v.is_null()), "{row:?}");
+        }
     }
 }
 
 #[test]
 fn a_file_cut_at_any_byte_is_refused() {
-    for end in 0..FILE.len() {
-        let result = read(&FILE.as_bytes()[..end]);
-        assert!(
-            matches!(result, Err(Error::CutOff)),
-            "cut at {end}: {result:?}"
-        );
+    for file in [FILE, WITH_LIMITS, WITH_LINKS] {
+        for end in 0..file.len() {
+            let result = read(&file.as_bytes()[..end]);
+            assert!(
+                matches!(result, Err(Error::CutOff)),
+                "cut at {end}: {result:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_file_with_any_one_byte_changed_is_refused() {
-    for at in 0..FILE.len() {
-        for flip in [0x01, 0x20, 0x80] {
-            let mut bytes = FILE.as_bytes().to_vec();
-            bytes[at] ^= flip;
-            assert!(read(&bytes).is_err(), "byte {at} changed by {flip:#x}");
+    for file in [FILE, WITH_LIMITS, WITH_LINKS] {
+        for at in 0..file.len() {
+            for flip in [0x01, 0x20, 0x80] {
+                let mut bytes = file.as_bytes().to_vec();
+                bytes[at] ^= flip;
+                assert!(read(&bytes).is_err(), "byte {at} changed by {flip:#x}");
+            }
         }
     }
 }
@@ -245,6 +401,38 @@ fn a_missing_row_is_noticed() {
 }
 
 #[test]
+fn a_missing_limit_is_noticed() {
+    let rows = rows_of(WITH_LIMITS);
+    for (stated, says) in [
+        (1, "the backup should have 1 repo limits, but has 2"),
+        (3, "the backup should have 3 repo limits, but has 2"),
+    ] {
+        let counts = format!(r#""tasks":2,"notes":2,"repo_limits":{stated}"#);
+        let e = read(sealed_with(&rows, &counts)).unwrap_err();
+        assert!(
+            matches!(e, Error::RepoLimitCount { stated: s, found: 2 } if s == stated),
+            "{e:?}"
+        );
+        assert_eq!(e.to_string(), says);
+    }
+    let e = read(sealed(&rows, 2, 2)).unwrap_err();
+    assert!(
+        matches!(e, Error::RepoLimitCount { stated: 0, .. }),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_second_limit_for_a_repo_is_refused() {
+    let mut lines = rows_of(WITH_LIMITS);
+    lines.push(lines[6]);
+    let counts = r#""tasks":2,"notes":2,"repo_limits":3"#;
+    let (line, reason) = bad_line(&sealed_with(&lines, counts));
+    assert_eq!(line, 8);
+    assert_eq!(reason, "a second limit for the repo \"web\"");
+}
+
+#[test]
 fn crlf_line_endings_are_refused() {
     let e = read(FILE.replace('\n', "\r\n")).unwrap_err();
     assert!(matches!(e, Error::LineEndings), "{e:?}");
@@ -253,14 +441,16 @@ fn crlf_line_endings_are_refused() {
 
 #[test]
 fn an_unknown_field_is_refused_on_every_line() {
-    for number in 1..=5 {
-        let mut lines = rows();
-        let changed = lines[number - 1].replacen("}}", r#","later":null}}"#, 1);
-        lines[number - 1] = &changed;
-        let (line, reason) = bad_line(&sealed(&lines, 2, 2));
-        assert_eq!(line, number);
-        assert!(reason.starts_with("unknown field `later`"), "{reason}");
-        assert!(!reason.contains("column"), "{reason}");
+    for file in [WITH_LIMITS, WITH_LINKS] {
+        for number in 1..=7 {
+            let mut lines = rows_of(file);
+            let changed = lines[number - 1].replacen("}}", r#","later":null}}"#, 1);
+            lines[number - 1] = &changed;
+            let (line, reason) = bad_line(&sealed(&lines, 2, 2));
+            assert_eq!(line, number);
+            assert!(reason.starts_with("unknown field `later`"), "{reason}");
+            assert!(!reason.contains("column"), "{reason}");
+        }
     }
     let end = FILE.replace(r#""tasks":2"#, r#""later":0,"tasks":2"#);
     assert_eq!(bad_line(&end).0, 6);
@@ -337,12 +527,12 @@ fn only_format_1_is_read() {
 }
 
 #[test]
-fn only_schema_2_is_read() {
+fn a_schema_too_old_or_too_new_is_refused() {
     for (found, says) in [
-        (i64::MIN, "knows 2 to 2"),
-        (1, "knows 2 to 2"),
-        (3, "knows 2 to 2; use a newer one"),
-        (i64::MAX, "knows 2 to 2; use a newer one"),
+        (i64::MIN, "knows 2 to 6"),
+        (1, "knows 2 to 6"),
+        (7, "knows 2 to 6; use a newer one"),
+        (i64::MAX, "knows 2 to 6; use a newer one"),
     ] {
         // A newer header may have a field that this version does not know.
         let header = format!(
@@ -361,6 +551,63 @@ fn only_schema_2_is_read() {
     let (line, reason) = bad_line(&sealed(&[none], 0, 0));
     assert_eq!(line, 1);
     assert!(reason.starts_with("missing field `schema`"), "{reason}");
+}
+
+/// `0.2.0-alpha.2` does not know such a line and refuses it too.
+#[test]
+fn a_limit_in_a_file_with_schema_2_is_refused() {
+    let limit = r#"{"repo_limit":{"repo":"web","max_claims":0}}"#;
+    let counts = r#""tasks":0,"notes":0,"repo_limits":1"#;
+    let (line, reason) = bad_line(&sealed_with(&[rows()[0], limit], counts));
+    assert_eq!(line, 2);
+    let says = "a board with schema 2 has no `repo_limit`";
+    assert!(reason.starts_with(says), "{reason}");
+}
+
+fn task_blocked_by(blockers: &str) -> String {
+    let start = r#"{"task":{"id":"t","title":"x","state":"open","version":0,"blocked_by":"#;
+    format!("{start}{blockers}}}}}")
+}
+
+/// `0.2.0-alpha.2` does not know that field and refuses it too.
+#[test]
+fn blockers_in_a_file_with_schema_2_or_3_are_refused() {
+    let task = task_blocked_by(r#"["a"]"#);
+    for (file, schema) in [(FILE, 2), (WITH_LIMITS, 3)] {
+        let (line, reason) = bad_line(&sealed(&[rows_of(file)[0], &task], 1, 0));
+        assert_eq!(line, 2);
+        let says = format!("a board with schema {schema} has no `blocked_by`");
+        assert!(reason.starts_with(&says), "{reason}");
+    }
+    let file = sealed(&[rows_of(WITH_LINKS)[0], &task], 1, 0);
+    assert_eq!(read(file).unwrap().snapshot.links, [Link::new("t", "a")]);
+}
+
+#[test]
+fn a_blocker_that_a_task_names_twice_is_refused() {
+    let task = task_blocked_by(r#"["a","b","a"]"#);
+    let (line, reason) = bad_line(&sealed(&[rows_of(WITH_LINKS)[0], &task], 1, 0));
+    assert_eq!(line, 2);
+    assert_eq!(reason, r#"`blocked_by` has "a" twice"#);
+}
+
+/// As `set_repo_limit` refuses it. A limit of 0 pauses the repo.
+#[test]
+fn a_limit_below_0_is_refused() {
+    let file = |max: i64| {
+        let limit = format!(r#"{{"repo_limit":{{"repo":"web","max_claims":{max}}}}}"#);
+        let counts = r#""tasks":0,"notes":0,"repo_limits":1"#;
+        sealed_with(&[rows_of(WITH_LIMITS)[0], &limit], counts)
+    };
+    for max in [0, 1] {
+        let limits = read(file(max)).unwrap().snapshot.repo_limits;
+        assert_eq!(limits, [RepoLimit::new("web", max)]);
+    }
+    for max in [-1, i64::MIN] {
+        let (line, reason) = bad_line(&file(max));
+        assert_eq!(line, 2);
+        assert_eq!(reason, format!("`max_claims` must be 0 or more, not {max}"));
+    }
 }
 
 /// A restore makes a version of the time, so a time that gives too high a one is refused
@@ -392,6 +639,74 @@ fn a_version_or_time_that_leaves_no_room_for_claims_is_refused() {
 }
 
 #[test]
+fn a_known_file_with_records_of_ended_tasks_is_written_and_read() {
+    let file = with_ends_file();
+    assert_eq!(written(&board_with_ends()), file);
+    assert_eq!(read(file).unwrap().snapshot, board_with_ends());
+}
+
+/// A file from before schema number 6 is read without records, and has no line for one.
+#[test]
+fn a_record_in_a_file_with_an_older_schema_is_refused() {
+    let line = r#"{"task_end":{"task":"t","version":1,"state":"failed"}}"#;
+    let counts = r#""tasks":0,"notes":0,"task_ends":1"#;
+    for (schema, header) in (2..=5).map(|n| {
+        let header =
+            format!(r#"{{"backup":{{"format":1,"schema":{n},"made_by":"9","taken_at":0}}}}"#);
+        (n, header)
+    }) {
+        let (number, reason) = bad_line(&sealed_with(&[&header, line], counts));
+        assert_eq!(number, 2);
+        let says = format!("a board with schema {schema} has no `task_end`");
+        assert!(reason.starts_with(&says), "{reason}");
+    }
+    for file in [FILE, WITH_LIMITS, WITH_LINKS] {
+        assert!(read(file).unwrap().snapshot.task_ends.is_empty());
+    }
+}
+
+#[test]
+fn a_missing_record_is_noticed() {
+    let file = with_ends_file();
+    let mut rows: Vec<_> = file.lines().collect();
+    rows.pop();
+    for stated in [1, 3] {
+        let counts = format!(r#""tasks":2,"notes":2,"repo_limits":2,"task_ends":{stated}"#);
+        let e = read(sealed_with(&rows, &counts)).unwrap_err();
+        assert!(
+            matches!(e, Error::TaskEndCount { stated: s, found: 2 } if s == stated),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.to_string(),
+            format!("the backup should have {stated} records of ended tasks, but has 2")
+        );
+    }
+}
+
+#[test]
+fn a_repeated_record_or_one_with_too_high_a_version_is_refused() {
+    let header = r#"{"backup":{"format":1,"schema":6,"made_by":"9","taken_at":0}}"#;
+    let line = |version: i64| {
+        format!(r#"{{"task_end":{{"task":"t","version":{version},"state":"failed"}}}}"#)
+    };
+    let counts = r#""tasks":0,"notes":0,"task_ends":2"#;
+    let (one, two) = (line(1), line(2));
+    let board = read(sealed_with(&[header, &one, &two], counts)).unwrap();
+    assert_eq!(board.snapshot.task_ends.len(), 2);
+
+    let (number, reason) = bad_line(&sealed_with(&[header, &one, &one], counts));
+    assert_eq!(number, 3);
+    assert!(
+        reason.starts_with("a second `task_end` for the task \"t\" at version 1"),
+        "{reason}"
+    );
+    let (number, reason) = bad_line(&sealed_with(&[header, &line(HIGHEST + 1)], counts));
+    assert_eq!(number, 2);
+    assert!(reason.contains("`version` is too high"), "{reason}");
+}
+
+#[test]
 fn another_file_is_not_a_backup() {
     let no_header = &FILE[FILE.find('\n').unwrap() + 1..];
     for text in [
@@ -416,7 +731,18 @@ fn another_file_is_not_a_backup() {
 fn a_column_that_can_be_empty_may_be_missing() {
     let task = r#"{"task":{"id":"t","title":"x","state":"open","version":0}}"#;
     let note = r#"{"note":{"id":"n","ts":1,"author":"a","kind":"k","body":"b"}}"#;
-    let backup = read(sealed(&[rows()[0], task, note], 1, 1)).unwrap();
-    assert_eq!(backup.snapshot.tasks, [Task::new("t", "x")]);
-    assert_eq!(backup.snapshot.notes, [Note::new("n", 1, "a", "k", "b")]);
+    for file in [FILE, WITH_LINKS] {
+        let board = read(sealed(&[rows_of(file)[0], task, note], 1, 1)).unwrap();
+        assert_eq!(board.snapshot.tasks, [Task::new("t", "x")]);
+        assert_eq!(board.snapshot.notes, [Note::new("n", 1, "a", "k", "b")]);
+        assert!(board.snapshot.links.is_empty());
+    }
+}
+
+/// An older build refuses the file by its schema number.
+#[test]
+fn a_cancelled_task_goes_through_a_backup() {
+    let mut board = board_with_links();
+    board.tasks[1].state = "cancelled".into();
+    assert_eq!(read(written(&board).as_bytes()).unwrap().snapshot, board);
 }

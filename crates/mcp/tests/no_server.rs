@@ -2,18 +2,24 @@
 //! connection and then goes quiet.
 //!
 //! The frozen peers are scripted by hand. Only the frozen call runs on tokio's
-//! paused clock, which jumps to the limit once nothing else can happen, so the
-//! real limits are measured without waiting for them.
+//! paused clock, so the real limits are measured without waiting for them. That
+//! clock jumps to the next limit whenever the runtime is idle, also while bytes are
+//! on their way through a socket, so [`call_timed`] holds it until they have arrived.
 
+use std::collections::BTreeSet;
+use std::future::poll_fn;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
 use harbormaster_client::Client;
-use harbormaster_mcp::{CALL_LIMIT, CONNECT_LIMIT, McpServer};
+use harbormaster_mcp::{CALL_LIMIT, CONNECT_LIMIT, MAX_LINE_BYTES, McpServer, serve};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -27,7 +33,26 @@ const OPEN: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null
 const CLAIMED: &str = r#"{"claimed":true,"lease_until":4102444800}"#;
 const HELD: &str = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/a","version":1,"lease_until":4102444800}}"#;
 
-type Seen = Arc<Mutex<Vec<Value>>>;
+/// How long the clock is held in real time before a test gives up on the link.
+const STUCK: Duration = Duration::from_secs(30);
+
+/// What a peer has seen, and whether bytes are still due between it and the client.
+#[derive(Default)]
+struct Link {
+    requests: Mutex<Vec<Value>>,
+    /// The paused clock does not move by itself until this is dropped.
+    hold: Mutex<Option<mpsc::Sender<()>>>,
+    /// Nothing more is due once the client has woken up again.
+    last_sent: AtomicBool,
+}
+
+type Seen = Arc<Link>;
+
+impl Link {
+    fn nothing_is_due(&self) {
+        *self.hold.lock().unwrap() = None;
+    }
+}
 
 /// Serves `connections` one after the other. Each lists the bytes sent back for
 /// each request: a whole line, part of one, or nothing. The next connection is
@@ -45,11 +70,17 @@ async fn scripted(connections: Vec<Vec<String>>) -> (SocketAddr, Seen) {
             for reply in replies {
                 let mut request = String::new();
                 socket.read_line(&mut request).await.unwrap();
-                log.lock()
+                log.requests
+                    .lock()
                     .unwrap()
                     .push(serde_json::from_str(&request).unwrap());
                 if reply == HANGS_UP {
                     continue 'connections;
+                }
+                if reply == FROZEN {
+                    log.nothing_is_due();
+                } else if !reply.ends_with('\n') {
+                    log.last_sent.store(true, Ordering::Relaxed);
                 }
                 socket.write_all(reply.as_bytes()).await.unwrap();
             }
@@ -64,8 +95,9 @@ fn line(reply: &str) -> String {
 }
 
 fn ops(seen: &Seen) -> Vec<String> {
-    let seen = seen.lock().unwrap();
-    seen.iter()
+    let requests = seen.requests.lock().unwrap();
+    requests
+        .iter()
         .map(|r| r["op"].as_str().unwrap().to_owned())
         .collect()
 }
@@ -93,16 +125,32 @@ async fn call(m: &mut McpServer, name: &str, args: Value) -> Result<String, Stri
     outcome(&m.handle_line(&request(name, &args)).await.expect("a reply"))
 }
 
-/// Makes a call that must end exactly when `limit` has passed.
+/// Makes a call that must end exactly when `limit` has passed. The time the bytes need
+/// on `link` does not count: a running blocking task keeps tokio's paused clock still.
 async fn call_timed(
     m: &mut McpServer,
+    link: &Link,
     name: &str,
     args: Value,
     limit: Duration,
 ) -> Result<String, String> {
+    let (hold, released) = mpsc::channel::<()>();
+    *link.hold.lock().unwrap() = Some(hold);
+    let held = tokio::task::spawn_blocking(move || {
+        released.recv_timeout(STUCK) == Err(mpsc::RecvTimeoutError::Disconnected)
+    });
     tokio::time::pause();
     let start = Instant::now();
-    let said = call(m, name, args).await;
+    let mut answer = pin!(call(m, name, args));
+    let polled = poll_fn(|cx| {
+        if link.last_sent.load(Ordering::Relaxed) {
+            link.nothing_is_due();
+        }
+        answer.as_mut().poll(cx)
+    });
+    let said = timeout(limit * 10, polled)
+        .await
+        .unwrap_or_else(|_| panic!("{name} does not end by itself"));
     let took = start.elapsed();
     tokio::time::resume();
     let slack = Duration::from_millis(100);
@@ -110,12 +158,19 @@ async fn call_timed(
         (limit..limit + slack).contains(&took),
         "{name} took {took:?}"
     );
+    assert!(held.await.unwrap(), "{name}: the link never went quiet");
     said
 }
 
 /// Makes a call that must fail exactly when `limit` has passed, and returns what it said.
-async fn call_frozen(m: &mut McpServer, name: &str, args: Value, limit: Duration) -> String {
-    call_timed(m, name, args, limit)
+async fn call_frozen(
+    m: &mut McpServer,
+    link: &Link,
+    name: &str,
+    args: Value,
+    limit: Duration,
+) -> String {
+    call_timed(m, link, name, args, limit)
         .await
         .expect_err("a call on a frozen link fails")
 }
@@ -131,11 +186,81 @@ fn the_limits_are_5_seconds_to_connect_and_30_per_call() {
 }
 
 #[tokio::test]
+async fn a_line_over_the_limit_gets_an_error_and_the_next_line_is_served() {
+    let prefix = r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":""#;
+    let suffix = r#""}}"#;
+    let at_limit = format!(
+        "{prefix}{}{suffix}",
+        "a".repeat(MAX_LINE_BYTES - prefix.len() - suffix.len())
+    );
+    assert_eq!(at_limit.len(), MAX_LINE_BYTES);
+    let over = format!("{at_limit} ");
+    assert_eq!(over.len(), MAX_LINE_BYTES + 1);
+    let input =
+        format!("{at_limit}\n{over}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}}\n");
+
+    let mut out = Vec::new();
+    serve(
+        McpServer::connect_lazy("127.0.0.1:1".parse().unwrap()),
+        BufReader::new(input.as_bytes()),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let replies: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{text}");
+    assert_eq!(replies[0]["id"], 1, "{text}");
+    assert_eq!(replies[0]["result"], json!({}), "{text}");
+    assert_eq!(replies[1]["id"], Value::Null, "{text}");
+    assert_eq!(replies[1]["error"]["code"], -32700, "{text}");
+    assert!(
+        replies[1]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&MAX_LINE_BYTES.to_string()),
+        "{text}"
+    );
+    assert_eq!(replies[2]["id"], 2, "{text}");
+    assert_eq!(replies[2]["result"], json!({}), "{text}");
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_utf8_gets_a_parse_error_and_the_next_line_is_served() {
+    let mut input = br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":""#.to_vec();
+    input.push(0xff);
+    input.extend_from_slice(b"\"}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+
+    let mut out = Vec::new();
+    serve(
+        McpServer::connect_lazy("127.0.0.1:1".parse().unwrap()),
+        BufReader::new(&input[..]),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let replies: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2, "{text}");
+    assert_eq!(replies[0]["id"], Value::Null, "{text}");
+    assert_eq!(replies[0]["error"]["code"], -32700, "{text}");
+    assert!(replies[0].get("result").is_none(), "{text}");
+    assert_eq!(replies[1]["id"], 2, "{text}");
+    assert_eq!(replies[1]["result"], json!({}), "{text}");
+}
+
+#[tokio::test]
 async fn a_peer_that_never_answers_fails_the_call_and_the_next_one_works() {
     let (addr, seen) = scripted(vec![vec![FROZEN.into()], vec![line(NOTE)]]).await;
     let mut m = McpServer::connect(addr).await.unwrap();
     let add = json!({"author": "a", "kind": "k", "body": "hello"});
-    let said = call_frozen(&mut m, "note_add", add, CALL_LIMIT).await;
+    let said = call_frozen(&mut m, &seen, "note_add", add, CALL_LIMIT).await;
     assert!(said.contains("30s"), "{said}");
     assert!(said.contains("may have gone through"), "{said}");
     assert!(said.contains("check the board"), "{said}");
@@ -151,7 +276,7 @@ async fn a_peer_that_stops_half_way_through_a_reply_fails_the_call_and_the_next_
     let half = &NOTE[..NOTE.len() / 2];
     let (addr, seen) = scripted(vec![vec![half.into()], vec![line(NOTE)]]).await;
     let mut m = McpServer::connect(addr).await.unwrap();
-    let said = call_frozen(&mut m, "note_get", json!({"id": "n1"}), CALL_LIMIT).await;
+    let said = call_frozen(&mut m, &seen, "note_get", json!({"id": "n1"}), CALL_LIMIT).await;
     assert!(said.contains("30s"), "{said}");
     assert!(
         !said.contains("may have gone through"),
@@ -192,11 +317,27 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
         ("task_done", claim.clone(), true),
         ("task_fail", claim.clone(), true),
         ("task_release", claim, true),
+        (
+            "task_assign",
+            json!({"id": "t1", "assignee": "box", "expected_version": 1}),
+            true,
+        ),
+        ("task_unblock", json!({"id": "t1", "blocker": "t0"}), true),
+        (
+            "task_cancel",
+            json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
+        (
+            "task_reopen",
+            json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
     ];
     for (name, args, writes) in cases {
-        let (addr, _) = scripted(vec![vec![FROZEN.into()]]).await;
+        let (addr, seen) = scripted(vec![vec![FROZEN.into()]]).await;
         let mut m = McpServer::connect(addr).await.unwrap();
-        let said = call_frozen(&mut m, name, args, CALL_LIMIT).await;
+        let said = call_frozen(&mut m, &seen, name, args, CALL_LIMIT).await;
         assert_eq!(
             said.contains("may have gone through"),
             writes,
@@ -216,7 +357,7 @@ async fn a_claim_that_went_through_unanswered_is_not_handed_out_again_by_owner_n
     .await;
     let mut m = McpServer::connect(addr).await.unwrap();
     let claim = json!({"id": "t1", "owner": "pc/a"});
-    let said = call_frozen(&mut m, "task_claim", claim.clone(), CALL_LIMIT).await;
+    let said = call_frozen(&mut m, &seen, "task_claim", claim.clone(), CALL_LIMIT).await;
     assert!(said.contains("may have gone through"), "{said}");
     assert_eq!(ops(&seen), ["get_task", "claim_task_leased"]);
 
@@ -238,7 +379,7 @@ async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
         let said = if reply == HANGS_UP {
             call(&mut m, "task_claim", claim).await
         } else {
-            call_timed(&mut m, "task_claim", claim, Duration::from_secs(5)).await
+            call_timed(&mut m, &seen, "task_claim", claim, Duration::from_secs(5)).await
         };
         let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
         assert_eq!(said["claimed"], true, "{said}");
@@ -255,24 +396,77 @@ async fn a_claim_is_reported_when_the_request_for_its_notes_gets_no_answer() {
     }
 }
 
+/// Passes one connection on to `to`. Everything needs at least `delay` of real time.
+fn slow_link(to: SocketAddr, delay: Duration) -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (near, _) = listener.accept().unwrap();
+        let far = std::net::TcpStream::connect(to).unwrap();
+        let ways = [
+            (near.try_clone().unwrap(), far.try_clone().unwrap()),
+            (far, near),
+        ];
+        for (mut from, mut to) in ways {
+            std::thread::spawn(move || {
+                let mut bytes = [0; 4096];
+                while let Ok(n @ 1..) = from.read(&mut bytes) {
+                    std::thread::sleep(delay);
+                    if to.write_all(&bytes[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    addr
+}
+
+/// The clock that is stopped for a call must not run on while bytes are on their way.
+#[tokio::test]
+async fn the_time_that_bytes_need_on_a_slow_link_is_not_counted() {
+    let delay = Duration::from_millis(5);
+    for (reply, deliveries) in [(FROZEN, 5), (r#"{"notes":["#, 6)] {
+        let replies = vec![line(OPEN), line(CLAIMED), reply.into()];
+        let (addr, seen) = scripted(vec![replies]).await;
+        let mut m = McpServer::connect(slow_link(addr, delay)).await.unwrap();
+        let claim = json!({"id": "t1", "owner": "pc/a"});
+        let start = std::time::Instant::now();
+        let limit = Duration::from_secs(5);
+        let said = call_timed(&mut m, &seen, "task_claim", claim, limit).await;
+        assert!(
+            start.elapsed() >= delay * deliveries,
+            "the limit passed before the last bytes had arrived"
+        );
+        let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+        assert_eq!(said["claimed"], true, "{said}");
+        assert_eq!(said.get("notes"), Some(&Value::Null), "{said}");
+        assert_eq!(ops(&seen), ["get_task", "claim_task_leased", "list_notes"]);
+    }
+}
+
 /// The request for the notes gets what the claim left of the 30 seconds, not 5 more.
 #[tokio::test]
 async fn a_slow_claim_and_its_notes_end_within_the_limit_of_one_call() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let seen = Seen::default();
+    let link = Arc::clone(&seen);
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut socket = BufReader::new(socket);
         for (reply, after) in [(line(OPEN), 0), (line(CLAIMED), 28), (FROZEN.into(), 0)] {
             socket.read_line(&mut String::new()).await.unwrap();
-            tokio::time::sleep(Duration::from_secs(after)).await;
+            tokio::time::advance(Duration::from_secs(after)).await;
             socket.write_all(reply.as_bytes()).await.unwrap();
         }
+        link.nothing_is_due();
         let _ = socket.read_to_end(&mut Vec::new()).await;
     });
     let mut m = McpServer::connect(addr).await.unwrap();
     let claim = json!({"id": "t1", "owner": "pc/a"});
-    let said = call_timed(&mut m, "task_claim", claim, CALL_LIMIT).await;
+    let said = call_timed(&mut m, &seen, "task_claim", claim, CALL_LIMIT).await;
     let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
     assert_eq!(said["claimed"], true, "{said}");
     assert_eq!(said.get("notes"), Some(&Value::Null), "{said}");
@@ -291,7 +485,11 @@ async fn a_peer_that_never_accepts_fails_the_call_at_the_connect_limit() {
 
     let mut m = McpServer::connect_lazy(addr);
     let add = json!({"author": "a", "kind": "k", "body": "b"});
-    let said = call_frozen(&mut m, "note_add", add, CONNECT_LIMIT).await;
+    let nobody = Link {
+        last_sent: true.into(),
+        ..Link::default()
+    };
+    let said = call_frozen(&mut m, &nobody, "note_add", add, CONNECT_LIMIT).await;
     assert!(said.contains("cannot reach harbormaster"), "{said}");
     assert!(said.contains("5s"), "{said}");
     assert!(
@@ -320,10 +518,278 @@ async fn a_peer_that_never_accepts_fails_the_call_at_the_connect_limit() {
 async fn a_wrapped_connection_that_timed_out_is_not_used_again() {
     let (addr, seen) = scripted(vec![vec![FROZEN.into(), line(NOTE)]]).await;
     let mut m = McpServer::new(Client::connect(addr).await.unwrap());
-    call_frozen(&mut m, "note_get", json!({"id": "n1"}), CALL_LIMIT).await;
+    call_frozen(&mut m, &seen, "note_get", json!({"id": "n1"}), CALL_LIMIT).await;
     let said = read_note(&mut m).await.unwrap_err();
     assert!(said.contains("connect again"), "{said}");
     assert_eq!(ops(&seen), ["get_note"]);
+}
+
+/// Every tool with the arguments a call needs, and whether it writes.
+fn every_tool() -> Vec<(&'static str, Value, bool)> {
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    vec![
+        (
+            "note_add",
+            json!({"author": "a", "kind": "k", "body": "b"}),
+            true,
+        ),
+        (
+            "note_add",
+            json!({"author": "a", "kind": "k", "body": "b", "about": "t1"}),
+            true,
+        ),
+        (
+            "note_add",
+            json!({"author": "a", "kind": "k", "body": "b", "task": "t1", "version": 1}),
+            true,
+        ),
+        ("note_get", json!({"id": "n1"}), false),
+        ("note_search", json!({"keyword": "k"}), false),
+        (
+            "task_create",
+            json!({"title": "x", "created_by": "pc/a"}),
+            true,
+        ),
+        ("task_claim", json!({"id": "t1", "owner": "pc/a"}), true),
+        (
+            "task_renew",
+            json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60}),
+            true,
+        ),
+        ("task_get", json!({"id": "t1"}), false),
+        ("task_list", json!({}), false),
+        ("task_notes", json!({"id": "t1"}), false),
+        ("task_done", finish.clone(), true),
+        ("task_fail", finish.clone(), true),
+        ("task_release", finish, true),
+        (
+            "task_assign",
+            json!({"id": "t1", "assignee": "box", "expected_version": 1}),
+            true,
+        ),
+        ("task_unblock", json!({"id": "t1", "blocker": "t0"}), true),
+        (
+            "task_cancel",
+            json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
+        (
+            "task_reopen",
+            json!({"id": "t1", "expected_version": 1}),
+            true,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_table_of_every_tool_has_every_tool() {
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
+    let mut m = McpServer::connect_lazy("127.0.0.1:1".parse().unwrap());
+    let reply: Value = serde_json::from_str(&m.handle_line(&list).await.unwrap()).unwrap();
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let listed: BTreeSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let tried: BTreeSet<&str> = every_tool().iter().map(|(name, ..)| *name).collect();
+    assert_eq!(tried, listed);
+}
+
+/// A cut or a malformed reply line is a failure, never a success or a claim that
+/// repeating a write is safe. The next call works.
+#[tokio::test]
+async fn every_tool_fails_and_gives_retry_advice_when_the_link_is_cut_or_mangled() {
+    for (name, args, writes) in every_tool() {
+        // A claim reads the task first. That read is answered, so the claim itself fails.
+        let first: Vec<String> = if name == "task_claim" {
+            vec![line(OPEN)]
+        } else {
+            Vec::new()
+        };
+        let sent = first.len() + 1;
+        let script = |replies: Vec<String>| [first.clone(), replies].concat();
+
+        // Cut: the peer closes before sending any reply.
+        let (addr, seen) = scripted(vec![script(vec![HANGS_UP.into()]), vec![line(NOTE)]]).await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let said = call(&mut m, name, args.clone())
+            .await
+            .expect_err("a cut fails the call");
+        assert_eq!(
+            said.contains("may have gone through"),
+            writes,
+            "{name}: {said}"
+        );
+        if writes {
+            assert!(said.contains("check the board"), "{name}: {said}");
+            assert!(!said.contains("safe to repeat"), "{name}: {said}");
+        } else {
+            assert!(said.contains("safe to repeat"), "{name}: {said}");
+        }
+        if name == "task_claim" {
+            assert!(said.contains("do not work on it"), "{name}: {said}");
+            assert!(said.contains("version"), "{name}: {said}");
+            assert!(said.contains("lease"), "{name}: {said}");
+        }
+        assert_eq!(ops(&seen).len(), sent, "{name}: the call is not retried");
+        assert!(read_note(&mut m).await.unwrap().contains("hello"));
+        assert_eq!(
+            ops(&seen).len(),
+            sent + 1,
+            "{name}: the next call reconnects"
+        );
+
+        // Half a reply line with its newline: a protocol error, after the server got
+        // the request. The complete line was read, so the connection stays usable.
+        let mangled = script(vec![line(r#"{"ok":"#), line(NOTE)]);
+        let (addr, seen) = scripted(vec![mangled]).await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let said = call(&mut m, name, args)
+            .await
+            .expect_err("a mangled reply fails the call");
+        assert!(said.starts_with("protocol: "), "{name}: {said}");
+        assert_eq!(
+            said.contains("may have gone through"),
+            writes,
+            "{name}: {said}"
+        );
+        if writes {
+            assert!(said.contains("check the board"), "{name}: {said}");
+        } else {
+            assert!(said.contains("safe to repeat"), "{name}: {said}");
+        }
+        assert_eq!(ops(&seen).len(), sent, "{name}: no retry");
+        assert!(read_note(&mut m).await.unwrap().contains("hello"));
+        assert_eq!(
+            ops(&seen).len(),
+            sent + 1,
+            "{name}: the connection is reused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_over_limit_reply_gives_retry_advice_and_does_not_reuse_the_connection() {
+    let (addr, seen) = scripted(vec![vec![line(r#"{"ok":true}"#)]]).await;
+    let mut client = Client::connect(addr).await.unwrap();
+    client.set_reply_limit(Some(4));
+    let mut m = McpServer::new(client);
+    let add = json!({"author": "a", "kind": "k", "body": "hello"});
+    let said = call(&mut m, "note_add", add).await.unwrap_err();
+    assert!(said.contains("over the limit"), "{said}");
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("check the board"), "{said}");
+    assert_eq!(ops(&seen), ["insert_note"], "the write is not sent again");
+    let next = read_note(&mut m).await.unwrap_err();
+    assert!(next.contains("connect again"), "{next}");
+
+    let (addr, seen) = scripted(vec![vec![line(NOTE)]]).await;
+    let mut client = Client::connect(addr).await.unwrap();
+    client.set_reply_limit(Some(4));
+    let mut m = McpServer::new(client);
+    let said = read_note(&mut m).await.unwrap_err();
+    assert!(said.contains("over the limit"), "{said}");
+    assert!(said.contains("safe to repeat"), "{said}");
+    assert!(!said.contains("may have gone through"), "{said}");
+    assert_eq!(ops(&seen), ["get_note"]);
+}
+
+#[tokio::test]
+async fn a_write_that_stops_half_way_through_its_reply_says_it_may_have_gone_through() {
+    let (addr, seen) = scripted(vec![vec![r#"{"ok":true"#.into()], vec![line(NOTE)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let add = json!({"author": "a", "kind": "k", "body": "hello"});
+    let said = call_frozen(&mut m, &seen, "note_add", add, CALL_LIMIT).await;
+    assert!(said.contains("30s"), "{said}");
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("check the board"), "{said}");
+    assert_eq!(ops(&seen), ["insert_note"], "the write is not sent again");
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    assert_eq!(ops(&seen), ["insert_note", "get_note"]);
+}
+
+#[tokio::test]
+async fn a_claim_cut_after_it_was_sent_is_not_reported_as_a_claim() {
+    let (addr, seen) = scripted(vec![vec![line(OPEN), HANGS_UP.into()]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let claim = json!({"id": "t1", "owner": "pc/a"});
+    let said = call(&mut m, "task_claim", claim).await.unwrap_err();
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("do not work on it"), "{said}");
+    assert!(said.contains("nobody got its version"), "{said}");
+    assert!(said.contains("once its lease has ended"), "{said}");
+    assert_eq!(ops(&seen), ["get_task", "claim_task_leased"]);
+}
+
+#[tokio::test]
+async fn a_cut_on_the_read_after_a_false_reply_is_still_an_error() {
+    // task_notes reads the task again when the note list is empty.
+    let (addr, seen) = scripted(vec![vec![line(r#"{"notes":[]}"#), HANGS_UP.into()]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call(&mut m, "task_notes", json!({"id": "t1"}))
+        .await
+        .unwrap_err();
+    assert!(said.contains("closed the connection"), "{said}");
+    assert!(said.contains("safe to repeat"), "{said}");
+    assert_eq!(ops(&seen), ["list_notes", "get_task"]);
+
+    // task_assign reads the task again to say why nothing changed.
+    let (addr, seen) = scripted(vec![vec![line(r#"{"assigned":false}"#), HANGS_UP.into()]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let assign = json!({"id": "t1", "assignee": "box", "expected_version": 1});
+    let said = call(&mut m, "task_assign", assign).await.unwrap_err();
+    assert!(said.contains("closed the connection"), "{said}");
+    assert!(said.contains("safe to repeat"), "{said}");
+    assert!(!said.contains("may have gone through"), "{said}");
+    assert_eq!(ops(&seen), ["assign_task", "get_task"]);
+}
+
+/// A call that fails on a read before any write, or after the server said it wrote
+/// nothing, has changed nothing.
+#[tokio::test]
+async fn a_failed_read_in_a_write_tool_says_that_nothing_was_changed() {
+    let claim = json!({"id": "t1", "owner": "pc/a"});
+    let at = json!({"id": "t1", "expected_version": 1});
+    let assign = json!({"id": "t1", "assignee": "box", "expected_version": 1});
+    let cases = [
+        ("task_claim", claim.clone(), vec![], vec!["get_task"]),
+        (
+            "task_claim",
+            claim,
+            vec![line(HELD), line(r#"{"reclaimed":false}"#)],
+            vec!["get_task", "reclaim_expired", "get_task"],
+        ),
+        (
+            "task_assign",
+            assign,
+            vec![line(r#"{"assigned":false}"#)],
+            vec!["assign_task", "get_task"],
+        ),
+        (
+            "task_cancel",
+            at.clone(),
+            vec![line(r#"{"cancelled":false}"#)],
+            vec!["cancel_task", "get_task"],
+        ),
+        (
+            "task_reopen",
+            at,
+            vec![line(r#"{"reopened":false}"#)],
+            vec!["reopen_task", "get_task"],
+        ),
+    ];
+    for (name, args, before, sent) in cases {
+        for failure in [HANGS_UP.to_owned(), line(r#"{"task":"#)] {
+            let mut replies = before.clone();
+            replies.push(failure);
+            let (addr, seen) = scripted(vec![replies]).await;
+            let mut m = McpServer::connect(addr).await.unwrap();
+            let said = call(&mut m, name, args.clone()).await.unwrap_err();
+            assert!(
+                said.ends_with(". Nothing was changed, so it is safe to repeat"),
+                "{name}: {said}"
+            );
+            assert!(!said.contains("may have gone through"), "{name}: {said}");
+            assert_eq!(ops(&seen), sent, "{name}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -352,7 +818,7 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
 
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
     let tools: Value = serde_json::from_str(&ask(list).await).unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
 
     let create = request("task_create", &json!({"title": "x", "created_by": "pc/a"}));
     let said = outcome(&ask(create.clone()).await).unwrap_err();
@@ -375,4 +841,64 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
         1,
         "the call that failed was not repeated: {tasks}"
     );
+}
+
+/// The replies of `serve` to `input`, which no backend is needed for.
+async fn served(input: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    serve(
+        McpServer::connect_lazy("127.0.0.1:1".parse().unwrap()),
+        BufReader::new(input.as_bytes()),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_last_line_without_a_newline_is_served() {
+    let replies = served(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0]["id"], 1, "{replies:?}");
+    assert_eq!(replies[0]["result"], json!({}), "{replies:?}");
+}
+
+/// One byte over is found too long when the line ends, two while it is still being read.
+#[tokio::test]
+async fn a_last_line_over_the_limit_without_a_newline_gets_an_error() {
+    for over in [1, 2] {
+        let replies = served(&"a".repeat(MAX_LINE_BYTES + over)).await;
+        assert_eq!(replies.len(), 1, "{over} over");
+        assert_eq!(replies[0]["id"], Value::Null, "{replies:?}");
+        assert_eq!(replies[0]["error"]["code"], -32700, "{replies:?}");
+        let said = replies[0]["error"]["message"].as_str().unwrap();
+        assert!(said.contains("line too long"), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn a_line_of_the_limit_that_ends_in_crlf_is_served() {
+    let prefix = r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":""#;
+    let suffix = r#""}}"#;
+    let fill = "a".repeat(MAX_LINE_BYTES - prefix.len() - suffix.len());
+    let replies = served(&format!("{prefix}{fill}{suffix}\r\n")).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], 1, "{replies:?}");
+    assert_eq!(replies[0]["result"], json!({}), "{replies:?}");
+}
+
+/// `serve` limits what it reads; a line handed to `handle_line` is already in memory.
+#[tokio::test]
+async fn handle_line_answers_a_line_of_any_length() {
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping",
+        "params":{"x": "a".repeat(MAX_LINE_BYTES)}});
+    let mut m = McpServer::connect_lazy("127.0.0.1:1".parse().unwrap());
+    let reply = m.handle_line(&ping.to_string()).await.expect("a reply");
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["id"], 1, "{reply}");
+    assert_eq!(reply["result"], json!({}), "{reply}");
 }
