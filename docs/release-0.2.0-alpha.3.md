@@ -125,8 +125,8 @@ An upgrade that is cut off loses nothing: the next start of this version finishe
 ## Runs before the release
 All on one Linux machine, with scripted clients, on Turso, Turso with `?mvcc` and Postgres.
 
-### 12-hour load run, final commit
-**Passed with one explained false alarm of the test kit, on `45e45387`** (debug build, 12 hours, December 31, 2026 to January 1, 2027), on all three databases. Each server was stopped or killed and started again 219 to 230 times in the first eight hours, and then ran for four hours without a stop.
+### 12-hour load run, the server of this release
+**Passed with one explained false alarm of the test kit, on `45e45387`** (debug build, 12 hours, December 31, 2026 to January 1, 2027), on all three databases. Each server was stopped or killed and started again 219 to 230 times in the first eight hours, and then ran for four hours without a stop. After that commit the server and the storage library changed only in their version number. The waker, which this run did not use, got a fix for macOS ([#184](https://github.com/oakprow-labs/harbormaster/pull/184)).
 
 - **Found:** 1.0 to 1.4 million requests on each, 0.4 to 0.6 million of them on what this release adds. At the end each database, read without harbormaster, had the notes and tasks that the clients' record says it should. Both Turso files passed SQLite's integrity check. 304 to 339 backups on each were checked, and 39 to 44 restores made.
 - **The false alarm,** and the reason why the run's own report says FAIL: on Turso with `?mvcc`, one search was refused while the server was being restarted on purpose. It was sent before the new server listened, but the kit looked at whether the server was up only when it read the answer, 90 ms later. Two checks, each on its own, came to this from the logs and the code. The kit is repaired for later runs.
