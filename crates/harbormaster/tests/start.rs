@@ -4,12 +4,12 @@ mod hang;
 
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crewlog::{Db, Note, Store, TursoStore, connect};
+use crewlog::{Note, Store, connect};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_harbormaster");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -230,6 +230,7 @@ fn a_server_takes_its_port_again_while_an_old_connection_fades() {
 }
 
 /// Writes a note and waits for the reply, so the server has accepted the connection.
+#[cfg(unix)]
 fn ask(mut stream: &TcpStream) {
     use std::io::Write;
 
@@ -277,6 +278,9 @@ fn version_and_help_are_printed_to_standard_output() {
 mod modes {
     use std::fs::{Permissions, metadata, set_permissions};
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+
+    use crewlog::TursoStore;
 
     use super::*;
 
@@ -441,6 +445,9 @@ mod refused {
     use std::fs::{Permissions, copy, metadata, read, remove_file, rename, set_permissions, write};
     use std::io::Write;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+
+    use crewlog::Db;
 
     use super::*;
 
@@ -727,7 +734,14 @@ async fn it_names_the_postgres_database_and_host_but_no_password() {
     let Some(base) = postgres() else { return };
     let schema = format!("hm_start_says_{}", std::process::id());
     let url = pg_schema(&base, &schema);
-    let url = format!("{url}&password=not-to-be-said");
+    psql(
+        &base,
+        &format!(
+            "DROP ROLE IF EXISTS {schema}; CREATE ROLE {schema} LOGIN PASSWORD 'not-to-be-said'; \
+             ALTER SCHEMA {schema} OWNER TO {schema}"
+        ),
+    );
+    let url = format!("{url}&user={schema}&password=not-to-be-said");
     let database = psql(&base, "SELECT current_database()");
 
     let new = says(&url);
@@ -743,7 +757,8 @@ async fn it_names_the_postgres_database_and_host_but_no_password() {
     assert!(opened.starts_with(&found), "{opened}");
     assert!(opened.ends_with(" (tasks: 1, notes: 2)"), "{opened}");
     assert!(!opened.contains("not-to-be-said"), "{opened}");
-    psql(&base, &format!("DROP SCHEMA {schema} CASCADE"));
+    let role = format!("DROP SCHEMA {schema} CASCADE; DROP ROLE {schema}");
+    psql(&base, &role);
 }
 
 #[test]

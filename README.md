@@ -46,7 +46,7 @@ cargo add harbormaster-client@0.2.0-alpha.3              # a small async client 
 
 **Upgrading a database is one way.** From `0.2.0-alpha.2` it goes from schema number 2 to 6. Back up first, and stop every older server. Read the [release notes](docs/release-0.2.0-alpha.3.md) before you start: things break, every program that uses a database must be upgraded together, and no older version may open the database afterwards.
 
-Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`. Give the database as an absolute path, in a folder that exists (`/home/me` stands for yours). A path with no database there makes a new, empty board; with `./crew.db`, a server started from another folder shows such a board. Before it says `listening on`, the server says which board it serves: new or opened, where, and how much is on it. Look there if the board is empty when it should not be.
+Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`. Give the database as an absolute path, in a folder that exists (`/home/me` stands for yours). A path with no database there makes a new, empty board; with `./crew.db`, a server started from another folder shows such a board. Before it says `listening on`, a server newer than `0.2.0-alpha.3` says which board it serves: new or opened, where, and how much is on it. Look there if the board is empty when it should not be.
 
 ```
 harbormaster turso:///home/me/crew.db 127.0.0.1:7878
