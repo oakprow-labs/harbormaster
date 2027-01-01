@@ -49,6 +49,17 @@ loopback, or over a private network by the peers you list. We care most about:
 - The dashboard changing the board, listening beyond loopback, answering a page
   under another host name, running markup from board text in the browser, or
   getting past its limits on connections.
+- The waker, `harbormaster-waker`, which starts agents: starting a program that
+  its config does not list, letting board text choose the program, its
+  arguments or the name of a variable, starting more runs than its limits
+  allow, starting anyone while the switch is not open, or leaving a process of
+  a run's process group running after `stop --now` or the time limit.
+- The run logs, `harbormaster-atif-writer` and `harbormaster-analyzer`: a secret
+  left in a log or a flag in a form that
+  [ADR 0165](docs/adr/0165-secrets-are-masked-before-text-is-cut.md) says is
+  masked, a file of streams, logs or flags that other users can read (Linux and
+  macOS), writing or deleting outside their folders, or a stream that makes
+  them crash, hang or use far more memory than its size explains.
 
 ## Known limits
 
@@ -65,9 +76,9 @@ These are how harbormaster works today. They are not vulnerabilities to report:
 - No limit on how many connections the server takes, so a peer that may
   connect can use up its resources.
 - Not every size is bounded. The server reads request lines of at most 1 MiB,
-  and `harbormaster-mcp` lines of at most 1 MiB from its standard input. But the server
-  reads and builds each reply in memory, however large the board is. The client library
-  reads a reply of any length unless the caller sets `set_reply_limit`, and
+  and `harbormaster-mcp` lines of at most 1 MiB from its standard input.
+  But the server holds everything a reply is made from in memory, however large the board is.
+  The client library reads a reply of any length unless the caller sets `set_reply_limit`, and
   waits for it unless the caller puts a timeout around the call. The `harbormaster` commands
   that ask a server, and `harbormaster-mcp`, put no size limit on a reply, and
   `harbormaster restore` puts no size limit on a backup file, which it reads into memory.
@@ -78,13 +89,28 @@ These are how harbormaster works today. They are not vulnerabilities to report:
   it with `ps`. Keep passwords out of it, as
   [docs/RUNBOOK.md](docs/RUNBOOK.md) says.
 - A backup file is not encrypted and holds every note and brief.
+- The waker starts agents because of what is on the board. Whoever can reach
+  the board can give a listed session a task, ping it, and turn the switch on
+  or off. Notes and briefs come from others, and what the agent may do with them
+  is up to how you start it.
+- An agent that the waker starts runs as the same user as the waker and the log
+  programs. It can change their config, state and files. A program that it moves
+  out of its process group is not ended.
+- The raw output of a run, which the waker keeps if you ask for it, holds all
+  that the agent printed, **secrets included, with nothing masked**. It stays
+  until it is removed by age or size ([docs/ATIF.md](docs/ATIF.md#the-raw-output));
+  without the writer, only newer runs push it out.
+- Masking in the run logs cannot find every secret. Read a log before you share
+  it.
 
 If one of these turns out to be worse than it reads here, report it. Ordinary
 bugs and feature requests go to
 [GitHub issues](https://github.com/oakprow-labs/harbormaster/issues).
 
 How to run the server is in [docs/USAGE.md](docs/USAGE.md),
-[docs/RUNBOOK.md](docs/RUNBOOK.md) and [docs/TUNNEL.md](docs/TUNNEL.md).
+[docs/RUNBOOK.md](docs/RUNBOOK.md) and [docs/TUNNEL.md](docs/TUNNEL.md); the
+waker and the run logs are in [docs/WAKER.md](docs/WAKER.md) and
+[docs/ATIF.md](docs/ATIF.md).
 
 ## What to expect
 
