@@ -401,8 +401,11 @@ impl<'a> Restored<'a> {
     }
 
     pub(crate) fn next(&mut self) -> Result<Option<SnapshotRow>, Error> {
-        let row = self.rows.next_row().map_err(Error::Backend)?;
-        Ok(row.map(|row| row.restored(self.now)))
+        let Some(row) = self.rows.next_row().map_err(Error::Backend)? else {
+            return Ok(None);
+        };
+        row.check()?;
+        Ok(Some(row.restored(self.now)))
     }
 
     /// Compares the next row, or the end, with what the database gave.
@@ -652,7 +655,15 @@ pub trait Store {
     -> impl Future<Output = Result<(), Error>> + Send;
     /// [`restore`](Self::restore) of rows that are read one at a time, in the order of a
     /// [`SnapshotRow`]. Rows that could not be restored or are in another order are refused
-    /// before anything is made. If `rows` gives an error or other rows later, nothing is kept.
+    /// before anything is made.
+    ///
+    /// `rows` is read at least three times. The first reading is only checked, and nothing of
+    /// it is kept to compare with. The rows of a later reading are written, and what the
+    /// database then gives back is compared with the reading after that one, as the rows are
+    /// stored: with the new versions, and the blockers of each task in order. If the two
+    /// differ, if `rows` gives an error, or if it gives a row that could not be restored,
+    /// nothing is kept. So rows that change after the first reading and then stay the same
+    /// are stored.
     fn restore_rows(
         &self,
         rows: &mut dyn RestoreRows,

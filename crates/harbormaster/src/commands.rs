@@ -710,4 +710,38 @@ mod tests {
         drop(next);
         fs::remove_dir(&dir).unwrap();
     }
+
+    #[test]
+    fn finish_refuses_a_log_with_rows() {
+        let dir = std::env::temp_dir().join(format!("hm_finish_log_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let built = dir.join("board.db");
+        for log in [with_ending(&built, "-wal"), built.with_extension("db-log")] {
+            let _ = fs::remove_file(&log);
+            fs::write(&built, "db").unwrap();
+            fs::write(&log, "x").unwrap();
+            let error = finish(&built).unwrap_err().to_string();
+            assert!(
+                error.contains("still has rows after a checkpoint"),
+                "{}: {error}",
+                log.display()
+            );
+            assert!(error.contains(&log.display().to_string()), "{error}");
+            fs::remove_file(&log).unwrap();
+        }
+        for log in [with_ending(&built, "-wal"), built.with_extension("db-log")] {
+            fs::write(&log, "").unwrap();
+        }
+        finish(&built).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finish_refuses_a_missing_database_file() {
+        let path = std::env::temp_dir().join(format!("hm_finish_missing_{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let error = finish(&path).unwrap_err().to_string();
+        assert!(error.contains("cannot write"), "{error}");
+    }
 }

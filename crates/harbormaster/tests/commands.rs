@@ -394,14 +394,26 @@ fn failures_events_and_lessons_move_between_any_two_databases() {
         ] {
             assert_eq!(c.ask(&request), json!({"ok":true}), "{}", from.kind);
         }
+        // A claim that lapses records a failure of its own (ADR 0190).
+        c.ask(&json!({"op":"insert_task","id":"t2","title":"x"}));
+        let claim = json!({"op":"claim_task","id":"t2","owner":"ann","expected_version":0,
+            "ttl":0});
+        assert_eq!(c.ask(&claim)["claimed"], true, "{}", from.kind);
+        let cancel = json!({"op":"cancel_task","id":"t2","expected_version":1});
+        assert_eq!(c.ask(&cancel)["cancelled"], true, "{}", from.kind);
         let before = asks.each_ref().map(|ask| c.ask(ask));
-        assert_eq!(before[0]["failures"].as_array().unwrap().len(), 2);
+        assert_eq!(before[0]["failures"].as_array().unwrap().len(), 3);
 
         let file = files.file(from.kind);
         succeeds(&["backup", &server.addr, &file]);
         drop(server);
         let board = from.board();
-        assert_eq!((board.failures.len(), board.lessons.len()), (2, 1));
+        assert_eq!((board.failures.len(), board.lessons.len()), (3, 1));
+        assert!(
+            board.failures.iter().any(|f| f.kind == "lapsed"),
+            "{}",
+            from.kind
+        );
         assert_eq!(board.failure_events.len(), 1);
         assert_eq!(read(&file), board, "{}", from.kind);
 
@@ -645,6 +657,17 @@ fn an_existing_file_is_not_overwritten() {
 }
 
 #[test]
+fn an_existing_file_is_refused_before_the_server_is_asked() {
+    let dir = Dir::new("exists-first");
+    let file = dir.file("board");
+    std::fs::write(&file, "mine").unwrap();
+    // Nothing can listen on port 0.
+    let error = fails(&["backup", "127.0.0.1:0", &file]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[test]
 fn a_file_that_comes_while_the_backup_runs_is_not_overwritten() {
     let dir = Dir::new("late");
     let file = dir.file("board");
@@ -832,6 +855,26 @@ fn a_reply_that_is_not_a_whole_backup_leaves_no_file() {
     let error = fails(&["backup", &closed, &dir.file("board")]);
     assert!(error.contains(&format!("cannot reach {closed}")), "{error}");
     assert!(dir.names().is_empty());
+}
+
+/// Only somebody who changes the database by hand stores this state, which a restore refuses.
+/// So it is said while the board is still there, not when the backup is needed.
+#[test]
+fn a_board_that_no_restore_takes_is_not_backed_up() {
+    let dir = Dir::new("stored-waiting");
+    let mut board = large_board(1);
+    board.tasks[0].state = "waiting".into();
+    let sent: String = backup::lines(&board, 5).map(Result::unwrap).collect();
+    let error = fails(&[
+        "backup",
+        &fake_server(sent.into_bytes()),
+        &dir.file("board"),
+    ]);
+    assert!(
+        error.contains("the task \"t000000\" has the state `waiting`"),
+        "{error}"
+    );
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
 }
 
 #[cfg(unix)]
@@ -1343,6 +1386,40 @@ fn a_restore_into_memory_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_restore_into_an_existing_database_leaves_no_wal() {
+    let dir = Dir::new("wal");
+    let file = dir.file("board");
+    let board = large_board(3);
+    write(&file, &board);
+    let database = Database::new("turso").unwrap();
+    let path = database.file().unwrap();
+    run(async {
+        let db = connect(&database.url).await.unwrap();
+        db.migrate().await.unwrap();
+    });
+    let wal = format!("{}-wal", path.display());
+    let wal_size = || std::fs::metadata(&wal).map_or(0, |m| m.len());
+    assert!(wal_size() > 0, "the WAL should have grown");
+    succeeds(&["restore", &file, &database.url]);
+    assert_eq!(wal_size(), 0);
+    assert_eq!(without_versions(database.board()), board);
+}
+
+#[test]
+fn a_restore_into_memory_creates_no_file() {
+    let dir = Dir::new("memory-file");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let out = Command::new(PROGRAM)
+        .current_dir(&dir.0)
+        .args(["restore", &file, "turso://:memory:"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(dir.names(), ["board"]);
+}
+
+#[test]
 fn backup_and_restore_say_how_many_repo_limits_they_wrote() {
     let dir = Dir::new("counted");
     for (limits, says) in [
@@ -1665,13 +1742,34 @@ fn clients_that_do_not_read_their_backup_hold_up_nobody() {
         succeeds(&["restore", &file, &db.url]);
         let server = Server::start_with_temp(&db.url, &temp.0);
         let mut stalled = Vec::new();
-        for _ in 0..clients {
+        // One after the other, so that how long a backup takes decides nothing: only one is
+        // read at a time, and all before it are stalled.
+        for i in 0..clients {
             let mut c = Conn::open(&server.addr);
             c.0.get_mut().write_all(b"{\"op\":\"backup\"}\n").unwrap();
+            let header = br#"{"backup""#;
+            let mut start = [0; 9];
+            let since = Instant::now();
+            loop {
+                let n = c.0.get_ref().peek(&mut start).unwrap();
+                assert!(
+                    n > 0 && header.starts_with(&start[..n]),
+                    "{}, client {i}: {:?}",
+                    db.kind,
+                    String::from_utf8_lossy(&start[..n])
+                );
+                if n == start.len() {
+                    break;
+                }
+                // `peek` gives the same bytes again at once, so the read timeout does not apply.
+                assert!(
+                    since.elapsed() < Duration::from_secs(60),
+                    "{}, client {i}: only {n} bytes",
+                    db.kind
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
             stalled.push(c);
-        }
-        for c in &stalled {
-            c.0.get_ref().peek(&mut [0]).unwrap();
         }
         let mut c = Conn::open(&server.addr);
         let found = c.ask(&json!({"op":"search_notes","keyword":"nowhere"}));
@@ -1693,6 +1791,31 @@ fn clients_that_do_not_read_their_backup_hold_up_nobody() {
         drop(stalled);
         let count = c.ask(&json!({"op":"count_notes"}));
         assert_eq!(count, json!({"count":8000}), "{}", db.kind);
+    }
+}
+
+/// Backups that run at the same time do not wait for one another. There are more of them
+/// than the store has connections or threads, of a board small enough that speed decides
+/// nothing.
+#[test]
+fn backups_asked_for_at_once_all_come_whole() {
+    let clients = 8 + std::thread::available_parallelism().unwrap().get();
+    for db in Database::all() {
+        let files = Dir::new("files");
+        let file = files.file("board");
+        write(&file, &large_board(200));
+        succeeds(&["restore", &file, &db.url]);
+        let server = Server::start(&db.url);
+        let mut open: Vec<Conn> = (0..clients).map(|_| Conn::open(&server.addr)).collect();
+        for c in &mut open {
+            c.0.get_mut().write_all(b"{\"op\":\"backup\"}\n").unwrap();
+            c.0.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        for (i, c) in open.into_iter().enumerate() {
+            let read = backup::read(c.0).map(|b| without_versions(b.snapshot));
+            let read = read.unwrap_or_else(|e| panic!("{}, client {i}: {e}", db.kind));
+            assert_eq!(read, large_board(200), "{}", db.kind);
+        }
     }
 }
 

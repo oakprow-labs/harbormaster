@@ -5,10 +5,11 @@
 use std::time::{Duration, Instant};
 
 use crewlog::{
-    Error, Link, NewTask, Note, PgStore, RepoLimit, RestoreRows, SCHEMA_NUMBER, Snapshot,
-    SnapshotRow, Store, Task,
+    Error, Failure, FailureEvent, Lesson, Link, NewTask, Note, PgStore, RepoLimit, RestoreRows,
+    SCHEMA_NUMBER, Snapshot, SnapshotRow, Store, Task, TaskEnd,
 };
 
+mod altered;
 mod place;
 
 use place::Place;
@@ -346,9 +347,17 @@ async fn a_number_above_the_time_rises_by_one() {
             t.version = version;
             board.tasks.push(t);
         }
+        let mut last = Task::new("last", "");
+        last.version = i64::MAX;
+        board.tasks.push(last);
         let s = place.store().await;
         s.restore(&board, 10).await.unwrap();
-        for (id, version) in [("below", 10_000), ("same", 10_001), ("over", 10_002)] {
+        for (id, version) in [
+            ("below", 10_000),
+            ("same", 10_001),
+            ("over", 10_002),
+            ("last", i64::MAX),
+        ] {
             let t = s.get_task(id).await.unwrap().unwrap();
             assert_eq!(t.version, version, "{} {id}", place.name());
         }
@@ -505,6 +514,46 @@ async fn a_limit_below_0_is_refused_and_nothing_is_made() {
     }
 }
 
+/// Failure memory is checked like every other row, before the tables are made.
+#[tokio::test]
+async fn bad_failure_memory_is_refused_before_the_tables_are_made() {
+    let mut failure = Snapshot::default();
+    failure.failures.push(Failure::new(
+        "f",
+        "t",
+        1,
+        "test",
+        "ann",
+        1,
+        "x".repeat(1025),
+    ));
+    let mut event = Snapshot::default();
+    event
+        .failure_events
+        .push(FailureEvent::new("e", "f", 1, "done", "ann", ""));
+    let mut lesson = Snapshot::default();
+    lesson
+        .lessons
+        .push(Lesson::new("l", "f", "r", vec![], "a\nb\nc\nd\ne\nf"));
+    for place in Place::all("bad_memory") {
+        let s = place.unmigrated().await;
+        for (board, says) in [
+            (&failure, "`summary` must be at most 1024 bytes"),
+            (&event, "`what` must be one of"),
+            (&lesson, "`text` must have at most 5 lines"),
+        ] {
+            match s.restore(board, NOW).await {
+                Err(Error::Refused { code, message }) => {
+                    assert_eq!(code, "invalid", "{}: {message}", place.name());
+                    assert!(message.contains(says), "{}: {message}", place.name());
+                }
+                other => panic!("{}: {other:?}", place.name()),
+            }
+            assert!(place.columns().await.is_empty(), "{}", place.name());
+        }
+    }
+}
+
 /// An older database would be upgraded for nothing, and older servers must not open an
 /// upgraded one.
 #[tokio::test]
@@ -553,6 +602,59 @@ async fn an_empty_database_from_a_newer_version_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn records_of_ended_tasks_come_back_in_order() {
+    let mut board = Snapshot::default();
+    board.task_ends.extend([
+        TaskEnd::new("t", 10, "failed"),
+        TaskEnd::new("t", 2, "cancelled"),
+        TaskEnd::new("a", 11, "failed"),
+    ]);
+    let mut expected = board.clone();
+    expected
+        .task_ends
+        .sort_by(|a, b| (&a.task, a.version).cmp(&(&b.task, b.version)));
+    for place in Place::all("ends_order") {
+        let s = place.store().await;
+        s.restore(&board, NOW).await.unwrap();
+        assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn failure_memory_comes_back_in_order() {
+    let mut board = Snapshot::default();
+    let failure = |id: &str| Failure::new(id, "t", 1, "test", "ann", 1, "x");
+    board.failures.extend([failure("b"), failure("a")]);
+    let event = |what: &str, author: &str, result: &str, id: &str| {
+        FailureEvent::new(id, "f", 7, what, author, result)
+    };
+    board.failure_events.extend([
+        event("proof", "a", "a", "w"),
+        event("parked", "b", "a", "x"),
+        event("parked", "a", "b", "y"),
+        event("parked", "a", "a", "z"),
+        FailureEvent::new("b", "f", 9, "parked", "a", "a"),
+        FailureEvent::new("c", "a", 8, "solved", "a", "a"),
+    ]);
+    board.lessons.extend([
+        Lesson::new("b", "f", "web", vec![], "x"),
+        Lesson::new("a", "f", "web", vec![], "x"),
+    ]);
+    let mut expected = board.clone();
+    expected.failures.sort_by(|a, b| a.id.cmp(&b.id));
+    expected.failure_events.sort_by(|a, b| {
+        (&a.failure, a.ts, &a.what, &a.author, &a.result, &a.id)
+            .cmp(&(&b.failure, b.ts, &b.what, &b.author, &b.result, &b.id))
+    });
+    expected.lessons.sort_by(|a, b| a.id.cmp(&b.id));
+    for place in Place::all("memory_order") {
+        let s = place.store().await;
+        s.restore(&board, NOW).await.unwrap();
+        assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
+    }
+}
+
 /// The repeated id is the last row, so every other row was written before it failed.
 #[tokio::test]
 async fn a_restore_that_fails_half_way_keeps_nothing_and_can_run_again() {
@@ -579,39 +681,36 @@ async fn a_restore_that_fails_half_way_keeps_nothing_and_can_run_again() {
 /// with ids that it sorts, and so returns, in another order.
 #[tokio::test]
 async fn a_restore_that_reads_back_other_rows_keeps_nothing() {
-    for place in Place::all("changed") {
-        let s = place.unmigrated().await;
-        if matches!(place, Place::Turso { .. }) {
-            place
-                .sql(&["CREATE TABLE notes (id TEXT COLLATE NOCASE PRIMARY KEY,
-                     ts INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL,
-                     body TEXT NOT NULL)"
-                    .into()])
-                .await;
-        } else {
-            s.migrate().await.unwrap();
-            place
-                .sql(&[
-                    "CREATE FUNCTION change() RETURNS trigger LANGUAGE plpgsql AS
-                     $$ BEGIN NEW.body := 'other'; RETURN NEW; END $$"
-                        .into(),
-                    "CREATE TRIGGER change BEFORE INSERT ON notes
-                     FOR EACH ROW EXECUTE FUNCTION change()"
-                        .into(),
-                ])
-                .await;
+    for table in altered::TABLES {
+        for place in Place::all("changed") {
+            let s = place.unmigrated().await;
+            altered::alter(&place, &s, table).await;
+            let mut board = Snapshot::default();
+            for row in altered::rows(table) {
+                match row {
+                    SnapshotRow::Task { task, blocked_by } => {
+                        let links = blocked_by.iter().map(|b| Link::new(&task.id, b));
+                        board.links.extend(links);
+                        board.tasks.push(task);
+                    }
+                    SnapshotRow::Note(n) => board.notes.push(n),
+                    SnapshotRow::RepoLimit(l) => board.repo_limits.push(l),
+                    SnapshotRow::TaskEnd(e) => board.task_ends.push(e),
+                    SnapshotRow::Failure(f) => board.failures.push(f),
+                    SnapshotRow::FailureEvent(e) => board.failure_events.push(e),
+                    SnapshotRow::Lesson(l) => board.lessons.push(l),
+                    other => panic!("{other:?}"),
+                }
+            }
+            let result = s.restore(&board, NOW).await;
+            assert!(
+                matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
+                "{table}, {}: {result:?}",
+                place.name()
+            );
+            let left = s.snapshot().await.unwrap();
+            assert_eq!(left, Snapshot::default(), "{table}, {}", place.name());
         }
-        let mut board = Snapshot::default();
-        for id in ["B", "a"] {
-            board.notes.push(Note::new(id, 1, "ann", "k", "b"));
-        }
-        let result = s.restore(&board, NOW).await;
-        assert!(
-            matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
-            "{}: {result:?}",
-            place.name()
-        );
-        assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
     }
 }
 

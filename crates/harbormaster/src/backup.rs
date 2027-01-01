@@ -867,6 +867,15 @@ impl<R: BufRead> Reader<R> {
                 if row.version > MAX_VERSION {
                     return Err(too_high(number, "version"));
                 }
+                if row.state == "waiting" {
+                    return Err(Error::BadLine {
+                        line: number,
+                        reason: format!(
+                            "the task {:?} has the state `waiting`, which is never stored",
+                            row.id
+                        ),
+                    });
+                }
                 let blocked_by = std::mem::take(&mut row.blocked_by);
                 check_blockers(&blocked_by, self.schema).map_err(|reason| Error::BadLine {
                     line: number,

@@ -9,6 +9,7 @@ use crewlog::{
     Snapshot, SnapshotRow, Store, Task, TaskEnd,
 };
 
+mod altered;
 #[allow(dead_code)]
 mod place;
 
@@ -142,6 +143,156 @@ async fn the_rows_of_a_board_are_those_of_its_snapshot_in_order() {
         let snapshot = s.snapshot().await.unwrap();
         assert_eq!(snapshot.links.len(), 5);
         assert_eq!(read_rows(&s).await, rows_of(&snapshot), "{}", place.name());
+    }
+}
+
+/// The order of a failure event is that of its failure, time and every other field.
+#[tokio::test]
+async fn failure_events_keep_the_order_of_a_board() {
+    let event = |what: &str, author: &str, result: &str, id: &str| {
+        SnapshotRow::FailureEvent(FailureEvent::new(id, "f", 7, what, author, result))
+    };
+    let rows = vec![
+        event("parked", "a", "a", "z"),
+        event("parked", "a", "b", "y"),
+        event("parked", "b", "a", "x"),
+        event("proof", "a", "a", "w"),
+    ];
+    for place in Place::all("events_order") {
+        let s = place.unmigrated().await;
+        s.restore_rows(&mut Passes::all(&rows), NOW).await.unwrap();
+        assert_eq!(read_rows(&s).await, rows, "{}", place.name());
+    }
+    let mut backwards = rows;
+    backwards.reverse();
+    for place in Place::all("events_order_refused") {
+        let s = place.unmigrated().await;
+        let result = s.restore_rows(&mut Passes::all(&backwards), NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Refused { code, message })
+                if code == "invalid" && message.contains("order")),
+            "{}: {result:?}",
+            place.name()
+        );
+    }
+}
+
+/// The first field that differs decides, whatever the later ones say.
+#[tokio::test]
+async fn the_first_field_that_differs_gives_the_order_of_a_row() {
+    let event = |id: &str, failure: &str| {
+        SnapshotRow::FailureEvent(FailureEvent::new(id, failure, 7, "rerun", "bob", "ok"))
+    };
+    let event_at = |failure: &str, ts, what: &str| {
+        SnapshotRow::FailureEvent(FailureEvent::new(what, failure, ts, what, "bob", "ok"))
+    };
+    let end = |task: &str, version| SnapshotRow::TaskEnd(TaskEnd::new(task, version, "failed"));
+    let cases = [
+        vec![event("z", "a"), event("a", "b")],
+        vec![event("a", "f"), event("b", "f")],
+        vec![event_at("a", 9, "solved"), event_at("b", 1, "parked")],
+        vec![event_at("f", 1, "solved"), event_at("f", 9, "parked")],
+        vec![end("a", 10), end("b", 1)],
+    ];
+    for (i, rows) in cases.into_iter().enumerate() {
+        for place in Place::all(&format!("first_field_{i}")) {
+            let s = place.unmigrated().await;
+            s.restore_rows(&mut Passes::all(&rows), NOW).await.unwrap();
+            assert_eq!(read_rows(&s).await, rows, "{}", place.name());
+        }
+        let mut backwards = rows;
+        backwards.reverse();
+        for place in Place::all(&format!("first_field_refused_{i}")) {
+            let s = place.unmigrated().await;
+            let result = s.restore_rows(&mut Passes::all(&backwards), NOW).await;
+            assert!(
+                matches!(&result, Err(Error::Refused { code, message })
+                    if code == "invalid" && message.contains("order")),
+                "{}: {result:?}",
+                place.name()
+            );
+        }
+    }
+}
+
+/// Events that tie on every field but their id are read in id order, even when inserted
+/// in the other order.
+#[tokio::test]
+async fn failure_events_that_tie_on_every_other_field_are_read_in_id_order() {
+    let event = |id: &str| FailureEvent::new(id, "f", 7, "rerun", "bob", "ok");
+    let events: Vec<_> = ["a", "b", "c"].into_iter().map(event).collect();
+    let rows: Vec<_> = events
+        .iter()
+        .cloned()
+        .map(SnapshotRow::FailureEvent)
+        .collect();
+    for place in Place::all("events_tie_id") {
+        let s = place.store().await;
+        s.insert_task("t", "work", 1).await.unwrap();
+        s.insert_failure(&Failure::new("f", "t", 1, "test", "ann", 1, "x"))
+            .await
+            .unwrap();
+        for id in ["c", "b", "a"] {
+            s.insert_failure_event(&event(id)).await.unwrap();
+        }
+        assert_eq!(
+            s.snapshot().await.unwrap().failure_events,
+            events,
+            "{}",
+            place.name()
+        );
+        let read: Vec<_> = read_rows(&s)
+            .await
+            .into_iter()
+            .filter(|row| matches!(row, SnapshotRow::FailureEvent(_)))
+            .collect();
+        assert_eq!(read, rows, "{}", place.name());
+    }
+}
+
+/// As above, for the records of a task that ended twice. The index goes the other way:
+/// without it Turso gives these in version order even if the read does not ask for it.
+#[tokio::test]
+async fn ended_tasks_are_read_by_version_even_when_inserted_in_the_other_order() {
+    for place in Place::all("ends_kept") {
+        let s = place.store().await;
+        let insert =
+            |v| format!("INSERT INTO task_ends (task, version, state) VALUES ('t', {v}, 'failed')");
+        place
+            .sql(&[
+                "CREATE INDEX ends_backwards ON task_ends (task, version DESC)".into(),
+                insert(2),
+                insert(1),
+            ])
+            .await;
+        let ends = [1, 2].map(|version| TaskEnd::new("t", version, "failed"));
+        let read = s.snapshot().await.unwrap().task_ends;
+        assert_eq!(read, ends, "{}", place.name());
+        let rows = ends.map(SnapshotRow::TaskEnd);
+        assert_eq!(read_rows(&s).await, rows, "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn lessons_keep_the_order_of_a_board() {
+    let lesson = |id: &str| SnapshotRow::Lesson(Lesson::new(id, "f", "web", vec![], "x"));
+    let rows = vec![lesson("a"), lesson("b")];
+    for place in Place::all("lessons_order") {
+        let s = place.unmigrated().await;
+        s.restore_rows(&mut Passes::all(&rows), NOW).await.unwrap();
+        assert_eq!(read_rows(&s).await, rows, "{}", place.name());
+    }
+    let mut backwards = rows;
+    backwards.reverse();
+    for place in Place::all("lessons_order_refused") {
+        let s = place.unmigrated().await;
+        let result = s.restore_rows(&mut Passes::all(&backwards), NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Refused { code, message })
+                if code == "invalid" && message.contains("order")),
+            "{}: {result:?}",
+            place.name()
+        );
     }
 }
 
@@ -390,6 +541,11 @@ async fn rows_that_cannot_be_restored_are_refused_before_anything_is_made() {
     };
     let note = |id: &str, ts| SnapshotRow::Note(Note::new(id, ts, "ann", "k", "b"));
     let below = SnapshotRow::RepoLimit(RepoLimit::new("app", -1));
+    let bad_failure = SnapshotRow::Failure(Failure::new("f", "t", -1, "test", "ann", 1, "broke"));
+    let bad_event = SnapshotRow::FailureEvent(FailureEvent::new("e", "f", 1, "bogus", "ann", "ok"));
+    let mut lesson = Lesson::new("l", "f", "web", vec![], "look");
+    lesson.state = "bogus".into();
+    let bad_lesson = SnapshotRow::Lesson(lesson);
     let task = rows_of(&board()).remove(0);
     for place in Place::all("refused") {
         let s = place.unmigrated().await;
@@ -399,6 +555,46 @@ async fn rows_that_cannot_be_restored_are_refused_before_anything_is_made() {
             (vec![note("b", 1), note("a", 1)], "order"),
             (vec![note("a", 2), note("b", 1)], "order"),
             (vec![note("a", 1), task.clone()], "order"),
+            (
+                vec![bad_failure.clone()],
+                "`claim_version` must be 0 or more",
+            ),
+            (vec![bad_event.clone()], "`what` must be one of"),
+            (vec![bad_lesson.clone()], "`state` must be one of"),
+            (
+                vec![
+                    SnapshotRow::Task {
+                        task: Task::new("b", "work"),
+                        blocked_by: vec![],
+                    },
+                    SnapshotRow::Task {
+                        task: Task::new("a", "work"),
+                        blocked_by: vec![],
+                    },
+                ],
+                "order",
+            ),
+            (
+                vec![
+                    SnapshotRow::RepoLimit(RepoLimit::new("web", 1)),
+                    SnapshotRow::RepoLimit(RepoLimit::new("app", 1)),
+                ],
+                "order",
+            ),
+            (
+                vec![
+                    SnapshotRow::TaskEnd(TaskEnd::new("t", 2, "failed")),
+                    SnapshotRow::TaskEnd(TaskEnd::new("t", 1, "cancelled")),
+                ],
+                "order",
+            ),
+            (
+                vec![
+                    SnapshotRow::Failure(Failure::new("b", "t", 1, "test", "ann", 1, "x")),
+                    SnapshotRow::Failure(Failure::new("a", "t", 1, "test", "ann", 1, "x")),
+                ],
+                "order",
+            ),
         ] {
             let result = s.restore_rows(&mut Passes::all(&rows), NOW).await;
             assert!(
@@ -429,36 +625,23 @@ async fn a_database_with_rows_refuses_other_rows_and_does_not_change() {
     }
 }
 
-/// As `a_restore_that_reads_back_other_rows_keeps_nothing` in `restore.rs`: Postgres changes
-/// the rows with a trigger, and Turso returns ids in another order.
+/// As `a_restore_that_reads_back_other_rows_keeps_nothing` in `restore.rs`.
 #[tokio::test]
 async fn rows_that_the_database_does_not_return_as_given_are_not_kept() {
-    for place in Place::all("other_rows") {
-        let s = place.unmigrated().await;
-        let changes: &[&str] = if matches!(place, Place::Turso { .. }) {
-            &[
-                "CREATE TABLE notes (id TEXT COLLATE NOCASE PRIMARY KEY, ts INTEGER NOT NULL,
-               author TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)",
-            ]
-        } else {
-            s.migrate().await.unwrap();
-            &[
-                "CREATE FUNCTION change() RETURNS trigger LANGUAGE plpgsql AS
-                 $$ BEGIN NEW.body := 'other'; RETURN NEW; END $$",
-                "CREATE TRIGGER change BEFORE INSERT ON notes
-                 FOR EACH ROW EXECUTE FUNCTION change()",
-            ]
-        };
-        let changes: Vec<_> = changes.iter().map(|sql| sql.to_string()).collect();
-        place.sql(&changes).await;
-        let rows = ["B", "a"].map(|id| SnapshotRow::Note(Note::new(id, 1, "ann", "k", "b")));
-        let result = s.restore_rows(&mut Passes::all(&rows), NOW).await;
-        assert!(
-            matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
-            "{}: {result:?}",
-            place.name()
-        );
-        assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
+    for table in altered::TABLES {
+        for place in Place::all("other_rows") {
+            let s = place.unmigrated().await;
+            altered::alter(&place, &s, table).await;
+            let mut rows = Passes::all(&altered::rows(table));
+            let result = s.restore_rows(&mut rows, NOW).await;
+            assert!(
+                matches!(&result, Err(Error::Backend(e)) if e.contains("as they were written")),
+                "{table}, {}: {result:?}",
+                place.name()
+            );
+            let left = s.snapshot().await.unwrap();
+            assert_eq!(left, Snapshot::default(), "{table}, {}", place.name());
+        }
     }
 }
 
@@ -577,5 +760,42 @@ async fn tasks_keep_their_blockers_in_a_database_with_another_encoding() {
             ("\u{410}", "base"),
         ];
         assert_eq!(blockers, expected.map(|(id, on)| (id, on.to_owned())));
+    }
+}
+
+/// A source that turns a row invalid after the check before the database is touched must
+/// still be refused, not written.
+#[tokio::test]
+async fn a_row_that_turns_invalid_after_the_check_keeps_nothing() {
+    for place in Place::all("turn_invalid") {
+        let s = place.unmigrated().await;
+        let valid = SnapshotRow::Task {
+            task: Task::new("t", "x"),
+            blocked_by: vec![],
+        };
+        let mut waiting = Task::new("t", "x");
+        waiting.state = "waiting".into();
+        let invalid = SnapshotRow::Task {
+            task: waiting,
+            blocked_by: vec![],
+        };
+        let passes = vec![
+            good(&[valid]),
+            good(std::slice::from_ref(&invalid)),
+            good(&[invalid]),
+        ];
+        let result = s.restore_rows(&mut Passes::new(passes), NOW).await;
+        assert!(
+            matches!(&result, Err(Error::Refused { code, message })
+                if code == "invalid" && message.contains("`waiting`")),
+            "{}: {result:?}",
+            place.name()
+        );
+        assert_eq!(
+            s.snapshot().await.unwrap(),
+            Snapshot::default(),
+            "{}",
+            place.name()
+        );
     }
 }

@@ -341,6 +341,7 @@ async fn a_database_with_only_failure_memory_is_not_empty() {
             .failures
             .push(Failure::new("f", "t", 1, "k", "ann", 1, "x"));
         s.restore(&board, 10).await.unwrap();
+        let before = s.snapshot().await.unwrap();
         match s.restore(&Snapshot::default(), 11).await {
             Err(Error::Refused { code, message }) => {
                 assert_eq!(code, "not_empty", "{}", place.name());
@@ -351,6 +352,7 @@ async fn a_database_with_only_failure_memory_is_not_empty() {
             }
             other => panic!("{}: {other:?}", place.name()),
         }
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
     }
 }
 
@@ -794,6 +796,7 @@ async fn a_board_with_only_an_event_or_only_a_lesson_is_not_empty() {
         for place in Place::all(&format!("failure_only_{i}")) {
             let s = place.store().await;
             s.restore(&board, 10).await.unwrap();
+            let before = s.snapshot().await.unwrap();
             match s.restore(&Snapshot::default(), 11).await {
                 Err(Error::Refused { code, message }) => {
                     assert_eq!(code, "not_empty", "{}", place.name());
@@ -801,6 +804,7 @@ async fn a_board_with_only_an_event_or_only_a_lesson_is_not_empty() {
                 }
                 other => panic!("{}: {other:?}", place.name()),
             }
+            assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
         }
     }
 }
