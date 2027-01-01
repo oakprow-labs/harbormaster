@@ -3,13 +3,22 @@
 //! database in `place`.
 
 use crewlog::{
-    Db, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, LessonFilter,
-    SCHEMA_NUMBER, Snapshot, Store,
+    Db, Error, FAILURE_EVENTS, Failure, FailureEvent, FailureFile, FailureFilter, LESSON_STATES,
+    Lesson, LessonFilter, SCHEMA_NUMBER, Snapshot, Store,
 };
 
 mod place;
 
 use place::Place;
+
+/// A caller that names the type keeps compiling when a further word is added.
+#[test]
+fn the_lists_of_words_have_no_fixed_length() {
+    let events: &'static [&'static str] = FAILURE_EVENTS;
+    let states: &'static [&'static str] = LESSON_STATES;
+    assert_eq!(events, ["replayed", "rerun", "solved", "proof", "parked"]);
+    assert_eq!(states, ["new", "active", "parked"]);
+}
 
 /// What a build at schema number 6 leaves, in types that both databases know.
 const NUMBER_6: [&str; 9] = [
