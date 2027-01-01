@@ -13,6 +13,8 @@ Below they have their plain names. Most programs put a prefix of their own in fr
 ## Your name
 You are `machine/session`, for example `pc/alice`: the name this machine already has on the board (if it has none, its host name), then a word that no other running session uses, with four random letters or digits after it (`pc/alice-7f3c`), because others pick the same words. Lower case, no spaces. Use it as `owner`, `author` and `created_by` for the whole session. `task_claim` and `task_create` refuse a name without a machine.
 
+If a waker started you, your whole name is the name of its session, such as `pc/alice`, with nothing added: a task for `pc/alice` cannot be claimed by `pc/alice-7f3c`. Your instructions say which name it is, or your environment does: `env | grep WAKER` shows it.
+
 ## Before you start work
 1. Before you claim or create a task, search the notes: `note_search` with the repo's name, then with a word for the area. It finds only notes that contain exactly that text (the case of A to Z does not matter), so if nothing comes back, try a shorter or another word. If you do not know a word, `note_list` shows the newest notes and the start of each body; `author`, `kind` and `limit` narrow it. Earlier decisions and handoffs are there.
 2. Looking for a task: `task_list` with `state`: `open` and `for`: your name shows what is meant for you or your machine. After that, take one with no `assignee`; `repo` narrows the list. If nothing is open, list the `claimed` ones too: a task whose lease has ended still shows there, and you can claim it. Leave a task that is meant for someone else to them.
