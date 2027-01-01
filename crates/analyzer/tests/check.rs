@@ -87,6 +87,14 @@ fn another_call_is_refused() {
 }
 
 #[test]
+fn an_unknown_command_is_refused() {
+    let log = sample("good.atif-e.jsonl");
+    let (code, out, err) = run(&["unknown", log.to_str().unwrap()]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.contains("usage:"), "{err}");
+}
+
+#[test]
 fn a_last_line_without_its_end_is_read() {
     let lost = r#"{"type":"event","event":{"trajectory":{"status":"lost"}}}"#;
     let (code, out, _) = check(&written("unended", &format!("{META}\n{lost}")));

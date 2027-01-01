@@ -314,6 +314,19 @@ fn a_log_that_was_gone_for_a_look_is_read_again_from_its_start() {
     assert_eq!(look(&mut follow), ["a repeat-failure"]);
 }
 
+#[test]
+fn a_log_cut_back_is_counted_from_nothing() {
+    let logs = logs("recount");
+    put(&logs, "a", &format!("{META}{}", failures("a", 0..3)));
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+
+    let log = logs.join("a/log.atif-e.jsonl");
+    fs::write(&log, format!("{META}{}", failures("a", 3..5))).unwrap();
+
+    assert!(look(&mut follow).is_empty());
+}
+
 /// A line of `bytes` bytes and its end, which says nothing of an action.
 fn filler(bytes: usize) -> String {
     let line = r#"{"type":"other","pad":""}"#;
@@ -1001,4 +1014,74 @@ fn an_end_that_could_not_be_written_after_a_flag_is_written_later() {
 
     let records = ["format 1", "repeat-failure", "done"];
     assert_eq!(written(&logs, "a"), records);
+}
+
+/// Four failures of one command, each in an event of this id.
+fn failures_in_event(run: &str, id: &str) -> String {
+    (0..4)
+        .map(|number| {
+            let action = json!({"action_id": format!("c{number}"), "name": "shell",
+                "errored": true, "canonical": {"shell_command": {"command": "cargo test"}}});
+            event(run, id, json!({ "action": action }))
+        })
+        .collect()
+}
+
+#[test]
+fn an_event_id_with_another_mark_is_left_out() {
+    for (name, id) in [("space", "bad id"), ("slash", "bad/id")] {
+        let logs = logs(&format!("event-{name}"));
+        put(&logs, "a", &format!("{META}{}", failures_in_event("a", id)));
+
+        assert_eq!(
+            take(&mut open(&logs)).flags,
+            [r#"{"flag":"repeat-failure","run":"a","count":4}"#]
+        );
+    }
+}
+
+#[test]
+fn an_event_id_may_hold_dots_underscores_colons_dashes_and_a_hash() {
+    let logs = logs("event-marks");
+    let text = failures_in_event("a", "ev-1_a:b.c#");
+    put(&logs, "a", &format!("{META}{text}"));
+
+    assert_eq!(
+        take(&mut open(&logs)).flags,
+        [r#"{"flag":"repeat-failure","run":"a","event_id":"ev-1_a:b.c#","count":4}"#]
+    );
+}
+
+#[test]
+fn a_run_id_may_hold_dots_underscores_colons_and_dashes() {
+    let logs = logs("run-marks");
+    let run = "run-1_a:b.c";
+    put(&logs, run, &format!("{META}{}", failures(run, 0..4)));
+
+    assert_eq!(look(&mut open(&logs)), [format!("{run} repeat-failure")]);
+}
+
+#[test]
+fn a_run_folder_with_a_hash_is_skipped() {
+    let logs = logs("run-hash");
+    put(&logs, "a#b", &format!("{META}{}", failures("a#b", 0..4)));
+
+    let looked = take(&mut open(&logs));
+
+    assert!(looked.flags.is_empty());
+    assert_eq!(
+        looked.messages,
+        ["a folder with a name that is no run id is skipped"]
+    );
+}
+
+#[test]
+fn a_log_that_is_not_atif_says_so() {
+    let logs = logs("not-atif");
+    put(&logs, "a", "not a log\n");
+
+    assert_eq!(
+        take(&mut open(&logs)).messages,
+        ["run a: its log is not an ATIF 2 events log"]
+    );
 }

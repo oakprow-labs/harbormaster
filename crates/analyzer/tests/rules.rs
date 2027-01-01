@@ -719,3 +719,103 @@ fn actions_nested_deeper_than_the_rules_follow_make_the_log_incomplete() {
     assert_eq!(rules.summary().failed, 0);
     assert_eq!(rules.summary().gaps, 1);
 }
+
+/// Puts `inner` four `multi` deep, after another action.
+fn nested(inner: Value) -> Value {
+    let mut all = inner;
+    for _ in 0..3 {
+        all = json!({"multi": {"actions": [all]}});
+    }
+    json!({"multi": {"actions": [{"shell_command": {"command": "true"}}, all]}})
+}
+
+#[test]
+fn a_file_change_deep_inside_a_multi_resets_repeat_failure() {
+    let mut log = Log::default();
+    log.fail("cargo test", 3);
+    let canonical = nested(json!({"file_delete": {"path": "a"}}));
+    log.call(
+        json!({"name": "change", "canonical": canonical}),
+        json!({"errored": false}),
+    );
+    log.fail("cargo test", 1);
+
+    assert_eq!(log.kinds(), []);
+}
+
+#[test]
+fn a_nonzero_exit_code_anywhere_in_a_multi_is_a_failure() {
+    let code = |code| json!({"shell_command": {"command": "x", "exit_code": code}});
+    let both = |first, second| json!({"multi": {"actions": [code(first), code(second)]}});
+    for canonical in [both(0, 1), both(1, 0), nested(code(1))] {
+        let mut log = Log::default();
+        log.action(json!({"action_id": "c1", "canonical": canonical}));
+
+        assert_eq!(log.read().1.summary().failed, 1, "{canonical}");
+    }
+}
+
+#[test]
+fn a_background_task_put_again_is_forgotten_last() {
+    let mut log = Log::default();
+    log.fail("cargo test", 3);
+    start(&mut log, "cargo test", "bg");
+    for i in 0..999 {
+        start(&mut log, "sleep", &format!("t{i}"));
+    }
+    // At the limit, putting bg again forgets nobody and makes it the newest.
+    start(&mut log, "cargo test", "bg");
+    assert_eq!(log.kinds(), []);
+
+    start(&mut log, "sleep", "extra");
+    end(&mut log, "bg", true);
+
+    assert_eq!(log.kinds(), [Kind::LogIncomplete, Kind::RepeatFailure]);
+}
+
+#[test]
+fn a_result_with_arguments_does_not_hide_the_shell_command() {
+    let mut log = Log::default();
+    for i in 0..4 {
+        log.call(
+            shell("cargo test"),
+            json!({"errored": true, "arguments": {"result": i}}),
+        );
+    }
+
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+}
+
+#[test]
+fn a_subagent_event_keeps_the_run_id_of_the_log() {
+    let mut log = Log::default();
+    let patch = json!({"extensions": {"dev.oakprow.harbormaster": {"run_id": "r-1"}}});
+    log.event("run", json!({ "trajectory": patch }));
+    for _ in 0..4 {
+        let mut action = shell("cargo test");
+        action["errored"] = json!(true);
+        log.event("run/sub", json!({ "action": action }));
+    }
+
+    let (flags, _) = log.read();
+
+    assert_eq!(flags.len(), 1);
+    assert_eq!(flags[0].run.as_deref(), Some("r-1"));
+    assert_eq!(flags[0].trajectory.as_deref(), Some("run/sub"));
+}
+
+#[test]
+fn an_event_id_in_a_flag_is_escaped_and_cut() {
+    let id = format!("\u{1b}{}", "x".repeat(200));
+    let action = json!({"name": "shell", "arguments": {"a": 1}, "errored": true});
+    let record = json!({"type": "event", "event": {"event_id": id, "action": action}});
+    let log = Log {
+        lines: vec![record.to_string(); 4],
+        ..Log::default()
+    };
+
+    let flag = &log.read().0[0];
+
+    let expected = format!(r"\u{{1b}}{}", "x".repeat(94));
+    assert_eq!(flag.event_id.as_deref(), Some(expected.as_str()));
+}
