@@ -4,7 +4,7 @@
 
 It is built to do too little rather than too much. Whenever something is unknown, nobody is started.
 
-It runs on Linux and macOS, not on Windows, where it could not end an agent with everything that the agent started. **It has only been run on Linux so far.** From a Windows machine, `stop` and `switch-on` work.
+It runs on Linux and macOS, not on Windows, where it could not end an agent with everything that the agent started. **It has only been used on Linux so far.** On macOS only its tests have been run. From a Windows machine, `stop` and `switch-on` work.
 
 ## What starts an agent
 Only the sessions in the config file can be started, each at most once at a time. Two things start one:
