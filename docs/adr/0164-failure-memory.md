@@ -57,6 +57,42 @@ after it is shown.
 - The types, their checks and limits are in `failures.rs`, and the JSON of the two array
   columns in `json.rs`.
 
+## Decided for the whole feature
+
+This covers the records and their tables, the records that the server makes, the requests and tools, and how a lesson is approved and shown.
+
+Records and limits:
+
+- Tables `failures`, `failure_events`, `lessons`; backup lines `failure`, `failure_event`, `lesson`; events `replayed`, `rerun`, `solved`, `proof`, `parked`; lesson states `new`, `active`, `parked`.
+- Anyone who reaches the server may record a failure, an event or a proposed lesson, under any name. No request changes or removes what was written; only the two counts of a lesson rise. No request reads events yet.
+- Limits in bytes: ids, task, file names, paths, test name, summary and result 1,024; kind, author, repo, commit, fingerprint and file hash 200; a lesson 1,000 and 5 lines; 32 files and 32 paths. A stricter limit or rule would make old backups unreadable.
+- A failure must name a task that is there; a lesson need not name a test. Rejected: a failure of any id; a test in every lesson.
+- The two lists in `files` and `paths` are written as ordinary JSON by code of our own. Rejected: `serde_json` in `crewlog`.
+- The same record sent again is stored once, and another one under its id is refused. Rejected: a new record for each send.
+
+The server's own records:
+
+- A finish as `failed` records `failed`; a claim whose time ran out, when the task is then taken over, assigned or cancelled, records `lapsed`. Their ids start with `task-failure-`, which no client may use. Giving a task back in time records nothing.
+- If the record cannot be saved, the task does not change. Rejected: writing it afterwards.
+- On Postgres a failed finish, an assignment and a cancellation answer busy after 5 seconds behind a lock. Rejected: waiting without end.
+- Each such change takes about 1 to 1.5 ms more, as measured on Turso.
+- A worker's name over 200 bytes is cut in the record, and a task whose id is over 1,024 bytes gets none. Rejected: refusing the change.
+
+Requests, tools and commands:
+
+- Requests `report_failure`, `get_failure`, `list_failures`, `add_failure_event`, `propose_lesson`, `list_lessons`, `get_lesson`, `show_lessons`; refusal `no_such_failure`. The server sets the time of a failure and of an event.
+- Agent tools `failure_report`, `failure_list`, `failure_get`, `lesson_propose`.
+- A list of failures has 20, at most 200, and the tool shows at most 64 KiB. Rejected: the whole table.
+- `reject-result <address> <task> <summary>` records a failure of the kind `rejected` by `person`. It works on a task that is not finished too, does not reopen the task, and records again each time it is run. Rejected: refusing an unfinished task.
+
+Lessons at a claim:
+
+- A lesson is shown only if a line in the file that `HARBORMASTER_LESSONS` names has it exactly. `approve-lesson <address> <id>` prints the line and a person adds it. No request approves. Without the setting no lesson is shown.
+- `harbormaster-mcp` shows the first 3 of a repo, in the order of the file. Rejected: all of them.
+- `show_lessons` counts a lesson as shown, so anyone can raise that count. Nothing decides by it. Rejected: a count that only some callers can raise, which needs a login.
+- Whoever can write the file or its directory can approve. The server refuses a file that everyone may write, on Linux and macOS. It does not look at a group's right or the directory, and on Windows it checks none of this.
+- In Rust: `lessons::read`, `lessons::Approval`, `lessons::MAX_BYTES` and `Server::with_lessons_file`.
+
 ## Breaks
 
 Whoever has their own `Store` in Rust must add `insert_failure`, `get_failure`,
