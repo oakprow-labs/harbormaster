@@ -628,6 +628,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
+    use tokio::sync::Mutex;
     use tokio::time::timeout;
 
     use super::{Files, Run, WAIT_FOR_THE_WORD, WAIT_WITH_A_STREAM, ask_waker_to_end, seconds};
@@ -636,6 +637,10 @@ mod tests {
     use crate::config::Config;
     use crate::rules::Start;
     use crate::streams::RunStream;
+
+    /// Held while a test here starts programs. Until a new process has become its program, it
+    /// has a copy of all open files of this one, and so of the lock that another test looks at.
+    static STARTS: Mutex<()> = Mutex::const_new(());
 
     /// The shells that `/bin/sh` can be and that a test can count on.
     const SHELLS: [&[&str]; 3] = [&["/bin/sh"], &["bash"], &["bash", "--posix"]];
@@ -647,6 +652,7 @@ mod tests {
 
     /// Runs this text as the waker does, and gives the exit code and all that was printed.
     fn wait_and_run(shell: &[&str], text: &str, word: &str, program: &[&str]) -> (i32, String) {
+        let _alone = STARTS.blocking_lock();
         let (mut ours, theirs) = UnixStream::pair().unwrap();
         ours.write_all(word.as_bytes()).unwrap();
         ours.shutdown(Shutdown::Write).unwrap();
@@ -717,6 +723,7 @@ mod tests {
     /// As when the waker is killed before it has written the group.
     #[tokio::test]
     async fn a_program_does_not_begin_if_its_waker_dies_first() {
+        let _alone = STARTS.lock().await;
         let name = format!("harbormaster-waker-agent-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         std::fs::create_dir(&folder).unwrap();
@@ -748,6 +755,7 @@ mod tests {
     /// The same for a run that keeps its stream, where the word goes through a socket.
     #[tokio::test]
     async fn a_program_with_a_stream_does_not_begin_if_its_waker_dies_first() {
+        let _alone = STARTS.lock().await;
         let name = format!("harbormaster-waker-agent-stream-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let streams = folder.join("streams");
@@ -795,6 +803,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_program_that_is_no_waker_is_not_asked_to_end() {
+        let _alone = STARTS.lock().await;
         let mut other = std::process::Command::new("/bin/cat")
             .stdin(std::process::Stdio::piped())
             .spawn()
