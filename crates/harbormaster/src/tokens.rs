@@ -9,11 +9,53 @@ use sha2::{Digest, Sha256};
 
 type Hash = [u8; 32];
 
-/// The names our own commands write under, on whichever machine they run.
-const RESERVED: [&str; 3] = ["harbormaster", "person", "harbormaster-waker"];
+/// The names our own commands write under, on whichever machine they run: the import of a
+/// plan, a person's rejection of a result and the waker's switch.
+const IMPORT: &str = "harbormaster";
+const PERSON: &str = "person";
+const WAKER: &str = "harbormaster-waker";
+const RESERVED: [&str; 3] = [IMPORT, PERSON, WAKER];
 
 /// Two, so that a token can be replaced without a gap.
 const PER_MACHINE: usize = 2;
+
+/// A field of a request that writes, and the name in it (ADR 0200). The assignee of a task
+/// is not one: it says whom the task is for, not who writes.
+#[derive(Clone, Copy)]
+pub(crate) enum Name<'a> {
+    /// Who holds a claim.
+    Owner(&'a str),
+    CreatedBy(&'a str),
+    /// The author of a note.
+    Author(&'a str),
+}
+
+impl Name<'_> {
+    /// Refuses a name that a connection of `machine` may not write: any but the machine's
+    /// own, which is `machine` or starts with `machine/`, and the names of our own commands
+    /// that this field takes.
+    pub(crate) fn check(self, machine: &str) -> Result<(), Error> {
+        // `person` is for the author of a failure report, which no request makes yet.
+        let (field, name, commands): (_, _, &[&str]) = match self {
+            Self::Owner(name) => ("owner", name, &[]),
+            Self::CreatedBy(name) => ("created_by", name, &[IMPORT, WAKER]),
+            Self::Author(name) => ("author", name, &[IMPORT]),
+        };
+        let own = name
+            .strip_prefix(machine)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        if own || commands.contains(&name) {
+            return Ok(());
+        }
+        Err(Error::Refused {
+            code: "wrong_machine".into(),
+            message: format!(
+                "this token is for the machine {machine}: write `{field}` as {machine}, or as \
+                 {machine}/ and a session, for example {machine}/alice"
+            ),
+        })
+    }
+}
 
 /// Which tokens a server takes, and the machine each one names.
 #[derive(Clone)]

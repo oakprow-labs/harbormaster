@@ -601,13 +601,14 @@ async fn every_request_of_the_server_is_in_the_table() {
         .iter()
         .map(|(r, _)| r["op"].as_str().unwrap())
         .collect();
-    // Serde may leave an alias out of the names it expects.
-    if !known.contains(&"claim_task_leased") {
-        known.push("claim_task_leased");
-    }
     known.sort_unstable();
     listed.sort_unstable();
     assert_eq!(listed, known);
+    for (req, fields) in &table {
+        for field in ["author", "created_by", "owner"] {
+            assert_eq!(req.get(field).is_some(), fields.contains(&field), "{req}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -653,10 +654,10 @@ async fn a_token_writes_under_no_name_but_its_machines() {
 
 /// `true` if the server took the request as it is written and did not refuse a name.
 fn name_taken(reply: &Value) -> bool {
-    let bad = reply["error"]
+    let unread = reply["error"]
         .as_str()
-        .is_some_and(|e| e.starts_with("bad request: unknown"));
-    reply["code"] != "wrong_machine" && !bad
+        .is_some_and(|e| e.starts_with("bad request") && !e.ends_with("already authenticated"));
+    reply["code"] != "wrong_machine" && !unread
 }
 
 #[tokio::test]

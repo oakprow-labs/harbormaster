@@ -15,6 +15,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
+use crate::tokens::Name;
 use crate::{Access, Tokens, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
@@ -110,6 +111,108 @@ enum Request {
     SetRepoLimit(SetRepoLimit),
     ListRepos(ListRepos),
     Backup,
+}
+
+impl Request {
+    /// The names this request writes, which a token must match (ADR 0200). Every request and
+    /// every field is listed, with no `..`, so that a new one does not compile until it is
+    /// decided whether it holds a name.
+    fn names(&self) -> [Option<Name<'_>>; 2] {
+        use Request::*;
+        match self {
+            InsertNote {
+                author,
+                id: _,
+                ts: _,
+                kind: _,
+                body: _,
+            }
+            | InsertNoteOnTask(NoteOnTask {
+                author,
+                id: _,
+                ts: _,
+                kind: _,
+                body: _,
+                task: _,
+            }) => [Some(Name::Author(author)), None],
+            InsertNoteFenced {
+                author,
+                owner,
+                id: _,
+                ts: _,
+                kind: _,
+                body: _,
+                task: _,
+                version: _,
+            } => [Some(Name::Author(author)), Some(Name::Owner(owner))],
+            CreateTask(self::CreateTask {
+                created_by,
+                id: _,
+                title: _,
+                brief: _,
+                repo: _,
+                assignee: _,
+                blocked_by: _,
+            }) => [Some(Name::CreatedBy(created_by)), None],
+            ClaimTask {
+                owner,
+                id: _,
+                expected_version: _,
+                ttl: _,
+                shows_brief: _,
+            }
+            | RenewLease {
+                owner,
+                id: _,
+                version: _,
+                ttl: _,
+            }
+            | ReclaimExpired {
+                owner,
+                id: _,
+                version: _,
+                ttl: _,
+                shows_brief: _,
+            }
+            | FinishTask {
+                owner,
+                id: _,
+                version: _,
+                outcome: _,
+            }
+            | ReleaseTask {
+                owner,
+                id: _,
+                version: _,
+            } => [Some(Name::Owner(owner)), None],
+            InsertTask { id: _, title: _ }
+            | AssignTask(self::AssignTask {
+                id: _,
+                assignee: _,
+                expected_version: _,
+            })
+            | RemoveBlocker(self::RemoveBlocker { id: _, blocker: _ })
+            | CancelTask(TaskAtVersion {
+                id: _,
+                expected_version: _,
+            })
+            | ReopenTask(TaskAtVersion {
+                id: _,
+                expected_version: _,
+            })
+            | SetRepoLimit(self::SetRepoLimit { repo: _, limit: _ })
+            | Authenticate { _token: _ }
+            | ListNotes(NotesOfTask { task: _ })
+            | GetNote { id: _ }
+            | CountNotes
+            | SearchNotes { keyword: _ }
+            | SearchNotesPattern { pattern: _ }
+            | GetTask { id: _ }
+            | ListTasks { state: _ }
+            | ListRepos(self::ListRepos {})
+            | Backup => [None, None],
+        }
+    }
 }
 
 /// Refuses a field it does not know, as `CreateTask` does (ADR 0076). So a sender that
@@ -514,12 +617,27 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     }
 }
 
+/// Carries out `req`, unless it writes a name that `machine`'s token does not allow.
+/// `machine` is `None` on a server without tokens, where any name will do.
+async fn serve_request(
+    q: &WriterQueue,
+    req: Request,
+    machine: Option<&str>,
+) -> Result<Reply, Error> {
+    if let Some(machine) = machine {
+        for name in req.names().into_iter().flatten() {
+            name.check(machine)?;
+        }
+    }
+    handle(q, req).await
+}
+
 /// The reply to `line`, and whether to close the connection after it: a line
 /// that is neither empty nor JSON means the peer speaks another protocol.
-async fn answer(q: &WriterQueue, line: &str) -> (Reply, bool) {
+async fn answer(q: &WriterQueue, line: &str, machine: Option<&str>) -> (Reply, bool) {
     match serde_json::from_str::<Request>(line) {
         Ok(req) => {
-            let reply = handle(q, req).await;
+            let reply = serve_request(q, req, machine).await;
             (reply.unwrap_or_else(|e| Reply::Line(error_json(&e))), false)
         }
         Err(e) => {
@@ -646,12 +764,13 @@ fn machine_of<'a>(tokens: &'a Tokens, line: &[u8]) -> Option<&'a str> {
     tokens.machine(&hello.token)
 }
 
-/// Waits for the token and answers it. False if the connection showed none.
-async fn greet(
-    tokens: &Tokens,
+/// Waits for the token and answers it with its machine, which is `None` if the connection
+/// showed none.
+async fn greet<'a>(
+    tokens: &'a Tokens,
     reader: &mut BufReader<OwnedReadHalf>,
     write: &mut OwnedWriteHalf,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Option<&'a str>> {
     let line = match tokio::time::timeout(FIRST_LINE_WAIT, first_line(reader)).await {
         Ok(line) => line?,
         Err(_) => None,
@@ -662,7 +781,7 @@ async fn greet(
         None => json!({"error": UNAUTHORIZED, "code": "unauthorized"}),
     };
     send(Reply::Line(reply), write).await?;
-    Ok(machine.is_some())
+    Ok(machine)
 }
 
 async fn connection(
@@ -673,6 +792,7 @@ async fn connection(
 ) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
+    let mut machine = None;
     if let Some(tokens) = access.tokens() {
         let greeted = tokio::select! {
             biased;
@@ -680,8 +800,8 @@ async fn connection(
             greeted = greet(tokens, &mut reader, &mut write) => greeted,
         };
         match greeted {
-            Ok(true) => {}
-            Ok(false) => return close(reader, write, stop).await,
+            Ok(Some(named)) => machine = Some(named),
+            Ok(None) => return close(reader, write, stop).await,
             Err(_) => return,
         }
     }
@@ -702,7 +822,7 @@ async fn connection(
                 let error = format!("bad request: request line is not UTF-8: {e}");
                 (Reply::Line(json!({"error": error})), true)
             }
-            Line::Text(text) => answer(&q, &text).await,
+            Line::Text(text) => answer(&q, &text, machine).await,
         };
         let reply = match reply {
             Reply::Authenticate if access.tokens().is_some() => {
@@ -989,7 +1109,7 @@ mod tests {
             r#"{"op":"cancel_task","id":"open","expected_version":0}"#.into(),
             r#"{"op":"reopen_task","id":"open","expected_version":0}"#.into(),
         ] {
-            let (Reply::Line(reply), _) = answer(&q, &write).await else {
+            let (Reply::Line(reply), _) = answer(&q, &write, None).await else {
                 panic!("{write}: a backup");
             };
             let stopped = json!({"error": "storage error: the writer queue has stopped"});
@@ -1092,7 +1212,7 @@ mod tests {
     async fn a_new_task_has_no_hint_if_the_list_of_repos_cannot_be_read() {
         async fn create(q: &WriterQueue, id: &str) -> Value {
             let task = json!({"op":"create_task","id":id,"title":"x","created_by":"ann","repo":id});
-            let (Reply::Line(reply), _) = answer(q, &task.to_string()).await else {
+            let (Reply::Line(reply), _) = answer(q, &task.to_string(), None).await else {
                 panic!("a backup");
             };
             reply

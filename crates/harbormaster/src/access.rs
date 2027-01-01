@@ -78,7 +78,8 @@ impl Access {
         Ok(self)
     }
 
-    /// Serves a connection only after its first line has shown one of these tokens.
+    /// Serves a connection only after its first line has shown one of these tokens, and
+    /// then writes no name for it but its machine's (ADR 0200).
     pub fn with_tokens(mut self, tokens: Tokens) -> Self {
         self.tokens = Some(tokens);
         self
