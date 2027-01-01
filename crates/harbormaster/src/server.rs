@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 use crate::tokens::Name;
-use crate::{Access, Tokens, WriterQueue, backup, hint};
+use crate::{Access, Tokens, WriterQueue, address, backup, hint};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -881,34 +881,7 @@ impl Server {
     /// tokens ([`Access::with_tokens`]). Wildcard and public addresses are
     /// always refused. The address is checked before anything is bound.
     pub async fn bind_with(addr: &str, queue: WriterQueue, access: Access) -> Result<Self, Error> {
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
-            .await
-            .map_err(|e| Error::Config(format!("cannot resolve {addr}: {e}")))?
-            .collect();
-        if resolved.is_empty() {
-            return Err(Error::Config(format!("{addr} resolves to no address")));
-        }
-        for a in &resolved {
-            let ip = a.ip();
-            if ip.is_loopback() {
-                continue;
-            }
-            if ip.is_unspecified() || !crate::access::is_private(ip) {
-                return Err(Error::Config(format!(
-                    "{a} is not a loopback or private address"
-                )));
-            }
-            if access.is_open() {
-                return Err(Error::Config(format!(
-                    "{a} is not loopback: name the peers allowed to connect"
-                )));
-            }
-            if access.tokens().is_none() {
-                return Err(Error::Config(format!(
-                    "{a} is not loopback: list the tokens of the machines (HARBORMASTER_TOKENS)"
-                )));
-            }
-        }
+        let resolved = address::resolve(addr, !access.is_open(), access.tokens().is_some()).await?;
         let listener = TcpListener::bind(resolved.as_slice())
             .await
             .map_err(|e| Error::Backend(e.to_string()))?;

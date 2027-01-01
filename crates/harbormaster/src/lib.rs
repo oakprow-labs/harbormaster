@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod address;
 pub mod backup;
 mod hint;
 mod queue;

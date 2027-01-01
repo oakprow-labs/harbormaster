@@ -68,8 +68,8 @@ impl Tokens {
     /// is the SHA-256 of the token in hexadecimal.
     ///
     /// The list must not be empty. A machine has one or two hashes, no hash is listed twice,
-    /// and a machine is not named as [`Tokens::entry`] refuses. An error names an entry by
-    /// its place alone.
+    /// none is the hash of the empty token, and a machine is not named as [`Tokens::entry`]
+    /// refuses. An error names an entry by its place alone.
     pub fn parse(list: &str) -> Result<Self, Error> {
         if list.trim().is_empty() {
             return Err(Error::Config("bad token list: it is empty".into()));
@@ -83,6 +83,9 @@ impl Tokens {
                 .ok_or_else(|| bad("expected machine=hash"))?;
             check_name(machine).map_err(bad)?;
             let hash = from_hex(hex).ok_or_else(|| bad("the hash is not 64 hexadecimal digits"))?;
+            if hash == hash_of("") {
+                return Err(bad("this is the hash of an empty token"));
+            }
             if entries.iter().any(|(_, listed)| *listed == hash) {
                 return Err(bad("this hash is listed before"));
             }
@@ -97,9 +100,12 @@ impl Tokens {
     /// The entry of a list that lets `token` in as `machine`.
     ///
     /// A machine name is not empty, has no space, control character, `/`, `=` or `,`, and
-    /// is not `harbormaster`, `person` or `harbormaster-waker`.
+    /// is not `harbormaster`, `person` or `harbormaster-waker`. The token is not empty.
     pub fn entry(machine: &str, token: &str) -> Result<String, Error> {
         check_name(machine).map_err(|why| Error::Config(format!("bad machine name: {why}")))?;
+        if token.is_empty() {
+            return Err(Error::Config("bad token: it is empty".into()));
+        }
         let hex: String = hash_of(token).iter().map(|b| format!("{b:02x}")).collect();
         Ok(format!("{machine}={hex}"))
     }
@@ -110,7 +116,7 @@ impl Tokens {
         let given = hash_of(token);
         let mut found = None;
         for (machine, listed) in &self.entries {
-            if same(&given, listed) {
+            if same(&given, listed) && !token.is_empty() {
                 found = Some(machine.as_str());
             }
         }

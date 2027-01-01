@@ -1,3 +1,4 @@
+mod address;
 mod commands;
 mod hint;
 mod repos;
@@ -141,8 +142,14 @@ async fn open(url: &str) -> Result<Db, crewlog::Error> {
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let mut stop = std::pin::pin!(stop_signal()?);
     let tokens = machine_tokens()?;
+    let mut access = allowed_peers()?;
+    let start = async {
+        // `bind_with` refuses this too, but by then the database is made or upgraded.
+        address::resolve(addr, !access.is_open(), tokens.is_some()).await?;
+        open(url).await
+    };
     let db = tokio::select! {
-        db = open(url) => Arc::new(db?),
+        db = start => Arc::new(db?),
         // A return would wait for the thread that opens the database.
         () = &mut stop => std::process::exit(0),
     };
@@ -151,7 +158,6 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     });
     let queue = WriterQueue::new(Arc::clone(&db));
     let writer = queue.clone();
-    let mut access = allowed_peers()?;
     let tokens_state = match &tokens {
         Some(_) => "tokens are on: a connection must show one first",
         None => "tokens are off: whoever can reach the port can read and change the board",

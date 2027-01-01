@@ -3,44 +3,7 @@ use std::net::IpAddr;
 use crewlog::Error;
 
 use crate::Tokens;
-
-/// Ranges an allowlist may name: loopback, RFC 1918, the shared address space
-/// mesh VPNs use (100.64.0.0/10), and the IPv6 equivalents.
-const PRIVATE: [(&str, u8); 8] = [
-    ("127.0.0.0", 8),
-    ("10.0.0.0", 8),
-    ("172.16.0.0", 12),
-    ("192.168.0.0", 16),
-    ("100.64.0.0", 10),
-    ("::1", 128),
-    ("fc00::", 7),
-    ("fe80::", 10),
-];
-
-fn bits(ip: IpAddr) -> (u128, u8, bool) {
-    match ip {
-        IpAddr::V4(a) => (u128::from(u32::from(a)), 32, false),
-        IpAddr::V6(a) => (u128::from(a), 128, true),
-    }
-}
-
-fn contains(net: IpAddr, prefix: u8, ip: IpAddr) -> bool {
-    let ((n, width, n6), (i, _, i6)) = (bits(net), bits(ip));
-    if n6 != i6 {
-        return false;
-    }
-    if prefix == 0 {
-        return true;
-    }
-    let shift = u32::from(width - prefix);
-    (n >> shift) == (i >> shift)
-}
-
-pub(crate) fn is_private(ip: IpAddr) -> bool {
-    PRIVATE
-        .iter()
-        .any(|(net, p)| contains(net.parse().unwrap_or(ip), *p, ip))
-}
+use crate::address::{PRIVATE, bits, contains};
 
 /// Who the server serves: which peers, and whether they must show a token. The default
 /// serves everyone who can reach the listener, which is safe only on loopback.
