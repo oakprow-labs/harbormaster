@@ -20,3 +20,23 @@ pub(crate) fn create(file: &Path) -> bool {
         false
     }
 }
+
+/// Empties `file` and gives it mode 0600, for a file whose content Turso would drop. One
+/// that cannot be changed is left for Turso to deal with.
+pub(crate) fn empty(file: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let owner_only = std::fs::Permissions::from_mode(0o600);
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(file)
+            && file.set_permissions(owner_only).is_ok()
+        {
+            let _ = file.set_len(0);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+    }
+}

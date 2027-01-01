@@ -56,6 +56,36 @@ fn is_at_most(bytes: u64, file: &Path) -> bool {
     }
 }
 
+/// Whether `file` is there and holds nothing.
+fn is_empty(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|metadata| metadata.len() == 0)
+}
+
+/// Makes the database at `path` and its WAL for their owner alone, where they are new.
+/// A file that holds no page has no database in it yet, so the WAL beside it is new too.
+pub(crate) fn make_private(path: &str) {
+    let [database, _, _, wal] = files(path);
+    // Read before the database: Turso writes the first page before it fills the WAL, so
+    // no running server has a WAL with data beside an empty database.
+    let left_over = !is_at_most(0, &wal);
+    if private::create(&database) || is_empty(&database) {
+        // Turso drops such a WAL and makes it again with the usual mode.
+        if left_over {
+            private::empty(&wal);
+        } else {
+            private::create(&wal);
+        }
+    }
+}
+
+/// Makes the MVCC log of an empty database file for its owner alone.
+pub(crate) fn make_log_private(path: &str) {
+    let [database, log, ..] = files(path);
+    if is_empty(&database) {
+        private::create(&log);
+    }
+}
+
 fn cannot_make(database: &Path, why: impl Display) -> Error {
     Error::Backend(format!("cannot make {}: {why}", database.display()))
 }

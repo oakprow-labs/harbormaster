@@ -10,7 +10,6 @@ use turso::transaction::{Transaction, TransactionBehavior};
 use turso::{Connection, Database, Row, Value};
 
 use crate::new_mvcc;
-use crate::private;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
@@ -408,11 +407,7 @@ impl TursoStore {
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
         if path != ":memory:" {
-            let [database, _, _, wal] = new_mvcc::files(path);
-            // The WAL of a database that was there is not new.
-            if private::create(&database) {
-                private::create(&wal);
-            }
+            new_mvcc::make_private(path);
         }
         Self::from_builder(turso::Builder::new_local(path)).await
     }
@@ -455,6 +450,9 @@ impl TursoStore {
         }
         new_mvcc::make_if_missing(path).await?;
         let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
+        if !existed {
+            new_mvcc::make_log_private(path);
+        }
         let store = match panic_as_corrupt(Self::build(path)).await {
             Ok(store) => store,
             Err(turso::Error::Corrupt(said)) if new_mvcc::holds_nothing(path) => {
