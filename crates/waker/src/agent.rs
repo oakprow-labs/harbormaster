@@ -68,14 +68,32 @@ const STREAM: Cap = Cap {
 
 /// Waits for the word, then becomes the program, which has the same process id. If the waker
 /// is gone there is no word, and it ends. The program and its arguments are parameters, so
-/// the shell reads nothing in them. Until the word the lock is where errors go, as a program
-/// can be given no other open file.
-const WAIT_FOR_THE_WORD: &str = r#"read -r word && [ "$word" = go ] && exec "$@" <&2 2>&1"#;
+/// the shell reads nothing in them.
+///
+/// A shell that cannot start the program ends with 126 or 127. Bash 3.2, the `/bin/sh` of
+/// macOS, can end with 1, as an agent can. With `execfail` it goes on instead, and a shell
+/// that goes on after `exec` has failed to start the program.
+macro_rules! wait_then_run_with {
+    ($files:literal) => {
+        concat!(
+            r#"read -r word && [ "$word" = go ] || exit 1
+[ -z "${BASH_VERSION-}" ] || shopt -s execfail
+exec "$@" "#,
+            $files,
+            r#"
+code=$?
+[ "$code" -gt 125 ] || code=126
+exit "$code""#
+        )
+    };
+}
+
+/// Until the word the lock is where errors go, as a program can be given no other open file.
+const WAIT_FOR_THE_WORD: &str = wait_then_run_with!("<&2 2>&1");
 
 /// The same for a run that keeps its stream. The word comes through a socket, which then
 /// takes the errors.
-const WAIT_WITH_A_STREAM: &str =
-    r#"read -r word && [ "$word" = go ] && exec "$@" 3<&0 <&2 2>&3 3<&-"#;
+const WAIT_WITH_A_STREAM: &str = wait_then_run_with!("3<&0 <&2 2>&3 3<&-");
 
 /// How a run went.
 #[derive(Debug)]
