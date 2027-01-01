@@ -170,6 +170,14 @@ impl<S: FnMut(&str)> Waker<'_, S> {
                 Ok(false) => return self.stop().map(Ok),
                 Err(failure) => return Ok(Err(failure)),
             }
+            if let Some(task) = &start.task {
+                match connection.is_as_seen(task, &board).await {
+                    Ok(true) => {}
+                    // The next look shows what became of it.
+                    Ok(false) => return Ok(Ok(())),
+                    Err(failure) => return Ok(Err(failure)),
+                }
+            }
             self.keep(decision.state)?;
             self.start(&start)?;
         }

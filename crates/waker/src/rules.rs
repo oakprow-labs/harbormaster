@@ -182,6 +182,11 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
         }
     }
 
+    // The two lists are read one after the other, so a task can be in both. The higher
+    // version is the later one, and at the same version the claim holds.
+    let claimed_at = versions(&board.claimed_tasks, "claimed");
+    let open_at = versions(&board.open_tasks, "open");
+
     let mut ready = Vec::new();
     for session in &config.sessions {
         let is_first_look = !state.sessions.contains_key(&session.name);
@@ -207,11 +212,19 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
         let open = board
             .open_tasks
             .iter()
-            .filter(|task| is_open(task, session));
+            .filter(|task| is_open(task, session))
+            .filter(|task| {
+                let claim = claimed_at.get(task.id.as_str());
+                claim.is_none_or(|claim| *claim < task.version)
+            });
         let left = board
             .claimed_tasks
             .iter()
-            .filter(|task| holds(session, task) && has_ended(task.lease_until, board.server_time));
+            .filter(|task| holds(session, task) && has_ended(task.lease_until, board.server_time))
+            .filter(|task| {
+                let open = open_at.get(task.id.as_str());
+                open.is_none_or(|open| *open <= task.version)
+            });
         for task in open.chain(left) {
             if !is_plain_id(&task.id) {
                 hold(Cause::OddId {
@@ -356,6 +369,12 @@ fn ping_cause(note: &Note, board: &Board, pings_per_task: u32) -> Option<Cause> 
         Some(count) if *count > pings_per_task as usize => Some(Cause::PingsOnTask { task }),
         Some(_) => None,
     }
+}
+
+/// The version of each task of a list that is in this state.
+fn versions<'a>(tasks: &'a [Task], state: &str) -> BTreeMap<&'a str, i64> {
+    let tasks = tasks.iter().filter(|task| task.state == state);
+    tasks.map(|task| (task.id.as_str(), task.version)).collect()
 }
 
 fn is_open(task: &Task, session: &Session) -> bool {

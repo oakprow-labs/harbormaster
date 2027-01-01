@@ -207,7 +207,7 @@ pub struct Created {
 pub struct TimedTasks {
     pub tasks: Vec<Task>,
     /// Unix seconds by the server's clock, read before the tasks. A claim whose
-    /// `lease_until` is not after it has ended. `None` from a server up to `0.2.0-alpha.2`.
+    /// `lease_until` is not after it has ended. `None` from a server up to `0.2.0-alpha.3`.
     pub server_time: Option<i64>,
 }
 
