@@ -1,4 +1,5 @@
-//! The commands `harbormaster backup` and `harbormaster restore` (ADR 0063).
+//! The commands `harbormaster backup` and `harbormaster restore` (ADR 0063), and
+//! `harbormaster new-token` (ADR 0199).
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crewlog::{Db, Snapshot, Store, connect};
+use harbormaster::Tokens;
 use harbormaster::backup::{self, Backup};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -71,6 +73,35 @@ pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
     }
     say(&format!("restored {}", size(&backup.snapshot)));
     Ok(())
+}
+
+/// Writes a new random token to `file`, which must not exist, and prints the entry that
+/// lets it in as `machine`. The token is not printed.
+///
+/// On Unix only the owner can read the file. On Windows it has the rights of its folder.
+pub fn new_token(machine: &str, file: &Path) -> Result<(), Failure> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|e| format!("cannot make a random token: {e}"))?;
+    let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let entry = Tokens::entry(machine, &token)?;
+    let mut out = create(file).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => exists(file),
+        _ => cannot_write(file, &e).into(),
+    })?;
+    let result: Result<(), Failure> = writeln!(out, "{token}")
+        .and_then(|()| out.sync_all())
+        .map_err(|e| cannot_write(file, &e).into())
+        .and_then(|()| {
+            let mut stdout = io::stdout();
+            writeln!(stdout, "{entry}")
+                .and_then(|()| stdout.flush())
+                .map_err(|e| format!("cannot print the entry: {e}").into())
+        });
+    drop(out);
+    if result.is_err() {
+        let _ = fs::remove_file(file);
+    }
+    result
 }
 
 /// How many seconds this clock is behind the latest time in the backup, if it is. After a
@@ -338,7 +369,7 @@ fn with_ending(file: &Path, ending: &str) -> PathBuf {
     name.into()
 }
 
-/// A new file that only its owner can read: it holds every note and brief.
+/// A new file that only its owner can read: it holds every note and brief, or a token.
 fn create(file: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

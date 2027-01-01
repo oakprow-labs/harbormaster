@@ -12,14 +12,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewlog::{Db, Store, connect};
-use harbormaster::{Access, Server, WriterQueue};
+use harbormaster::{Access, Server, Tokens, WriterQueue};
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster backup <127.0.0.1:port> <new-file>
        harbormaster restore <file> <database-url>
        harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
-       harbormaster list-repos <127.0.0.1:port>";
+       harbormaster list-repos <127.0.0.1:port>
+       harbormaster new-token <machine> <new-file>";
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -41,9 +42,16 @@ fn main() {
             }
         }
         ["list-repos", _] => block_on(repos::list(text(1))),
-        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] | [_, _, _, ..] => {
-            exit_with_usage()
+        ["new-token", _, _] => {
+            commands::new_token(text(1), Path::new(&args[2])).unwrap_or_else(|e| fail(&*e));
         }
+        [
+            "backup" | "restore" | "set-repo-limit" | "list-repos" | "new-token",
+            ..,
+        ]
+        | []
+        | [_]
+        | [_, _, _, ..] => exit_with_usage(),
         [_, _] => {
             let (url, addr) = (text(0), text(1));
             // The runtime starts threads, and each of them must hold the signals back too.
@@ -96,6 +104,21 @@ fn allowed_peers() -> Result<Access, crewlog::Error> {
     Ok(access)
 }
 
+/// `HARBORMASTER_TOKENS`, the list of the machines' tokens. Unset means that no
+/// connection needs one, which only loopback permits.
+fn machine_tokens() -> Result<Option<Tokens>, crewlog::Error> {
+    use std::env::VarError;
+
+    match std::env::var("HARBORMASTER_TOKENS") {
+        Ok(list) => Tokens::parse(&list).map(Some),
+        Err(VarError::NotPresent) => Ok(None),
+        // The message of `VarError` holds the value.
+        Err(VarError::NotUnicode(_)) => Err(crewlog::Error::Config(
+            "bad token list: HARBORMASTER_TOKENS is not UTF-8".into(),
+        )),
+    }
+}
+
 /// The part of the start that can take long: a database that does not answer,
 /// a lock that is held, an upgrade. It has a thread of its own, because Turso
 /// opens its file with calls that block, and a stop must not wait for them.
@@ -117,6 +140,7 @@ async fn open(url: &str) -> Result<Db, crewlog::Error> {
 
 async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     let mut stop = std::pin::pin!(stop_signal()?);
+    let tokens = machine_tokens()?;
     let db = tokio::select! {
         db = open(url) => Arc::new(db?),
         // A return would wait for the thread that opens the database.
@@ -127,12 +151,21 @@ async fn run(url: &str, addr: &str) -> Result<(), crewlog::Error> {
     });
     let queue = WriterQueue::new(Arc::clone(&db));
     let writer = queue.clone();
-    let server = Server::bind_with(addr, queue, allowed_peers()?).await?;
+    let mut access = allowed_peers()?;
+    let tokens_state = match &tokens {
+        Some(_) => "tokens are on: a connection must show one first",
+        None => "tokens are off: whoever can reach the port can read and change the board",
+    };
+    if let Some(tokens) = tokens {
+        access = access.with_tokens(tokens);
+    }
+    let server = Server::bind_with(addr, queue, access).await?;
     let _ = writeln!(
         std::io::stderr(),
         "harbormaster listening on {}",
         server.local_addr()
     );
+    let _ = writeln!(std::io::stderr(), "harbormaster: {tokens_state}");
     let writer_stopped = {
         let mut serving = std::pin::pin!(server.serve());
         tokio::select! {

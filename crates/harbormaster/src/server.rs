@@ -1,22 +1,31 @@
 use std::fmt::Display;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Repo, Snapshot, Store, Task};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
+};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use crate::{Access, WriterQueue, backup, hint};
+use crate::{Access, Tokens, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    /// The first line of a connection to a server with tokens, where it is read by
+    /// [`machine_of`]. Without them any token will do, so it is not looked at.
+    Authenticate {
+        #[serde(default, rename = "token")]
+        _token: IgnoredAny,
+    },
     InsertNote {
         id: String,
         ts: i64,
@@ -334,10 +343,13 @@ enum Reply {
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
     Board(Snapshot, i64),
+    /// To `authenticate` as a later line, or to a server without tokens.
+    Authenticate,
 }
 
 async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
     Ok(Reply::Line(match req {
+        Request::Authenticate { .. } => return Ok(Reply::Authenticate),
         Request::InsertNote {
             id,
             ts,
@@ -485,6 +497,10 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
 async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     match reply {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
+        Reply::Authenticate => {
+            let none = json!({"ok": true, "machine": null});
+            write.write_all(format!("{none}\n").as_bytes()).await
+        }
         Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json).await,
         Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
@@ -590,9 +606,85 @@ fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
     }
 }
 
-async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver<()>) {
+/// The longest first line of a connection to a server with tokens, its newline included.
+const FIRST_LINE_BYTES: usize = 8 * 1024;
+
+/// How long such a connection has, in all, to send that line.
+const FIRST_LINE_WAIT: Duration = Duration::from_secs(5);
+
+/// The only answer to a connection that has shown no token. It repeats nothing.
+const UNAUTHORIZED: &str = "this server needs a token: upgrade this program and set \
+    HARBORMASTER_TOKEN_FILE to the file that holds its token";
+
+/// The first line without its newline, or `None` if it does not end within
+/// [`FIRST_LINE_BYTES`].
+async fn first_line(reader: &mut BufReader<OwnedReadHalf>) -> std::io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    let mut limited = reader.take(FIRST_LINE_BYTES as u64);
+    limited.read_until(b'\n', &mut line).await?;
+    Ok((line.pop() == Some(b'\n')).then_some(line))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hello {
+    op: String,
+    token: String,
+}
+
+/// The machine whose token `line` shows. Why a line is refused is not told: the parser's
+/// message would repeat what was sent.
+fn machine_of<'a>(tokens: &'a Tokens, line: &[u8]) -> Option<&'a str> {
+    // Serde also reads a struct from an array.
+    if !line.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    let hello: Hello = serde_json::from_slice(line).ok()?;
+    if hello.op != "authenticate" {
+        return None;
+    }
+    tokens.machine(&hello.token)
+}
+
+/// Waits for the token and answers it. False if the connection showed none.
+async fn greet(
+    tokens: &Tokens,
+    reader: &mut BufReader<OwnedReadHalf>,
+    write: &mut OwnedWriteHalf,
+) -> std::io::Result<bool> {
+    let line = match tokio::time::timeout(FIRST_LINE_WAIT, first_line(reader)).await {
+        Ok(line) => line?,
+        Err(_) => None,
+    };
+    let machine = line.and_then(|line| machine_of(tokens, &line));
+    let reply = match machine {
+        Some(machine) => json!({"ok": true, "machine": machine}),
+        None => json!({"error": UNAUTHORIZED, "code": "unauthorized"}),
+    };
+    send(Reply::Line(reply), write).await?;
+    Ok(machine.is_some())
+}
+
+async fn connection(
+    q: WriterQueue,
+    stream: TcpStream,
+    access: Arc<Access>,
+    mut stop: watch::Receiver<()>,
+) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
+    if let Some(tokens) = access.tokens() {
+        let greeted = tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            greeted = greet(tokens, &mut reader, &mut write) => greeted,
+        };
+        match greeted {
+            Ok(true) => {}
+            Ok(false) => return close(reader, write, stop).await,
+            Err(_) => return,
+        }
+    }
     loop {
         let line = tokio::select! {
             biased;
@@ -611,6 +703,13 @@ async fn connection(q: WriterQueue, stream: TcpStream, mut stop: watch::Receiver
                 (Reply::Line(json!({"error": error})), true)
             }
             Line::Text(text) => answer(&q, &text).await,
+        };
+        let reply = match reply {
+            Reply::Authenticate if access.tokens().is_some() => {
+                let error = "bad request: this connection has already authenticated";
+                Reply::Line(json!({"error": error}))
+            }
+            reply => reply,
         };
         if send(reply, &mut write).await.is_err() {
             return;
@@ -658,9 +757,9 @@ impl Server {
     ///
     /// A loopback address works as with [`Server::bind`]. A private
     /// non-loopback address (for example the address of a mesh VPN
-    /// interface) is accepted only with a non-empty allowlist. Wildcard and
-    /// public addresses are always refused. The address is checked before
-    /// anything is bound.
+    /// interface) is accepted only with a non-empty allowlist and a list of
+    /// tokens ([`Access::with_tokens`]). Wildcard and public addresses are
+    /// always refused. The address is checked before anything is bound.
     pub async fn bind_with(addr: &str, queue: WriterQueue, access: Access) -> Result<Self, Error> {
         let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
             .await
@@ -682,6 +781,11 @@ impl Server {
             if access.is_open() {
                 return Err(Error::Config(format!(
                     "{a} is not loopback: name the peers allowed to connect"
+                )));
+            }
+            if access.tokens().is_none() {
+                return Err(Error::Config(format!(
+                    "{a} is not loopback: list the tokens of the machines (HARBORMASTER_TOKENS)"
                 )));
             }
         }
@@ -717,6 +821,7 @@ impl Server {
             access,
             ..
         } = self;
+        let access = Arc::new(access);
         let (stop, stopping) = watch::channel(());
         loop {
             tokio::select! {
@@ -724,7 +829,8 @@ impl Server {
                 accepted = accept(&listener) => match accepted {
                     Ok((stream, peer)) => {
                         if access.permits(peer.ip()) {
-                            tokio::spawn(connection(queue.clone(), stream, stopping.clone()));
+                            let (q, access) = (queue.clone(), Arc::clone(&access));
+                            tokio::spawn(connection(q, stream, access, stopping.clone()));
                         }
                     }
                     Err(e) => {

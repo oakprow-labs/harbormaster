@@ -1050,9 +1050,11 @@ name = "harbormaster"
 version = "0.2.0-alpha.2"
 dependencies = [
  "crewlog",
+ "getrandom 0.4.4",
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 

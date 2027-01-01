@@ -2,6 +2,8 @@ use std::net::IpAddr;
 
 use crewlog::Error;
 
+use crate::Tokens;
+
 /// Ranges an allowlist may name: loopback, RFC 1918, the shared address space
 /// mesh VPNs use (100.64.0.0/10), and the IPv6 equivalents.
 const PRIVATE: [(&str, u8); 8] = [
@@ -40,12 +42,13 @@ pub(crate) fn is_private(ip: IpAddr) -> bool {
         .any(|(net, p)| contains(net.parse().unwrap_or(ip), *p, ip))
 }
 
-/// Which peers the server serves. The default serves everyone who can reach
-/// the listener, which is safe only on loopback.
+/// Who the server serves: which peers, and whether they must show a token. The default
+/// serves everyone who can reach the listener, which is safe only on loopback.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct Access {
     allowed: Vec<(IpAddr, u8)>,
+    tokens: Option<Tokens>,
 }
 
 impl Access {
@@ -75,7 +78,17 @@ impl Access {
         Ok(self)
     }
 
-    /// True when no range was added, so every peer is served.
+    /// Serves a connection only after its first line has shown one of these tokens.
+    pub fn with_tokens(mut self, tokens: Tokens) -> Self {
+        self.tokens = Some(tokens);
+        self
+    }
+
+    pub(crate) fn tokens(&self) -> Option<&Tokens> {
+        self.tokens.as_ref()
+    }
+
+    /// True when no range was added, so every peer's address is served.
     pub fn is_open(&self) -> bool {
         self.allowed.is_empty()
     }
