@@ -149,7 +149,13 @@ class Restore(StandIns):
         self.assertEqual(self.board.read_text(), "then")
         self.assertFalse((self.dir.parent / "crew.db-wal").exists())
         self.assertEqual(self.old_boards(), ["now", "now, not yet in the file"])
-        self.assertTrue(self.started())
+        self.assertEqual(
+            (self.home / "systemctl").read_text().splitlines(),
+            [
+                "--user stop harbormaster-backup.timer harbormaster",
+                "--user start harbormaster harbormaster-backup.timer",
+            ],
+        )
 
     def test_a_mistyped_name_leaves_the_board_and_starts_nothing_on_an_empty_one(self):
         done = self.restore("crew-20000101-00000")
