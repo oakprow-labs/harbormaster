@@ -105,6 +105,10 @@ fn a_url_for_the_server_address_is_not_shown() {
         "MADEUP@host:1",
         "u%3AMADEUP%40h",
         "u%3AMADEUP%40[::1]:1",
+        // With a valid port, only the mark tells that it is no address.
+        "password=MADEUP:7878",
+        "MADEUP/x:7878",
+        "x?MADEUP:7878",
     ];
     for url in URLS.into_iter().chain(others) {
         let asking: [&[&str]; 3] = [
