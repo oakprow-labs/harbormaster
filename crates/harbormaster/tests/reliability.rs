@@ -213,6 +213,8 @@ fn is_done(request: &Value, reply: &Value) -> bool {
     let key = match request["op"].as_str() {
         Some("assign_task") => "assigned",
         Some("claim_task") => "claimed",
+        Some("create_task") => "created",
+        Some("finish_task") => "finished",
         _ => "ok",
     };
     reply[key] == true
@@ -370,6 +372,88 @@ fn kill_9_during_assignments_loses_none_that_was_acknowledged_and_leaves_none_by
         let state = if owner.is_some() { "claimed" } else { "open" };
         assert_eq!(t["state"], state, "{t}");
         assert_eq!(t["lease_until"].is_null(), owner.is_none(), "{t}");
+    }
+}
+
+/// Task `n` of a chain, whose order as text is that of the numbers.
+fn link(n: usize) -> String {
+    format!("t{n:09}")
+}
+
+/// The write that follows `stored` writes to a chain of tasks, each of which is created,
+/// claimed and finished before the next one.
+fn next_in_chain(stored: usize) -> Value {
+    let n = stored / 3;
+    let id = link(n);
+    match stored % 3 {
+        0 => {
+            let blockers: Vec<_> = n.checked_sub(1).map(link).into_iter().collect();
+            json!({"op":"create_task","id":id,"title":"x","created_by":"lead","blocked_by":blockers})
+        }
+        1 => json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0}),
+        _ => json!({"op":"finish_task","id":id,"owner":"ann","version":1,"outcome":"done"}),
+    }
+}
+
+/// How many writes the chain on the board holds. Fails if a task is not behind the one
+/// before it, lost its blocker, or has a claim that its owner cannot finish.
+fn writes_in_chain(addr: &str) -> usize {
+    let reply = Conn::open(addr).unwrap().ask(&json!({"op":"list_tasks"}));
+    let reply = accepted(reply.unwrap());
+    let tasks = reply["tasks"].as_array().unwrap();
+    let mut stored = 0;
+    for (n, t) in tasks.iter().enumerate() {
+        assert_eq!(t["id"], link(n), "{t}");
+        let blockers: Vec<_> = t["blocked_by"].as_array().unwrap().iter().collect();
+        let blockers: Vec<_> = blockers.iter().map(|b| b["id"].clone()).collect();
+        let before: Vec<_> = n.checked_sub(1).map(link).into_iter().collect();
+        assert_eq!(json!(blockers), json!(before), "{t}");
+        assert_eq!(stored, 3 * n, "{t} comes after a task that is not done");
+        stored += match t["state"].as_str().unwrap() {
+            "open" => 1,
+            "claimed" => {
+                assert_eq!(
+                    (&t["owner"], &t["version"]),
+                    (&json!("ann"), &json!(1)),
+                    "{t}"
+                );
+                2
+            }
+            "done" => 3,
+            _ => panic!("{t}"),
+        };
+    }
+    stored
+}
+
+#[test]
+fn kill_9_during_a_chain_of_tasks_loses_no_acknowledged_step() {
+    let db = db_url("chain");
+    let mut urls = vec![db.clone()];
+    if db.starts_with("turso://") {
+        urls.push(format!("{}?mvcc", db.replace("crew.db", "mvcc.db")));
+    }
+    for url in urls {
+        let acked = Ids::default();
+        let mut server = Server::start(&url);
+        let mut stored = 0;
+        for cycle in 0..env_u64("HM_CRASH_CYCLES", 5) {
+            let c = Conn::open(&server.addr).unwrap();
+            let writer = Writer::send(c, &acked, move || {
+                let request = next_in_chain(stored);
+                stored += 1;
+                (format!("{stored:09}"), request)
+            });
+            kill_in_a_write(server, writer, cycle);
+
+            server = Server::start(&url);
+            stored = writes_in_chain(&server.addr);
+            let told: usize = acked.lock().unwrap().last().unwrap().parse().unwrap();
+            assert!(
+                stored == told || stored == told + 1,
+                "{url}: told {told}, stored {stored}"
+            );
+        }
     }
 }
 
