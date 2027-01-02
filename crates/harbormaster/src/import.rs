@@ -1,4 +1,4 @@
-//! The command `harbormaster import-plan` (IMPORT-2, ADR 9006).
+//! The command `harbormaster import-plan` (IMPORT-2, ADR 0215).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
@@ -10,6 +10,7 @@ use harbormaster::plan::{self, Item};
 
 use crate::client::{Server, accepted};
 use crate::commands::{Failure, now, say, warn};
+use crate::hint::word;
 
 /// Who makes the tasks and writes the notes. A task of anyone else is left alone.
 const AUTHOR: &str = "harbormaster";
@@ -256,13 +257,13 @@ async fn compare(
     if !added.is_empty() {
         differs.push(format!(
             "{id} has a new dependency on {} that its task does not have",
-            added.join(", ")
+            words(&added)
         ));
     }
     if !dropped.is_empty() {
         differs.push(format!(
             "the plan no longer makes {id} wait for {}, but its task still does",
-            dropped.join(", ")
+            words(&dropped)
         ));
     }
     if !differs.is_empty() {
@@ -272,6 +273,12 @@ async fn compare(
         )));
     }
     note(server, item, &task).await
+}
+
+/// Any session can make a task with any id.
+fn words(ids: &[&str]) -> String {
+    let words: Vec<String> = ids.iter().map(|id| word(id)).collect();
+    words.join(", ")
 }
 
 /// Writes a note if the newest one of an import, or else the task, says something else

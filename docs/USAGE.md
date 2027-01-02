@@ -168,7 +168,7 @@ Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is
 ```
 harbormaster import-plan 127.0.0.1:7878 < docs/plan.md
 ```
-The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 9006](adr/9006-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
+The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 0215](adr/0215-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that does not count as finished: one that is unticked, or ticked but not accepted by the reader, or ticked while its own task is not `done` or `cancelled`. At the end the command writes one line to stdout:
 ```
 tasks made: 3, notes written: 0, items left unchanged: 12
 ```
@@ -181,7 +181,7 @@ tasks made: 3, notes written: 0, items left unchanged: 12
   - an unticked item whose ID belongs to a task that somebody else made;
   - an item that depends on one that has no task to link to, and so everything behind it;
   - an item that the server refuses, for example for more than 100 dependencies.
-- A new item that depends on an unticked item whose task is `cancelled` is still made and linked, as the plan says, so its task waits. One line names both, and the command exits 1. A later run does not report it again; `remove_blocker` takes the link away.
+- A new item that depends on an item whose task is `cancelled`, and that is unticked, or ticked but not accepted by the reader, is still made and linked, as the plan says, so its task waits. One line names the new task and every such task, and the command exits 1. A later run does not report it again. `remove_blocker` takes the link away, but then the plan has to change too (drop the dependency, or have the item count as finished, for example by ticking it), or every later run reports a new dependency.
 - To settle a link that differs, send [`remove_blocker`](#a-task-that-waits-for-others) or change the plan. No request adds a link to a task that exists.
 - Problems from the reader go to stderr and make the command exit 1. An item the reader does not accept is skipped and the others are imported; if it accepts none, nothing is imported.
 - An import that was cut off is completed by running it again.
@@ -268,7 +268,7 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 
 The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server writes a list reply in pieces as it makes them, but still holds all its rows in memory until the reply is written.
 
-The crate waits without end for a server that is silent, unless you set a time limit ([ADR 9005](adr/9005-client-time-limits.md)). `Client::connect_with_limit(addr, Some(time))` is for connecting, and `set_call_limit(Some(time))` for each call, from sending its request until its whole reply is read. Both give `Error::TimedOut`:
+The crate waits without end for a server that is silent, unless you set a time limit ([ADR 0214](adr/0214-client-time-limits.md)). `Client::connect_with_limit(addr, Some(time))` is for connecting, and `set_call_limit(Some(time))` for each call, from sending its request until its whole reply is read. Both give `Error::TimedOut`:
 
 - `may_have_changed` is false: there was no connection and nothing was sent. It is safe to try again.
 - `may_have_changed` is true: a call ran over. The server may have done what was asked, or may still do it. The crate sends nothing again. Connect again, and look at the board before you repeat a write. If a claim ran over and the task is now held under your name, do not work on it unless you know that no other session uses that name.

@@ -2722,6 +2722,25 @@ fn a_new_task_that_waits_for_a_cancelled_task_is_made_and_reported() {
 }
 
 #[test]
+fn a_blocker_with_an_odd_id_is_one_word_on_one_line_of_the_report() {
+    let odd = "ODD \u{1b}[31m\nX";
+    let server = Server::start("turso://:memory:");
+    let mut c = Conn::open(&server.addr);
+    for id in [odd, "PLAIN-1"] {
+        create(&mut c, id, "bob", &[]);
+    }
+    create(&mut c, "B-1", "harbormaster", &[odd, "PLAIN-1"]);
+    assert_eq!(
+        reports(&server.addr, "- [ ] **B-1. T.** Do it.\n"),
+        concat!(
+            "harbormaster: the plan no longer makes B-1 wait for ",
+            r#""ODD\u{20}\u{1b}[31m\nX", PLAIN-1, but its task still does; nothing changed"#,
+            "\nharbormaster: problems were reported; see above\n"
+        )
+    );
+}
+
+#[test]
 fn a_new_task_that_waits_for_an_open_or_finished_task_is_not_reported() {
     let open = "- [ ] **A-1. T.** Do it.\n";
     for db in Database::all() {

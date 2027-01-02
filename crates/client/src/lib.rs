@@ -302,6 +302,9 @@ impl Client {
     /// limit. A connection that is not made in time is [`Error::TimedOut`]. The
     /// calls have a limit of their own: [`set_call_limit`](Self::set_call_limit).
     ///
+    /// A limit of zero is allowed and is not `None`. The connection is still tried,
+    /// and it may be made or be [`Error::TimedOut`].
+    ///
     /// # Panics
     ///
     /// With a limit, if the tokio runtime has no timers (`enable_time`).
@@ -342,6 +345,10 @@ impl Client {
     ///
     /// The limit also ends a healthy call that is slow, such as a long list or a
     /// write that waits for others, so leave room for those.
+    ///
+    /// A limit of zero is allowed and is not `None`. A call still sends its request,
+    /// or the start of a long one, and may succeed or be [`Error::TimedOut`]; the
+    /// server may do what was asked either way.
     ///
     /// # Panics
     ///
