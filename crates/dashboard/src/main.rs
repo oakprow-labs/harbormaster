@@ -1,5 +1,5 @@
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -18,7 +18,8 @@ async fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let addresses = address(server).and_then(|server| Ok((server, address(listen)?)));
+    let addresses = address(server, "the first argument")
+        .and_then(|server| Ok((server, address(listen, "the second argument")?)));
     let (server, listen) = match addresses {
         Ok(addresses) => addresses,
         Err(e) => {
@@ -34,9 +35,27 @@ async fn main() -> ExitCode {
 }
 
 /// An address, not a name: DNS must not decide where the page listens or what it reads.
-fn address(arg: &str) -> Result<SocketAddr, String> {
-    arg.parse()
-        .map_err(|_| format!("{arg:?} is not an address with a port, such as 127.0.0.1:7878"))
+fn address(arg: &str, place: &str) -> Result<SocketAddr, String> {
+    arg.parse().map_err(|_| {
+        let given = match may_be_quoted(arg) {
+            true => format!("{arg:?}"),
+            false => place.into(),
+        };
+        format!("{given} is not an address with a port, such as 127.0.0.1:7878")
+    })
+}
+
+/// Only an IP address, a port, or one of them after `localhost` or an IP address, so that
+/// no database URL and no part of a password with another character is shown.
+fn may_be_quoted(arg: &str) -> bool {
+    let ip = |text: &str| text.parse::<IpAddr>().is_ok();
+    let port =
+        |text: &str| text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u16>().is_ok();
+    ip(arg)
+        || port(arg)
+        || arg
+            .rsplit_once(':')
+            .is_some_and(|(host, number)| (host == "localhost" || ip(host)) && port(number))
 }
 
 async fn run(server: SocketAddr, listen: SocketAddr) -> io::Result<()> {

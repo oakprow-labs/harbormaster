@@ -8,8 +8,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::commands::{Failure, SILENCE, broke, reach, say, silent, warn};
+use crate::commands::{Failure, SILENCE, broke, may_hold_password, reach, say, silent, warn};
 use crate::hint::{self, word};
+use crate::shown::address;
 
 #[derive(Deserialize)]
 struct Repo {
@@ -25,10 +26,18 @@ pub fn limit(text: &str) -> Result<Option<i64>, String> {
     }
     match text.parse() {
         Ok(limit) if limit >= 0 => Ok(Some(limit)),
-        _ => Err(format!(
-            "a limit is `none` or a number from 0 to {}, not {text:?}",
-            i64::MAX
-        )),
+        _ => {
+            // A limit has none of these, and a URL or a part of one does.
+            let url = text.contains([':', '@', '/', '?', '=']) || text.contains("%40");
+            let given = match url {
+                true => "what looks like a database URL".into(),
+                false => format!("{text:?}"),
+            };
+            let max = i64::MAX;
+            Err(format!(
+                "a limit is `none` or a number from 0 to {max}, not {given}"
+            ))
+        }
     }
 }
 
@@ -36,6 +45,14 @@ pub fn limit(text: &str) -> Result<Option<i64>, String> {
 pub async fn set_limit(addr: &str, repo: &str, limit: Option<i64>) -> Result<(), Failure> {
     let mut server = Server::reach(addr).await?;
     let there = server.repos().await?;
+    // A new limit under such a name would be stored and listed, and no task has that name.
+    if limit.is_some() && may_hold_password(repo) && !there.iter().any(|r| r.repo == repo) {
+        return Err(
+            "the repo given looks like a part of a database URL; give the name that its \
+             tasks have, such as web or org/web"
+                .into(),
+        );
+    }
     let request = json!({"op": "set_repo_limit", "repo": repo, "limit": limit});
     let unsure = |e| format!("{e}; the limit may be set all the same; list-repos shows it");
     let reply = server.ask(&request).await.map_err(unsure)?;
@@ -119,7 +136,7 @@ impl<'a> Server<'a> {
     }
 
     fn is_another(&self) -> Failure {
-        format!("{} is not a harbormaster server", self.addr).into()
+        format!("{} is not a harbormaster server", address(self.addr)).into()
     }
 }
 

@@ -34,7 +34,14 @@ async fn main() -> ExitCode {
     match command(&args).await {
         Some(Ok(())) => ExitCode::SUCCESS,
         Some(Err(e)) => {
-            say(&e.to_string());
+            // An error can name any argument that is a file or a folder.
+            let secret = args.iter().any(|a| may_hold_password(&a.to_string_lossy()));
+            say(&match secret {
+                true => "an argument looks like a database URL, which no command here takes; \
+                         the reason is not shown"
+                    .into(),
+                false => e.to_string(),
+            });
             ExitCode::FAILURE
         }
         None => {
@@ -105,11 +112,26 @@ async fn command(args: &[OsString]) -> Option<Answer> {
     })
 }
 
+/// Whether `text` may have a password in it, so that no message may show it.
+fn may_hold_password(text: &str) -> bool {
+    // No drive letter is left out: `u:/...` can be a user name and a password.
+    let text = text.to_ascii_lowercase();
+    let schemes = ["postgres:", "postgresql:", "turso:", "sqlite:"];
+    ["://", "?", "password=", "%40"]
+        .iter()
+        .chain(&schemes)
+        .any(|mark| text.contains(mark))
+        || text
+            .split_once(':')
+            .is_some_and(|(_, rest)| rest.contains('@'))
+}
+
 /// An address, not a name: DNS must not decide who can start agents here.
 fn address(text: &str) -> Option<SocketAddr> {
     let address = text.parse().ok();
     if address.is_none() {
-        say(&format!("{text:?} is not an address with a port"));
+        // Not quoted: a password given here in error need have no mark that tells it apart.
+        say("the server argument is not an address with a port");
     }
     address
 }

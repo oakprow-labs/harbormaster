@@ -2,6 +2,7 @@ mod commands;
 mod hint;
 mod report;
 mod repos;
+mod shown;
 #[cfg(unix)]
 mod signal_mask;
 

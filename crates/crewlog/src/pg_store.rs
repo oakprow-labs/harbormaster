@@ -2,12 +2,15 @@ use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgExecutor, PgPoolOptions, PgRow};
+use sqlx::postgres::{
+    PgConnectOptions, PgConnection, PgDatabaseError, PgExecutor, PgPoolOptions, PgRow, PgSeverity,
+};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Postgres, Row, Transaction};
 use tokio::sync::Mutex;
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 
+use crate::db::may_hold_password;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
@@ -128,6 +131,9 @@ const PING_WAIT: Duration = Duration::from_secs(5);
 /// Store backed by Postgres through a `sqlx` connection pool.
 pub struct PgStore {
     pool: PgPool,
+    /// The URL has an `@` after its host part, so a part of a password may have been read
+    /// as the host, the port or the database.
+    late_at: bool,
     /// Set by [`hold`](PgStore::hold); from then on no write uses the pool.
     holding: AtomicBool,
     /// The connection that has the lock. `None` until it is first taken, and after
@@ -136,7 +142,87 @@ pub struct PgStore {
 }
 
 fn backend(e: sqlx::Error) -> Error {
-    Error::Backend(e.to_string())
+    Error::Backend(said(&e))
+}
+
+/// The text of `e`. What sqlx says about a login and what Postgres says about a connection
+/// can repeat parts of the URL, so a fixed text goes in their place.
+fn said(e: &sqlx::Error) -> String {
+    if matches!(e, sqlx::Error::Configuration(_)) {
+        return "the database user or password has a character that harbormaster cannot use to \
+                log in; set a password of ASCII letters, digits and marks"
+            .into();
+    }
+    let severity = e
+        .as_database_error()
+        .and_then(|e| e.try_downcast_ref::<PgDatabaseError>())
+        .map(PgDatabaseError::severity);
+    match severity {
+        // Postgres uses these when it refuses or ends a connection.
+        Some(PgSeverity::Fatal | PgSeverity::Panic) => refusal(e),
+        _ => None,
+    }
+    .unwrap_or_else(|| e.to_string())
+}
+
+/// A password with a `/`, `?` or `#` that is not percent-encoded ends the host early and
+/// leaves the `@`, or its `%40`, behind it.
+fn has_late_at(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.find(['/', '?', '#'])
+        .is_some_and(|end| rest[end..].contains('@') || rest[end..].contains("%40"))
+}
+
+/// The line of [`PgStore::location`] for the database `name` reached with `options`.
+fn place(late_at: bool, name: &str, options: &PgConnectOptions) -> String {
+    let socket = options.get_socket().map(|s| s.display().to_string());
+    let server = socket.as_deref().unwrap_or_else(|| options.get_host());
+    let out_of_place = |text: &str| text.contains('@') || may_hold_password(text);
+    if late_at || out_of_place(name) || out_of_place(server) {
+        return "a database that is not named, as its URL may have a password out of place".into();
+    }
+    match socket {
+        Some(socket) => format!("database {name} on {socket}"),
+        None => format!("database {name} on {server}:{}", options.get_port()),
+    }
+}
+
+/// sqlx's own reason can repeat a part of the URL, so it is not shown.
+fn options(url: &str) -> Result<PgConnectOptions, Error> {
+    url.parse().map_err(|_: sqlx::Error| {
+        Error::Backend(
+            "the database URL cannot be read; check its port, its options and its \
+             percent-encoding"
+                .into(),
+        )
+    })
+}
+
+/// The server's own reason for refusing a connection repeats the user, database and
+/// options of the URL, so a fixed text goes by its code instead.
+fn refused(e: sqlx::Error) -> Error {
+    refusal(&e).map_or_else(|| backend(e), Error::Backend)
+}
+
+/// The fixed text for an error that the server gave. `None` if the error is not its own.
+fn refusal(e: &sqlx::Error) -> Option<String> {
+    let server = e.as_database_error()?;
+    let code = server.code().unwrap_or_default();
+    let why = match &*code {
+        "28000" | "28P01" => "refused the login; check the user and password in the database URL",
+        "3D000" => "has no such database; check the database name in the URL",
+        "22023" | "42601" | "42704" => "refused an option in the database URL; check its options",
+        "42501" => "does not let this user connect to the database",
+        "53300" => "has too many connections",
+        "57P01" | "57P02" | "57P03" => "is starting or stopping, or ended the connection",
+        _ => "refused or ended the connection",
+    };
+    // The code is the server's text too, so it is shown only in the form of a SQLSTATE.
+    if code.len() == 5 && code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Some(format!("the server {why} (SQLSTATE {code})"))
+    } else {
+        Some(format!("the server {why}"))
+    }
 }
 
 fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
@@ -253,8 +339,7 @@ fn claims(row: &PgRow) -> Result<Claims, sqlx::Error> {
 impl PgStore {
     /// Connects to the database in `url` (for example `postgres://user@host/db`).
     pub async fn open(url: &str) -> Result<Self, Error> {
-        let opts: PgConnectOptions = url.parse().map_err(backend)?;
-        Self::with_options(opts).await
+        Self::with_options(options(url)?, has_late_at(url)).await
     }
 
     /// Like [`open`](Self::open), but creates `schema` and keeps every table in it.
@@ -273,40 +358,35 @@ impl PgStore {
         .execute(&admin.pool)
         .await
         .map_err(backend)?;
-        let opts: PgConnectOptions = url.parse().map_err(backend)?;
-        Self::with_options(opts.options([("search_path", schema)])).await
+        let opts = options(url)?.options([("search_path", schema)]);
+        Self::with_options(opts, has_late_at(url)).await
     }
 
-    async fn with_options(opts: PgConnectOptions) -> Result<Self, Error> {
+    async fn with_options(opts: PgConnectOptions, late_at: bool) -> Result<Self, Error> {
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(5))
             .connect_with(opts)
             .await
-            .map_err(backend)?;
+            .map_err(refused)?;
         Ok(Self {
             pool,
+            late_at,
             holding: AtomicBool::new(false),
             holder: Mutex::new(None),
         })
     }
 
     /// The database and where its server is, as in `database crew on localhost:5432`.
-    /// It never says the user or the password.
+    /// It never says the user or the password of the URL. If the URL, the name of the
+    /// database or the host looks as if it holds a part of a password, none of the database,
+    /// host and port is said.
     pub async fn location(&self) -> Result<String, Error> {
         let name: String = sqlx::query_scalar("SELECT current_database()::text")
             .fetch_one(&self.pool)
             .await
             .map_err(backend)?;
-        let options = self.pool.connect_options();
-        Ok(match options.get_socket() {
-            Some(socket) => format!("database {name} on {}", socket.display()),
-            None => format!(
-                "database {name} on {}:{}",
-                options.get_host(),
-                options.get_port()
-            ),
-        })
+        Ok(place(self.late_at, &name, &self.pool.connect_options()))
     }
 
     /// See [`Db::count_board`](crate::Db::count_board).
@@ -374,21 +454,21 @@ impl PgStore {
         asking.map_err(|_| Error::NotHeld(reason))?
     }
 
-    async fn try_lock(&self) -> Result<Option<PgConnection>, sqlx::Error> {
-        let mut conn = self.pool.connect_options().connect().await?;
+    async fn try_lock(&self) -> Result<Option<PgConnection>, String> {
+        let connected = self.pool.connect_options().connect().await;
+        let mut conn = connected.map_err(|e| refusal(&e).unwrap_or_else(|| said(&e)))?;
         let locked: Option<bool> = sqlx::query_scalar(
             "SELECT pg_try_advisory_lock($1, (
                SELECT oid::int4 FROM pg_namespace WHERE nspname = current_schema()))",
         )
         .bind(LOCK_CLASS)
         .fetch_one(&mut conn)
-        .await?;
+        .await
+        .map_err(|e| said(&e))?;
         match locked {
             Some(true) => Ok(Some(conn)),
             Some(false) => Ok(None),
-            None => Err(sqlx::Error::Configuration(
-                "the schema in the database URL does not exist".into(),
-            )),
+            None => Err("the schema in the database URL does not exist".into()),
         }
     }
 
@@ -871,7 +951,7 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
 /// Names the row that could not be written. Until ADR 0060 Turso took text and ids that
 /// Postgres cannot store; those are a refusal, since the board has to change first.
 fn refused_row(what: &str, id: &str, e: &sqlx::Error) -> Error {
-    let message = format!("{what} {id:?} cannot be stored: {e}");
+    let message = format!("{what} {id:?} cannot be stored: {}", said(e));
     match e.as_database_error().and_then(|e| e.code()) {
         Some(code) if code == CHARACTER_NOT_IN_REPERTOIRE || code == PROGRAM_LIMIT_EXCEEDED => {
             crate::invalid(message)
@@ -1328,5 +1408,137 @@ impl Store for PgStore {
         let sql = format!("SELECT {NOTE} FROM notes WHERE task = $1 ORDER BY ts, id");
         let query = sqlx::query(AssertSqlSafe(sql)).bind(task_id);
         read_all(query, &self.pool, note).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::fmt;
+
+    use sqlx::error::{DatabaseError, ErrorKind};
+
+    use super::*;
+
+    #[test]
+    fn an_at_sign_after_any_end_of_the_host_part_is_late() {
+        for url in [
+            "postgres://h:1/db@x",
+            "postgres://h:1?x@y",
+            "postgres://h:1#x@y",
+            "postgres://u:12/MADEUP?x%40h=1",
+        ] {
+            assert!(has_late_at(url), "{url}");
+        }
+        assert!(!has_late_at("postgres://u:p@h/db"));
+        assert!(!has_late_at("postgres://u:p%40q@h/db"));
+    }
+
+    #[test]
+    fn a_driver_error_about_the_login_is_not_repeated() {
+        let cause = "Failed to saslprep password: ProhibitedCharacter('\u{1f511}')";
+        let e = backend(sqlx::Error::Configuration(cause.into()));
+        let said = format!("{e} {e:?}");
+        assert!(!said.contains('\u{1f511}'), "{said}");
+        assert!(!said.contains("saslprep"), "{said}");
+        assert!(said.contains("password"), "{said}");
+    }
+
+    /// A server's error with a SQLSTATE and words that name the login.
+    #[derive(Debug)]
+    struct Refused(&'static str);
+
+    impl fmt::Display for Refused {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.message())
+        }
+    }
+
+    impl std::error::Error for Refused {}
+
+    impl DatabaseError for Refused {
+        fn message(&self) -> &str {
+            "terminating connection of user MADEUP"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn an_ended_or_unknown_refusal_has_a_fixed_text_and_its_code() {
+        let ended = "is starting or stopping, or ended the connection";
+        for (code, why) in [
+            ("57P01", ended),
+            ("57P02", ended),
+            ("57P03", ended),
+            ("XX999", "refused or ended the connection"),
+        ] {
+            let said = refusal(&sqlx::Error::Database(Box::new(Refused(code))));
+            assert_eq!(said, Some(format!("the server {why} (SQLSTATE {code})")));
+        }
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_written_does_not_repeat_the_driver_on_the_login() {
+        let cause = "Failed to saslprep password: ProhibitedCharacter('\u{1f511}')";
+        let cause = sqlx::Error::Configuration(cause.into());
+        let e = refused_row("task", "t1", &cause);
+        let said = format!("{e} {e:?}");
+        assert!(!said.contains('\u{1f511}'), "{said}");
+        assert!(!said.contains("saslprep"), "{said}");
+        assert!(said.contains("t1"), "{said}");
+        assert!(said.contains("password"), "{said}");
+    }
+
+    #[test]
+    fn only_a_code_with_the_form_of_a_sqlstate_is_shown() {
+        let of = |code| refusal(&sqlx::Error::Database(Box::new(Refused(code))));
+        let plain = "the server refused or ended the connection";
+        assert_eq!(of("Ab012"), Some(format!("{plain} (SQLSTATE Ab012)")));
+        for code in ["", "MADE", "MADEUP", "MAD-P", "MAD P", "M\u{e9}DE"] {
+            assert_eq!(of(code), Some(plain.into()), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_socket_or_host_that_may_hold_a_password_is_not_named() {
+        let plain = PgConnectOptions::new_without_pgpass().port(5432);
+        for options in [
+            plain.clone().socket("/run/u:MADEUP@h"),
+            plain.clone().socket("/run/u%3AMADEUP%40h"),
+            plain.clone().host("MADEUP@h"),
+            plain.clone().host("u%3AMADEUP%40h"),
+        ] {
+            let said = place(false, "db", &options);
+            assert!(!said.contains("MADEUP"), "{said}");
+            assert!(said.contains("is not named"), "{said}");
+        }
+        assert_eq!(
+            place(false, "db", &plain.clone().host("h")),
+            "database db on h:5432"
+        );
+        let socket = plain.socket("/run/postgresql");
+        assert_eq!(
+            place(false, "db", &socket),
+            "database db on /run/postgresql"
+        );
     }
 }

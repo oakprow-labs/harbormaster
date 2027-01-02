@@ -12,6 +12,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::watch;
 
+use crate::shown::address;
 use crate::{Access, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
@@ -730,10 +731,13 @@ impl Server {
     pub async fn reserve(addr: &str, access: Access) -> Result<Reserved, Error> {
         let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
             .await
-            .map_err(|e| Error::Config(format!("cannot resolve {addr}: {e}")))?
+            .map_err(|e| Error::Config(format!("cannot resolve {}: {e}", address(addr))))?
             .collect();
         if resolved.is_empty() {
-            return Err(Error::Config(format!("{addr} resolves to no address")));
+            return Err(Error::Config(format!(
+                "{} resolves to no address",
+                address(addr)
+            )));
         }
         for a in &resolved {
             let ip = a.ip();
