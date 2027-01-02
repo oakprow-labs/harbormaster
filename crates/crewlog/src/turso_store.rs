@@ -299,6 +299,12 @@ fn summary(row: &Row) -> Result<NoteSummary, turso::Error> {
     })
 }
 
+/// The ids are picked first: a sort of whole rows would copy every body, which takes several
+/// times as long as to read them all.
+fn recent_notes_sql(newest: &str) -> String {
+    format!("SELECT {NOTE} FROM notes WHERE id IN (SELECT id FROM notes{newest})")
+}
+
 const LAST_NOTES: &str = "SELECT n.id, n.ts, n.author, n.kind, n.body, n.task, n.received_at
      FROM tasks t
      JOIN notes n ON n.id = (
@@ -1066,14 +1072,18 @@ async fn schema_number(conn: &Connection) -> Result<i64, turso::Error> {
     Ok(numbers.first().copied().unwrap_or(0))
 }
 
+/// The number of rows in `table`, where the scan stops at `?1` rows.
+fn count_up_to(table: &str) -> String {
+    format!("SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT ?1)")
+}
+
 /// See [`Db::count_board`](crate::Db::count_board).
 async fn count_board(conn: &Connection, at_most: i64) -> Result<Option<(i64, i64)>, turso::Error> {
     let mut counts = [None; 2];
     for (table, rows) in ["tasks", "notes"].into_iter().zip(&mut counts) {
         if table_exists(conn, table).await? {
-            let sql = format!("SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT ?1)");
             let params = vec![Value::Integer(at_most.max(0))];
-            let found = fetch(conn, &sql, params, |r| int(r.get_value(0)?)).await?;
+            let found = fetch(conn, &count_up_to(table), params, |r| int(r.get_value(0)?)).await?;
             *rows = Some(found.first().copied().unwrap_or(0));
         }
     }
@@ -1653,14 +1663,12 @@ impl Store for TursoStore {
         .await
     }
 
-    /// The ids are picked first: a sort of whole rows would copy every body, which takes
-    /// several times as long as to read them all. It reads every note, so it runs with
-    /// the searches, and no list waits for it.
+    /// It reads every note, so it runs with the searches, and no list waits for it.
     async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
         let (newest, texts, limit) = crate::recent_notes(filter, "")?;
         let mut params: Vec<_> = texts.into_iter().map(s).collect();
         params.push(Value::Integer(limit));
-        let sql = format!("SELECT {NOTE} FROM notes WHERE id IN (SELECT id FROM notes{newest})");
+        let sql = recent_notes_sql(&newest);
         let mut notes = self.rows_on(&self.searches, &sql, params, summary).await?;
         newest_first(&mut notes);
         Ok(notes)
@@ -1813,6 +1821,57 @@ mod tests {
         }
     }
 
+    /// Whether the program of `sql` goes through a table with a cursor that reads the body,
+    /// the column `BODY` of `notes`.
+    async fn reads_every_body(s: &TursoStore, sql: &str, texts: &[&str]) -> bool {
+        const BODY: i64 = 4;
+        let params = texts.iter().map(|t| Value::Text((*t).into()));
+        let params = params.chain([Value::Integer(20)]).collect();
+        let sql = format!("EXPLAIN {sql}");
+        let program = s.rows(&sql, params, |row| {
+            let number = |i| int(row.get_value(i)?);
+            // P4 is the number of columns of a `ColumnRange`, and a text elsewhere.
+            let columns = number(5).unwrap_or(1);
+            Ok((text(row.get_value(1)?)?, number(2)?, number(3)?, columns))
+        });
+        let program = program.await.unwrap();
+        let passed: Vec<_> = program
+            .iter()
+            .filter(|(op, ..)| matches!(&**op, "Rewind" | "Last"))
+            .map(|(_, cursor, ..)| cursor)
+            .collect();
+        program.iter().any(|(op, cursor, first, columns)| {
+            let read = match &**op {
+                "Column" => *first == BODY,
+                "ColumnRange" => (*first..first + columns).contains(&BODY),
+                _ => false,
+            };
+            read && passed.contains(&cursor)
+        })
+    }
+
+    /// What a sort or a cut of every body takes differs from machine to machine, so this
+    /// looks at the program. The wrong queries show that it would tell.
+    #[tokio::test]
+    async fn the_newest_notes_are_found_without_reading_every_body() {
+        let filter = NoteFilter {
+            author: Some("ann".into()),
+            kind: Some("k".into()),
+            ..Default::default()
+        };
+        for (_folder, s) in stores("recent-plan").await {
+            for filter in [&NoteFilter::default(), &filter] {
+                let (newest, texts, _) = crate::recent_notes(filter, "").unwrap();
+                let right = recent_notes_sql(&newest);
+                assert!(!reads_every_body(&s, &right, &texts).await, "{right}");
+                for columns in [NOTE, "body", "id, substr(body, 1, 200)", "id, length(body)"] {
+                    let wrong = format!("SELECT {columns} FROM notes{newest}");
+                    assert!(reads_every_body(&s, &wrong, &texts).await, "{wrong}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn searches_and_lists_do_not_wait_for_each_other() {
         within_a_minute(async || {
@@ -1915,6 +1974,25 @@ mod tests {
             let failed: Result<Vec<()>, _> = failed.await;
             assert!(matches!(failed, Err(Error::Backend(_))), "{failed:?}");
             assert_eq!(s.count_notes().await.unwrap(), 1);
+        }
+    }
+
+    /// The start counts the board up to a bound, so that a large one does not hold it up.
+    /// The counts alone do not show that the scan stops there, and the program that Turso
+    /// makes of the statement does.
+    #[tokio::test]
+    async fn counting_the_board_stops_the_scan_at_the_bound() {
+        for (_folder, s) in stores("count-plan").await {
+            for table in ["tasks", "notes"] {
+                let sql = format!("EXPLAIN {}", count_up_to(table));
+                let program = s.rows(&sql, vec![Value::Integer(10)], |row| {
+                    text(row.get_value(1)?)
+                });
+                let program = program.await.unwrap();
+                // The limit is counted down inside the loop over the rows.
+                let stops = program.windows(2).any(|w| w == ["DecrJumpZero", "Next"]);
+                assert!(stops, "{table}: {program:?}");
+            }
         }
     }
 }

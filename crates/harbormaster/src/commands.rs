@@ -439,7 +439,10 @@ pub fn broke(e: &io::Error) -> Failure {
 /// Copies the server's reply to `out` until the server closes the connection, which it
 /// does because nothing more is asked.
 async fn fetch(addr: &str, out: &mut File, partial: &Path) -> Result<(), Failure> {
-    let mut socket = reach(addr).await?;
+    receive(reach(addr).await?, out, partial).await
+}
+
+async fn receive(mut socket: TcpStream, out: &mut File, partial: &Path) -> Result<(), Failure> {
     socket
         .write_all(b"{\"op\":\"backup\"}\n")
         .await
@@ -546,6 +549,26 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_800_000_000;
+
+    #[tokio::test]
+    async fn a_backup_gives_up_after_60_seconds_of_silence() {
+        // Connects, and then says nothing: nobody accepts it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let socket = reach(&addr).await.unwrap();
+        let partial = std::env::temp_dir().join(format!("hm-silent-{}", std::process::id()));
+        let mut out = File::create(&partial).unwrap();
+        // From here the clock jumps to the next timer whenever nothing else is left to do.
+        tokio::time::pause();
+        let asked = tokio::time::Instant::now();
+
+        let gave_up = timeout(2 * SILENCE, receive(socket, &mut out, &partial)).await;
+
+        fs::remove_file(&partial).unwrap();
+        let said = gave_up.expect("it waits on").unwrap_err().to_string();
+        assert_eq!(said, "the server sent nothing for 60 seconds");
+        assert_eq!(asked.elapsed().as_secs(), 60);
+    }
 
     /// What `seconds_ahead` says at `NOW` about a backup with one task.
     fn ahead(taken_at: i64, state: &str, version: i64) -> Option<i64> {

@@ -14,6 +14,7 @@ use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -45,14 +46,8 @@ impl Server {
     /// `exec` leaves no shell between the test and the server.
     #[cfg(unix)]
     fn start_with_file_limit(url: &str, blocks: u64) -> Self {
-        let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg(format!(
-                "trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$1\" 127.0.0.1:0"
-            ))
-            .args([env!("CARGO_BIN_EXE_harbormaster"), url]);
-        Self::spawn(command)
+        let limit = format!("trap '' XFSZ; ulimit -f {blocks}");
+        Self::spawn(under_shell_limit(&limit, url))
     }
 
     fn spawn(command: Command) -> Self {
@@ -90,6 +85,31 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.kill9();
     }
+}
+
+/// The server behind a shell that first sets a limit on it.
+#[cfg(unix)]
+fn under_shell_limit(limit: &str, url: &str) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("{limit} || exit 1; exec \"$0\" \"$1\" 127.0.0.1:0"))
+        .args([env!("CARGO_BIN_EXE_harbormaster"), url]);
+    command
+}
+
+/// The lines of the log that contain `part`, as they come.
+fn lines_with(log: BufReader<ChildStderr>, part: &'static str) -> Receiver<String> {
+    let (found, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in log.lines().map_while(Result::ok) {
+            if line.contains(part) {
+                // The test may have all it needs. The pipe is read all the same.
+                let _ = found.send(line);
+            }
+        }
+    });
+    lines
 }
 
 struct Conn {
@@ -213,6 +233,8 @@ fn is_done(request: &Value, reply: &Value) -> bool {
     let key = match request["op"].as_str() {
         Some("assign_task") => "assigned",
         Some("claim_task") => "claimed",
+        Some("create_task") => "created",
+        Some("finish_task") => "finished",
         _ => "ok",
     };
     reply[key] == true
@@ -370,6 +392,88 @@ fn kill_9_during_assignments_loses_none_that_was_acknowledged_and_leaves_none_by
         let state = if owner.is_some() { "claimed" } else { "open" };
         assert_eq!(t["state"], state, "{t}");
         assert_eq!(t["lease_until"].is_null(), owner.is_none(), "{t}");
+    }
+}
+
+/// Task `n` of a chain, whose order as text is that of the numbers.
+fn link(n: usize) -> String {
+    format!("t{n:09}")
+}
+
+/// The write that follows `stored` writes to a chain of tasks, each of which is created,
+/// claimed and finished before the next one.
+fn next_in_chain(stored: usize) -> Value {
+    let n = stored / 3;
+    let id = link(n);
+    match stored % 3 {
+        0 => {
+            let blockers: Vec<_> = n.checked_sub(1).map(link).into_iter().collect();
+            json!({"op":"create_task","id":id,"title":"x","created_by":"lead","blocked_by":blockers})
+        }
+        1 => json!({"op":"claim_task","id":id,"owner":"ann","expected_version":0}),
+        _ => json!({"op":"finish_task","id":id,"owner":"ann","version":1,"outcome":"done"}),
+    }
+}
+
+/// How many writes the chain on the board holds. Fails if a task is not behind the one
+/// before it, lost its blocker, or has a claim that its owner cannot finish.
+fn writes_in_chain(addr: &str) -> usize {
+    let reply = Conn::open(addr).unwrap().ask(&json!({"op":"list_tasks"}));
+    let reply = accepted(reply.unwrap());
+    let tasks = reply["tasks"].as_array().unwrap();
+    let mut stored = 0;
+    for (n, t) in tasks.iter().enumerate() {
+        assert_eq!(t["id"], link(n), "{t}");
+        let blockers: Vec<_> = t["blocked_by"].as_array().unwrap().iter().collect();
+        let blockers: Vec<_> = blockers.iter().map(|b| b["id"].clone()).collect();
+        let before: Vec<_> = n.checked_sub(1).map(link).into_iter().collect();
+        assert_eq!(json!(blockers), json!(before), "{t}");
+        assert_eq!(stored, 3 * n, "{t} comes after a task that is not done");
+        stored += match t["state"].as_str().unwrap() {
+            "open" => 1,
+            "claimed" => {
+                assert_eq!(
+                    (&t["owner"], &t["version"]),
+                    (&json!("ann"), &json!(1)),
+                    "{t}"
+                );
+                2
+            }
+            "done" => 3,
+            _ => panic!("{t}"),
+        };
+    }
+    stored
+}
+
+#[test]
+fn kill_9_during_a_chain_of_tasks_loses_no_acknowledged_step() {
+    let db = db_url("chain");
+    let mut urls = vec![db.clone()];
+    if db.starts_with("turso://") {
+        urls.push(format!("{}?mvcc", db.replace("crew.db", "mvcc.db")));
+    }
+    for url in urls {
+        let acked = Ids::default();
+        let mut server = Server::start(&url);
+        let mut stored = 0;
+        for cycle in 0..env_u64("HM_CRASH_CYCLES", 5) {
+            let c = Conn::open(&server.addr).unwrap();
+            let writer = Writer::send(c, &acked, move || {
+                let request = next_in_chain(stored);
+                stored += 1;
+                (format!("{stored:09}"), request)
+            });
+            kill_in_a_write(server, writer, cycle);
+
+            server = Server::start(&url);
+            stored = writes_in_chain(&server.addr);
+            let told: usize = acked.lock().unwrap().last().unwrap().parse().unwrap();
+            assert!(
+                stored == told || stored == told + 1,
+                "{url}: told {told}, stored {stored}"
+            );
+        }
     }
 }
 
@@ -1111,17 +1215,22 @@ fn every_waiting_client_is_answered_when_a_signal_stops_the_server() {
     assert_eq!(psql(&base, &count), "50");
 }
 
+/// 20 notes of a million bytes, each body all `w`.
+fn insert_big_notes(c: &mut Conn) {
+    for i in 0..20 {
+        let mut big = note(&format!("n{i}"), i);
+        big["body"] = "w".repeat(1_000_000).into();
+        assert_eq!(c.ask(&big).unwrap()["ok"], true);
+    }
+}
+
 /// Returns a client that works, and one that asked for a reply and does not read it. That
 /// reply is larger than the socket buffers, so it is still being written when the server
 /// gives up on it.
 #[cfg(unix)]
 fn stuck_client(addr: &str) -> (Conn, Conn) {
     let mut c = Conn::open(addr).unwrap();
-    for i in 0..20 {
-        let mut big = note(&format!("n{i}"), i);
-        big["body"] = "w".repeat(1_000_000).into();
-        assert_eq!(c.ask(&big).unwrap()["ok"], true);
-    }
+    insert_big_notes(&mut c);
     let all = json!({"op":"search_notes","keyword":"w"});
     let stuck = send_and_wait_until_read(addr, &all);
     (c, stuck)
@@ -1264,4 +1373,95 @@ fn after_kill_9_in_a_slow_write_a_new_server_starts_within_ten_seconds() {
     blocker.join().unwrap();
     let mut c = Conn::open(&server.addr).unwrap();
     assert_eq!(c.ask(&note("after", 2)).unwrap()["ok"], true);
+}
+
+/// docs/USAGE.md, "Run the server": a scheduled checkpoint that fails is printed and tried
+/// again at the next interval, and nothing is lost. It fails while searches overlap without a
+/// gap, and the log grows until one succeeds.
+#[test]
+fn a_failed_checkpoint_is_printed_tried_again_and_loses_nothing() {
+    for (option, log_ending) in [("", "db-wal"), ("?mvcc", "db-log")] {
+        let path = scratch(&format!("failed-checkpoint-{log_ending}"));
+        let url = format!("turso://{}{option}", path.display());
+        let log = path.with_extension(log_ending);
+        let log_size = || std::fs::metadata(&log).map_or(0, |m| m.len());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
+        command.args([url.as_str(), "127.0.0.1:0"]);
+        let (mut server, said) = Server::spawn_with_log(command);
+        let failures = lines_with(said, "harbormaster: checkpoint failed:");
+        let mut c = Conn::open(&server.addr).unwrap();
+        insert_big_notes(&mut c);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let searchers: Vec<_> = (0..6)
+            .map(|_| {
+                let (addr, stop) = (server.addr.clone(), Arc::clone(&stop));
+                std::thread::spawn(move || {
+                    let mut c = Conn::open(&addr).unwrap();
+                    let absent = json!({"op":"search_notes","keyword":"not in any note"});
+                    while !stop.load(Ordering::Relaxed) {
+                        accepted(c.ask(&absent).unwrap());
+                    }
+                })
+            })
+            .collect();
+        // The second one shows that a checkpoint was tried again.
+        for _ in 0..2 {
+            let failed = failures.recv_timeout(Duration::from_secs(60));
+            failed.unwrap_or_else(|e| panic!("{option}: no failed checkpoint was printed: {e}"));
+        }
+        // A checkpoint can still get through a gap, so the growth has a few tries.
+        let mut ids = 100..116;
+        let grew = (0..4).any(|_| {
+            let before = log_size();
+            for i in ids.by_ref().take(4) {
+                assert_eq!(c.ask(&note(&format!("n{i}"), i)).unwrap()["ok"], true);
+            }
+            log_size() > before
+        });
+        assert!(
+            grew,
+            "{option}: the log did not grow while checkpoints failed"
+        );
+        let written = 20 + ids.start - 100;
+
+        stop.store(true, Ordering::Relaxed);
+        searchers.into_iter().for_each(|s| s.join().unwrap());
+        let emptied = (0..3000).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            log_size() == 0
+        });
+        assert!(emptied, "{option}: the log stayed at {} bytes", log_size());
+
+        server.kill9();
+        let restarted = Server::start(&url);
+        let mut c = Conn::open(&restarted.addr).unwrap();
+        let count = c.ask(&json!({"op":"count_notes"})).unwrap();
+        assert_eq!(count["count"], written, "{option}: {count}");
+    }
+}
+
+/// SECURITY.md, "Known limits": a peer that may connect can use up the server's resources.
+/// The server goes on serving meanwhile, and accepts again afterwards (ADR 0013).
+#[cfg(unix)]
+#[test]
+fn a_server_that_runs_out_of_files_keeps_serving_and_accepts_again() {
+    // Few enough that the idle connections below use them up, and enough to start with.
+    let command = under_shell_limit("ulimit -n 40", "turso://:memory:");
+    let (server, said) = Server::spawn_with_log(command);
+    let failures = lines_with(said, "accept failed");
+    // Connected first, so accepted first.
+    let mut first = Conn::open(&server.addr).unwrap();
+    let idle: Vec<_> = (0..48).map(|_| Conn::open(&server.addr).unwrap()).collect();
+    // Several, so that a server which gives up after a second failure is caught.
+    for _ in 0..3 {
+        let failed = failures.recv_timeout(Duration::from_secs(60));
+        failed.unwrap_or_else(|e| panic!("no failed accept was printed: {e}"));
+    }
+
+    assert_eq!(first.ask(&note("n", 1)).unwrap()["ok"], true);
+    drop(idle);
+    let mut fresh = Conn::open(&server.addr).unwrap();
+    let seen = fresh.ask(&json!({"op":"get_note","id":"n"})).unwrap();
+    assert_eq!(seen["note"]["id"], "n", "{seen}");
 }
