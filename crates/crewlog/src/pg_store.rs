@@ -1408,6 +1408,11 @@ impl Store for PgStore {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::fmt;
+
+    use sqlx::error::{DatabaseError, ErrorKind};
+
     use super::*;
 
     #[test]
@@ -1432,6 +1437,58 @@ mod tests {
         assert!(!said.contains('\u{1f511}'), "{said}");
         assert!(!said.contains("saslprep"), "{said}");
         assert!(said.contains("password"), "{said}");
+    }
+
+    /// A server's error with a SQLSTATE and words that name the login.
+    #[derive(Debug)]
+    struct Refused(&'static str);
+
+    impl fmt::Display for Refused {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.message())
+        }
+    }
+
+    impl std::error::Error for Refused {}
+
+    impl DatabaseError for Refused {
+        fn message(&self) -> &str {
+            "terminating connection of user MADEUP"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn an_ended_or_unknown_refusal_has_a_fixed_text_and_its_code() {
+        let ended = "is starting or stopping, or ended the connection";
+        for (code, why) in [
+            ("57P01", ended),
+            ("57P02", ended),
+            ("57P03", ended),
+            ("XX999", "refused or ended the connection"),
+        ] {
+            let said = refusal(&sqlx::Error::Database(Box::new(Refused(code))));
+            assert_eq!(said, Some(format!("the server {why} (SQLSTATE {code})")));
+        }
     }
 
     #[test]
