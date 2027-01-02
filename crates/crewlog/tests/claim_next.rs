@@ -9,6 +9,7 @@ use crewlog::{
     Db, Error, Link, MAX_LEASE_SECS, NewTask, NextFilter, NextTask, RepoLimit, Snapshot, Store,
     Task,
 };
+use sqlx::Connection;
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -1701,6 +1702,68 @@ async fn a_pick_stays_fast_with_a_full_repo() {
                 "{}: {count} open tasks in a full repo: {took:?}",
                 place.name()
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_claim_that_stays_blocked_gives_its_own_busy() {
+    for place in Place::all("blocked_claim") {
+        let s = place.store().await;
+        put_task(&place, "t", "open", None, 0, None, None, None, None).await;
+        let filter = NextFilter::default();
+        let claim = || s.claim_next_task("ann", &filter, 100, 60);
+        let got = match &place {
+            Place::Turso { dir, .. } => {
+                let holder = place::turso_connection(dir).await;
+                holder.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+                let held = "UPDATE tasks SET title = 'held'";
+                holder.execute(held, ()).await.unwrap();
+                let got = claim().await;
+                holder.execute("ROLLBACK", ()).await.unwrap();
+                got
+            }
+            Place::Postgres { url, schema } => {
+                let mut holder = place::pg_connection(url, schema).await;
+                let mut held = holder.begin().await.unwrap();
+                sqlx::query("SELECT 1 FROM tasks FOR UPDATE")
+                    .execute(&mut *held)
+                    .await
+                    .unwrap();
+                let got = claim().await;
+                held.rollback().await.unwrap();
+                got
+            }
+        };
+        assert!(
+            matches!(got, Err(Error::Busy { attempts }) if attempts == lock_busy(&place)),
+            "{}: {got:?}",
+            place.name()
+        );
+        let stored = s.get_task("t").await.unwrap().unwrap();
+        assert_eq!((stored.state.as_str(), stored.version), ("open", 0));
+    }
+}
+
+/// With an index on `id`, Postgres may give tied rows in the order of the database's
+/// locale, which can be the order of the bytes by chance.
+#[tokio::test]
+async fn the_order_of_ids_does_not_come_from_an_index() {
+    for place in Place::all("order_no_index") {
+        if !matches!(place, Place::Postgres { .. }) {
+            continue;
+        }
+        let s = place.store().await;
+        place
+            .sql(&["ALTER TABLE tasks DROP CONSTRAINT tasks_pkey".into()])
+            .await;
+        for ids in [["B", "a"], ["a", "B"]] {
+            clear(&place).await;
+            for id in ids {
+                put_task(&place, id, "open", None, 0, None, None, None, Some(10)).await;
+            }
+            let got = pick(&s, "ann", &NextFilter::default(), 100, 60).await;
+            assert_eq!(got.unwrap().task.id, "B", "{ids:?}");
         }
     }
 }
