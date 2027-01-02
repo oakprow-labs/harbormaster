@@ -180,6 +180,10 @@ fn an_error_or_an_exit_code_decides_the_outcome() {
     for (result, fails) in [
         (json!({"error": {"code": "timeout"}}), true),
         (
+            json!({"errored": false, "error": {"code": "timeout"}}),
+            true,
+        ),
+        (
             json!({"canonical": {"shell_command": {"exit_code": 1}}}),
             true,
         ),
@@ -223,6 +227,42 @@ fn actions_in_a_step_count_too() {
         log.event("run", json!({"step": {"actions": [action]}}));
     }
     assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+
+    // An event may have an action beside its step.
+    let mut log = Log::default();
+    for _ in 0..2 {
+        let mut action = shell("cargo test");
+        action["errored"] = json!(true);
+        log.event(
+            "run",
+            json!({"action": action, "step": {"actions": [action]}}),
+        );
+    }
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+}
+
+#[test]
+fn every_action_of_a_step_counts() {
+    let mut log = Log::default();
+    for _ in 0..4 {
+        let mut first = shell("true");
+        first["errored"] = json!(false);
+        let mut second = shell("cargo test");
+        second["errored"] = json!(true);
+        log.event("run", json!({"step": {"actions": [first, second]}}));
+    }
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+}
+
+#[test]
+fn errored_is_a_failure_although_the_exit_code_is_0() {
+    let mut action = shell("cargo test");
+    action["canonical"]["shell_command"]["exit_code"] = json!(0);
+    action["errored"] = json!(true);
+    let mut log = Log::default();
+    log.action(action);
+
+    assert_eq!(log.read().1.summary().failed, 1);
 }
 
 #[test]
@@ -257,6 +297,24 @@ fn other_actions_are_the_same_by_name_arguments_and_noted_sizes() {
         }
         log.call(last.clone(), failed());
         assert_eq!(!log.kinds().is_empty(), same, "{last}");
+    }
+}
+
+#[test]
+fn actions_that_differ_only_after_what_is_shown_are_not_the_same() {
+    let long = "x".repeat(200);
+    let search = |query: String| json!({"name": "search", "arguments": {"query": query}});
+    for (first, second) in [
+        (shell(&format!("{long}a")), shell(&format!("{long}b"))),
+        (search(format!("{long}a")), search(format!("{long}b"))),
+    ] {
+        let mut log = Log::default();
+        for action in [&first, &second] {
+            for _ in 0..3 {
+                log.call(action.clone(), failed());
+            }
+        }
+        assert_eq!(log.kinds(), [], "{first}");
     }
 }
 
@@ -333,6 +391,14 @@ fn the_end_of_a_background_task_counts_for_its_start() {
         (summary.actions, summary.failed, summary.unknown),
         (4, 4, 0)
     );
+
+    // The end may come in another trajectory.
+    let mut log = Log::default();
+    log.fail("cargo test", 3);
+    start(&mut log, "cargo test", "bg");
+    let action = json!({"name": "task_end", "task_id": "bg", "errored": true});
+    log.event("run/sub", json!({ "action": action }));
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
 }
 
 #[test]
@@ -665,6 +731,8 @@ fn gaps_take_the_largest_count_of_a_run_and_add_what_was_skipped() {
         .push(" ".repeat(harbormaster_atif::MAX_LINE_BYTES + 1));
     log.trajectory(ours(2, 3));
     log.trajectory(ours(5, 4));
+    // A later, smaller report takes nothing back.
+    log.trajectory(ours(2, 3));
     for i in 0..1001 {
         log.fail(&format!("other {i}"), 1);
     }
@@ -718,4 +786,108 @@ fn actions_nested_deeper_than_the_rules_follow_make_the_log_incomplete() {
     );
     assert_eq!(rules.summary().failed, 0);
     assert_eq!(rules.summary().gaps, 1);
+}
+
+/// Puts `inner` four `multi` deep, after another action.
+fn nested(inner: Value) -> Value {
+    let mut all = inner;
+    for _ in 0..3 {
+        all = json!({"multi": {"actions": [all]}});
+    }
+    json!({"multi": {"actions": [{"shell_command": {"command": "true"}}, all]}})
+}
+
+#[test]
+fn a_file_change_deep_inside_a_multi_resets_repeat_failure() {
+    let change = json!({"file_delete": {"path": "a"}});
+    let after = json!({"shell_command": {"command": "true"}});
+    let first = json!({"multi": {"actions": [change, after]}});
+    for canonical in [nested(change), first] {
+        let mut log = Log::default();
+        log.fail("cargo test", 3);
+        log.call(
+            json!({"name": "change", "canonical": canonical}),
+            json!({"errored": false}),
+        );
+        log.fail("cargo test", 1);
+
+        assert_eq!(log.kinds(), [], "{canonical}");
+    }
+}
+
+#[test]
+fn a_nonzero_exit_code_anywhere_in_a_multi_is_a_failure() {
+    let code = |code| json!({"shell_command": {"command": "x", "exit_code": code}});
+    let both = |first, second| json!({"multi": {"actions": [code(first), code(second)]}});
+    for canonical in [both(0, 1), both(1, 0), nested(code(1))] {
+        let mut log = Log::default();
+        log.action(json!({"action_id": "c1", "canonical": canonical}));
+
+        assert_eq!(log.read().1.summary().failed, 1, "{canonical}");
+    }
+}
+
+#[test]
+fn a_background_task_put_again_is_forgotten_last() {
+    let mut log = Log::default();
+    log.fail("cargo test", 3);
+    start(&mut log, "cargo test", "bg");
+    for i in 0..999 {
+        start(&mut log, "sleep", &format!("t{i}"));
+    }
+    // At the limit, putting bg again forgets nobody and makes it the newest.
+    start(&mut log, "cargo test", "bg");
+    assert_eq!(log.kinds(), []);
+
+    start(&mut log, "sleep", "extra");
+    end(&mut log, "bg", true);
+
+    assert_eq!(log.kinds(), [Kind::LogIncomplete, Kind::RepeatFailure]);
+}
+
+#[test]
+fn a_result_with_arguments_does_not_hide_the_shell_command() {
+    let mut log = Log::default();
+    for i in 0..4 {
+        log.call(
+            shell("cargo test"),
+            json!({"errored": true, "arguments": {"result": i}}),
+        );
+    }
+
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+}
+
+#[test]
+fn a_subagent_event_keeps_the_run_id_of_the_log() {
+    let mut log = Log::default();
+    let patch = json!({"extensions": {"dev.oakprow.harbormaster": {"run_id": "r-1"}}});
+    log.event("run", json!({ "trajectory": patch }));
+    for _ in 0..4 {
+        let mut action = shell("cargo test");
+        action["errored"] = json!(true);
+        log.event("run/sub", json!({ "action": action }));
+    }
+
+    let (flags, _) = log.read();
+
+    assert_eq!(flags.len(), 1);
+    assert_eq!(flags[0].run.as_deref(), Some("r-1"));
+    assert_eq!(flags[0].trajectory.as_deref(), Some("run/sub"));
+}
+
+#[test]
+fn an_event_id_in_a_flag_is_escaped_and_cut() {
+    let id = format!("\u{1b}{}", "x".repeat(200));
+    let action = json!({"name": "shell", "arguments": {"a": 1}, "errored": true});
+    let record = json!({"type": "event", "event": {"event_id": id, "action": action}});
+    let log = Log {
+        lines: vec![record.to_string(); 4],
+        ..Log::default()
+    };
+
+    let flag = &log.read().0[0];
+
+    let expected = format!(r"\u{{1b}}{}", "x".repeat(94));
+    assert_eq!(flag.event_id.as_deref(), Some(expected.as_str()));
 }
