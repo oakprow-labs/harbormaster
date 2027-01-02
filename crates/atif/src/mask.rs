@@ -47,12 +47,30 @@ struct Found {
     code: &'static str,
 }
 
+/// How a value after a name is read. `Plain` knows no quote that is escaped
+/// after a string prefix, and a type only with a blank before its `=`.
+#[derive(Clone, Copy, PartialEq)]
+enum Reading {
+    Plain,
+    Full,
+}
+
 /// The text with each secret replaced, and how many of each kind there were.
 pub(crate) fn mask(text: &str) -> (String, Vec<(&'static str, u64)>) {
     let mut found = Vec::new();
     private_keys(text, &mut found);
     passwords_in_addresses(text, &mut found);
-    words(text, &mut found);
+    // What `Full` takes for the start of a string may be the end of one, and
+    // would then hide the next name. So the words are read `Plain` too, and
+    // what that finds is hidden unless `Full` read the same word.
+    let full = words(text, Reading::Full);
+    let plain = words(text, Reading::Plain)
+        .into_iter()
+        .filter(|(word, _)| full.binary_search_by_key(word, |(read, _)| *read).is_err())
+        .filter_map(|(_, secret)| secret)
+        .collect::<Vec<_>>();
+    found.extend(full.into_iter().filter_map(|(_, secret)| secret));
+    found.extend(plain);
     found.sort_by_key(|secret| secret.at.start);
 
     let mut safe = String::with_capacity(text.len());
@@ -166,8 +184,10 @@ fn passwords_in_addresses(text: &str, found: &mut Vec<Found>) {
     }
 }
 
-/// Looks at each word once, for what starts there or follows it.
-fn words(text: &str, found: &mut Vec<Found>) {
+/// Looks at each word once, for what starts there or follows it. Gives, in
+/// order, each word with a secret or a value that was read, and the secret.
+fn words(text: &str, reading: Reading) -> Vec<(usize, Option<Found>)> {
+    let mut found = Vec::new();
     let bytes = text.as_bytes();
     let mut done = 0;
     let mut start = 0;
@@ -181,16 +201,20 @@ fn words(text: &str, found: &mut Vec<Found>) {
             let word = after_escape(text, start, end);
             let secret = key(text, word, end)
                 .or_else(|| bearer(text, word, end))
-                .or_else(|| named(text, word, end))
+                .map(Some)
+                .or_else(|| named(text, word, end, reading))
                 // `\token` is a whole name, not a tab and `oken`.
-                .or_else(|| named(text, start, end));
+                .or_else(|| named(text, start, end, reading));
             if let Some(secret) = secret {
-                done = secret.at.end;
-                found.push(secret);
+                if let Some(secret) = &secret {
+                    done = secret.at.end;
+                }
+                found.push((start, secret));
             }
         }
         start = end;
     }
+    found
 }
 
 /// Where a word starts without the end of an escape before it: the `n` of
@@ -280,8 +304,9 @@ pub fn names_a_secret(name: &str) -> bool {
     NAMES.iter().any(|known| name.contains(known))
 }
 
-/// The value in `NAME=value`, `name: value`, `--name value` and JSON.
-fn named(text: &str, start: usize, end: usize) -> Option<Found> {
+/// The value in `NAME=value`, `name: value`, `--name value` and JSON. `None`
+/// if there is no value, and `Some(None)` if the value is harmless.
+fn named(text: &str, start: usize, end: usize, reading: Reading) -> Option<Option<Found>> {
     let name = spelled(&text[start..end]);
     if !names_a_secret(&name) {
         return None;
@@ -289,7 +314,10 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     let rest = |at: usize| &text[at..];
     // The quote that closes a name in JSON, which may be escaped.
     let mut at = run_end(text, end, |byte| byte == b'\\');
-    at += usize::from(rest(at).starts_with(['"', '\'']));
+    let quoted = rest(at).starts_with(['"', '\'']);
+    // Without a quote after the name, one right before it may still be open.
+    let before = if quoted { "" } else { &text[..start] };
+    at += usize::from(quoted);
     // As in `env["API_KEY"] = …`.
     at += usize::from(rest(at).starts_with(']'));
     at = run_end(text, at, is_blank);
@@ -307,11 +335,20 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     // The next flag or a redirection, not a value.
     // A long value may start with one dash.
     let option = rest(at).starts_with('-')
-        && (rest(at).starts_with("--") || value_at(text, at).len() < MIN_KEY);
+        && (rest(at).starts_with("--") || value_at(text, before, at, reading).len() < MIN_KEY);
     if flag && (option || rest(at).starts_with(['<', '|', '>', '&'])) {
         return None;
     }
-    let mut value = value_at(text, at);
+    let mut value = value_at(text, before, at, reading);
+    // Before the scheme words, which may also follow a type.
+    if reading == Reading::Full
+        && separator == Some(":")
+        && let Some(typed) = typed_value(text, before, at)
+        // One such as `str=abc` is masked whole.
+        && typed.end > value.end
+    {
+        value = typed;
+    }
     let first = &text[value.clone()];
     if ["bearer", "basic", "token"]
         .iter()
@@ -319,16 +356,16 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     {
         // A quoted value never ends before a blank.
         if text[value.end..].starts_with([' ', '\t']) {
-            value = value_at(text, run_end(text, value.end, is_blank));
+            value = value_at(text, before, run_end(text, value.end, is_blank), reading);
         } else if !name.contains("PASSWORD") {
             // As in `"token_type": "bearer"`.
-            return None;
+            return Some(None);
         }
-    } else if separator == Some(":") && TYPES.contains(&first) {
+    } else if reading == Reading::Plain && separator == Some(":") && TYPES.contains(&first) {
         // As in `password: str = "…"`.
         let equals = run_end(text, value.end, is_blank);
         if text[equals..].starts_with('=') {
-            value = value_at(text, run_end(text, equals + 1, is_blank));
+            value = value_at(text, before, run_end(text, equals + 1, is_blank), reading);
         }
     }
     let secret = &text[value.clone()];
@@ -341,10 +378,24 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
         || secret
             .strip_prefix(GONE.trim_end_matches(']'))
             .is_some_and(|left| left.bytes().all(|byte| b"],;)}".contains(&byte)));
-    (!harmless).then_some(Found {
+    Some((!harmless).then_some(Found {
         at: value,
         code: "named_value",
-    })
+    }))
+}
+
+/// The value after a type, as in `password: str = "…"`.
+fn typed_value(text: &str, before: &str, from: usize) -> Option<Range<usize>> {
+    let end = run_end(text, from, |byte| {
+        byte == b'&' || byte.is_ascii_alphabetic()
+    });
+    let equals = past_blanks(text, end);
+    if !TYPES.contains(&&text[from..end]) || !text[equals..].starts_with('=') {
+        return None;
+    }
+    let after = run_end(text, equals, |byte| byte == b'=');
+    let from = past_blanks(text, after);
+    Some(value_at(text, before, from, Reading::Full))
 }
 
 /// Where a quoted value ends: at the quote that is escaped as often as the
@@ -378,17 +429,31 @@ fn closing_triple(text: &str, from: usize, quotes: &str) -> usize {
 
 /// A quoted value ends at its quote or line, one in triple quotes at those or
 /// at the end of the text, and any other at a blank or quote. The `f` of `f"…"`
-/// and the like is not part of it.
-fn value_at(text: &str, from: usize) -> Range<usize> {
+/// and the like is not part of it. `before` is what stands before the name.
+fn value_at(text: &str, before: &str, from: usize, reading: Reading) -> Range<usize> {
     let mut open = run_end(text, from, |byte| byte == b'\\');
-    let escapes = open - from;
+    let mut escapes = open - from;
     let prefix = text.as_bytes()[open..]
         .iter()
         .take(3)
         .take_while(|byte| b"bfruBFRUL$#@".contains(byte))
         .count();
-    if matches!(text.as_bytes().get(open + prefix), Some(b'"' | b'\'')) {
-        open += prefix;
+    // The quote may be escaped between the prefix and itself, as in `f\"…\"`.
+    let quote = run_end(text, open + prefix, |byte| byte == b'\\');
+    if matches!(text.as_bytes().get(quote), Some(b'"' | b'\''))
+        && (reading == Reading::Full || quote == open + prefix)
+    {
+        // An escaped quote like the one before the name closes that string.
+        let closes = quote > open + prefix
+            && before
+                .strip_suffix(&text[open + prefix..=quote])
+                .is_some_and(|rest| !rest.ends_with('\\'));
+        if !closes {
+            if quote > open + prefix {
+                escapes = quote - open - prefix;
+            }
+            open = quote;
+        }
     }
     let triple = ["\"\"\"", "'''"]
         .into_iter()

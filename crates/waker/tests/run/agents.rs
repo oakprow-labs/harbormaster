@@ -333,3 +333,33 @@ async fn a_damaged_state_starts_nobody() {
     assert!(matches!(ended, Err(RunError::State(_))), "{ended:?}");
     assert!(work.names("").is_empty());
 }
+
+/// An id with a line break is not given to a program. At most 20 of these are named at once.
+#[tokio::test]
+async fn what_is_held_back_and_not_named_is_counted() {
+    for (held, rest) in [(20, None), (21, Some(1)), (25, Some(5))] {
+        let (server, mut client) = board().await;
+        for i in 0..held {
+            task(&mut client, &format!("t\n{i}"), "pc/alice").await;
+        }
+        let (state, work) = (Folder::new(), Folder::new());
+        let waker = Waker::start(server, config(&shell("pc/alice", &work, "true")), &state);
+        let named = "pc/alice: the id ";
+        waker.says_times(named, 20).await;
+        task(&mut client, "late\n", "pc/alice").await;
+        waker.says("late").await;
+        let said = waker.said();
+        assert!(matches!(waker.quit().await, Ok(End::Quit)));
+
+        assert_eq!(said.matches(named).count(), 21, "{held}: {said}");
+        let counts: Vec<&str> = said
+            .lines()
+            .filter(|line| line.ends_with(" more are held back"))
+            .collect();
+        let expected: Vec<String> = rest
+            .iter()
+            .map(|rest| format!("{rest} more are held back"))
+            .collect();
+        assert_eq!(counts, expected, "{held}: {said}");
+    }
+}

@@ -127,3 +127,32 @@ async fn a_connected_database_checkpoints_on_a_schedule() {
     drop(task);
     cleanup(&path);
 }
+
+/// The error handler belongs to the schedule, so it is dropped when the schedule ends. The
+/// clock is paused and no tick is due before the wait ends.
+#[tokio::test(start_paused = true)]
+async fn dropping_the_handle_stops_the_schedule() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    let store = Arc::new(TursoStore::open(":memory:").await.unwrap());
+    let (held, gone) = oneshot::channel::<()>();
+    let task = TursoStore::checkpoint_every_with(&store, DAY, move |_| {
+        let _ = &held;
+    });
+    drop(task);
+    assert!(timeout(HOUR, gone).await.is_ok(), "TursoStore");
+
+    let db = Arc::new(crewlog::connect("turso://:memory:").await.unwrap());
+    let (held, gone) = oneshot::channel::<()>();
+    let task = crewlog::Db::checkpoint_every_with(&db, DAY, move |_| {
+        let _ = &held;
+    });
+    drop(task);
+    assert!(timeout(HOUR, gone).await.is_ok(), "Db");
+}

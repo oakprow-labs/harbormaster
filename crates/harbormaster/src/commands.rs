@@ -13,6 +13,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use crate::shown::address;
+
 pub type Failure = Box<dyn Error>;
 
 const CONNECT: Duration = Duration::from_secs(5);
@@ -24,7 +26,9 @@ pub const SILENCE: Duration = Duration::from_secs(60);
 /// The file has another name until it is whole, on disk and checked, so a file called
 /// `file` is a good backup wherever this stops.
 pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
-    backup_publishing(addr, file, publish).await
+    let order = "harbormaster backup <127.0.0.1:port> <new-file>";
+    let done = backup_publishing(addr, file, publish).await;
+    done.map_err(|e| with_order(e, file, order))
 }
 
 /// [`backup`], with the step that gives the file its name, so that a test can make it fail.
@@ -41,7 +45,7 @@ async fn backup_publishing(
         ErrorKind::AlreadyExists => format!(
             "{} is in the way: another backup is writing it, or one was stopped; if none is \
              running, remove it",
-            partial.display()
+            name(&partial)
         ),
         _ => cannot_write(&partial, &e),
     })?;
@@ -59,12 +63,18 @@ async fn backup_publishing(
         .snapshot;
     // `publish` removes the partial itself. After it, the name may belong to another backup.
     publish(&partial, file)?;
-    say(&format!("backed up {} to {}", size(&board), file.display()));
+    say(&format!("backed up {} to {}", size(&board), name(file)));
     Ok(())
 }
 
 /// Puts the board in `file` in the empty database at `url`, after checking all of the file.
 pub async fn restore(file: &Path, url: &str) -> Result<(), Failure> {
+    let order = "harbormaster restore <file> <database-url>";
+    let done = restore_from(file, url).await;
+    done.map_err(|e| with_order(e, file, order))
+}
+
+async fn restore_from(file: &Path, url: &str) -> Result<(), Failure> {
     let backup = read(file)?;
     if let Some(ahead) = seconds_ahead(&backup, now()) {
         warn(&format!(
@@ -111,7 +121,7 @@ async fn restore_to_turso_file(
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
     if target.path.is_empty() {
-        return Err(format!("{url:?} has no database path").into());
+        return Err("the database URL has no database path".into());
     }
     let link = Path::new(target.path);
     let database = &behind_links(link);
@@ -121,7 +131,7 @@ async fn restore_to_turso_file(
         let built = building.file();
         let db = fill(backup, &target.url_of(&built)).await?;
         let Db::Turso(store) = &db else {
-            return Err(format!("{url:?} is not a Turso database").into());
+            return Err("the database URL does not name a Turso database".into());
         };
         store.checkpoint().await?;
         drop(db);
@@ -129,12 +139,12 @@ async fn restore_to_turso_file(
         return publish(&built, database);
     };
     if there.is_dir() {
-        return Err(format!("{url:?} names a directory, not a database file").into());
+        return Err("the database URL names a directory, not a database file".into());
     }
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",
-            link.display()
+            name(link)
         )
         .into());
     }
@@ -171,7 +181,7 @@ fn behind_links(path: &Path) -> PathBuf {
 fn finish(built: &Path) -> Result<(), Failure> {
     for log in logs(built) {
         if fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
-            return Err(format!("{} still has rows after a checkpoint", log.display()).into());
+            return Err(format!("{} still has rows after a checkpoint", name(&log)).into());
         }
     }
     OpenOptions::new()
@@ -230,13 +240,13 @@ impl Building {
             _ => {}
         }
         if !fs::symlink_metadata(&dir).map_err(cannot)?.is_dir() {
-            let dir = dir.display();
+            let dir = name(&dir);
             return Err(format!("{dir} is a link or a file; move it away first").into());
         }
         let lock = dir.join("lock");
         // Opening follows a link, and would make a file where it leads to none.
         if lock.is_symlink() {
-            let lock = lock.display();
+            let lock = name(&lock);
             return Err(format!("{lock} is a link; move it away first").into());
         }
         let mut options = OpenOptions::new();
@@ -249,7 +259,7 @@ impl Building {
     fn with_lock(path: &Path, lock: File) -> Result<Self, Failure> {
         let dir = building_dir(path);
         let cannot = |e: io::Error| cannot_write(&dir, &e);
-        let running = || format!("another restore into {} is running", path.display());
+        let running = || format!("another restore into {} is running", name(path));
         lock.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => running(),
             TryLockError::Error(e) => cannot(e),
@@ -352,12 +362,42 @@ fn size(board: &Snapshot) -> String {
     }
 }
 
+/// Whether `text` may have a password in it, so that no message may show it.
+pub fn may_hold_password(text: &str) -> bool {
+    // No drive letter is left out: `u:/...` can be a user name and a password.
+    let text = text.to_ascii_lowercase();
+    let schemes = ["postgres:", "postgresql:", "turso:", "sqlite:"];
+    ["://", "?", "password=", "%40"]
+        .iter()
+        .chain(&schemes)
+        .any(|mark| text.contains(mark))
+        || text
+            .split_once(':')
+            .is_some_and(|(_, rest)| rest.contains('@'))
+}
+
+/// A file's name as a message may show it.
+fn name(file: &Path) -> String {
+    match may_hold_password(&file.to_string_lossy()) {
+        true => "a file whose name looks like a database URL".into(),
+        false => file.display().to_string(),
+    }
+}
+
+/// A database URL where the file belongs is most often the arguments swapped.
+fn with_order(e: Failure, file: &Path, order: &str) -> Failure {
+    match may_hold_password(&file.to_string_lossy()) {
+        true => format!("{e}; the order is {order}").into(),
+        false => e,
+    }
+}
+
 fn exists(file: &Path) -> Failure {
-    format!("{} already exists and is not overwritten", file.display()).into()
+    format!("{} already exists and is not overwritten", name(file)).into()
 }
 
 fn cannot_write(file: &Path, e: &io::Error) -> String {
-    format!("cannot write {}: {e}", file.display())
+    format!("cannot write {}: {e}", name(file))
 }
 
 fn with_ending(file: &Path, ending: &str) -> PathBuf {
@@ -376,7 +416,7 @@ fn create(file: &Path) -> io::Result<File> {
 }
 
 fn read(file: &Path) -> Result<Backup, Failure> {
-    let input = File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let input = File::open(file).map_err(|e| format!("cannot read {}: {e}", name(file)))?;
     Ok(backup::read(BufReader::new(input))?)
 }
 
@@ -385,7 +425,7 @@ pub async fn reach(addr: &str) -> Result<TcpStream, Failure> {
         .await
         .map_err(|_| "no answer".to_owned())
         .and_then(|c| c.map_err(|e| e.to_string()))
-        .map_err(|e| format!("cannot reach {addr}: {e}").into())
+        .map_err(|e| format!("cannot reach {}: {e}", address(addr)).into())
 }
 
 pub fn silent() -> Failure {
@@ -470,7 +510,7 @@ fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
             format!(
                 "{} is whole, but its directory could not be synced: {e}; a power loss could \
                  still remove the file",
-                file.display()
+                name(file)
             )
         })?;
     }
@@ -491,7 +531,7 @@ fn check_no_old_log(link: &Path, database: &Path) -> Result<(), Failure> {
         if old.exists() {
             return Err(format!(
                 "{} is left from another database; move it away first",
-                old.display()
+                name(&old)
             )
             .into());
         }
@@ -629,6 +669,23 @@ mod tests {
         }
         finish(&built).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finish_does_not_name_a_log_that_looks_like_a_url() {
+        let dir = std::env::temp_dir().join(format!("hm_finish_secret_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // A name that every system allows.
+        let built = dir.join("u%3AMADEUP%40h.db");
+        fs::write(&built, "db").unwrap();
+        fs::write(with_ending(&built, "-wal"), "x").unwrap();
+        let error = finish(&built).unwrap_err();
+        fs::remove_dir_all(&dir).unwrap();
+        let said = format!("{error} {error:?}");
+        assert!(!said.contains("MADEUP"), "{said}");
+        assert!(said.contains("looks like a database URL"), "{said}");
+        assert!(said.contains("still has rows"), "{said}");
     }
 
     #[test]

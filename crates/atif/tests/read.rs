@@ -3,6 +3,7 @@ use std::io::{self, Read};
 use harbormaster_atif::{
     Action, Entry, Event, Line, Lines, MAX_LINE_BYTES, MAX_LINE_VALUES, ReadError, Reader,
 };
+use serde_json::json;
 
 const GOOD: &str = include_str!("data/good.atif-e.jsonl");
 const FAILURES: &str = include_str!("data/failures.atif-e.jsonl");
@@ -218,6 +219,8 @@ fn which_documents_are_read() {
         "ATIF-v2.",
         "ATIF-v20.1",
         "ATIF-v2.x",
+        "ATIF-v2.0x",
+        "ATIF-v2.1-2",
     ] {
         let error = with(version, "events").unwrap_err();
         assert!(matches!(error, ReadError::NotAtif(_)), "{version}");
@@ -265,6 +268,15 @@ fn a_refusal_shows_no_control_characters_and_little_text() {
         .unwrap_err()
         .to_string();
     assert!(!error.contains('\u{1b}') && error.len() < 200, "{error}");
+
+    let kind = format!("\u{1b}[2J\u{202e}{}", "x".repeat(1000));
+    let meta = json!({"type": "meta", "meta":
+        {"schema_version": "ATIF-v2.0", "document_type": kind}});
+    let error = entries(format!("{meta}\n").as_bytes())
+        .unwrap_err()
+        .to_string();
+    assert!(error.chars().all(|c| (' '..='~').contains(&c)), "{error:?}");
+    assert!(error.len() < 200, "{error}");
 }
 
 #[test]
@@ -548,6 +560,11 @@ fn line_of_values(values: usize) -> String {
     // The record, its type, the event, the list and its items.
     let zeros = vec!["0"; values - 4].join(",");
     format!("{{\"type\":\"event\",\"event\":{{\"x\":[{zeros}]}}}}")
+}
+
+#[test]
+fn a_log_line_may_have_100_000_values() {
+    assert_eq!(MAX_LINE_VALUES, 100_000);
 }
 
 #[test]

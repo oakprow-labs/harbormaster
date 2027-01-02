@@ -7,6 +7,7 @@ pub mod backup;
 mod hint;
 mod queue;
 mod server;
+mod shown;
 
 pub use access::Access;
 pub use queue::WriterQueue;
