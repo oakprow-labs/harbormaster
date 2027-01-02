@@ -142,27 +142,75 @@ pub struct Decision {
     pub held: BTreeSet<Held>,
 }
 
+/// A ping for a listed session by somebody else, without its text: all that a look has to
+/// keep of one, however long the note is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Heard {
+    session: String,
+    key: String,
+    note: String,
+    task: Option<String>,
+    received_at: Option<i64>,
+}
+
+impl Heard {
+    pub(crate) fn of(config: &Config, note: &Note) -> Option<Self> {
+        let name = pinged(&note.body).filter(|name| *name != note.author)?;
+        config
+            .sessions
+            .iter()
+            .find(|session| session.name == name)?;
+        Some(Self {
+            session: name.to_owned(),
+            key: ping_key(note),
+            note: note.id.clone(),
+            task: note.task.clone(),
+            received_at: note.received_at,
+        })
+    }
+
+    /// The memory that keeping it takes.
+    #[cfg(unix)]
+    pub(crate) fn bytes(&self) -> usize {
+        let task = self.task.as_ref().map_or(0, String::len);
+        size_of::<Self>() + self.session.len() + self.key.len() + self.note.len() + task
+    }
+}
+
+pub(crate) fn heard(config: &Config, notes: &[Note]) -> Vec<Heard> {
+    let pings = notes.iter().filter_map(|note| Heard::of(config, note));
+    pings.collect()
+}
+
 /// The tasks whose pings have to be counted before [`decide`]: those that a new ping for a
 /// listed session is about.
 pub fn tasks_to_count(config: &Config, state: &State, notes: &[Note]) -> BTreeSet<String> {
+    tasks_with_new_pings(config, state, &heard(config, notes))
+}
+
+pub(crate) fn tasks_with_new_pings(
+    config: &Config,
+    state: &State,
+    pings: &[Heard],
+) -> BTreeSet<String> {
     let mut state = state.clone();
     let mut found = BTreeSet::new();
     for session in &config.sessions {
         if let Some(past) = state.sessions.get_mut(&session.name) {
-            let new = new_pings(past, session, notes);
-            found.extend(new.into_iter().filter_map(|ping| ping.note.task.clone()));
+            let new = new_pings(past, session, pings);
+            found.extend(new.into_iter().filter_map(|ping| ping.heard.task.clone()));
         }
     }
     found
 }
 
 /// `state`, with the pings that are there at the first look for a session taken as handled.
-pub(crate) fn after_first_looks(config: &Config, state: &State, notes: &[Note]) -> State {
+pub(crate) fn after_first_looks(config: &Config, state: &State, pings: &[Heard]) -> State {
     let mut state = state.clone();
     for session in &config.sessions {
         if !state.sessions.contains_key(&session.name) {
             let past = state.sessions.entry(session.name.clone()).or_default();
-            let pings = new_pings(past, session, notes);
+            let pings = new_pings(past, session, pings);
             past.remember(pings.into_iter().map(Ping::handled));
         }
     }
@@ -174,7 +222,19 @@ pub(crate) fn after_first_looks(config: &Config, state: &State, notes: &[Note]) 
 /// Once a run has ended, take a new look at the board first: an old one may still show the
 /// task that the run has done.
 pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decision {
-    let mut state = after_first_looks(config, state, &board.notes);
+    let pings = heard(config, &board.notes);
+    decide_on(config, state, board, &pings, now)
+}
+
+/// [`decide`], with the pings already taken from the notes: `board.notes` is not read.
+pub(crate) fn decide_on(
+    config: &Config,
+    state: &State,
+    board: &Board,
+    heard: &[Heard],
+    now: i64,
+) -> Decision {
+    let mut state = after_first_looks(config, state, heard);
     let mut held = BTreeSet::new();
     let mut hold = |session: Option<&Session>, cause| {
         let session = session.map(|session| session.name.clone());
@@ -203,7 +263,7 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
     let mut ready = Vec::new();
     for session in &config.sessions {
         let past = state.sessions.entry(session.name.clone()).or_default();
-        let mut pings = new_pings(past, session, &board.notes);
+        let mut pings = new_pings(past, session, heard);
         let past = past.clone();
         let mut hold = |cause| hold(Some(session), cause);
 
@@ -211,10 +271,9 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
         let taskless_left =
             past.taskless_ping_starts_in_hour(now) < limits.taskless_ping_runs_per_hour as usize;
         pings.retain(|ping| {
-            let cause =
-                ping_cause(ping.note, board, limits.pings_per_task)
-                    .or((ping.note.task.is_none() && !taskless_left)
-                        .then_some(Cause::TasklessPingRuns));
+            let taskless = ping.heard.task.is_none();
+            let cause = ping_cause(ping.heard, board, limits.pings_per_task)
+                .or((taskless && !taskless_left).then_some(Cause::TasklessPingRuns));
             cause.map(&mut hold).is_none()
         });
         let mut tasks: Vec<&Task> = Vec::new();
@@ -299,19 +358,19 @@ fn record(
     let task = tasks
         .iter()
         .min_by_key(|task| (state.task_starts(&task.id, task.version), &task.id));
-    let first = pings.first().map(|ping| ping.note);
+    let first = pings.first().map(|ping| ping.heard);
     let start = Start {
         session: session.name.clone(),
         task: task.map(|task| task.id.clone()),
         tasks: tasks.len(),
-        note: first.map(|note| note.id.clone()),
-        note_task: first.and_then(|note| note.task.clone()),
+        note: first.map(|ping| ping.note.clone()),
+        note_task: first.and_then(|ping| ping.task.clone()),
         pings: pings.len(),
     };
     if let Some(task) = task {
         state.count_task_start(&task.id, task.version);
     }
-    let taskless_ping = pings.iter().any(|ping| ping.note.task.is_none());
+    let taskless_ping = pings.iter().any(|ping| ping.heard.task.is_none());
     let past = state.sessions.entry(session.name.clone()).or_default();
     past.remember(pings.into_iter().map(Ping::handled));
     past.started(now, taskless_ping);
@@ -319,42 +378,39 @@ fn record(
 }
 
 struct Ping<'a> {
-    key: String,
-    /// The first note with this key.
-    note: &'a Note,
+    /// The first one with its key.
+    heard: &'a Heard,
     /// When the last one arrived.
     last_arrival: i64,
 }
 
 impl Ping<'_> {
     fn handled(self) -> (String, i64) {
-        (self.key, self.last_arrival)
+        (self.heard.key.clone(), self.last_arrival)
     }
 }
 
-/// The pings for `session` by others that were not handled, one for each key, in the order
-/// they arrived.
-fn new_pings<'a>(past: &mut SessionState, session: &Session, notes: &'a [Note]) -> Vec<Ping<'a>> {
-    let mut notes: Vec<&Note> = notes
+/// The pings for `session` that were not handled, one for each key, in the order they
+/// arrived.
+fn new_pings<'a>(past: &mut SessionState, session: &Session, pings: &'a [Heard]) -> Vec<Ping<'a>> {
+    let mut pings: Vec<&Heard> = pings
         .iter()
-        .filter(|note| pinged(&note.body) == Some(&session.name) && note.author != session.name)
+        .filter(|ping| ping.session == session.name)
         .collect();
     // A note without a time goes last, so that it does not stand for a copy that has one.
-    notes.sort_by_key(|note| (note.received_at.is_none(), note.received_at, &note.id));
+    pings.sort_by_key(|ping| (ping.received_at.is_none(), ping.received_at, &ping.note));
     let mut places = BTreeMap::new();
     let mut new: Vec<Ping<'a>> = Vec::new();
-    for note in notes {
-        let key = ping_key(note);
-        if past.seen(&key, note.received_at) {
+    for heard in pings {
+        if past.seen(&heard.key, heard.received_at) {
             continue;
         }
-        let last_arrival = note.received_at.unwrap_or(0);
-        let place = *places.entry(key.clone()).or_insert(new.len());
+        let last_arrival = heard.received_at.unwrap_or(0);
+        let place = *places.entry(heard.key.as_str()).or_insert(new.len());
         match new.get_mut(place) {
             Some(ping) => ping.last_arrival = ping.last_arrival.max(last_arrival),
             None => new.push(Ping {
-                key,
-                note,
+                heard,
                 last_arrival,
             }),
         }
@@ -363,16 +419,16 @@ fn new_pings<'a>(past: &mut SessionState, session: &Session, notes: &'a [Note]) 
 }
 
 /// Why a ping starts nobody, whatever the session has done so far.
-fn ping_cause(note: &Note, board: &Board, pings_per_task: u32) -> Option<Cause> {
-    if note.received_at.is_none() {
-        let note = note.id.clone();
+fn ping_cause(ping: &Heard, board: &Board, pings_per_task: u32) -> Option<Cause> {
+    if ping.received_at.is_none() {
+        let note = ping.note.clone();
         return Some(Cause::NoArrival { note });
     }
-    let ids = std::iter::once(&note.id).chain(&note.task);
+    let ids = std::iter::once(&ping.note).chain(&ping.task);
     if let Some(id) = ids.into_iter().find(|id| !is_plain_id(id)) {
         return Some(Cause::OddId { id: id.clone() });
     }
-    let task = note.task.clone()?;
+    let task = ping.task.clone()?;
     match board.pings_on_task.get(&task) {
         // The ping itself is on the task.
         None | Some(0) => Some(Cause::PingsNotCounted { task }),

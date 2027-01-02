@@ -8,15 +8,31 @@ use harbormaster_client::{Client, Error, Task};
 
 use crate::config::Config;
 use crate::ping;
-use crate::rules::{Board, SWITCH_TASK, is_switch_on, tasks_to_count};
+use crate::rules::{Board, Heard, SWITCH_TASK, heard, is_switch_on, tasks_with_new_pings};
 use crate::shown;
 use crate::state::State;
+use crate::whole::{self, Whole};
 
 /// A server that takes longer for one answer does not answer.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 
 /// The longest answer that is read.
-const MOST_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MOST_BYTES: usize = 64 * 1024 * 1024;
+
+/// A list that can be longer than that: what it is, and what a person can do then.
+struct List {
+    name: &'static str,
+    help: &'static str,
+}
+
+const OPEN_TASKS: List = List {
+    name: "the open tasks",
+    help: "cancel the ones that nobody is to do",
+};
+const CLAIMED_TASKS: List = List {
+    name: "the claimed tasks",
+    help: "see Known limits in docs/WAKER.md",
+};
 
 pub(crate) struct Reader {
     server: SocketAddr,
@@ -45,40 +61,88 @@ impl Reader {
         Ok(Connection(client))
     }
 
-    /// Everything but the switch, which has just been seen on.
+    /// Everything but the switch, which has just been seen on. The pings are given apart,
+    /// without their text, and the board has no notes.
     pub(crate) async fn board(
         &mut self,
-        Connection(client): &mut Connection,
+        connection: &mut Connection,
         config: &Config,
         state: &State,
-    ) -> Result<Board, Failure> {
+    ) -> Result<(Board, Vec<Heard>), Failure> {
         let names = config.sessions.iter().map(|session| session.name.as_str());
         let pattern = ping::search_pattern(names);
         // Claimed first: a claim made between the two is then in neither list.
-        let claimed = in_time(client.list_tasks_with_time(Some("claimed"))).await?;
-        let open_tasks = in_time(client.list_tasks(Some("open"))).await?;
-        let notes = in_time(client.search_notes_pattern(&pattern)).await?;
+        let client = &mut connection.0;
+        let ask = client.list_tasks_with_time(Some("claimed"));
+        let claimed = listed(ask, &CLAIMED_TASKS).await?;
+        let open_tasks = listed(client.list_tasks(Some("open")), &OPEN_TASKS).await?;
+        let mut whole = None;
+        let pings = match answer(client.search_notes_pattern(&pattern)).await? {
+            Err(Error::ReplyTooLarge { .. }) => {
+                // The rest of the answer is unread.
+                *connection = self.connect().await?;
+                let mut read = self.read_whole(config).await?;
+                let pings = std::mem::take(&mut read.pings);
+                whole = Some(read);
+                pings
+            }
+            notes => heard(config, &notes.map_err(failure)?),
+        };
         let limits = config.sessions.iter().map(|s| s.limits.pings_per_task);
         let highest = limits.max().unwrap_or(0) as usize;
         let mut pings_on_task = BTreeMap::new();
-        for task in tasks_to_count(config, state, &notes) {
+        for task in tasks_with_new_pings(config, state, &pings) {
             let count = match self.full.get(&task) {
                 Some(count) => *count,
-                None => ping::count(&in_time(client.list_notes(&task)).await?),
+                None => {
+                    self.count_pings(connection, config, &mut whole, &task)
+                        .await?
+                }
             };
             if count > highest {
                 self.full.insert(task.clone(), count);
             }
             pings_on_task.insert(task, count);
         }
-        Ok(Board {
+        let board = Board {
             switch_on: true,
             open_tasks,
-            notes,
+            notes: Vec::new(),
             pings_on_task,
             claimed_tasks: claimed.tasks,
             server_time: claimed.server_time,
-        })
+        };
+        Ok((board, pings))
+    }
+
+    /// How many pings the task has. Its notes can be too long for one answer, also when few
+    /// of them are pings, and notes are never removed. They are then counted in the whole
+    /// board, which is read once for a look.
+    async fn count_pings(
+        &self,
+        connection: &mut Connection,
+        config: &Config,
+        whole: &mut Option<Whole>,
+        task: &str,
+    ) -> Result<usize, Failure> {
+        if let Some(whole) = whole {
+            return Ok(whole.pings_on(task));
+        }
+        match answer(connection.0.list_notes(task)).await? {
+            Err(Error::ReplyTooLarge { .. }) => {
+                *connection = self.connect().await?;
+                let read = self.read_whole(config).await?;
+                Ok(whole.insert(read).pings_on(task))
+            }
+            notes => Ok(ping::count(&notes.map_err(failure)?)),
+        }
+    }
+
+    async fn read_whole(&self, config: &Config) -> Result<Whole, Failure> {
+        let read = whole::read(self.server, config);
+        let read = tokio::time::timeout(PATIENCE, read).await;
+        let read = read.unwrap_or_else(|_| Err("no answer in time".into()));
+        read.map_err(|e| format!("the pings on the board: {e}"))
     }
 }
 
@@ -118,8 +182,25 @@ fn as_it_stands(task: &Task) -> impl PartialEq + '_ {
 }
 
 async fn in_time<T>(ask: impl Future<Output = Result<T, Error>>) -> Result<T, Failure> {
-    match tokio::time::timeout(PATIENCE, ask).await {
-        Ok(answer) => answer.map_err(|e| shown(&e.to_string())),
-        Err(_) => Err("no answer in time".into()),
-    }
+    answer(ask).await?.map_err(failure)
+}
+
+/// Like [`in_time`], for a list: one that is too long is named.
+async fn listed<T>(ask: impl Future<Output = Result<T, Error>>, list: &List) -> Result<T, Failure> {
+    answer(ask).await?.map_err(|e| match e {
+        Error::ReplyTooLarge { .. } => format!("{}: {e}; {}", list.name, list.help),
+        e => failure(e),
+    })
+}
+
+/// What the server said, if it did in time.
+async fn answer<T>(
+    ask: impl Future<Output = Result<T, Error>>,
+) -> Result<Result<T, Error>, Failure> {
+    let answer = tokio::time::timeout(PATIENCE, ask).await;
+    answer.map_err(|_| "no answer in time".into())
+}
+
+fn failure(error: Error) -> Failure {
+    shown(&error.to_string())
 }
