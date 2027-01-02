@@ -53,9 +53,10 @@ impl Access {
     /// accepted: a range that reaches public address space is refused.
     pub fn allow(mut self, cidr: &str) -> Result<Self, Error> {
         // A list cut at its commas can leave any part of a database URL here.
-        let plain = |c: char| c.is_ascii_hexdigit() || ".:/".contains(c);
+        let (start, rest) = cidr.split_once('/').unwrap_or((cidr, ""));
+        let plain = start.parse::<IpAddr>().is_ok() && rest.bytes().all(|b| b.is_ascii_digit());
         let bad = |why: &str| {
-            Error::Config(match cidr.chars().all(plain) {
+            Error::Config(match plain {
                 true => format!("bad CIDR {cidr:?}: {why}"),
                 false => format!("bad CIDR, not shown as it is no address/prefix: {why}"),
             })

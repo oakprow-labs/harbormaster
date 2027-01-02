@@ -130,15 +130,8 @@ fn may_hold_password(text: &str) -> bool {
 fn address(text: &str) -> Option<SocketAddr> {
     let address = text.parse().ok();
     if address.is_none() {
-        let port = text.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
-        let url = text.contains(['@', '/', '?', '='])
-            || text.contains("%40")
-            || port.is_some_and(|port| port.is_err());
-        let given = match url {
-            true => "the server argument".into(),
-            false => format!("{text:?}"),
-        };
-        say(&format!("{given} is not an address with a port"));
+        // Not quoted: a password given here in error need have no mark that tells it apart.
+        say("the server argument is not an address with a port");
     }
     address
 }
