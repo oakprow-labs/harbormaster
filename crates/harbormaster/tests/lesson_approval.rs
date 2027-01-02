@@ -464,3 +464,57 @@ async fn a_line_that_is_a_json_array_approves_nothing() {
     }
     assert_eq!(board.times_shown("l1").await, 0);
 }
+
+/// A file that everyone may write, put in place between the check and the reading, must not
+/// pass as the one that was checked. A wrong order is found only if the two threads meet, but
+/// the right one passes however they run.
+#[cfg(unix)]
+#[test]
+fn the_file_that_is_read_is_the_one_that_was_checked() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = std::env::temp_dir().join(format!("hm_lessons_swap_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |id: &str| {
+        json!({"id":id,"failure":"f1","repo":"web","paths":[],"text":"x","test":null}).to_string()
+    };
+    for (name, mode) in [("good", 0o644), ("open", 0o666)] {
+        std::fs::write(dir.join(name), line(name)).unwrap();
+        std::fs::set_permissions(dir.join(name), PermissionsExt::from_mode(mode)).unwrap();
+    }
+    let file = dir.join("approved");
+    symlink("good", &file).unwrap();
+    let done = AtomicBool::new(false);
+    let wrong = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            for name in ["open", "good"].into_iter().cycle() {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                symlink(name, dir.join("next")).unwrap();
+                std::fs::rename(dir.join("next"), &file).unwrap();
+            }
+        });
+        let good: Value = serde_json::from_str(&line("good")).unwrap();
+        let wrong = (0..20_000)
+            .filter_map(|_| harbormaster::lessons::read(&file).ok())
+            .flatten()
+            .map(|approval| approval.line())
+            .find(|line| serde_json::from_str::<Value>(line).unwrap() != good);
+        done.store(true, Ordering::Relaxed);
+        wrong
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(wrong, None);
+}
+
+/// A device can be read like an empty file, which would hide that the path is wrong.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_is_not_a_file_of_lessons() {
+    let board = Board::new("device").await;
+    std::os::unix::fs::symlink("/dev/null", board.file()).unwrap();
+    let reply = board.ask(json!({"op":"show_lessons","repo":"web"})).await;
+    assert!(reply["error"].is_string(), "{reply}");
+}

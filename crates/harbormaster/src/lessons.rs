@@ -1,6 +1,6 @@
 //! The file of lessons that a person has approved (ADR 9011).
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -70,7 +70,14 @@ impl Approval {
 /// Only a regular file of at most [`MAX_BYTES`] is read, since a pipe could keep the reader
 /// waiting for ever, and on Unix only one that not everybody may write.
 pub fn read(file: &Path) -> io::Result<Vec<Approval>> {
-    let about = std::fs::metadata(file)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // Otherwise opening a pipe waits until somebody writes to it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(file)?;
+    // Of the open file, since another one can take its name at any time.
+    let about = file.metadata()?;
     if !about.is_file() {
         return Err(io::Error::other("it is not a file"));
     }
@@ -81,9 +88,7 @@ pub fn read(file: &Path) -> io::Result<Vec<Approval>> {
         ));
     }
     let mut lines = Vec::new();
-    File::open(file)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut lines)?;
+    file.take(MAX_BYTES + 1).read_to_end(&mut lines)?;
     if lines.len() as u64 > MAX_BYTES {
         return Err(io::Error::other(format!("it has over {MAX_BYTES} bytes")));
     }
