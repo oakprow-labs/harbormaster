@@ -1,5 +1,7 @@
 //! The line in which the server says which board it serves.
 
+use crate::commands::may_hold_password;
+
 /// How far tasks and notes are counted, so that a large board does not delay the start.
 pub const COUNT_TO: i64 = 100_000;
 
@@ -30,6 +32,9 @@ pub fn turso_place(url: &str) -> String {
     if path == ":memory:" {
         return "in memory".into();
     }
+    if may_hold_password(path) {
+        return "in a file whose name looks like a database URL".into();
+    }
     match std::path::absolute(path) {
         Ok(path) => format!("in {}", path.display()),
         Err(_) => format!("in {path}"),
@@ -50,5 +55,32 @@ mod tests {
                  (tasks: 100000, notes: over 100000)"
             )
         );
+    }
+
+    #[test]
+    fn a_turso_place_shows_no_path_that_looks_like_a_url() {
+        for url in [
+            "turso://postgres://u:MADEUP@h/db",
+            "turso:///u:MADEUP@h",
+            "turso://u:MADEUP@h?mvcc",
+            "sqlite://u:MADEUP@h/db",
+            "sqlite://sqlite://u:MADEUP@h",
+        ] {
+            assert_eq!(
+                turso_place(url),
+                "in a file whose name looks like a database URL",
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_turso_place_shows_an_ordinary_path() {
+        for path in ["crew.db", "me@work/crew.db", r"C:\boards\crew.db"] {
+            let absolute = std::path::absolute(path).unwrap();
+            for url in [format!("turso://{path}"), format!("sqlite://{path}?mvcc")] {
+                assert_eq!(turso_place(&url), format!("in {}", absolute.display()));
+            }
+        }
     }
 }

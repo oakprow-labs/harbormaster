@@ -9,8 +9,11 @@ const USAGE: &str = "usage: harbormaster-mcp <127.0.0.1:port>   (or set HARBORMA
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let mut arguments = std::env::args().skip(1);
-    let argument = arguments.next();
+    // `args` would panic on an argument that is not UTF-8, and quote it.
+    let mut arguments = std::env::args_os().skip(1);
+    let argument = arguments
+        .next()
+        .map(|arg| arg.to_string_lossy().into_owned());
     let alone = arguments.next().is_none();
     match argument.as_deref() {
         Some("--version") if alone => {

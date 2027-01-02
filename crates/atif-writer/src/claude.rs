@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::keep_text::{
     ARGUMENT, COMMAND, Limit, OUTPUT, SAID, WHOLE, argument, keep, mark, name as short, omitted,
+    with_name,
 };
 use crate::subagents::{Bounded, Subagents, status};
 
@@ -434,6 +435,10 @@ impl Translator {
             self.replaced += 1;
             return Vec::new();
         }
+        // A replayed message repeats results that were read before.
+        if kind == "user" && line["isReplay"] == true {
+            return Vec::new();
+        }
         let mut payloads = Vec::new();
         let mut trajectory = self.run.id.clone();
         if given("parent_tool_use_id") || given("agent_id") {
@@ -590,10 +595,6 @@ impl Translator {
     }
 
     fn results(&mut self, line: &Value, trajectory: &str) -> Vec<(String, Payload)> {
-        // A replayed message repeats results that were read before.
-        if line["isReplay"] == true {
-            return Vec::new();
-        }
         let results: Vec<&Value> = blocks(line)
             .filter(|block| text(block, "type") == Some("tool_result"))
             .collect();
@@ -818,7 +819,7 @@ fn arguments(
                 argument(key, value)
             }
         };
-        mark(marks, field, changed.or(changed_key));
+        mark(marks, field, with_name(changed, changed_key));
         kept.insert(safe, value);
     }
     mark(marks, "arguments", (more > 0).then(|| left_out(more)));

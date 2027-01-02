@@ -31,3 +31,5 @@ A server started from another folder, or whose database file was lost, made a ne
 - On Linux, two programs can bind one port while neither listens; the later one fails when it listens, after opening its database.
 - Windows gives a new file the rights of its folder.
 - Revisit: when someone needs a group to read new databases; add a setting where the files are made, in `crewlog`. Cheap to change.
+
+Edit (2027-01-02): PR #208 changes what the start line says of the place. It gives the path of a Turso file only if the path cannot hold a password; otherwise it says that the file's name looks like a database URL. It gives the Postgres database and host only if neither they nor the URL look as if they hold a part of a password; otherwise it says that the database is not named.

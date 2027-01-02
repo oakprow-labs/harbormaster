@@ -166,7 +166,7 @@ A failure hidden by `|| true` or by a pipe, such as `cargo test | tail`, counts 
 - Everything after the limit of a stream or a log, or after a failed write of the stream.
 - **An agent that means to hide.** It runs as the same user as these files and can print false lines or change them. The flags find accidents, not attackers.
 
-The writer and the analyzer check that a file is a plain one before they open it. A program of the same user can still swap it in between.
+The writer and `harbormaster-analyzer follow` check that a file is a plain one before they open it; `harbormaster-analyzer check` opens whatever you name. A program of the same user can still swap it in between.
 
 ## Limits
 | What | Limit | Then |

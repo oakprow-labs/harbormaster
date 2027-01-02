@@ -1,4 +1,4 @@
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 
 use harbormaster_atif::{
     Action, COST_COVERS, Entry, Event, MAX_LINE_BYTES, MAX_LINE_VALUES, NAMESPACE, OwnFields,
@@ -107,6 +107,7 @@ fn an_event_without_an_id_or_a_time_is_refused_and_nothing_is_written() {
         ("run", None, Some(TIME)),
         ("run", Some(""), Some(TIME)),
         ("run", Some("b1"), None),
+        ("run", Some("b1"), Some("")),
     ] {
         let event = Event {
             event_id: event_id.map(str::to_owned),
@@ -118,6 +119,42 @@ fn an_event_without_an_id_or_a_time_is_refused_and_nothing_is_written() {
     }
     writer.event("run", &whole).unwrap();
     assert_eq!(lines(&log).len(), 2);
+}
+
+/// Takes a few bytes at a time until it has no `room`.
+struct Small {
+    bytes: Vec<u8>,
+    room: usize,
+}
+
+impl Write for Small {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let taken = bytes.len().min(7).min(self.room);
+        if taken == 0 {
+            return Err(ErrorKind::StorageFull.into());
+        }
+        self.bytes.extend_from_slice(&bytes[..taken]);
+        self.room -= taken;
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_line_is_written_whole_or_the_error_is_given() {
+    let out = Small {
+        bytes: Vec::new(),
+        room: usize::MAX,
+    };
+    let mut writer = Writer::new(out, TIME).unwrap();
+    writer.event("run", &event(Action::default())).unwrap();
+    assert_eq!(entries(&writer.get_mut().bytes).len(), 1);
+    writer.get_mut().room = 10;
+    let error = writer.event("run", &event(Action::default())).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::StorageFull);
 }
 
 #[test]

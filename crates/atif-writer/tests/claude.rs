@@ -689,6 +689,18 @@ fn a_path_and_another_argument_keep_their_limits_at_each_end() {
 }
 
 #[test]
+fn a_path_under_any_of_its_names_is_kept_in_full() {
+    for key in ["file_path", "notebook_path", "path"] {
+        let path = format!("/work/{}", "p".repeat(300));
+        let mut fed = Fed::new();
+        let mut input = json!({});
+        input[key] = json!(path);
+        fed.line(call(1, "call-1", "Grep", input));
+        assert_eq!(fed.action("call-1")["arguments"][key], path, "{key}");
+    }
+}
+
+#[test]
 fn a_thousand_calls_without_a_result_are_remembered_and_no_more() {
     for (open, remembered) in [(1000, true), (1001, false)] {
         let mut fed = Fed::new();
@@ -821,6 +833,30 @@ fn a_number_under_a_secret_name_is_masked_only_for_a_password() {
 }
 
 #[test]
+fn a_yes_or_no_under_a_secret_name_is_masked_only_for_a_password() {
+    let mut fed = Fed::new();
+    let input = json!({"api_token": true, "bypass_token": false, "db_password": true});
+    fed.line(call(1, "call-1", "Tool", input));
+    assert_eq!(
+        fed.action("call-1")["arguments"],
+        json!({"api_token": true, "bypass_token": false, "db_password": "[REDACTED]"})
+    );
+}
+
+#[test]
+fn an_argument_under_any_name_of_a_secret_is_masked_whatever_its_case() {
+    let mut fed = Fed::new();
+    let input = json!({"api_token": "hidden-word", "DB_PASSWORD": 12345,
+        "password": -1.5, "my_PASSWORD_on": false});
+    fed.line(call(1, "call-1", "Tool", input));
+    assert_eq!(
+        fed.action("call-1")["arguments"],
+        json!({"api_token": "[REDACTED]", "DB_PASSWORD": "[REDACTED]",
+            "password": "[REDACTED]", "my_PASSWORD_on": "[REDACTED]"})
+    );
+}
+
+#[test]
 fn a_line_of_500_000_values_is_read_and_one_more_is_not() {
     let line = |ones: usize| format!("{{\"type\":\"odd\",\"a\":[{}1]}}", "1,".repeat(ones));
     let over = |ones| has_more_values(line(ones).as_bytes(), 500_000);
@@ -845,22 +881,97 @@ fn an_empty_list_of_replaced_messages_replaces_nothing() {
 fn argument_names_that_are_masked_to_the_same_keep_both_values() {
     let first = ["ghp_", "hidden0123456789abcdef"].concat();
     let second = ["ghp_", "hidden9876543210fedcba"].concat();
+    let third = ["ghp_", "hiddenzzzz0123456789ab"].concat();
     let mut input = json!({});
     input[first.as_str()] = json!("one");
     input[second.as_str()] = json!("two");
+    input[third.as_str()] = json!("three");
     let mut fed = Fed::new();
     fed.line(call(1, "call-1", "Tool", input));
     let action = fed.action("call-1");
     assert_eq!(
         action["arguments"],
-        json!({"[REDACTED]": "one", "[REDACTED]#2": "two"})
+        json!({"[REDACTED]": "one", "[REDACTED]#2": "two", "[REDACTED]#3": "three"})
     );
-    for field in ["arguments.[REDACTED]", "arguments.[REDACTED]#2"] {
+    for field in [
+        "arguments.[REDACTED]",
+        "arguments.[REDACTED]#2",
+        "arguments.[REDACTED]#3",
+    ] {
         assert_eq!(
             action["modified_fields"][field]["redactions"][0]["strategy"], "masked",
             "{field}"
         );
     }
+}
+
+/// The mark of the only argument of a call.
+fn only_mark(name: String, value: Value) -> Value {
+    let mut input = json!({});
+    input[name] = value;
+    let mut fed = Fed::new();
+    fed.line(call(1, "call-1", "Tool", input));
+    assert!(!fed.all().contains("hidden"), "{}", fed.all());
+    let action = fed.action("call-1");
+    let marks = action["modified_fields"].as_object().unwrap();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    marks.values().next().unwrap().clone()
+}
+
+fn masked(code: &str, count: u64) -> Value {
+    json!({"strategy": "masked", "reason": "secret", "code": code, "count": count})
+}
+
+#[test]
+fn the_mark_of_an_argument_tells_what_changed_in_its_name_and_in_its_value() {
+    let cut = |bytes| json!({"strategy": "head_tail", "original_bytes": bytes});
+    let (key, long) = (|| masked("key_prefix", 1), |bytes| "a".repeat(bytes));
+    for (name, value, mark) in [
+        (
+            secret(),
+            json!(long(500)),
+            json!({"redactions": [key()], "truncation": cut(500)}),
+        ),
+        (
+            long(300),
+            json!(secret()),
+            json!({"redactions": [key()], "truncation": cut(300)}),
+        ),
+        (
+            secret(),
+            json!({"password": "hidden-word"}),
+            json!({"redactions": [masked("named_value", 1), key()]}),
+        ),
+        // Each kind has one entry, and of two cuts that of the value is given.
+        (
+            secret(),
+            json!(secret()),
+            json!({"redactions": [masked("key_prefix", 2)]}),
+        ),
+        (long(300), json!(long(500)), json!({"truncation": cut(500)})),
+        (
+            [secret(), "ftp://u:hidden-word@host.example".to_owned()].join(" "),
+            json!(long(500)),
+            json!({"redactions": [key(), masked("url_password", 1)], "truncation": cut(500)}),
+        ),
+        (
+            [secret(), secret()].join(" "),
+            json!([secret(), secret(), secret()].join(" ")),
+            json!({"redactions": [masked("key_prefix", 5)]}),
+        ),
+    ] {
+        assert_eq!(only_mark(name, value), mark);
+    }
+}
+
+#[test]
+fn values_masked_for_a_name_beside_them_or_in_their_text_are_counted_together() {
+    let text = "PASSWORD=hidden-c PASSWORD=hidden-d PASSWORD=hidden-e";
+    let value = json!({"password": "hidden-a", "token": "hidden-b", "note": text});
+    let mark = json!({"redactions": [masked("named_value", 5)]});
+    assert_eq!(only_mark("env".to_owned(), value), mark);
+    let mark = json!({"redactions": [masked("named_value", 1)]});
+    assert_eq!(only_mark("password".to_owned(), json!("hidden-word")), mark);
 }
 
 fn status(results: &[(&str, bool)]) -> Value {
@@ -885,6 +996,8 @@ fn a_result_fails_by_its_error_mark_or_by_an_error_subtype() {
     }
     assert_eq!(status(&[("success", true)]), "failed");
     assert_eq!(status(&[("success", false)]), "completed");
+    assert_eq!(status(&[("error", false)]), "failed");
+    assert_eq!(status(&[("no_error", false)]), "completed");
 }
 
 #[test]
@@ -911,7 +1024,7 @@ fn a_line_of_8_mib_is_read_and_one_byte_more_is_not() {
 fn a_value_under_a_secret_name_is_masked_at_any_depth() {
     let input = json!({
         "env": {"password": {"value": "hidden-one"}},
-        "list": [{"PASSWORDS": ["hidden-two"]}],
+        "list": [{"PASSWORDS": ["hidden-two"]}, {"PASSWORDS": ["hidden-three"]}],
         "options": {"api_token": 7, "secret": null, "password": 12345},
         "plain": {"name": "kept"},
     });
@@ -924,7 +1037,7 @@ fn a_value_under_a_secret_name_is_masked_at_any_depth() {
         action["arguments"],
         json!({
             "env": {"password": "[REDACTED]"},
-            "list": [{"PASSWORDS": "[REDACTED]"}],
+            "list": [{"PASSWORDS": "[REDACTED]"}, {"PASSWORDS": "[REDACTED]"}],
             "options": {"api_token": 7, "secret": null, "password": "[REDACTED]"},
             "plain": {"name": "kept"},
         })
@@ -1026,6 +1139,27 @@ fn a_secret_in_a_tool_name_is_masked() {
     fed.line(call(1, "call-1", &secret(), json!({})));
     assert_eq!(fed.action("call-1")["name"], "[REDACTED]");
     assert!(!fed.all().contains("hidden"), "{}", fed.all());
+}
+
+#[test]
+fn the_id_of_a_message_is_masked_and_otherwise_kept_in_full() {
+    for (id, kept) in [
+        (secret(), "[REDACTED]".to_owned()),
+        ("n".repeat(64 << 10), "n".repeat(64 << 10)),
+    ] {
+        let mut fed = Fed::new();
+        let mut line = call(1, "call-1", "Bash", json!({"command": "ls"}));
+        line["message"]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "text", "text": "Looking."}));
+        line["message"]["id"] = json!(id);
+        fed.line(init());
+        for event in fed.line(line) {
+            assert_eq!(event["response_id"], kept);
+        }
+        assert!(!fed.all().contains("hidden"), "{}", fed.all());
+    }
 }
 
 #[test]
