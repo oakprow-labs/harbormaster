@@ -64,3 +64,5 @@ Revisit: when a login says who sends a request, an approval could be a request o
 tasks name paths, choose the lessons by them.
 
 Edit (2026-12-31): a line has exactly the six fields. One with a further field, such as `state`, or without `test` approves nothing, also if the lesson names no test. Before, both approved the lesson.
+
+Edit (2027-01-02): three things that a hunt for faults found. A line is a JSON object: an array of the six values in their order approved the lesson too, and now approves nothing. The server checks the file that it has opened, no longer its name first, so a file that is put in place in between is checked as well. And "never too much" holds for a file that grows at its end or is replaced by `mv`, but not for one that is written over in place: a reading in that moment can join the start of an old line to the end of a new one. That approves a lesson only if the joined line is exactly that lesson. Rejected: to read the file twice and refuse it if the two differ, because a writer that pauses half way gives the same wrong line both times. USAGE.md says how to change the file instead.
