@@ -222,13 +222,13 @@ A client that cannot show the brief would start its worker from the title alone,
 ### Asking for the next ready task
 `claim_next_task` claims the next task that is ready for the caller and returns it already claimed, with its brief. `owner` is required; `repo` and `ttl` may be left out or null, meaning any repo (also tasks without one) and 900 seconds. A field that the request does not know is refused, as in `create_task`.
 
-- **Ready** means open, or claimed with a lease that has ended; every blocker is `done`; the task is for this owner or for anyone; and its repo has a place left.
+- **Ready** means open, or claimed with a lease that has ended; every blocker is `done`; the task is for this owner, for their machine (`pc` for `pc/alice`) or for anyone; and its repo has a place left.
 - Tasks for the owner come first, then the one unchanged for longest. The order may change.
 - The task has every field `get_task` gives, brief included, as it is after the claim: state `claimed`, the new owner, version and `lease_until`. `taken_over` is true if an earlier claim had run out. There is no `shows_brief` in this request: the brief is in the reply, so a program must give it to whoever does the work. In Rust, `claim_next_task` needs no `show_briefs()`.
 - `{"task":null}` speaks of this moment only. A place in a full repo or a blocker that gets done is announced to nobody, so ask again after a pause (some minutes, not in a tight loop).
 - A reply without `task`, a task without `taken_over`, or a field of the wrong type is an error, never `null`: `null` would hide a task that is claimed.
 - A lost or cut reply costs one lease: the request may have claimed a task under this name. Nobody got its `version`, so do not work on it even if `get_task` shows your name; look with `list_tasks` in state `claimed`. The task is free again when its lease ends, and asking again takes another task.
-- Several programs that open one database themselves and ask at the same moment can get `Error::Busy`, and so can a lock that is held too long. Nothing was claimed, and asking again is safe.
+- Several programs that open one database themselves and ask at the same moment can get `Error::Busy`. A lock that is held too long gives it too. Nothing was claimed, and asking again is safe.
 - A server that is too old answers `unknown variant` and changes nothing; in Rust that is `Error::Server`.
 
 ### Notes on a task

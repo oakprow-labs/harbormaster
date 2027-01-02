@@ -630,7 +630,7 @@ pub trait Store {
     /// It picks the first ready task in one read with its brief and blockers, then claims it
     /// with [`claim_task_leased`](Self::claim_task_leased), or takes it over with
     /// [`reclaim_expired`](Self::reclaim_expired) if its claim had ended, at the version it
-    /// read. If another store wins first, it picks again, at most 16 times, then gives
+    /// read. If another store wins first, it picks again, at most 16 picks in all, then gives
     /// [`Error::Busy`] with `attempts: 16`. Every other error goes to the caller.
     ///
     /// `owner`, `ttl` and `filter.repo` are checked as in `claim_task_leased` and
