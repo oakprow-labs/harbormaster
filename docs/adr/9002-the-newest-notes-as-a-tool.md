@@ -1,6 +1,6 @@
 # 9002. The newest notes as a tool
 
-Status: proposed, 2026-12-31. Adds to [ADR 9001](9001-list-the-newest-notes-without-their-bodies.md).
+Status: proposed, 2026-12-31. Adds to [ADR 0203](0203-list-the-newest-notes-without-their-bodies.md).
 
 ## Context
 A session that does not know a word to search for could not see which notes there are.

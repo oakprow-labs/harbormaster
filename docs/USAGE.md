@@ -185,7 +185,7 @@ A note belongs to a task if it was written under a claim with `insert_note_fence
 In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. For an MCP session they are `note_add` with `about`, and `task_notes`.
 
 ### The newest notes
-`list_recent_notes` shows which notes there are, on a task or not ([ADR 9001](adr/9001-list-the-newest-notes-without-their-bodies.md)).
+`list_recent_notes` shows which notes there are, on a task or not ([ADR 0203](adr/0203-list-the-newest-notes-without-their-bodies.md)).
 
 - Each has `id`, `ts`, `author`, `kind`, `task`, `received_at`, `body_start` and `body_bytes`: `{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","task":"t1","received_at":1766275201,"body_start":"Leave the old table alone.","body_bytes":26}`. `body_start` is the first 200 characters and `body_bytes` the length of the whole body. `author` and `kind` are cut after 200 characters too. `get_note` gives all of them.
 - The newest is first, by `ts`, the writers' clocks. Notes of one second go by the bytes of their ids, the highest first.
