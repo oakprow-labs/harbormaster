@@ -41,6 +41,40 @@ impl Note {
     }
 }
 
+/// Which notes [`Store::list_recent_notes`] gives. The default is the newest 20 of all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoteFilter {
+    /// Only notes of exactly this author. Case counts.
+    pub author: Option<String>,
+    /// Only notes of exactly this kind. Case counts.
+    pub kind: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
+}
+
+/// A note as [`Store::list_recent_notes`] gives it: with the start of its long texts only.
+/// [`Store::get_note`] has the whole of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoteSummary {
+    pub id: String,
+    /// Unix seconds, by the writer's clock.
+    pub ts: i64,
+    /// The first 200 characters of the author, or all of a shorter one.
+    pub author: String,
+    /// The first 200 characters of the kind, or all of a shorter one.
+    pub kind: String,
+    /// As [`Note::task`].
+    pub task: Option<String>,
+    /// As [`Note::received_at`].
+    pub received_at: Option<i64>,
+    /// The first 200 characters of the body, or all of a shorter one.
+    pub body_start: String,
+    /// The length of the whole body in bytes.
+    pub body_bytes: u64,
+}
+
 /// A task that one owner can claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -658,4 +692,12 @@ pub trait Store {
     /// The notes that belong to `task_id`, oldest first by their `ts`, then by id. A task
     /// without notes and one that does not exist give none.
     fn list_notes(&self, task_id: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
+    /// The newest notes first, by `ts`, the writers' clocks, then by id in the order of its
+    /// bytes. A note with a `ts` far ahead stays in front, and one with a `ts` far behind
+    /// drops out. There is no way past the limit. A limit under 0 or over 200, or U+0000
+    /// in a filter, is `Error::Refused` with the code `invalid`.
+    fn list_recent_notes(
+        &self,
+        filter: &NoteFilter,
+    ) -> impl Future<Output = Result<Vec<NoteSummary>, Error>> + Send;
 }
