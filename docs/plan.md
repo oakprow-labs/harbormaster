@@ -183,6 +183,14 @@ The same build runs on a second machine, on Windows, with its own data, before a
   Done when it was used there for a full working day, and what went wrong is fixed or written down.
   _Depends on: BOX-1._
 
+## Before the shared server
+
+- [ ] **GRAPH-1. Claim the next task that is ready.**
+  Proposed ([GRAPH.md](GRAPH.md), part of phase G1), with no release. It gets its own ADR first.
+  It comes before the shared server, because it is useful on one machine too: the owner decided this on 2027-01-02 ([ADR 0041](adr/0041-graph-layer-proposal.md)).
+  Done when many workers that ask at once each get a different task that waits for nothing.
+  _Depends on: LINK-3._
+
 ## 0.3.0
 
 One server for the organisation on a cloud machine, a second machine connecting to it, and agents on both sharing one task list. No date.
@@ -225,12 +233,6 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   What each caller may do is not decided.
   Done when a design is accepted and its steps are added here.
   _Depends on: SRV-2._
-
-- [ ] **GRAPH-1. Claim the next task that is ready.**
-  Proposed ([GRAPH.md](GRAPH.md), part of phase G1), with no release. It gets its own ADR first.
-  It comes after cross-device sync ([ADR 0041](adr/0041-graph-layer-proposal.md)).
-  Done when many workers that ask at once each get a different task that waits for nothing.
-  _Depends on: LINK-3, SRV-3._
 
 - [ ] **GRAPH-2. Decide the rest of the graph layer and several organisations.**
   Proposed, not scheduled: phases G2 to G5 of [GRAPH.md](GRAPH.md) and phase 3 of the
