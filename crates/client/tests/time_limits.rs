@@ -327,3 +327,119 @@ fn a_client_without_limits_needs_no_timers() {
         assert_eq!(c.count_notes().await.unwrap(), 1);
     });
 }
+
+/// The limit of a call is the one that is set when it starts, whatever held before.
+#[tokio::test(start_paused = true)]
+async fn a_limit_that_is_changed_between_calls_holds_from_the_next_call_on() {
+    for (before, after) in [
+        (Some(LIMIT), Some(2 * LIMIT)),
+        (Some(LIMIT), Some(LIMIT / 2)),
+        (None, Some(LIMIT)),
+        (Some(LIMIT), None),
+    ] {
+        let second = after.map_or_else(|| vec![(DAY, "{\"count\":2}\n")], |_| vec![]);
+        let mut fake = Fake::start(vec![vec![(MS, "{\"count\":1}\n")], second]).await;
+        let mut c = Client::connect(fake.addr).await.unwrap();
+        c.set_call_limit(before);
+        let call = count(c);
+        assert_eq!(fake.request().await, COUNT);
+        advance(MS).await;
+        let (mut c, got) = call.await.unwrap();
+        assert_eq!(got.unwrap(), 1);
+
+        c.set_call_limit(after);
+        let call = count(c);
+        assert_eq!(fake.request().await, COUNT);
+        let (c, got) = ends_after(after.unwrap_or(DAY), call).await;
+        match after {
+            Some(after) => assert_a_change_may_have_happened(&got, after),
+            None => assert_eq!(got.unwrap(), 2),
+        }
+        fake.finish(c).await;
+    }
+}
+
+/// Zero is a limit, and not a way to say that there is none.
+#[tokio::test(start_paused = true)]
+async fn a_call_with_a_limit_of_zero_does_not_wait() {
+    let fake = Fake::start(vec![]).await;
+    let mut c = Client::connect(fake.addr).await.unwrap();
+    c.set_call_limit(Some(Duration::ZERO));
+    let call = count(c);
+    settle().await;
+    assert!(call.is_finished(), "it waits");
+    let (c, got) = call.await.unwrap();
+    assert_a_change_may_have_happened(&got, Duration::ZERO);
+    assert!(!c.is_usable());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_longest_limit_does_not_keep_a_client_from_connecting() {
+    let fake = Fake::start(vec![]).await;
+    let c = Client::connect_with_limit(fake.addr, Some(Duration::MAX))
+        .await
+        .unwrap();
+    fake.finish(c).await;
+}
+
+/// The limits of time and of length do not get in each other's way, whichever is set first.
+#[tokio::test(start_paused = true)]
+async fn the_limit_that_is_reached_first_gives_its_error() {
+    for time_first in [true, false] {
+        for (reply, too_long) in [("{\"count\":12345}\n", true), ("{\"cou", false)] {
+            let mut fake = Fake::start(vec![vec![(MS, reply)]]).await;
+            let mut c = Client::connect(fake.addr).await.unwrap();
+            if time_first {
+                c.set_call_limit(Some(LIMIT));
+            }
+            c.set_reply_limit(Some(10));
+            if !time_first {
+                c.set_call_limit(Some(LIMIT));
+            }
+            let call = count(c);
+            assert_eq!(fake.request().await, COUNT);
+            advance(MS).await;
+            if too_long {
+                let (c, got) = call.await.unwrap();
+                assert!(
+                    matches!(got, Err(Error::ReplyTooLarge { limit: 10 })),
+                    "{got:?}"
+                );
+                assert!(!c.is_usable());
+                fake.finish(c).await;
+            } else {
+                settle().await;
+                let (c, got) = ends_after(LIMIT - MS, call).await;
+                assert_a_change_may_have_happened(&got, LIMIT);
+                fake.finish(c).await;
+            }
+        }
+    }
+}
+
+/// Half a request is on its way, so another one behind it would be read as its rest.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_is_dropped_while_it_sends_leaves_the_client_unusable() {
+    let _clock = StoppedClock::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut c = Client::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let mut unread = listener.accept().await.unwrap().0;
+    c.set_call_limit(Some(LIMIT));
+    let note = Note::new("n1", 1, "a", "k", "x".repeat(64 << 20));
+    tokio::select! {
+        biased;
+        got = c.insert_note(&note) => panic!("all of it was sent: {got:?}"),
+        () = settle() => {}
+    }
+
+    assert!(!c.is_usable());
+    let next = c.count_notes().await;
+    assert!(matches!(next, Err(Error::Interrupted)), "{next:?}");
+    drop(c);
+    let mut sent = String::new();
+    unread.read_to_string(&mut sent).await.unwrap();
+    assert!(!sent.is_empty());
+    assert!(!sent.contains('\n') && !sent.contains("count_notes"));
+}
