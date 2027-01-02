@@ -356,8 +356,10 @@ async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_in
 }
 
 /// Finding the newest notes must not mean sorting or cutting every body. On Turso, which
-/// reads every body to find them, a search that matches nothing is the measure. Postgres
-/// need not read them, so there it is a count.
+/// reads every body to find them, a search that matches nothing is the measure. The bodies
+/// there are not ASCII: Turso takes far longer to cut or sort such a text than to read it,
+/// so the right query stays well under the search, and a wrong one goes well over it.
+/// Postgres need not read the bodies, so there the measure is a count.
 #[tokio::test]
 async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
     let mut slow = Vec::new();
@@ -372,9 +374,9 @@ async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
              FROM generate_series(1, 20000) i"
         } else {
             "WITH RECURSIVE n (i) AS
-                 (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+                 (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
              INSERT INTO notes (id, ts, author, kind, body)
-             SELECT 'n' || i, i, 'ann', 'k', hex(zeroblob(2048)) FROM n"
+             SELECT 'n' || i, i, 'ann', 'k', replace(hex(zeroblob(1024)), '0', char(233)) FROM n"
         };
         place.sql(&[notes.into()]).await;
         if postgres {
@@ -398,7 +400,7 @@ async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
         }
         let [measure, newest] = least;
         println!("{}: measure {measure:?}, newest {newest:?}", place.name());
-        let times = if postgres { 4 } else { 2 };
+        let times = if postgres { 4 } else { 1 };
         if newest > measure * times + Duration::from_millis(ALLOWED_MS) {
             slow.push(format!("{}: {measure:?}, then {newest:?}", place.name()));
         }
