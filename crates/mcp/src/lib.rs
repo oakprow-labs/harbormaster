@@ -190,7 +190,8 @@ fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !fits(k)) {
         None => Ok(()),
         Some(k) => Err(format!(
-            "unknown argument `{k}`; the arguments are {}",
+            "unknown argument `{}`; the arguments are {}",
+            shown_id(k),
             known.join(", ")
         )),
     }
@@ -268,9 +269,8 @@ fn why_not_held(t: &Task, owner: &str, version: i64) -> Option<String> {
         "claimed" if this_claim => t.lease_until.map(|until| {
             format!("its lease ended at {until}; claim the task again with task_claim")
         }),
-        "claimed" => {
-            (t.owner.as_ref()).map(|by| format!("{id} is now held by {by} at version {now_at}"))
-        }
+        "claimed" => (t.owner.as_deref())
+            .map(|by| format!("{id} is now held by {} at version {now_at}", shown_id(by))),
         "done" | "failed" if this_claim => Some(format!("{id} is already {state}, by this claim")),
         "done" | "failed" | "cancelled" => Some(format!("{id} is already {state}")),
         "open" | "waiting" => Some(format!(
@@ -280,10 +280,11 @@ fn why_not_held(t: &Task, owner: &str, version: i64) -> Option<String> {
     }
 }
 
-/// An id that may be on no task, so it can be anything and as long as a request. It is
-/// shown as in the server's refusal `no_such_task`: cut if it is long, and written as a
-/// Rust string if it is empty or has a space or a character to escape. Unlike the server,
-/// it leaves blank characters such as U+2800 as they are.
+/// An id that may be on no task, a holder's name, or a name the caller made up, so it can
+/// be anything and as long as a request. It is shown as in the server's refusal
+/// `no_such_task`: cut if it is long, and written as a Rust string if it is empty or has a
+/// space or a character to escape. Unlike the server, it leaves blank characters such as
+/// U+2800 as they are.
 fn shown_id(id: &str) -> String {
     let start: String = id.chars().take(SHOWN_ID_CHARS).collect();
     let quoted = format!("{start:?}");
@@ -320,8 +321,8 @@ fn task_json(t: &Task) -> Value {
 
 /// Why a task that a claim or takeover did not get is not available.
 fn why_refused(t: &Task) -> String {
-    let id = &t.id;
-    let by = t.owner.as_deref().unwrap_or("someone");
+    let id = shown_id(&t.id);
+    let by = shown_id(t.owner.as_deref().unwrap_or("someone"));
     match (t.state.as_str(), t.lease_until) {
         ("claimed", Some(until)) => format!("{id} is held by {by} until {until}"),
         ("claimed", None) => format!("{id} is held by {by} with no lease"),
@@ -333,7 +334,8 @@ fn why_refused(t: &Task) -> String {
 fn another_version(t: &Task, expected: i64) -> String {
     format!(
         "{} is at version {} now, not {expected}; read it again with task_get",
-        t.id, t.version
+        shown_id(&t.id),
+        t.version
     )
 }
 
@@ -348,7 +350,7 @@ fn why_unchanged(t: &Task, expected: i64) -> String {
 
 /// Why a task that was to be reopened at version `expected` was not.
 fn why_not_reopened(t: &Task, expected: i64) -> String {
-    let id = &t.id;
+    let id = shown_id(&t.id);
     match t.state.as_str() {
         "failed" | "cancelled" if t.version == expected => {
             format!("{id} changed a moment ago; try again")
@@ -604,7 +606,10 @@ impl McpServer {
             "tools/list" => json!({"tools": tool_defs()}),
             "tools/call" => self.call_tool(params).await?,
             m if m.starts_with("notifications/") => Value::Null,
-            m => return Err(RpcError::new(-32601, format!("method not found: {m}"))),
+            m => {
+                let message = format!("method not found: {}", shown_id(m));
+                return Err(RpcError::new(-32601, message));
+            }
         };
         if modern && let Some(o) = result.as_object_mut() {
             o.insert("resultType".into(), json!("complete"));
@@ -628,7 +633,10 @@ impl McpServer {
             Some(_) => return Err(RpcError::invalid_params("`arguments` must be an object")),
         };
         if !TOOL_NAMES.contains(&name) {
-            return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
+            return Err(RpcError::invalid_params(format!(
+                "unknown tool: {}",
+                shown_id(name)
+            )));
         }
         Ok(tool_result(self.run_limited(name, args).await))
     }
@@ -689,7 +697,7 @@ impl McpServer {
                 let id = str_arg(args, "id")?;
                 match client.get_note(&id).await {
                     Ok(Some(n)) => Ok(note_json(&n)),
-                    Ok(None) => Err(format!("no note {id}")),
+                    Ok(None) => Err(format!("no note {}", shown_id(&id))),
                     Err(e) => Err(fail(name, &e)),
                 }
             }
@@ -761,7 +769,9 @@ impl McpServer {
                         Ok(json!({"renewed": true, "lease_until": l.lease_until}))
                     }
                     Ok(_) => Err(format!(
-                        "{owner} has no live lease on {id} at version {version}"
+                        "{} has no live lease on {} at version {version}",
+                        shown_id(&owner),
+                        shown_id(&id)
                     )),
                     Err(e) => Err(fail_lease(name, &e)),
                 }
@@ -880,7 +890,7 @@ impl McpServer {
                     Err(e) => Err(fail(name, &e)),
                 }
             }
-            other => Err(format!("unknown tool: {other}")),
+            other => Err(format!("unknown tool: {}", shown_id(other))),
         }
     }
 
@@ -909,7 +919,8 @@ impl McpServer {
         };
         let why = why.as_deref();
         format!(
-            "{owner} holds no live claim on {} at version {version}; {}",
+            "{} holds no live claim on {} at version {version}; {}",
+            shown_id(owner),
             shown_id(id),
             why.unwrap_or("it expired, was taken over, or is already final")
         )
@@ -957,7 +968,8 @@ impl McpServer {
                 "taken_over": task.state == "claimed"}))
         } else if task.state != "claimed" {
             Err(format!(
-                "{id} was claimed by someone else first; list the open tasks again and pick another one at random"
+                "{} was claimed by someone else first; list the open tasks again and pick another one at random",
+                shown_id(id)
             ))
         } else {
             // The holder may have changed since the first read.

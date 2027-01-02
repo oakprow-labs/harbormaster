@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crewlog::{Db, Error, Note, SCHEMA_NUMBER, Snapshot, Store};
+use crewlog::{Db, Error, Link, Note, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task, TaskEnd};
 
 mod place;
 
@@ -234,6 +234,133 @@ async fn a_database_from_a_newer_or_an_older_version_gives_no_snapshot() {
                 "{}, number {number}: {result:?}",
                 place.name()
             );
+        }
+    }
+}
+
+/// The tables that a build at schema number `number` left, with rows of every state it
+/// had, in types that both databases know.
+fn old_database(number: i64) -> Vec<String> {
+    let mut sql = vec![
+        "CREATE TABLE notes (id TEXT PRIMARY KEY, ts BIGINT NOT NULL, author TEXT NOT NULL,
+         kind TEXT NOT NULL, body TEXT NOT NULL)",
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL,
+         owner TEXT, version BIGINT NOT NULL, lease_until BIGINT)",
+        "INSERT INTO notes VALUES ('n1', 7, 'ann', 'decision', 'keep me'),
+         ('n2', 8, 'bob', 'handoff', 'and me')",
+        "INSERT INTO tasks VALUES ('t1', 'x', 'open', NULL, 0, NULL),
+         ('t2', 'x', 'claimed', 'ann', 1, 500), ('t3', 'x', 'done', 'ann', 2, NULL),
+         ('t4', 'x', 'failed', 'bob', 3, NULL)",
+    ];
+    if number >= 1 {
+        sql.push("CREATE TABLE schema_version (id INTEGER PRIMARY KEY, version BIGINT NOT NULL)");
+    }
+    if number >= 2 {
+        sql.extend([
+            "ALTER TABLE tasks ADD COLUMN repo TEXT",
+            "ALTER TABLE tasks ADD COLUMN assignee TEXT",
+            "ALTER TABLE tasks ADD COLUMN created_by TEXT",
+            "ALTER TABLE tasks ADD COLUMN created_at BIGINT",
+            "ALTER TABLE tasks ADD COLUMN updated_at BIGINT",
+            "ALTER TABLE tasks ADD COLUMN brief TEXT",
+            "ALTER TABLE notes ADD COLUMN task TEXT",
+            "ALTER TABLE notes ADD COLUMN received_at BIGINT",
+        ]);
+    }
+    if number >= 3 {
+        sql.extend([
+            "CREATE TABLE repo_limits (repo TEXT PRIMARY KEY, max_claims BIGINT NOT NULL)",
+            "INSERT INTO repo_limits VALUES ('web', 2)",
+        ]);
+    }
+    if number >= 4 {
+        sql.extend([
+            "CREATE TABLE task_blockers (task TEXT NOT NULL, blocker TEXT NOT NULL,
+             PRIMARY KEY (task, blocker))",
+            "INSERT INTO task_blockers VALUES ('t1', 't2')",
+        ]);
+    }
+    if number >= 5 {
+        sql.push(
+            "INSERT INTO tasks (id, title, state, version) VALUES ('t5', 'x', 'cancelled', 4)",
+        );
+    }
+    if number >= 6 {
+        sql.extend([
+            "CREATE TABLE task_ends (task TEXT NOT NULL, version BIGINT NOT NULL,
+             state TEXT NOT NULL, owner TEXT, ended_at BIGINT, PRIMARY KEY (task, version))",
+            "INSERT INTO task_ends VALUES ('t1', 0, 'failed', 'ann', 99)",
+        ]);
+    }
+    if number >= 2 {
+        sql.extend([
+            "UPDATE tasks SET repo = 'web', assignee = 'pc', created_by = 'lead',
+             created_at = 10, updated_at = 20 + version, brief = 'about ' || id",
+            "UPDATE notes SET task = 't3', received_at = 9 WHERE id = 'n2'",
+        ]);
+    }
+    let mut sql: Vec<_> = sql.into_iter().map(str::to_owned).collect();
+    if number >= 1 {
+        sql.push(format!("INSERT INTO schema_version VALUES (1, {number})"));
+    }
+    sql
+}
+
+/// What `old_database` has, as a snapshot reads it.
+fn old_board(number: i64) -> Snapshot {
+    let mut board = Snapshot::default();
+    board.notes = vec![
+        Note::new("n1", 7, "ann", "decision", "keep me"),
+        Note::new("n2", 8, "bob", "handoff", "and me"),
+    ];
+    let mut rows = vec![
+        ("t1", "open", None, None),
+        ("t2", "claimed", Some("ann"), Some(500)),
+        ("t3", "done", Some("ann"), None),
+        ("t4", "failed", Some("bob"), None),
+    ];
+    if number >= 5 {
+        rows.push(("t5", "cancelled", None, None));
+    }
+    for (version, (id, state, owner, lease_until)) in (0..).zip(rows) {
+        let mut t = Task::new(id, "x");
+        (t.state, t.owner) = (state.into(), owner.map(str::to_owned));
+        (t.version, t.lease_until) = (version, lease_until);
+        if number >= 2 {
+            (t.repo, t.assignee) = (Some("web".into()), Some("pc".into()));
+            (t.created_by, t.brief) = (Some("lead".into()), Some(format!("about {id}")));
+            (t.created_at, t.updated_at) = (Some(10), Some(20 + version));
+        }
+        board.tasks.push(t);
+    }
+    if number >= 2 {
+        (board.notes[1].task, board.notes[1].received_at) = (Some("t3".into()), Some(9));
+    }
+    if number >= 3 {
+        board.repo_limits.push(RepoLimit::new("web", 2));
+    }
+    if number >= 4 {
+        board.links.push(Link::new("t1", "t2"));
+    }
+    if number >= 6 {
+        let mut end = TaskEnd::new("t1", 0, "failed");
+        (end.owner, end.ended_at) = (Some("ann".into()), Some(99));
+        board.task_ends.push(end);
+    }
+    board
+}
+
+/// Also what the upgrade tests of the single numbers leave out: the fields of tasks that
+/// have ended, and those of a record of an earlier end.
+#[tokio::test]
+async fn a_database_of_each_earlier_number_keeps_every_row_and_field() {
+    for number in 0..SCHEMA_NUMBER {
+        for place in Place::all(&format!("number_{number}")) {
+            let s = place.unmigrated().await;
+            place.sql(&old_database(number)).await;
+            s.migrate().await.unwrap();
+            let kept = s.snapshot().await.unwrap();
+            assert_eq!(kept, old_board(number), "{number} on {}", place.name());
         }
     }
 }

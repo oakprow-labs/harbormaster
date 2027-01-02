@@ -253,13 +253,28 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   Done when a session of each has claimed and finished a task, and the result is written down.
   _Depends on: nothing._
 
+- [ ] **MCP-2. Short lists for agents.**
+  `task_list` and `note_search` give one page: 50 entries unless asked otherwise, 200 at most, newest notes first, finished tasks only when asked for; the reply says how many entries are left out and how to get the next page. So `note_search`'s reply changes from a bare list to an object, and `task_list` keeps its `tasks` list and gains these two, as its own ADR will set out.
+  Done when tests show a page at and over each limit, newest notes first, the count of left-out entries, the next page reached from a reply, and finished tasks only when asked for.
+  _Depends on: GRAPH-1._
+
+- [ ] **MCP-3. Send a note again safely.**
+  `note_add` takes an id of the caller's choice, so that repeating a call after a lost reply does not store the note twice; an id that belongs to another note is refused. It gets its own ADR first.
+  Done when a test sends the same note twice and finds it once, and another note under that id is refused.
+  _Depends on: MCP-2._
+
+- [ ] **MCP-4. Say at a claim how often the task failed before.**
+  The number only, never the texts, and a claim still stands if the number cannot be read; it gets its own ADR first. It needs the records of failed work with their texts, which are not merged yet (the record a reopen keeps is a different one).
+  Done when tests show the number at a claim of a task that failed before, whose reply holds no failure text, and a claim that stands when the number cannot be read.
+  _Depends on: MCP-3._
+
 - [ ] **DASH-1. Show the last notes and times of change on the dashboard.**
   Each task on the page shows what was last written on it, and its times of change, which the server
   already sends.
   Done when page tests cover a task with notes and one without, and the times.
   _Depends on: nothing._
 
-- [ ] **DASH-2. Decide how the dashboard shows who needs attention.**
+- [x] **DASH-2. Decide how the dashboard shows who needs attention.**
   Tasks that wait for a person, and holders who went quiet. Not decided: how the board knows either.
   Done when a design is accepted and its steps are added here.
   _Depends on: nothing._
@@ -268,3 +283,28 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   Its pages have only been fetched and compared as text.
   Done when the pages have been looked at in a browser and what was wrong is fixed or written down.
   _Depends on: nothing._
+
+- [ ] **DASH-4. Show old tasks under Stuck.**
+  A task that is open and unchanged for 3 days is shown there. Failed and done tasks are sorted by when they ended.
+  Done when page tests show an open task just under and at 3 days, and failed and done tasks in the order they ended.
+  _Depends on: nothing._
+
+- [ ] **DASH-5. Give questions their words.**
+  The skill and the description of `note_add` say what an agent writes when it needs a person. It is not released before DASH-6.
+  Done when a test finds the same words for a question in the skill and in the description of `note_add`.
+  _Depends on: DASH-2, MCP-4._
+
+- [ ] **DASH-6. Show tasks that wait for a person at the top of the page.**
+  Tasks that wait for a person are listed at the top of the page.
+  Done when page tests show a task that waits for a person at the top, and one that does not wait is not shown there.
+  _Depends on: DASH-2, DASH-4, DASH-5._
+
+- [ ] **DASH-7. Mark a holder who wrote nothing for 2 hours.**
+  A holder whose task had neither a change nor a note from them for 2 hours is marked on the page, unless the task waits for a person.
+  Done when page tests show a holder marked at 2 hours without a change or a note, and not marked just under or with an open question.
+  _Depends on: DASH-2, DASH-4._
+
+- [ ] **CMD-1. Commands for a person.**
+  List tasks, show one with its notes, and free a claim of the person's own machine or one whose time has run out; a claim that another machine still holds cannot be freed. Every command sends the machine's token once there are tokens, and the details come in its own ADR first.
+  Done when tests run each command against a real server, freeing another machine's live claim is refused, and each command sends the token.
+  _Depends on: SRV-2._

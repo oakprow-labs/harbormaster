@@ -387,3 +387,34 @@ fn a_bad_repo_name_that_is_there_can_be_changed_and_removed() {
     let list = said(&dir.run(&["list-repos", addr]));
     assert!(list.contains("no repo has a limit"), "{list}");
 }
+
+#[test]
+fn a_restore_refused_before_it_starts_shows_none_of_the_url() {
+    let dir = Dir::new("refused");
+    for (url, why) in [
+        ("turso://?authToken=MADEUP", "has no database path"),
+        (
+            "turso://./?password=MADEUP",
+            "names a directory, not a database file",
+        ),
+    ] {
+        let said = dir.fails(&["restore", "board.json", url], 1);
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_work_folder_or_lock_shows_no_password_of_its_path() {
+    let dir = Dir::new("links");
+    let work = dir.0.join("u:MADEUP@h.restoring");
+    let restore = ["restore", "board.json", "turso://u:MADEUP@h"];
+    std::os::unix::fs::symlink("elsewhere", &work).unwrap();
+    let said = dir.fails(&restore, 1);
+    assert!(said.contains("is a link or a file"), "{said}");
+    std::fs::remove_file(&work).unwrap();
+    std::fs::create_dir(&work).unwrap();
+    std::os::unix::fs::symlink("elsewhere", work.join("lock")).unwrap();
+    let said = dir.fails(&restore, 1);
+    assert!(said.contains("is a link; move it away first"), "{said}");
+}

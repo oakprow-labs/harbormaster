@@ -566,6 +566,17 @@ fn an_existing_file_is_not_overwritten() {
 }
 
 #[test]
+fn an_existing_file_is_refused_before_the_server_is_asked() {
+    let dir = Dir::new("exists-first");
+    let file = dir.file("board");
+    std::fs::write(&file, "mine").unwrap();
+    // Nothing can listen on port 0.
+    let error = fails(&["backup", "127.0.0.1:0", &file]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[test]
 fn a_file_that_comes_while_the_backup_runs_is_not_overwritten() {
     let dir = Dir::new("late");
     let file = dir.file("board");
@@ -879,6 +890,110 @@ fn a_new_turso_file_beside_an_old_log_is_refused() {
     }
 }
 
+/// The directory is somebody's own: without a path, `.restoring` is no name of a restore.
+#[test]
+fn a_database_url_without_a_path_is_refused_before_anything_is_cleared() {
+    let dir = Dir::new("no-path");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let theirs = dir.0.join(".restoring/board.db");
+    std::fs::create_dir(dir.0.join(".restoring")).unwrap();
+    std::fs::write(&theirs, "mine").unwrap();
+    for url in ["turso://", "sqlite://", "turso://?mvcc"] {
+        let out = Command::new(PROGRAM)
+            .current_dir(&dir.0)
+            .args(["restore", &file, url])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{url}: {}", said(&out));
+        assert!(
+            said(&out).contains("has no database path"),
+            "{url}: {}",
+            said(&out)
+        );
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{url}");
+    }
+}
+
+/// `./` with the ending of a restore is `./.restoring`, which is somebody's own here.
+#[test]
+fn a_database_url_that_names_a_directory_is_refused_before_anything_is_cleared() {
+    let dir = Dir::new("directory-path");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let theirs = dir.0.join(".restoring/board.db");
+    std::fs::create_dir(dir.0.join(".restoring")).unwrap();
+    std::fs::write(&theirs, "mine").unwrap();
+    for url in ["turso://./", "turso://./?mvcc", "sqlite://./", "turso://."] {
+        let out = Command::new(PROGRAM)
+            .current_dir(&dir.0)
+            .args(["restore", &file, url])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{url}: {}", said(&out));
+        assert!(
+            said(&out).contains("names a directory"),
+            "{url}: {}",
+            said(&out)
+        );
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{url}");
+    }
+}
+
+/// A restore clears its directory, so it must not follow a link to another one.
+#[cfg(unix)]
+#[test]
+fn a_restoring_link_is_refused_before_anything_is_cleared() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for kind in ["turso", "mvcc"] {
+        let db = Database::new(kind).unwrap();
+        let elsewhere = Dir::new("elsewhere");
+        let theirs = elsewhere.file("board.db");
+        std::fs::write(&theirs, "mine").unwrap();
+        let link = db.dir.file("crew.db.restoring");
+        std::os::unix::fs::symlink(&elsewhere.0, &link).unwrap();
+        let error = fails(&["restore", &file, &db.url]);
+        assert!(error.contains("is a link or a file"), "{kind}: {error}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{kind}");
+        assert_eq!(elsewhere.names(), ["board.db"], "{kind}");
+        assert!(Path::new(&link).is_symlink(), "{kind}");
+        assert!(!db.dir.0.join("crew.db").exists(), "{kind}");
+    }
+}
+
+/// Opening the lock must neither follow a link nor empty a file.
+#[cfg(unix)]
+#[test]
+fn a_link_named_lock_is_refused_and_no_file_is_emptied() {
+    let files = Dir::new("files");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    for kind in ["turso", "mvcc"] {
+        let db = Database::new(kind).unwrap();
+        let dir = db.dir.file("crew.db.restoring");
+        std::fs::create_dir(&dir).unwrap();
+        let lock = Path::new(&dir).join("lock");
+        let elsewhere = Dir::new("elsewhere");
+        let theirs = elsewhere.file("theirs");
+        std::fs::write(&theirs, "mine").unwrap();
+        for target in [theirs.clone(), elsewhere.file("nothing")] {
+            std::os::unix::fs::symlink(target, &lock).unwrap();
+            let error = fails(&["restore", &file, &db.url]);
+            assert!(error.contains("lock is a link"), "{kind}: {error}");
+            assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{kind}");
+            assert_eq!(elsewhere.names(), ["theirs"], "{kind}");
+            assert!(lock.is_symlink(), "{kind}");
+            assert!(!db.dir.0.join("crew.db").exists(), "{kind}");
+            std::fs::remove_file(&lock).unwrap();
+        }
+        std::fs::hard_link(&theirs, &lock).unwrap();
+        succeeds(&["restore", &file, &db.url]);
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{kind}");
+    }
+}
+
 /// A link to a database that is not there yet is a normal way to set one up (ADR 0084).
 #[cfg(unix)]
 #[test]
@@ -1156,6 +1271,40 @@ fn a_restore_into_memory_leaves_nothing_behind() {
     assert!(out.status.success(), "{}", said(&out));
     let told = String::from_utf8(out.stdout).unwrap();
     assert!(told.contains("3 tasks and 3 notes"), "{told}");
+    assert_eq!(dir.names(), ["board"]);
+}
+
+#[test]
+fn a_restore_into_an_existing_database_leaves_no_wal() {
+    let dir = Dir::new("wal");
+    let file = dir.file("board");
+    let board = large_board(3);
+    write(&file, &board);
+    let database = Database::new("turso").unwrap();
+    let path = database.file().unwrap();
+    run(async {
+        let db = connect(&database.url).await.unwrap();
+        db.migrate().await.unwrap();
+    });
+    let wal = format!("{}-wal", path.display());
+    let wal_size = || std::fs::metadata(&wal).map_or(0, |m| m.len());
+    assert!(wal_size() > 0, "the WAL should have grown");
+    succeeds(&["restore", &file, &database.url]);
+    assert_eq!(wal_size(), 0);
+    assert_eq!(without_versions(database.board()), board);
+}
+
+#[test]
+fn a_restore_into_memory_creates_no_file() {
+    let dir = Dir::new("memory-file");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let out = Command::new(PROGRAM)
+        .current_dir(&dir.0)
+        .args(["restore", &file, "turso://:memory:"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
     assert_eq!(dir.names(), ["board"]);
 }
 

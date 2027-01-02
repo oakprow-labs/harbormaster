@@ -27,11 +27,16 @@ pub const SILENCE: Duration = Duration::from_secs(60);
 /// `file` is a good backup wherever this stops.
 pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
     let order = "harbormaster backup <127.0.0.1:port> <new-file>";
-    let done = back_up(addr, file).await;
+    let done = backup_publishing(addr, file, publish).await;
     done.map_err(|e| with_order(e, file, order))
 }
 
-async fn back_up(addr: &str, file: &Path) -> Result<(), Failure> {
+/// [`backup`], with the step that gives the file its name, so that a test can make it fail.
+async fn backup_publishing(
+    addr: &str,
+    file: &Path,
+    publish: impl FnOnce(&Path, &Path) -> Result<(), Failure>,
+) -> Result<(), Failure> {
     if file.symlink_metadata().is_ok() {
         return Err(exists(file));
     }
@@ -44,19 +49,20 @@ async fn back_up(addr: &str, file: &Path) -> Result<(), Failure> {
         ),
         _ => cannot_write(&partial, &e),
     })?;
-    let result: Result<_, Failure> = async {
+    let checked: Result<_, Failure> = async {
         fetch(addr, &mut out, &partial).await?;
         out.sync_all().map_err(|e| cannot_write(&partial, &e))?;
-        let board = check(&partial)?;
-        publish(&partial, file)?;
-        Ok(board)
+        check(&partial)
     }
     .await;
     drop(out);
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    let board = result?.snapshot;
+    let board = checked
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&partial);
+        })?
+        .snapshot;
+    // `publish` removes the partial itself. After it, the name may belong to another backup.
+    publish(&partial, file)?;
     say(&format!("backed up {} to {}", size(&board), name(file)));
     Ok(())
 }
@@ -114,6 +120,9 @@ async fn restore_to_turso_file(
     url: &str,
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
+    if target.path.is_empty() {
+        return Err("the database URL has no database path".into());
+    }
     let link = Path::new(target.path);
     let database = &behind_links(link);
     let Ok(there) = fs::metadata(database) else {
@@ -129,6 +138,9 @@ async fn restore_to_turso_file(
         finish(&built)?;
         return publish(&built, database);
     };
+    if there.is_dir() {
+        return Err("the database URL names a directory, not a database file".into());
+    }
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",
@@ -227,7 +239,19 @@ impl Building {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(cannot(e).into()),
             _ => {}
         }
-        let lock = File::create(dir.join("lock")).map_err(cannot)?;
+        if !fs::symlink_metadata(&dir).map_err(cannot)?.is_dir() {
+            let dir = name(&dir);
+            return Err(format!("{dir} is a link or a file; move it away first").into());
+        }
+        let lock = dir.join("lock");
+        // Opening follows a link, and would make a file where it leads to none.
+        if lock.is_symlink() {
+            let lock = name(&lock);
+            return Err(format!("{lock} is a link; move it away first").into());
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        let lock = options.open(lock).map_err(cannot)?;
         Self::with_lock(path, lock)
     }
 
@@ -465,8 +489,16 @@ fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
         Ok(()) => {
             let _ = fs::remove_file(partial);
         }
-        Err(_) if file.symlink_metadata().is_ok() => return Err(exists(file)),
-        Err(_) => fs::rename(partial, file).map_err(|e| cannot_write(file, &e))?,
+        Err(_) if file.symlink_metadata().is_ok() => {
+            let _ = fs::remove_file(partial);
+            return Err(exists(file));
+        }
+        Err(_) => {
+            if let Err(e) = fs::rename(partial, file) {
+                let _ = fs::remove_file(partial);
+                return Err(cannot_write(file, &e).into());
+            }
+        }
     }
     #[cfg(unix)]
     {
@@ -553,6 +585,43 @@ mod tests {
         }
     }
 
+    /// Once `publish` has run, the name of the partial may belong to another backup.
+    #[tokio::test]
+    async fn a_failed_publish_leaves_the_partial_name_alone() {
+        use tokio::io::BufReader;
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("hm_publish_fails_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("board");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            socket.read_line(&mut String::new()).await.unwrap();
+            for line in backup::lines(&Snapshot::default(), 5) {
+                socket.write_all(line.unwrap().as_bytes()).await.unwrap();
+            }
+        });
+
+        let result = backup_publishing(&addr, &file, |partial, _| {
+            fs::remove_file(partial).unwrap();
+            fs::write(partial, "another backup").unwrap();
+            Err("cannot publish".into())
+        })
+        .await;
+        server.await.unwrap();
+
+        assert_eq!(result.unwrap_err().to_string(), "cannot publish");
+        assert_eq!(
+            fs::read(with_ending(&file, ".partial")).unwrap(),
+            b"another backup"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A restore can open the lock file just before the one that has it ends and removes it.
     #[cfg(unix)]
     #[test]
@@ -574,5 +643,39 @@ mod tests {
         assert_eq!(fs::read(next.file()).unwrap(), b"mine");
         drop(next);
         fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn finish_refuses_a_log_with_rows() {
+        let dir = std::env::temp_dir().join(format!("hm_finish_log_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let built = dir.join("board.db");
+        for log in [with_ending(&built, "-wal"), built.with_extension("db-log")] {
+            let _ = fs::remove_file(&log);
+            fs::write(&built, "db").unwrap();
+            fs::write(&log, "x").unwrap();
+            let error = finish(&built).unwrap_err().to_string();
+            assert!(
+                error.contains("still has rows after a checkpoint"),
+                "{}: {error}",
+                log.display()
+            );
+            assert!(error.contains(&log.display().to_string()), "{error}");
+            fs::remove_file(&log).unwrap();
+        }
+        for log in [with_ending(&built, "-wal"), built.with_extension("db-log")] {
+            fs::write(&log, "").unwrap();
+        }
+        finish(&built).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finish_refuses_a_missing_database_file() {
+        let path = std::env::temp_dir().join(format!("hm_finish_missing_{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let error = finish(&path).unwrap_err().to_string();
+        assert!(error.contains("cannot write"), "{error}");
     }
 }

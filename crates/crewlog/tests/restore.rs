@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crewlog::{
-    Error, Link, NewTask, Note, PgStore, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task,
+    Error, Link, NewTask, Note, PgStore, RepoLimit, SCHEMA_NUMBER, Snapshot, Store, Task, TaskEnd,
 };
 
 mod place;
@@ -472,6 +472,25 @@ async fn an_empty_database_from_a_newer_version_is_refused() {
             place.name()
         );
         assert_eq!(s.count_notes().await.unwrap(), 0, "{}", place.name());
+    }
+}
+
+#[tokio::test]
+async fn records_of_ended_tasks_come_back_in_order() {
+    let mut board = Snapshot::default();
+    board.task_ends.extend([
+        TaskEnd::new("t", 10, "failed"),
+        TaskEnd::new("t", 2, "cancelled"),
+        TaskEnd::new("a", 11, "failed"),
+    ]);
+    let mut expected = board.clone();
+    expected
+        .task_ends
+        .sort_by(|a, b| (&a.task, a.version).cmp(&(&b.task, b.version)));
+    for place in Place::all("ends_order") {
+        let s = place.store().await;
+        s.restore(&board, NOW).await.unwrap();
+        assert_eq!(s.snapshot().await.unwrap(), expected, "{}", place.name());
     }
 }
 
