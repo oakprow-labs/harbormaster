@@ -255,7 +255,7 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
 
 - [ ] **MCP-2. Short lists for agents.**
   `task_list` and `note_search` give one page: 50 entries unless asked otherwise, 200 at most, newest notes first, finished tasks only when asked for. The reply says how many entries are left out and how to get the next page, so its form changes from a bare list to an object. It gets its own ADR first.
-  Done when tests show a page at and over each limit, the next page reached from a reply, and finished tasks only when asked for.
+  Done when tests show a page at and over each limit, newest notes first, the count of left-out entries, the next page reached from a reply, and finished tasks only when asked for.
   _Depends on: GRAPH-1._
 
 - [ ] **MCP-3. Send a note again safely.**
@@ -264,7 +264,7 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   _Depends on: MCP-2._
 
 - [ ] **MCP-4. Say at a claim how often the task failed before.**
-  The number only, never the texts, and a claim still stands if the number cannot be read. It needs the records of failed work, which are not merged yet. It gets its own ADR first.
+  The number only, never the texts, and a claim still stands if the number cannot be read. It needs the records of failed work with their texts, which are not merged yet; the record a reopen keeps is a different one. It gets its own ADR first.
   Done when tests show the number at a claim of a task that failed before, and a claim that stands when the number cannot be read.
   _Depends on: MCP-3._
 
@@ -295,10 +295,12 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   _Depends on: DASH-2, MCP-4._
 
 - [ ] **DASH-6. Show tasks that wait for a person at the top of the page.**
+  Tasks that wait for a person are listed at the top of the page.
   Done when page tests show a task that waits for a person at the top, and one that does not wait is not shown there.
   _Depends on: DASH-2, DASH-4, DASH-5._
 
 - [ ] **DASH-7. Mark a holder who wrote nothing for 2 hours.**
+  A holder with no note for 2 hours is marked on the page.
   Done when page tests show a holder marked at 2 hours without a note, and not marked just under.
   _Depends on: DASH-2, DASH-4._
 
