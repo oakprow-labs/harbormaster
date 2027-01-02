@@ -285,6 +285,8 @@ Copying all three after a clean stop does no harm. To restore, stop the server, 
 
 Stop the sessions and every `harbormaster-mcp`, take a backup while the server still runs (section 5), stop the server, install the new binaries everywhere, start the server, then the sessions. The [release notes](release-0.2.0-alpha.3.md) list what breaks. A backup from before the upgrade is the only way back: `0.2.0-alpha.2` refuses the upgraded database. To go back, follow the release notes, not "Restore" alone. A server up to `0.2.0-alpha.1` cannot give a backup file: use "Postgres dumps", or stop it and copy the "Turso files". The server updates the schema on start.
 
+On Postgres, a version after `0.2.0-alpha.3` also builds an index on the notes at its first start. Its account must own the `notes` table for that, as it does with the setup of section 1, or the server does not start. Writes wait while the index is built.
+
 A session that says "t1 has a brief that this client cannot show; upgrade harbormaster-mcp" still runs a `harbormaster-mcp` from before briefs. Install the new one and restart that session ([ADR 0078](adr/0078-a-brief-goes-only-to-a-client-that-shows-it.md)).
 
 Copy the new skill to every project as well (section 3). With the old one, sessions use names without a machine, which `task_claim` and `task_create` refuse. Do not copy it before the new `harbormaster-mcp` is there: an old one ignores `about` and puts the note on no task.
