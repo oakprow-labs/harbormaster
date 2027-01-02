@@ -300,8 +300,8 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   _Depends on: DASH-2, DASH-4, DASH-5._
 
 - [ ] **DASH-7. Mark a holder who wrote nothing for 2 hours.**
-  A holder with no note for 2 hours is marked on the page.
-  Done when page tests show a holder marked at 2 hours without a note, and not marked just under.
+  A holder whose task had neither a change nor a note from them for 2 hours is marked on the page, unless the task waits for a person.
+  Done when page tests show a holder marked at 2 hours without a change or a note, and not marked just under or with an open question.
   _Depends on: DASH-2, DASH-4._
 
 - [ ] **CMD-1. Commands for a person.**
