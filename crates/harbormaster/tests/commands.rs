@@ -164,8 +164,17 @@ struct Server {
 
 impl Server {
     fn start(url: &str) -> Self {
-        let mut child = Command::new(PROGRAM)
-            .args([url, "127.0.0.1:0"])
+        Self::start_on(url, "127.0.0.1:0", None)
+    }
+
+    /// `allow` is `HARBORMASTER_ALLOW`, which is otherwise left as the tests were given it.
+    fn start_on(url: &str, addr: &str, allow: Option<&str>) -> Self {
+        let mut command = Command::new(PROGRAM);
+        if let Some(list) = allow {
+            command.env("HARBORMASTER_ALLOW", list);
+        }
+        let mut child = command
+            .args([url, addr])
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -2013,4 +2022,41 @@ fn a_list_that_cannot_be_written_is_an_error() {
     drop(unread.stdout.take());
     let out = unread.wait_with_output().unwrap();
     assert!(out.status.success(), "as with `| head`: {}", said(&out));
+}
+
+/// docs/RUNBOOK.md section 2 allows the IPv6 equivalent of a private address, and the
+/// commands talk to the running server (docs/USAGE.md).
+#[test]
+fn the_commands_reach_a_server_on_ipv6_loopback() {
+    let database = Database::new("turso").unwrap();
+    let server = Server::start_on(&database.url, "[::1]:0", None);
+    assert!(server.addr.starts_with("[::1]:"), "{}", server.addr);
+    succeeds(&["set-repo-limit", &server.addr, "web", "2"]);
+    let out = harbormaster(&["list-repos", &server.addr]);
+    let listed = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(listed, "web limit 2 claimed 0\n", "{}", said(&out));
+    succeeds(&["backup", &server.addr, &database.dir.file("board.backup")]);
+}
+
+/// `HARBORMASTER_ALLOW` names who may connect (docs/USAGE.md), and a peer that is not named
+/// is closed with no reply (docs/RUNBOOK.md section 2). Both lists have an IPv4 entry, so
+/// neither is empty if the IPv6 entry is lost.
+#[test]
+fn the_binary_serves_an_ipv6_peer_only_if_an_allowlist_entry_names_it() {
+    let database = Database::new("turso").unwrap();
+    let count = json!({"op": "count_notes"});
+    let named = Server::start_on(&database.url, "[::1]:0", Some("127.0.0.0/8,::1/128"));
+    assert_eq!(Conn::open(&named.addr).ask(&count), json!({"count": 0}));
+    drop(named);
+
+    let unnamed = Server::start_on(&database.url, "[::1]:0", Some("127.0.0.0/8"));
+    let mut peer = Conn::open(&unnamed.addr).0.into_inner();
+    // The server may have closed the connection before the request is sent.
+    let _ = peer.write_all(format!("{count}\n").as_bytes());
+    let mut got = Vec::new();
+    if let Err(e) = peer.read_to_end(&mut got) {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        assert!(!matches!(e.kind(), TimedOut | WouldBlock), "left open: {e}");
+    }
+    assert_eq!(String::from_utf8_lossy(&got), "");
 }
