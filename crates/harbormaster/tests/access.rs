@@ -152,12 +152,13 @@ async fn a_peer_outside_the_allowlist_is_dropped_and_one_inside_is_served() {
         .await
         .unwrap();
     let addr = server.local_addr();
-    tokio::spawn(server.serve());
+    let serving = tokio::spawn(server.serve());
     assert_eq!(
         first_reply(addr).await,
         None,
         "loopback is not on this list"
     );
+    assert!(!serving.is_finished(), "a refused peer ended the server");
 
     let inside = Access::default().allow("127.0.0.0/8").unwrap();
     let server = Server::bind_with("127.0.0.1:0", queue().await, inside)
@@ -235,4 +236,82 @@ fn the_binary_refuses_a_bad_allowlist_and_a_mesh_bind_without_one() {
     let (said, status) = run_binary("127.0.0.1:0", Some("127.0.0.0/8, 10.0.0.0/8"));
     assert!(said.contains("listening"), "{said:?}");
     assert!(status.is_none(), "{status:?}, {said:?}");
+}
+
+/// The eight ranges of docs/RUNBOOK.md section 2: the range, and the range one bit wider.
+const RANGES: [(&str, &str); 8] = [
+    ("127.0.0.0/8", "126.0.0.0/7"),
+    ("10.0.0.0/8", "10.0.0.0/7"),
+    ("172.16.0.0/12", "172.0.0.0/11"),
+    ("192.168.0.0/16", "192.168.0.0/15"),
+    ("100.64.0.0/10", "100.0.0.0/9"),
+    ("::1/128", "::/127"),
+    ("fc00::/7", "fc00::/6"),
+    ("fe80::/10", "fe80::/9"),
+];
+
+#[test]
+fn each_private_range_is_allowed_whole_and_refused_one_bit_wider() {
+    for (range, wider) in RANGES {
+        assert!(Access::default().allow(range).is_ok(), "{range}");
+        assert!(Access::default().allow(wider).is_err(), "{wider}");
+    }
+}
+
+/// With an empty allowlist a bind is refused before any socket is made, and the reason tells
+/// whether the address counts as private.
+async fn refusal(ip: &str) -> String {
+    let addr = std::net::SocketAddr::new(self::ip(ip), 0).to_string();
+    let e = Server::bind_with(&addr, queue().await, Access::default())
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(matches!(e, Error::Config(_)), "{addr}: {e:?}");
+    e.to_string()
+}
+
+#[tokio::test]
+async fn a_bind_tells_each_private_range_from_the_addresses_beside_it() {
+    // The first and last address of each range that is not loopback.
+    for inside in [
+        "10.0.0.0",
+        "10.255.255.255",
+        "172.16.0.0",
+        "172.31.255.255",
+        "192.168.0.0",
+        "192.168.255.255",
+        "100.64.0.0",
+        "100.127.255.255",
+        "fc00::",
+        "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "fe80::",
+        "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    ] {
+        let said = refusal(inside).await;
+        assert!(said.contains("name the peers"), "{inside}: {said}");
+    }
+    // The addresses just before and after each range.
+    for outside in [
+        "126.255.255.255",
+        "128.0.0.0",
+        "9.255.255.255",
+        "11.0.0.0",
+        "172.15.255.255",
+        "172.32.0.0",
+        "192.167.255.255",
+        "192.169.0.0",
+        "100.63.255.255",
+        "100.128.0.0",
+        "::2",
+        "fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "fe00::",
+        "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "fec0::",
+    ] {
+        let said = refusal(outside).await;
+        assert!(
+            said.contains("not a loopback or private"),
+            "{outside}: {said}"
+        );
+    }
 }

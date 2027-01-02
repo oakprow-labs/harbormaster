@@ -1,6 +1,6 @@
 mod hang;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -36,6 +36,30 @@ fn wal_size(db: &str) -> u64 {
     std::fs::metadata(format!("{db}-wal"))
         .map(|m| m.len())
         .unwrap_or(0)
+}
+
+/// A connection that gives up on a server that takes or says nothing for a minute.
+struct Client {
+    writer: std::net::TcpStream,
+    reader: BufReader<std::net::TcpStream>,
+}
+
+impl Client {
+    fn connect(addr: &str) -> Self {
+        let writer = std::net::TcpStream::connect(addr).unwrap();
+        let limit = Some(Duration::from_secs(60));
+        writer.set_read_timeout(limit).unwrap();
+        writer.set_write_timeout(limit).unwrap();
+        let reader = BufReader::new(writer.try_clone().unwrap());
+        Self { writer, reader }
+    }
+
+    fn ask(&mut self, request: &str) -> serde_json::Value {
+        writeln!(self.writer, "{request}").unwrap();
+        let mut reply = String::new();
+        self.reader.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    }
 }
 
 mod shutdown {
@@ -586,6 +610,97 @@ async fn the_server_checkpoints_its_turso_wal_on_a_schedule() {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
     let _ = std::fs::remove_file(std::path::Path::new(&p).with_extension("db-log"));
+}
+
+/// docs/USAGE.md, "Run the server": writes alone do not make the log grow for long, as Turso
+/// also checkpoints on its own when it reaches about 4 MB. The schedule is set out of reach.
+#[test]
+fn writes_alone_do_not_grow_the_log_for_long() {
+    for mode in ["", "?mvcc"] {
+        let name = format!("harbormaster-grow-{}-{}", std::process::id(), mode.len());
+        let path = std::env::temp_dir().join(format!("{name}.db"));
+        let p = path.to_str().unwrap().to_owned();
+        let log = if mode.is_empty() {
+            format!("{p}-wal").into()
+        } else {
+            path.with_extension("db-log")
+        };
+        let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+            .args([&format!("turso://{p}{mode}"), "127.0.0.1:0"])
+            .env("HARBORMASTER_CHECKPOINT_SECS", "3600")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let server = Server(child);
+        let line = listening_line(&mut stderr);
+        assert!(line.contains("listening"), "{line}");
+        let mut client = Client::connect(line.trim().rsplit(' ').next().unwrap());
+
+        let body = "x".repeat(512 << 10);
+        let mut peak = 0;
+        // 16 MiB of notes: twice the limit.
+        for i in 0..32 {
+            let req = json!({"op":"insert_note","id":format!("n{i}"),"ts":i,"author":"a","kind":"k","body":body});
+            assert_eq!(client.ask(&req.to_string()), json!({"ok": true}));
+            let size = std::fs::metadata(&log).map_or(0, |m| m.len());
+            assert!(size <= 8 << 20, "{mode}: {size} bytes after note {i}");
+            peak = peak.max(size);
+        }
+        // Otherwise the file that was looked at is not the log.
+        assert!(peak > 1 << 20, "{mode}: the log only reached {peak} bytes");
+
+        drop(server);
+        for suffix in ["db", "db-wal", "db-shm", "db-log"] {
+            let _ = std::fs::remove_file(path.with_extension(suffix));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn peak_memory_kib(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+    line.unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// The server keeps at most 1 MiB of a request line (`read_line` in `server.rs`), and
+/// SECURITY.md counts memory far beyond the size of a request as in scope. Only Linux tells
+/// the peak memory of a process this way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_very_long_request_line_is_not_kept_in_memory() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args(["turso://:memory:", "127.0.0.1:0"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let _guard = Server(child);
+    let line = listening_line(&mut stderr);
+    assert!(line.contains("listening"), "{line}");
+    let mut client = Client::connect(line.trim().rsplit(' ').next().unwrap());
+    let count = r#"{"op":"count_notes"}"#;
+    assert_eq!(client.ask(count), json!({"count": 0}));
+
+    let before = peak_memory_kib(pid);
+    let chunk = [b'a'; 64 << 10];
+    for _ in 0..1024 {
+        client.writer.write_all(&chunk).unwrap();
+    }
+    let error = client.ask("");
+    let said = error["error"].as_str().unwrap();
+    assert!(said.contains("line too long"), "{error}");
+    assert_eq!(client.ask(count), json!({"count": 0}));
+    let grown = peak_memory_kib(pid).saturating_sub(before);
+    // Half of the 64 MiB that were sent.
+    assert!(grown < 32 << 10, "the peak grew by {grown} KiB");
 }
 
 /// The commands under "Start the server" in docs/WINDOWS.md, with any free port and the

@@ -49,6 +49,7 @@ contract!(
     recent_notes_are_newest_first_and_filter_by_author_and_kind,
     recent_notes_cut_a_long_author_and_kind,
     recent_notes_limit_defaults_to_20_and_is_at_most_200,
+    last_notes_are_one_per_task_newest_first,
     recent_notes_of_one_second_are_in_the_byte_order_of_their_ids,
     a_listed_note_has_the_start_of_its_body_and_its_length,
     a_filter_with_u0000_is_refused,

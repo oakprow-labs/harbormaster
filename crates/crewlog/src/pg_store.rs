@@ -14,7 +14,7 @@ use crate::db::may_hold_password;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter,
-    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, indexes, links,
     numbered_placeholders,
 };
 
@@ -496,14 +496,14 @@ impl PgStore {
         }
     }
 
-    /// Also for a database that has the number already: the index is no step (ADR 0151).
-    async fn add_index(&self) -> Result<(), Error> {
+    /// Also for a database that has the number already: an index is no step (ADR 0151).
+    async fn add_indexes(&self) -> Result<(), Error> {
         if self.holding.load(Ordering::SeqCst) {
             let mut holder = self.holder.lock().await;
-            add_index(self.locked(&mut holder).await?).await
+            add_indexes(self.locked(&mut holder).await?).await
         } else {
             let mut conn = self.pool.acquire().await.map_err(backend)?;
-            add_index(&mut conn).await
+            add_indexes(&mut conn).await
         }
     }
 
@@ -771,20 +771,48 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
     end(tx, done).await
 }
 
-async fn add_index(conn: &mut PgConnection) -> Result<(), Error> {
-    let there: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM pg_indexes
-         WHERE schemaname = current_schema() AND indexname = 'tasks_unfinished'",
+/// The index finds the last note of each task. It has only the starts of the two ids, so
+/// the order names the start and then the whole id, which is the same order.
+fn last_notes_sql() -> String {
+    format!(
+        "SELECT n.id, n.ts, left(n.author, {NOTE_START_CHARS}), left(n.kind, {NOTE_START_CHARS}),
+         n.task, n.received_at, left(n.body, {NOTE_START_CHARS}), octet_length(n.body)::bigint
+         FROM tasks t
+         CROSS JOIN LATERAL (
+             SELECT l.id, l.ts, l.author, l.kind, l.task, l.received_at, l.body
+             FROM notes l
+             WHERE left(l.task, 256) = left(t.id, 256) AND l.task = t.id
+             ORDER BY l.ts DESC, left(l.id, 256) COLLATE \"C\" DESC, l.id COLLATE \"C\" DESC
+             LIMIT 1
+         ) n
+         ORDER BY n.ts DESC, n.id COLLATE \"C\" DESC"
     )
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(backend)?;
-    if there.is_some() {
-        return Ok(());
+}
+
+async fn add_indexes(conn: &mut PgConnection) -> Result<(), Error> {
+    // An entry has room for two ids of 1,024 bytes, but the id of an old task or note can be
+    // longer, so it has only the start of each.
+    let last_note = "left(task, 256), ts DESC, left(id, 256) COLLATE \"C\" DESC";
+    for (table, name, sql) in indexes(last_note) {
+        if !table_exists(conn, table).await? {
+            continue;
+        }
+        let there: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM pg_indexes
+             WHERE schemaname = current_schema() AND indexname = $1",
+        )
+        .bind(name)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(backend)?;
+        if there.is_some() {
+            continue;
+        }
+        let mut tx = begin_locked(conn).await?;
+        let done = execute(&mut tx, sql).await;
+        end(tx, done).await?;
     }
-    let mut tx = begin_locked(conn).await?;
-    let done = execute(&mut tx, UNFINISHED_INDEX.into()).await;
-    end(tx, done).await
+    Ok(())
 }
 
 async fn upgrade_in(tx: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
@@ -987,7 +1015,7 @@ type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArgume
 impl Store for PgStore {
     async fn migrate(&self) -> Result<(), Error> {
         self.upgrade(&STEPS).await?;
-        self.add_index().await
+        self.add_indexes().await
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
@@ -1438,6 +1466,11 @@ impl Store for PgStore {
         }
         read_all(query.bind(limit), &self.pool, summary).await
     }
+
+    async fn list_last_notes(&self) -> Result<Vec<NoteSummary>, Error> {
+        let query = sqlx::query(AssertSqlSafe(last_notes_sql()));
+        read_all(query, &self.pool, summary).await
+    }
 }
 
 #[cfg(test)]
@@ -1448,6 +1481,45 @@ mod tests {
     use sqlx::error::{DatabaseError, ErrorKind};
 
     use super::*;
+
+    /// Without the index it would read every note of the board.
+    #[tokio::test]
+    async fn the_last_notes_are_found_in_the_index() {
+        let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+            assert!(
+                std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+                "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+            );
+            eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+            return;
+        };
+        let schema = format!("last_notes_plan_{}", std::process::id());
+        let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+        s.migrate().await.unwrap();
+        for sql in [
+            "INSERT INTO tasks (id, title, state, version)
+             SELECT 't' || i, 'x', 'open', 0 FROM generate_series(0, 9) i",
+            "INSERT INTO notes (id, ts, author, kind, body, task)
+             SELECT 'n' || i, i, 'ann', 'k', repeat('b', 1000), 't' || i % 10
+             FROM generate_series(1, 5000) i",
+            "ANALYZE tasks, notes",
+        ] {
+            sqlx::query(sql).execute(&s.pool).await.unwrap();
+        }
+        let sql = AssertSqlSafe(format!("EXPLAIN {}", last_notes_sql()));
+        let plan: Vec<String> = sqlx::query_scalar(sql).fetch_all(&s.pool).await.unwrap();
+        let plan = plan.join("\n");
+        let drop = AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE"));
+        sqlx::query(drop).execute(&s.pool).await.unwrap();
+        assert!(plan.contains("using notes_last_by_task on notes"), "{plan}");
+        assert!(!plan.contains("Seq Scan on notes"), "{plan}");
+        // The index gives the order, so only entries of one second with the same start of
+        // their ids are sorted by the whole id.
+        let (_, below) = plan.split_once("->  Limit").expect("a Limit in the plan");
+        assert!(!below.contains("->  Sort "), "{plan}");
+        let presorted = below.lines().find(|l| l.contains("Presorted Key:"));
+        assert!(presorted.is_none_or(|l| l.contains("l.id, 256")), "{plan}");
+    }
 
     #[test]
     fn an_at_sign_after_any_end_of_the_host_part_is_late() {

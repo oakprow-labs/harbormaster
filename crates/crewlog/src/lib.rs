@@ -77,7 +77,8 @@ pub const MAX_LEASE_SECS: i64 = 28_800;
 pub const DEFAULT_RECENT_NOTES_LIMIT: i64 = 20;
 /// The most notes `list_recent_notes` returns at once.
 pub const MAX_RECENT_NOTES_LIMIT: i64 = 200;
-/// How many characters of each body, author and kind `list_recent_notes` returns.
+/// How many characters of each body, author and kind `list_recent_notes` and
+/// `list_last_notes` return.
 pub const NOTE_START_CHARS: usize = 200;
 
 /// The second at which a lease of `ttl` seconds taken at `now` ends.
@@ -249,6 +250,24 @@ pub(crate) fn recent_notes<'a>(
 /// or Turso does not use the index, and reads every task that has ever ended.
 pub(crate) const UNFINISHED_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_unfinished
      ON tasks (repo) WHERE state NOT IN ('done', 'failed', 'cancelled')";
+
+/// The indexes `migrate` makes where they are missing. None is a schema step (ADR 0151).
+/// Each comes with its table: a database that has the number is left as it is, also if a
+/// table is missing. `last_note` is what the one of the notes is by: the task, and then its
+/// last note first.
+pub(crate) fn indexes(last_note: &str) -> [(&'static str, &'static str, String); 2] {
+    [
+        ("tasks", "tasks_unfinished", UNFINISHED_INDEX.to_owned()),
+        (
+            "notes",
+            "notes_last_by_task",
+            format!(
+                "CREATE INDEX IF NOT EXISTS notes_last_by_task
+                 ON notes ({last_note}) WHERE task IS NOT NULL"
+            ),
+        ),
+    ]
+}
 
 /// Whether the task that a statement inserts is in a repo that is new beside others: one
 /// that [`Store::list_repos`] did not give, while it gave another. For a `RETURNING`, where a
