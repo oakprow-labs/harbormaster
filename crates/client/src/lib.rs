@@ -7,12 +7,14 @@
 
 use std::net::SocketAddr;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::timeout;
 
 /// What can go wrong talking to the server.
 #[derive(Debug)]
@@ -41,6 +43,17 @@ pub enum Error {
         /// The limit in bytes.
         limit: usize,
     },
+    /// The connection was not made, or a call did not finish, within the limit
+    /// set with [`Client::connect_with_limit`] or [`Client::set_call_limit`].
+    /// After a call, the connection is unusable. The server may have done what was
+    /// asked, or may still do it, so look at the board before repeating a write.
+    TimedOut {
+        /// The limit that ran out.
+        limit: Duration,
+        /// False if the connection was not made: nothing was sent. True for every
+        /// call, also for one that only reads.
+        may_have_changed: bool,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -54,6 +67,20 @@ impl std::fmt::Display for Error {
             Self::ReplyTooLarge { limit } => {
                 write!(f, "the reply is over the limit of {limit} bytes")
             }
+            Self::TimedOut {
+                limit,
+                may_have_changed: false,
+            } => write!(
+                f,
+                "no connection within {limit:?}; nothing was sent, so nothing changed"
+            ),
+            Self::TimedOut {
+                limit,
+                may_have_changed: true,
+            } => write!(
+                f,
+                "no answer within {limit:?}; the request may have reached the server, so a change may have happened: connect again and look before repeating it"
+            ),
         }
     }
 }
@@ -261,18 +288,46 @@ pub struct Client {
     writer: OwnedWriteHalf,
     awaiting_reply: bool,
     reply_limit: Option<usize>,
+    call_limit: Option<Duration>,
     shows_briefs: bool,
 }
 
 impl Client {
-    /// Connects to the server at `addr`.
+    /// Connects to the server at `addr`, with no limit on the time it takes.
     pub async fn connect(addr: SocketAddr) -> Result<Self, Error> {
-        let (r, w) = TcpStream::connect(addr).await?.into_split();
+        Self::connect_with_limit(addr, None).await
+    }
+
+    /// Connects to the server at `addr`, waiting at most `limit`; `None` is no
+    /// limit. A connection that is not made in time is [`Error::TimedOut`]. The
+    /// calls have a limit of their own: [`set_call_limit`](Self::set_call_limit).
+    ///
+    /// A limit of zero is allowed and is not `None`. The connection is still tried,
+    /// and it may be made or be [`Error::TimedOut`].
+    ///
+    /// # Panics
+    ///
+    /// With a limit, if the tokio runtime has no timers (`enable_time`).
+    pub async fn connect_with_limit(
+        addr: SocketAddr,
+        limit: Option<Duration>,
+    ) -> Result<Self, Error> {
+        let stream = match limit {
+            Some(limit) => timeout(limit, TcpStream::connect(addr))
+                .await
+                .map_err(|_| Error::TimedOut {
+                    limit,
+                    may_have_changed: false,
+                })??,
+            None => TcpStream::connect(addr).await?,
+        };
+        let (r, w) = stream.into_split();
         Ok(Self {
             reader: BufReader::new(r),
             writer: w,
             awaiting_reply: false,
             reply_limit: None,
+            call_limit: None,
             shows_briefs: false,
         })
     }
@@ -282,6 +337,25 @@ impl Client {
     /// [`Error::ReplyTooLarge`].
     pub fn set_reply_limit(&mut self, limit: Option<usize>) {
         self.reply_limit = limit;
+    }
+
+    /// Sets the longest each later call may take, from sending its request until
+    /// its whole reply is read; `None`, the default, is no limit. A call that runs
+    /// over is [`Error::TimedOut`], and nothing is sent again.
+    ///
+    /// The limit also ends a healthy call that is slow, such as a long list or a
+    /// write that waits for others, so leave room for those.
+    ///
+    /// A limit of zero is allowed and is not `None`. A call still sends its request,
+    /// or the start of a long one, and may succeed or be [`Error::TimedOut`]; the
+    /// server may do what was asked either way.
+    ///
+    /// # Panics
+    ///
+    /// With a limit, the calls panic if the tokio runtime has no timers
+    /// (`enable_time`).
+    pub fn set_call_limit(&mut self, limit: Option<Duration>) {
+        self.call_limit = limit;
     }
 
     /// Says that this program shows a task's [`brief`](Task::brief) to whoever does the
@@ -323,10 +397,22 @@ impl Client {
             return Err(Error::Interrupted);
         }
         self.awaiting_reply = true;
-        let mut line = request.to_string();
-        line.push('\n');
-        self.writer.write_all(line.as_bytes()).await?;
-        let reply = self.read_reply().await?;
+        let limit = self.call_limit;
+        let exchange = async {
+            let mut line = request.to_string();
+            line.push('\n');
+            self.writer.write_all(line.as_bytes()).await?;
+            self.read_reply().await
+        };
+        let reply = match limit {
+            Some(limit) => timeout(limit, exchange)
+                .await
+                .map_err(|_| Error::TimedOut {
+                    limit,
+                    may_have_changed: true,
+                })?,
+            None => exchange.await,
+        }?;
         self.awaiting_reply = false;
         let value: Value =
             serde_json::from_str(&reply).map_err(|e| Error::Protocol(e.to_string()))?;
