@@ -516,6 +516,27 @@ mod contents {
         assert!(page.contains(cell), "{page}");
     }
 
+    /// These stand next to characters of which a title that says "(no title)" is made.
+    #[tokio::test]
+    async fn a_title_of_one_marked_character_keeps_its_mark() {
+        for title in [
+            "\u{200b}",
+            "\u{200e}",
+            "\u{2064}",
+            "\u{2066}",
+            "\u{2069}",
+            "\u{e007f}",
+        ] {
+            let page = board(&[Row {
+                title,
+                ..open("t1")
+            }])
+            .await;
+            let cell = "<td><strong><bdi>\u{fffd}</bdi></strong> <code>";
+            assert!(page.contains(cell), "{title:?}: {page}");
+        }
+    }
+
     /// The labels are all that names a cell in the phone layout.
     #[tokio::test]
     async fn each_cell_has_the_label_of_its_column() {
