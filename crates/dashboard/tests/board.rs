@@ -587,6 +587,65 @@ mod last_notes {
         }
         assert_eq!(fake.requests(), [1, 2, 3]);
     }
+
+    /// The second request gets what is left of the notes' time, not a time of its own.
+    #[tokio::test(start_paused = true)]
+    async fn an_older_server_that_hangs_ends_within_the_same_time() {
+        let _clock = StoppedClock::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let board = Arc::new(Board::new(listener.local_addr().unwrap()));
+        let (record, mut seen) = watch::channel(0);
+        tokio::spawn(async move {
+            let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+            let mut request = String::new();
+            while matches!(stream.read_line(&mut request).await, Ok(1..)) {
+                record.send_modify(|requests| *requests += 1);
+                if request.contains("list_tasks") {
+                    stream.write_all(&list("t1")).await.unwrap();
+                } else if request.contains("list_last_notes") {
+                    sleep(secs(1)).await;
+                    let old = r#"{"error":"bad request: unknown variant `list_last_notes`"}"#;
+                    stream.write_all(&line(old)).await.unwrap();
+                }
+                request.clear();
+            }
+        });
+        let looking = look(&board);
+        seen.wait_for(|requests| *requests == 2).await.unwrap();
+        settle().await;
+        advance(secs(1)).await;
+        seen.wait_for(|requests| *requests == 3).await.unwrap();
+        settle().await;
+        advance(secs(1) - MS).await;
+        settle().await;
+        assert!(!looking.is_finished(), "too early");
+        advance(MS).await;
+        settle().await;
+        assert!(looking.is_finished(), "too late");
+        let snapshot = current(looking.await.unwrap());
+        assert_eq!(ids(&snapshot), ["t1"]);
+        assert_eq!(snapshot.last_notes, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_server_error_does_not_lead_to_the_older_request() {
+        for reply in [
+            r#"{"error":"database is locked"}"#,
+            r#"{"error":"bad request: missing field `op`"}"#,
+            r#"{"error":"bad request: unknown variant `list_recent_notes`"}"#,
+        ] {
+            let recent = notes(&[(Some("t1"), "new", Some(7))]);
+            let fake = Fake::start_with_replies(
+                "127.0.0.1:0".parse().unwrap(),
+                [Act::Send(list("t1"))],
+                line(reply),
+                recent,
+            )
+            .await;
+            let snapshot = current(fake.board().look().await);
+            assert_eq!(snapshot.last_notes, None, "{reply}");
+        }
+    }
 }
 
 mod retry {
