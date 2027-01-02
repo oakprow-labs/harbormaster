@@ -1,5 +1,6 @@
 import io
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -75,6 +76,16 @@ class RecordCheck(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.record_path.write_bytes(GOOD.encode() + b"\n" + bad)
                 self.assertIn("is gone", self.assert_record_failure(2))
+
+    def test_a_missing_or_unusable_mcp_with_a_record_fails_plainly(self):
+        self.record_path.write_text(GOOD + "\n" + GOOD + "\n")
+        argv = ["tunnel_trial.py", "--addr", "absent", "--record", str(self.record_path), "check", "--mcp"]
+        for mcp in (str(Path(self.dir.name, "no-such-mcp")), sys.executable):
+            with self.subTest(mcp=mcp):
+                out = io.StringIO()
+                with mock.patch.object(tt, "REPLY_LIMIT", 1), mock.patch("sys.argv", [*argv, mcp]), redirect_stdout(out):
+                    self.assertEqual(tt.main(), 1)
+                self.assertTrue(out.getvalue().rstrip().endswith("FAIL check"), out.getvalue())
 
 
 if __name__ == "__main__":

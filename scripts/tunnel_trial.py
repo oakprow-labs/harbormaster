@@ -177,7 +177,10 @@ class Session:
         self.process.wait()
 
     def close(self):
-        self.process.stdin.close()
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
         if self.process.poll() is None:
             try:
                 self.process.wait(timeout=5)
@@ -239,6 +242,8 @@ class Trial:
             self.failures += check(self.records, ask)
         except StepFailed as e:
             self.failures.append(str(e))
+        except OSError as e:
+            self.failures.append(f"stopped, {self.mcp} or the record file failed: {e}")
         finally:
             self.close()
 
