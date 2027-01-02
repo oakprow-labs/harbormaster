@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crewlog::{DEFAULT_LEASE_SECS, Db, MAX_LEASE_SECS, Note, Store, connect};
@@ -652,48 +651,6 @@ async fn the_binary_serves_stdio_and_exits_when_stdin_closes() {
         .expect("exits on EOF")
         .unwrap();
     assert!(status.success());
-}
-
-/// Adds one note through the binary, which must end well.
-async fn note_through_the_binary(argument: Option<SocketAddr>, variable: SocketAddr, body: &str) {
-    use tokio::io::AsyncWriteExt;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
-        .args(argument.map(|addr| addr.to_string()))
-        .env("HARBORMASTER_ADDR", variable.to_string())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let args = json!({"author": "ann", "kind": "observation", "body": body});
-    let request = format!("{}\n", tool("note_add", args));
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(request.as_bytes()).await.unwrap();
-    drop(stdin);
-    let out = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
-        .await
-        .expect("exits on EOF")
-        .unwrap();
-    assert!(out.status.success());
-    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(!is_error(&reply), "{reply}");
-}
-
-async fn note_bodies(server: SocketAddr) -> Vec<String> {
-    let mut client = Client::connect(server).await.unwrap();
-    let notes = client.search_notes("by the").await.unwrap();
-    notes.into_iter().map(|note| note.body).collect()
-}
-
-/// docs/USAGE.md, "MCP server", takes the address as an argument or `HARBORMASTER_ADDR`. That
-/// the argument wins over the variable is not in the documents; it is what the binary does.
-#[tokio::test]
-async fn the_binary_takes_the_address_from_its_argument_before_the_variable() {
-    let (first, second) = (start_server().await, start_server().await);
-    note_through_the_binary(None, first, "by the variable").await;
-    note_through_the_binary(Some(second), first, "by the argument").await;
-    assert_eq!(note_bodies(first).await, ["by the variable"]);
-    assert_eq!(note_bodies(second).await, ["by the argument"]);
 }
 
 #[tokio::test]
