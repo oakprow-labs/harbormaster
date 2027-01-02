@@ -1011,3 +1011,49 @@ async fn a_refusal_stays_as_it_was_when_the_task_cannot_be_read() {
         assert_eq!(ops(&seen), ["finish_task", "get_task"]);
     }
 }
+
+/// The close has arrived, but the runtime has not been told: no task has waited since.
+#[tokio::test]
+async fn a_close_that_the_runtime_has_not_heard_of_yet_is_seen_before_a_write() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (close, closing) = std::sync::mpsc::channel::<()>();
+    let (closed, is_closed) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let answer = |reply: &str| {
+            let (socket, _) = listener.accept().unwrap();
+            let mut socket = std::io::BufReader::new(socket);
+            let mut request = String::new();
+            std::io::BufRead::read_line(&mut socket, &mut request).unwrap();
+            std::io::Write::write_all(socket.get_mut(), line(reply).as_bytes()).unwrap();
+            socket
+        };
+        let first = answer(NOTE);
+        closing.recv().unwrap();
+        drop(first);
+        closed.send(()).unwrap();
+        answer(r#"{"released":true}"#);
+    });
+    let mut m = McpServer::connect(addr).await.unwrap();
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    close.send(()).unwrap();
+    is_closed.recv().unwrap();
+    // Blocks on purpose, so that the runtime does not look at its connections.
+    std::thread::sleep(Duration::from_millis(50));
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let said = call(&mut m, "task_release", finish).await.unwrap();
+    assert!(said.contains("open"), "{said}");
+    server.join().unwrap();
+}
+
+/// There is no address to connect to again, so the call meets the closed connection itself.
+#[tokio::test]
+async fn a_wrapped_connection_that_the_server_closed_is_still_written_on() {
+    let (addr, _) = scripted(vec![vec![line(NOTE), CLOSES.into()]]).await;
+    let mut m = McpServer::new(Client::connect(addr).await.unwrap());
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let said = call(&mut m, "task_release", finish).await.unwrap_err();
+    assert!(said.contains("may have gone through"), "{said}");
+}

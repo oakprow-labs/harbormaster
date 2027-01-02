@@ -44,6 +44,11 @@ async fn serve(stream: TcpStream, answer: fn(&str, usize) -> Value, counts: Coun
         }
         let number = {
             let mut counts = counts.lock().unwrap();
+            if op == "list_tasks" {
+                let state = request["state"].as_str().unwrap_or_default();
+                let one = format!("{op} {state}");
+                counts.entry(one).or_default().push(Instant::now());
+            }
             let times = counts.entry(op.clone()).or_default();
             times.push(Instant::now());
             times.len()
@@ -143,6 +148,60 @@ async fn nobody_is_started_if_the_task_cannot_be_read_right_before() {
     until("more looks", || count(&counts, THE_TASK) >= 3).await;
     waker.quit().await.unwrap();
     assert!(work.names("").is_empty() && state.names("output-").is_empty());
+}
+
+#[tokio::test]
+async fn nobody_is_started_if_the_task_is_gone_right_before() {
+    let (addr, counts) = server(|op, _| match op {
+        THE_TASK => json!({"task": null}),
+        _ => one_task(op),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    until("more looks", || count(&counts, THE_TASK) >= 3).await;
+    waker.quit().await.unwrap();
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
+}
+
+/// A claim made between the two lists is then in neither of them.
+#[tokio::test]
+async fn the_claimed_tasks_are_asked_for_before_the_open_ones() {
+    let (addr, counts) = server(|op, _| match op {
+        "list_tasks" => json!({"tasks": []}),
+        _ => one_task(op),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    until("a look", || count(&counts, "search_notes_pattern") >= 1).await;
+    waker.quit().await.unwrap();
+    let counts = counts.lock().unwrap();
+    assert!(counts["list_tasks claimed"][0] < counts["list_tasks open"][0]);
+}
+
+/// The first look for a session ends early, as its task is not as it was. A ping that comes
+/// after that look is a new one.
+#[tokio::test]
+async fn a_ping_that_comes_after_a_first_look_that_ended_early_starts_its_session() {
+    let (addr, _) = server(|op, number| match (op, number) {
+        ("search_notes_pattern", 1) => json!({"notes": []}),
+        ("search_notes_pattern", _) => json!({"notes": [
+            {"id": "n1", "ts": 1, "author": "pc/eve", "kind": "handoff",
+                "body": "@pc/alice look", "received_at": 2_000_000_000}]}),
+        (THE_TASK, 1) => json!({"task": null}),
+        _ => one_task(op),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let script = "echo $HARBORMASTER_WAKER_PINGS >> pings";
+    let text = shell("pc/alice", &work, script) + "starts-per-task = 1\n";
+    let waker = Waker::start(addr, config(&text), &state);
+    until("a run", || work.lines("pings") >= 1).await;
+    waker.quit().await.unwrap();
+    assert_eq!(work.read("pings").lines().next(), Some("1"));
 }
 
 #[tokio::test]

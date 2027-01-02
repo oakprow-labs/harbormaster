@@ -7,6 +7,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::pin::pin;
+use std::task::{Context, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -899,6 +901,42 @@ async fn a_connection_that_the_server_has_closed_is_seen_as_closed() {
     server.join().unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(c.is_closed_by_server());
+}
+
+/// A server that closes with a request unread resets the connection.
+#[tokio::test]
+async fn a_connection_that_the_server_has_reset_is_seen_as_closed() {
+    let (addr, server) = listen(|stream| {
+        stream.peek(&mut [0]).unwrap();
+    });
+    let mut c = Client::connect(addr).await.unwrap();
+    // Sends the request and does not wait, so that the reset is not read as a reply.
+    {
+        let mut request = pin!(c.get_note("n1"));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(request.as_mut().poll(&mut context).is_pending());
+    }
+    server.join().unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(c.is_closed_by_server());
+}
+
+#[tokio::test]
+async fn a_connection_with_bytes_waiting_to_be_read_is_not_seen_as_closed() {
+    let (sent, is_sent) = std::sync::mpsc::channel::<()>();
+    let (addr, server) = listen(move |mut stream| {
+        stream.write_all(b"{\"note\":null}\n").unwrap();
+        sent.send(()).unwrap();
+        let mut request = String::new();
+        BufReader::new(stream).read_line(&mut request).unwrap();
+    });
+    let mut c = Client::connect(addr).await.unwrap();
+    is_sent.recv().unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!c.is_closed_by_server());
+    // None of it was taken.
+    assert_eq!(c.get_note("n1").await.unwrap(), None);
+    server.join().unwrap();
 }
 
 #[tokio::test]

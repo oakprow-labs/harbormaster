@@ -162,10 +162,11 @@ impl State {
         self.tasks.insert(id.to_owned(), task);
     }
 
-    /// Takes the starts of a task along to the version that a claim gave it.
+    /// Takes the starts of a task along to the version that a claim gave it, never back: the
+    /// claim may be older than what was seen of the task.
     pub(crate) fn follow_claim(&mut self, id: &str, version: i64) {
         if let Some(task) = self.tasks.get_mut(id) {
-            task.version = version;
+            task.version = task.version.max(version);
         }
     }
 

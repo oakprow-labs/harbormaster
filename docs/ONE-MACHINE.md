@@ -83,7 +83,7 @@ EOF
 
 If it has one, add the `harbormaster` entry by hand. The file holds the path of your home folder, so think before you commit it. [CLIENTS.md](CLIENTS.md) has other programs than Claude Code.
 
-Copy the skill once, for all your projects. From the folder of step 1:
+Copy the skill once, for all your projects, in the same shell as step 1 and back in its folder (`cd ~/harbormaster-install`):
 
 ```sh
 mkdir -p ~/.claude/skills/harbormaster
@@ -172,16 +172,20 @@ systemctl --user enable --now harbormaster-backup.timer
 Look now and then with `systemctl --user list-timers` and `journalctl --user -u harbormaster-backup`: a failed backup tells nobody. These backups are on the same disk as the board, so copy them to another disk or machine too. Whoever can read one can read every note and brief.
 
 ### Restore
-Stop your agent sessions. Choose a file in `backups/` for `NAME`, then:
+Stop your agent sessions. Choose a file in `backups/` for `NAME`. The backup is restored beside the board first, and the server is stopped only if that worked:
 
 ```sh
-systemctl --user stop harbormaster-backup.timer harbormaster
 d=~/.local/share/harbormaster
 old=$d/old-$(date +%F-%H%M%S)
-mkdir -m 700 "$old" && mv "$d"/crew.db* "$old"/
-~/.local/bin/harbormaster restore "$d/backups/NAME.backup" "turso://$d/crew.db"
+mkdir -m 700 "$old" "$old/new" &&
+~/.local/bin/harbormaster restore "$d/backups/NAME.backup" "turso://$old/new/crew.db" &&
+systemctl --user stop harbormaster-backup.timer harbormaster &&
+find "$d" -maxdepth 1 -name 'crew.db*' -exec mv -t "$old" {} + &&
+mv "$old"/new/crew.db* "$d"/ && rmdir "$old/new" &&
 systemctl --user start harbormaster harbormaster-backup.timer
 ```
+
+The old board is then in the `old-` folder. If the restore fails, for example because the name is wrong, the board stays where it was and the server goes on. Each failed try leaves an `old-` folder with nothing in it but an empty `new/`, which you can delete. Correct the fault and paste the block again. If a later step fails, look at the message and at both folders before you start the server or restart the machine: a server that finds no `crew.db` makes a new, empty board.
 
 [RUNBOOK.md](RUNBOOK.md#restore) says what a restore changes and what it refuses.
 

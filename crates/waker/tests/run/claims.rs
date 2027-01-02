@@ -187,6 +187,21 @@ async fn an_ended_claim_taken_over_after_the_lists_starts_no_second_agent() {
 }
 
 #[tokio::test]
+async fn an_open_task_given_to_another_session_after_the_lists_starts_no_agent() {
+    let mut scene = Scene::new().await;
+    let (through, gate) = gate(scene.server, "search_notes_pattern", 1).await;
+    let waker = Waker::start(through, scene.config(), &scene.state);
+    gate.reached.await.unwrap();
+    let given = scene.client.assign_task("t1", Some("pc/bob"), 0);
+    assert!(given.await.unwrap());
+    gate.let_on.send(()).unwrap();
+    scene.looked("m1").await;
+    let said = waker.said();
+    assert!(!said.contains("pc/alice: started"), "{said}");
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
 async fn an_agent_that_dies_with_a_claim_every_time_is_started_as_often_as_a_task_may_be() {
     let mut scene = Scene::new().await;
     let waker = Waker::start(scene.server, scene.config(), &scene.state);

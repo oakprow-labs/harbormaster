@@ -155,6 +155,18 @@ fn a_claim_does_not_start_the_count_of_a_task_again() {
     assert!(run(&mut waker, &again, 1_000_000).is_some());
 }
 
+/// The claim had ended when the claimed tasks were read, and the task was given out again
+/// before the open ones were. Each look sees both.
+#[test]
+fn a_claim_older_than_the_open_task_does_not_take_its_count_back() {
+    let mut waker = Waker::new(alice());
+    let both = board(vec![task_for_alice(2)], vec![ended(600, 1)], Some(SERVER));
+    for now in [1000, 2000, 3000] {
+        assert!(run(&mut waker, &both, now).is_some(), "{now}");
+    }
+    assert_eq!(run(&mut waker, &both, 4000), None);
+}
+
 /// The claim was made and ended between two looks.
 #[test]
 fn an_ended_claim_that_was_never_seen_live_keeps_the_count_too() {

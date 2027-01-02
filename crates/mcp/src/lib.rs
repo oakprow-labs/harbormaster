@@ -904,6 +904,7 @@ impl McpServer {
         let deadline = deadline.min(Instant::now() + EXTRA_LIMIT);
         let why = match timeout_at(deadline, client.get_task(id)).await {
             Ok(Ok(Some(t))) => why_not_held(&t, owner, version),
+            Ok(Ok(None)) => Some(format!("there is no task {}", shown_id(id))),
             _ => None,
         };
         let why = why.as_deref();
