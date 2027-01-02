@@ -454,7 +454,6 @@ fn reports_a_near_miss_of_a_dependency_line() {
         "  _Depends\u{a0}on: B-1._",
         "  _Depends\n  on: B-1._",
         "\u{200b}_Depends on: B-1._",
-        "  \u{200b}_Depends on: B-1._",
         "_depends on: B-1._",
     ] {
         let plan = after_b(&format!("  Text.\n{tail}"));
@@ -462,6 +461,9 @@ fn reports_a_near_miss_of_a_dependency_line() {
         assert!(!item(&plan, "A-1").importable, "{tail}");
         assert!(item(&plan, "B-1").importable, "{tail}");
     }
+    // Indented, it was already reported as misplaced.
+    let plan = after_b("  Text.\n  \u{200b}_Depends on: B-1._");
+    assert!(!item(&plan, "A-1").importable);
     let plan = read("_depends on: nothing._\n");
     assert_eq!(said(&plan), [(1, "bad dependency line")]);
     assert!(
