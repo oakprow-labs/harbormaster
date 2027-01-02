@@ -1,5 +1,7 @@
+mod client;
 mod commands;
 mod hint;
+mod import;
 mod report;
 mod repos;
 mod shown;
@@ -22,6 +24,7 @@ const USAGE: &str = "usage: harbormaster <database-url> <127.0.0.1:port>
        harbormaster restore <file> <database-url>
        harbormaster set-repo-limit <127.0.0.1:port> <repo> <number|none>
        harbormaster list-repos <127.0.0.1:port>
+       harbormaster import-plan <127.0.0.1:port>
        harbormaster --version
        harbormaster --help";
 
@@ -47,9 +50,14 @@ fn main() {
             }
         }
         ["list-repos", _] => block_on(repos::list(text(1))),
-        ["backup" | "restore" | "set-repo-limit" | "list-repos", ..] | [] | [_] | [_, _, _, ..] => {
-            exit_with_usage()
-        }
+        ["import-plan", _] => block_on(import::run(text(1))),
+        [
+            "backup" | "restore" | "set-repo-limit" | "list-repos" | "import-plan",
+            ..,
+        ]
+        | []
+        | [_]
+        | [_, _, _, ..] => exit_with_usage(),
         [_, _] => {
             let (url, addr) = (text(0), text(1));
             // The runtime starts threads, and each of them must hold the signals back too.
