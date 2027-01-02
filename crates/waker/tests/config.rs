@@ -313,3 +313,17 @@ fn each_mark_of_a_password_hides_a_quoted_text() {
         assert!(error.contains("may hold a password"), "{error}");
     }
 }
+
+#[test]
+fn a_repeated_or_empty_key_that_may_hold_a_password_is_not_shown() {
+    let key = "u:MADEUP@h/db";
+    for (lines, says) in [
+        (format!("{key} = 1\n{key} = 1"), "line 4: "),
+        (format!("{key} ="), "line 3: "),
+    ] {
+        let error = error_in_session(&lines);
+        assert!(!error.contains("MADEUP"), "{error}");
+        assert!(error.starts_with(says), "{error}");
+        assert!(error.contains("may hold a password"), "{error}");
+    }
+}

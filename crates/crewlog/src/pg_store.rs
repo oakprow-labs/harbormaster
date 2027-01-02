@@ -1492,6 +1492,28 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_cannot_be_written_does_not_repeat_the_driver_on_the_login() {
+        let cause = "Failed to saslprep password: ProhibitedCharacter('\u{1f511}')";
+        let cause = sqlx::Error::Configuration(cause.into());
+        let e = refused_row("task", "t1", &cause);
+        let said = format!("{e} {e:?}");
+        assert!(!said.contains('\u{1f511}'), "{said}");
+        assert!(!said.contains("saslprep"), "{said}");
+        assert!(said.contains("t1"), "{said}");
+        assert!(said.contains("password"), "{said}");
+    }
+
+    #[test]
+    fn only_a_code_with_the_form_of_a_sqlstate_is_shown() {
+        let of = |code| refusal(&sqlx::Error::Database(Box::new(Refused(code))));
+        let plain = "the server refused or ended the connection";
+        assert_eq!(of("Ab012"), Some(format!("{plain} (SQLSTATE Ab012)")));
+        for code in ["", "MADE", "MADEUP", "MAD-P", "MAD P", "M\u{e9}DE"] {
+            assert_eq!(of(code), Some(plain.into()), "{code:?}");
+        }
+    }
+
+    #[test]
     fn a_socket_or_host_that_may_hold_a_password_is_not_named() {
         let plain = PgConnectOptions::new_without_pgpass().port(5432);
         for options in [

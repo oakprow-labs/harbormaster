@@ -389,6 +389,15 @@ fn a_bad_repo_name_that_is_there_can_be_changed_and_removed() {
 }
 
 #[test]
+fn no_limit_is_taken_for_a_repo_name_that_is_not_there() {
+    let dir = Dir::new("none_repo");
+    let server = Server::start();
+    let addr = server.1.as_str();
+    let out = dir.run(&["set-repo-limit", addr, "crew:MADEUP@db/crew", "none"]);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+#[test]
 fn a_restore_refused_before_it_starts_shows_none_of_the_url() {
     let dir = Dir::new("refused");
     for (url, why) in [
