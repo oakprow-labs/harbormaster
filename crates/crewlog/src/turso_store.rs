@@ -1711,6 +1711,19 @@ mod tests {
         });
     }
 
+    /// It goes through every note, so it shares the threads of the searches and no list
+    /// waits for it.
+    #[test]
+    fn the_newest_notes_do_not_keep_a_thread_of_the_lists() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("newest").await {
+                let _lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
+                let got = s.list_recent_notes(&Default::default()).await.unwrap();
+                assert_eq!(got.len(), 1);
+            }
+        });
+    }
+
     #[test]
     fn searches_and_lists_do_not_wait_for_each_other() {
         within_a_minute(async || {
