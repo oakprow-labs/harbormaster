@@ -151,6 +151,21 @@ fn has_late_at(url: &str) -> bool {
         .is_some_and(|end| rest[end..].contains('@'))
 }
 
+/// The line of [`PgStore::location`] for the database `name` reached with `options`.
+fn place(late_at: bool, name: &str, options: &PgConnectOptions) -> String {
+    if late_at || name.contains('@') || may_hold_password(name) {
+        return "a database that is not named, as its URL may have a password out of place".into();
+    }
+    match options.get_socket() {
+        Some(socket) => format!("database {name} on {}", socket.display()),
+        None => format!(
+            "database {name} on {}:{}",
+            options.get_host(),
+            options.get_port()
+        ),
+    }
+}
+
 /// sqlx's own reason can repeat a part of the URL, so it is not shown.
 fn options(url: &str) -> Result<PgConnectOptions, Error> {
     url.parse().map_err(|_: sqlx::Error| {
@@ -344,22 +359,7 @@ impl PgStore {
             .fetch_one(&self.pool)
             .await
             .map_err(backend)?;
-        if self.late_at || name.contains('@') || may_hold_password(&name) {
-            return Ok(
-                "a database that is not named, as its URL may have a password \
-                       out of place"
-                    .into(),
-            );
-        }
-        let options = self.pool.connect_options();
-        Ok(match options.get_socket() {
-            Some(socket) => format!("database {name} on {}", socket.display()),
-            None => format!(
-                "database {name} on {}:{}",
-                options.get_host(),
-                options.get_port()
-            ),
-        })
+        Ok(place(self.late_at, &name, &self.pool.connect_options()))
     }
 
     /// See [`Db::count_board`](crate::Db::count_board).
