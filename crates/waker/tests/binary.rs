@@ -177,3 +177,17 @@ fn a_database_url_in_any_place_is_not_shown() {
         assert!(!output.status.success(), "{args:?}: {said}");
     }
 }
+
+#[test]
+fn a_bare_word_for_the_server_is_not_shown() {
+    for args in [&["stop", "MADEUP"][..], &["switch-on", "MADEUP"]] {
+        let output = run(args);
+        let mut said = String::from_utf8(output.stdout).unwrap();
+        said += &String::from_utf8(output.stderr).unwrap();
+        assert!(!said.contains("MADEUP"), "{args:?}: {said}");
+        assert!(
+            said.contains("the server argument is not an address"),
+            "{said}"
+        );
+    }
+}

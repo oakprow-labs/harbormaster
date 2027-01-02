@@ -323,3 +323,158 @@ async fn a_refusal_to_switch_to_mvcc_does_not_show_a_path_that_looks_like_a_url(
         "{said}"
     );
 }
+
+/// The server for a test that needs one, or `None` after saying that it is skipped.
+fn server() -> Option<String> {
+    let url = std::env::var("HARBORMASTER_TEST_PG_URL").ok();
+    if url.is_none() {
+        skip("HARBORMASTER_TEST_PG_URL is not set");
+    }
+    url
+}
+
+fn skip(why: &str) {
+    assert!(
+        std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+        "HARBORMASTER_REQUIRE_PG is set but {why}"
+    );
+    eprintln!("skipping: {why}");
+}
+
+fn with(url: &str, query: &str) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}{query}")
+}
+
+async fn run(admin: &mut PgConnection, sql: String) {
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(admin)
+        .await
+        .unwrap();
+}
+
+/// SCRAM cannot prepare such a password, and sqlx's reason names the character.
+#[tokio::test]
+async fn a_password_that_cannot_be_used_to_log_in_is_not_described() {
+    let Some(url) = server() else { return };
+    let role = format!("madeup_emoji_{}", std::process::id());
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    let create = format!("CREATE ROLE {role} LOGIN PASSWORD 'MADEUP\u{1f511}'");
+    run(&mut admin, create).await;
+    let query = format!("user={role}&password=MADEUP%F0%9F%94%91");
+    let opened = PgStore::open(&with(&url, &query)).await.map(drop);
+    run(&mut admin, format!("DROP ROLE {role}")).await;
+    let Err(e) = opened else {
+        return skip("the server lets a role in without a password check");
+    };
+    let said = format!("{e} {e:?}");
+    for part in ["\u{1f511}", "1f511", "saslprep", "MADEUP"] {
+        assert!(!said.contains(part), "{said}");
+    }
+    assert!(said.contains("password"), "{said}");
+}
+
+/// Postgres's words for ending or refusing a connection name the role.
+#[tokio::test]
+async fn a_login_that_is_refused_after_the_start_names_nothing_from_the_url() {
+    let Some(url) = server() else { return };
+    let pid = std::process::id();
+    let (role, database) = (format!("madeup_gone_{pid}"), format!("madeup_db_{pid}"));
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    let create = format!("CREATE ROLE {role} LOGIN PASSWORD 'MADEUP'");
+    run(&mut admin, create).await;
+    run(&mut admin, format!("CREATE DATABASE {database}")).await;
+    let query = format!("user={role}&password=MADEUP&dbname={database}");
+    let store = PgStore::open(&with(&url, &query)).await;
+    let listed = match &store {
+        Ok(store) => {
+            let end = format!(
+                "ALTER ROLE {role} NOLOGIN;
+                 SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+                 WHERE usename = '{role}'"
+            );
+            run(&mut admin, end).await;
+            Some(store.list_tasks(None).await)
+        }
+        Err(_) => None,
+    };
+    let opened = store.map(drop);
+    run(&mut admin, format!("DROP DATABASE {database} WITH (FORCE)")).await;
+    run(&mut admin, format!("DROP ROLE {role}")).await;
+    opened.unwrap();
+    let e = listed.unwrap().unwrap_err();
+    let said = format!("{e} {e:?}");
+    assert!(!said.contains("madeup"), "{said}");
+    assert!(said.contains("SQLSTATE "), "{said}");
+}
+
+/// A connection that Postgres ends in the middle of a query.
+#[tokio::test]
+async fn a_connection_that_the_server_ends_gives_our_words() {
+    let Some(url) = server() else { return };
+    let schema = format!("madeup_ended_{}", std::process::id());
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    let store = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    store.migrate().await.unwrap();
+    let lock = format!("BEGIN; LOCK TABLE {schema}.tasks IN ACCESS EXCLUSIVE MODE");
+    run(&mut admin, lock).await;
+    let end = async {
+        let end = format!(
+            "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid()
+               AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+        );
+        for _ in 0..400 {
+            let ended: i64 = sqlx::query_scalar(AssertSqlSafe(end.clone()))
+                .fetch_one(&mut admin)
+                .await
+                .unwrap();
+            if ended > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        run(&mut admin, "ROLLBACK".into()).await;
+    };
+    let (listed, ()) = tokio::join!(store.list_tasks(None), end);
+    drop(store);
+    run(&mut admin, format!("DROP SCHEMA {schema} CASCADE")).await;
+    let said = listed.unwrap_err().to_string();
+    assert!(said.contains("ended the connection"), "{said}");
+    assert!(said.contains("SQLSTATE 57P01"), "{said}");
+    assert!(!said.contains("administrator"), "{said}");
+}
+
+/// Postgres's words about a query stay: they say what is wrong with the database.
+#[tokio::test]
+async fn a_failed_query_still_says_what_postgres_says() {
+    let Some(url) = server() else { return };
+    let schema = format!("renamed_{}", std::process::id());
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    let store = PgStore::open_in_schema(&url, &schema).await.unwrap();
+    store.migrate().await.unwrap();
+    let rename = format!("ALTER TABLE {schema}.tasks RENAME TO tasks_gone");
+    run(&mut admin, rename).await;
+    let listed = store.list_tasks(None).await;
+    drop(store);
+    run(&mut admin, format!("DROP SCHEMA {schema} CASCADE")).await;
+    let said = listed.unwrap_err().to_string();
+    assert!(said.contains("relation \"tasks\" does not exist"), "{said}");
+}
+
+#[tokio::test]
+async fn a_store_in_a_schema_names_no_place_after_a_late_at_sign() {
+    let Some(url) = server() else { return };
+    let schema = format!("late_at_{}", std::process::id());
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    let mut said = Vec::new();
+    for name in ["a@b", "a%40b"] {
+        let url = with(&url, &format!("application_name={name}"));
+        let store = PgStore::open_in_schema(&url, &schema).await.unwrap();
+        said.push(store.location().await.unwrap());
+    }
+    run(&mut admin, format!("DROP SCHEMA {schema}")).await;
+    for said in said {
+        assert!(said.contains("is not named"), "{said}");
+    }
+}

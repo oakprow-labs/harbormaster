@@ -1397,10 +1397,22 @@ mod tests {
             "postgres://h:1/db@x",
             "postgres://h:1?x@y",
             "postgres://h:1#x@y",
+            "postgres://u:12/MADEUP?x%40h=1",
         ] {
             assert!(has_late_at(url), "{url}");
         }
         assert!(!has_late_at("postgres://u:p@h/db"));
+        assert!(!has_late_at("postgres://u:p%40q@h/db"));
+    }
+
+    #[test]
+    fn a_driver_error_about_the_login_is_not_repeated() {
+        let cause = "Failed to saslprep password: ProhibitedCharacter('\u{1f511}')";
+        let e = backend(sqlx::Error::Configuration(cause.into()));
+        let said = format!("{e} {e:?}");
+        assert!(!said.contains('\u{1f511}'), "{said}");
+        assert!(!said.contains("saslprep"), "{said}");
+        assert!(said.contains("password"), "{said}");
     }
 
     #[test]

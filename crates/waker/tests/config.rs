@@ -270,3 +270,46 @@ fn a_stream_needs_a_known_kind_and_a_whole_path_for_the_streams() {
     );
     assert!(Config::parse(&format!("streams = {PROGRAM}\n{session}")).is_ok());
 }
+
+#[test]
+fn a_database_url_in_the_file_is_not_shown() {
+    let url = "postgres://u:MADEUP@h/db";
+    for (line, says) in [
+        (format!("{url}?sslmode=require"), "is not a key"),
+        (format!("dir = {url}"), "is a whole path"),
+        ("[u:MADEUP@h/db]".into(), "is not a name like"),
+    ] {
+        let error = error_in_session(&line);
+        assert!(!error.contains("MADEUP"), "{error}");
+        assert!(error.starts_with("line 3: "), "{error}");
+        assert!(error.contains(says), "{error}");
+    }
+    let error = error(&format!("[pc/a]\nprogram = {url}"));
+    assert!(!error.contains("MADEUP"), "{error}");
+    assert!(
+        error.starts_with("line 2: `program` is a whole path"),
+        "{error}"
+    );
+}
+
+#[test]
+fn each_mark_of_a_password_hides_a_quoted_text() {
+    for mark in [":", "@", "?", "%40"] {
+        let error = error_in_session(&format!("x{mark}MADEUP = 1"));
+        assert!(!error.contains("MADEUP"), "{error}");
+        assert!(error.contains("may hold a password"), "{error}");
+    }
+    let path = error("streams = x=MADEUP");
+    assert!(!path.contains("MADEUP"), "{path}");
+    for name in ["pc/a@MADEUP", "pc/a?MADEUP", "pc/a=MADEUP", "pc/a%40MADEUP"] {
+        let error = error(&format!("[{name}]"));
+        assert!(!error.contains("MADEUP"), "{error}");
+        assert!(error.starts_with("line 1: "), "{error}");
+    }
+    let session = format!("[pc/a@MADEUP]\nprogram = {PROGRAM}\n");
+    for text in [session.repeat(2), format!("{session}stream = claude")] {
+        let error = error(&text);
+        assert!(!error.contains("MADEUP"), "{error}");
+        assert!(error.contains("may hold a password"), "{error}");
+    }
+}

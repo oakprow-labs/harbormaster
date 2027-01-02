@@ -1,11 +1,9 @@
 //! A database URL in the wrong place: no program output may show its password.
 
-#[cfg(unix)]
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
-#[cfg(unix)]
-use std::process::Stdio;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 
 use crewlog::Snapshot;
 use harbormaster::backup;
@@ -278,4 +276,114 @@ fn the_copies_of_the_password_check_are_the_same() {
     for file in ["harbormaster/src/commands.rs", "waker/src/main.rs"] {
         assert_eq!(copy(file), first, "{file}");
     }
+}
+
+#[test]
+fn a_bare_word_for_the_server_address_is_not_shown() {
+    let dir = Dir::new("bare");
+    dir.fails(&["turso://:memory:", "MADEUP"], 1);
+    dir.fails(&["backup", "MADEUP", "new.json"], 1);
+    dir.fails(&["list-repos", "MADEUP"], 1);
+    dir.fails(&["set-repo-limit", "MADEUP", "repo", "1"], 1);
+}
+
+#[test]
+fn an_address_is_shown_only_with_a_port_that_can_be_one() {
+    let dir = Dir::new("ports");
+    for (address, shown) in [
+        ("127.0.0.1:1", true),
+        ("127.0.0.1:65535", true),
+        ("127.0.0.1:65536", false),
+    ] {
+        let said = dir.fails(&["list-repos", address], 1);
+        assert_eq!(said.contains(address), shown, "{said}");
+    }
+}
+
+#[test]
+fn an_allowed_entry_is_shown_only_if_it_starts_with_an_address() {
+    for (entry, shown) in [
+        ("deadbeef12", false),
+        ("10.0.0.0/deadbeef", false),
+        ("10.0.0.0/99", true),
+        ("8.8.8.0/24", true),
+    ] {
+        let out = Command::new(PROGRAM)
+            .args(["turso://:memory:", "127.0.0.1:0"])
+            .env("HARBORMASTER_ALLOW", entry)
+            .output()
+            .unwrap();
+        let said = said(&out);
+        assert!(said.contains("bad CIDR"), "{said}");
+        assert_eq!(said.contains(entry), shown, "{said}");
+    }
+}
+
+/// A server on a board in memory, which goes away with the test.
+struct Server(Child, String);
+
+impl Server {
+    fn start() -> Self {
+        let mut child = Command::new(PROGRAM)
+            .args(["turso://:memory:", "127.0.0.1:0"])
+            .env_remove("HARBORMASTER_ALLOW")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        // The line about the board comes before the one with the address.
+        let mut line = String::new();
+        stderr.read_line(&mut line).unwrap();
+        line.clear();
+        stderr.read_line(&mut line).unwrap();
+        let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
+        Self(child, addr)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_repo_name_that_looks_like_a_part_of_a_url_gets_no_limit() {
+    let dir = Dir::new("repo");
+    let server = Server::start();
+    let addr = server.1.as_str();
+    for repo in ["crew:MADEUP@db/crew", "postgres:/crew:MADEUP@db/crew"] {
+        let said = dir.fails(&["set-repo-limit", addr, repo, "1"], 1);
+        assert!(
+            said.contains("looks like a part of a database URL"),
+            "{said}"
+        );
+    }
+    let list = said(&dir.run(&["list-repos", addr]));
+    assert!(list.contains("no repo has a limit"), "{list}");
+    for repo in ["git@github.com:org/web", "org/web"] {
+        let out = dir.run(&["set-repo-limit", addr, repo, "1"]);
+        assert!(out.status.success(), "{repo}: {}", said(&out));
+    }
+}
+
+#[test]
+fn a_bad_repo_name_that_is_there_can_be_changed_and_removed() {
+    let dir = Dir::new("bad_repo");
+    let server = Server::start();
+    let addr = server.1.as_str();
+    let repo = "crew:MADEUP@db/crew";
+    let mut wire = TcpStream::connect(addr).unwrap();
+    let request = format!(r#"{{"op":"set_repo_limit","repo":"{repo}","limit":1}}"#);
+    writeln!(wire, "{request}").unwrap();
+    let mut reply = String::new();
+    BufReader::new(wire).read_line(&mut reply).unwrap();
+    assert!(reply.contains(r#""ok":true"#), "{reply}");
+    for limit in ["2", "none"] {
+        let out = dir.run(&["set-repo-limit", addr, repo, limit]);
+        assert!(out.status.success(), "{limit}: {}", said(&out));
+    }
+    let list = said(&dir.run(&["list-repos", addr]));
+    assert!(list.contains("no repo has a limit"), "{list}");
 }
