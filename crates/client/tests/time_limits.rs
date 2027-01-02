@@ -287,6 +287,18 @@ async fn connecting_ends_at_its_limit_and_says_that_nothing_was_sent() {
         queue.push(stream);
     }
 
+    // A limit of zero is a limit here too.
+    let zero = tokio::spawn(Client::connect_with_limit(addr, Some(Duration::ZERO)));
+    settle().await;
+    assert!(zero.is_finished(), "it waits");
+    assert!(matches!(
+        zero.await.unwrap(),
+        Err(Error::TimedOut {
+            limit: Duration::ZERO,
+            may_have_changed: false
+        })
+    ));
+
     let unlimited = tokio::spawn(Client::connect(addr));
     let limited = tokio::spawn(Client::connect_with_limit(addr, Some(LIMIT)));
     settle().await;
@@ -333,7 +345,7 @@ fn a_client_without_limits_needs_no_timers() {
 async fn a_limit_that_is_changed_between_calls_holds_from_the_next_call_on() {
     for (before, after) in [
         (Some(LIMIT), Some(2 * LIMIT)),
-        (Some(LIMIT), Some(LIMIT / 2)),
+        (Some(LIMIT), Some(LIMIT / 2 + MS)),
         (None, Some(LIMIT)),
         (Some(LIMIT), None),
     ] {
@@ -350,11 +362,20 @@ async fn a_limit_that_is_changed_between_calls_holds_from_the_next_call_on() {
         c.set_call_limit(after);
         let call = count(c);
         assert_eq!(fake.request().await, COUNT);
-        let (c, got) = ends_after(after.unwrap_or(DAY), call).await;
-        match after {
-            Some(after) => assert_a_change_may_have_happened(&got, after),
-            None => assert_eq!(got.unwrap(), 2),
-        }
+        let c = match after {
+            Some(after) => {
+                let (c, got) = ends_after(after, call).await;
+                assert_a_change_may_have_happened(&got, after);
+                c
+            }
+            None => {
+                // The reply crosses the network, so wait for it rather than count yields.
+                advance(DAY).await;
+                let (c, got) = call.await.unwrap();
+                assert_eq!(got.unwrap(), 2);
+                c
+            }
+        };
         fake.finish(c).await;
     }
 }
