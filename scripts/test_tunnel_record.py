@@ -40,11 +40,11 @@ class RecordCheck(unittest.TestCase):
         return out
 
     def test_a_missing_record_file_ends_with_fail_naming_it(self):
-        self.assert_record_failure()
+        self.assertIn("cannot read", self.assert_record_failure())
 
     def test_a_record_path_that_is_a_directory_fails_naming_it(self):
         self.record_path.mkdir()
-        self.assert_record_failure()
+        self.assertIn("cannot read", self.assert_record_failure())
 
     def test_a_cut_off_last_line_fails_and_lines_before_it_are_checked(self):
         self.record_path.write_text(GOOD + "\n" + GOOD[:-7])
