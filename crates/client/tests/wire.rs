@@ -93,6 +93,12 @@ fn usage_note() -> Note {
     )
 }
 
+#[test]
+fn a_reply_over_the_limit_is_printed_with_the_limit() {
+    let said = Error::ReplyTooLarge { limit: 4096 }.to_string();
+    assert!(said.contains("4096"), "{said}");
+}
+
 #[tokio::test]
 async fn notes_are_sent_and_read_as_documented() {
     let (mut c, server) = scripted(vec![
@@ -616,6 +622,47 @@ async fn a_lease_until_that_is_not_a_time_is_a_protocol_error() {
     finish(c, server);
 }
 
+#[tokio::test]
+async fn a_refused_lease_reply_is_checked_like_any_other() {
+    let leased =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
+    let (mut c, server) = scripted(vec![
+        (leased, r#"{"claimed":false,"lease_until":-1}"#),
+        (leased, r#"{"claimed":false,"lease_until":"1766275500"}"#),
+    ])
+    .await;
+    for case in 0..2 {
+        let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
+        assert!(
+            matches!(&got, Err(Error::Protocol(said)) if said.starts_with("`lease_until`: ")),
+            "case {case}: {got:?}"
+        );
+        assert!(c.is_usable());
+    }
+    finish(c, server);
+}
+
+/// USAGE.md tells readers to know a failed socket by this start.
+#[test]
+fn an_error_of_the_socket_starts_with_io() {
+    let said = Error::Io(std::io::Error::other("boom")).to_string();
+    assert!(said.starts_with("io: "), "{said}");
+}
+
+#[tokio::test]
+async fn a_lease_reply_without_its_grant_is_a_protocol_error() {
+    let leased =
+        r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#;
+    let (mut c, server) = scripted(vec![(leased, r#"{"lease_until":null}"#)]).await;
+    let got = c.claim_task_leased_until("t1", "a", 0, 60).await;
+    assert!(
+        matches!(&got, Err(Error::Protocol(said)) if said.contains("claimed")),
+        "{got:?}"
+    );
+    assert!(c.is_usable());
+    finish(c, server);
+}
+
 /// The test above is a program that does not call `show_briefs`: it sends no new field.
 #[tokio::test]
 async fn a_program_that_shows_briefs_says_so_when_it_asks_for_a_task_and_only_then() {
@@ -883,6 +930,73 @@ async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open()
     let err = c.insert_task("t1", "x").await.unwrap_err();
     assert!(matches!(&err, Error::Server(m) if m == "odd"), "{err:?}");
     c.insert_task("t1", "x").await.unwrap();
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_reply_missing_its_key_is_a_protocol_error_even_for_an_option() {
+    let get = r#"{"op":"get_note","id":"n1"}"#;
+    let (mut c, server) = scripted(vec![(get, r#"{}"#), (get, r#"{"note":null}"#)]).await;
+    let got = c.get_note("n1").await;
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+    assert!(c.is_usable());
+    assert_eq!(c.get_note("n1").await.unwrap(), None);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_fenced_note_keeps_its_author_apart_from_the_claim_owner() {
+    let fenced = r#"{"op":"insert_note_fenced","id":"n2","ts":5,"author":"server/lead","kind":"observation","body":"...","task":"t1","owner":"pc/ann","version":1}"#;
+    let (mut c, server) = scripted(vec![(fenced, r#"{"written":true}"#)]).await;
+    let note = Note::new("n2", 5, "server/lead", "observation", "...");
+    assert!(
+        c.insert_note_fenced(&note, "t1", "pc/ann", 1)
+            .await
+            .unwrap()
+    );
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_reply_limit_of_usize_max_still_reads_the_reply() {
+    let mut c = raw(COUNT_REPLY).await;
+    c.set_reply_limit(Some(usize::MAX));
+    assert_eq!(c.count_notes().await.unwrap(), 1);
+    assert!(c.is_usable());
+}
+
+#[tokio::test]
+async fn a_new_task_sends_empty_optional_texts() {
+    let request = r#"{"op":"create_task","id":"t1","title":"x","created_by":"lead","brief":"","repo":"","assignee":""}"#;
+    let (mut c, server) = scripted(vec![(request, r#"{"created":true}"#)]).await;
+    let mut task = NewTask::new("t1", "x", "lead");
+    task.brief = Some(String::new());
+    task.repo = Some(String::new());
+    task.assignee = Some(String::new());
+    assert!(c.create_task(&task).await.unwrap().created);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn the_bool_lease_calls_still_grant_without_a_lease_until() {
+    let (mut c, server) = scripted(vec![
+        (
+            r#"{"op":"claim_task_leased","id":"t1","owner":"a","expected_version":0,"ttl":60}"#,
+            r#"{"claimed":true}"#,
+        ),
+        (
+            r#"{"op":"renew_lease","id":"t1","owner":"a","version":1,"ttl":60}"#,
+            r#"{"extended":true}"#,
+        ),
+        (
+            r#"{"op":"reclaim_expired","id":"t1","owner":"b","version":1,"ttl":60}"#,
+            r#"{"reclaimed":true}"#,
+        ),
+    ])
+    .await;
+    assert!(c.claim_task_leased("t1", "a", 0, 60).await.unwrap());
+    assert!(c.renew_lease("t1", "a", 1, 60).await.unwrap());
+    assert!(c.reclaim_expired("t1", "b", 1, 60).await.unwrap());
     finish(c, server);
 }
 

@@ -255,16 +255,22 @@ while ($line = [Console]::In.ReadLine()) {
         }
     }
 
-    /// Starts a server that nobody can hear, at a port that was free a moment ago: it cannot
-    /// say which port it took. `None` if another process took the port in between.
+    /// Starts a server that nobody can hear, so that it cannot say which port it took, at a
+    /// port on which nothing listens. `None` if it could not have that port.
     #[cfg(unix)]
-    async fn start_unheard(path: &str) -> Option<Running> {
+    async fn start_unheard(path: &str, attempt: u32) -> Option<Running> {
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
 
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = free.local_addr().unwrap().to_string();
-        drop(free);
+        // Below the ports that the system hands out, so no other test's server or client gets
+        // it meanwhile. Looked at without binding it: a program that another test is just
+        // starting would keep a copy of that listener, which holds the port and resets whoever
+        // connects.
+        let port = 20_000 + (std::process::id() * 5 + attempt) % 10_000;
+        let addr = format!("127.0.0.1:{port}");
+        if std::net::TcpStream::connect(&addr).is_ok() {
+            return None;
+        }
         let (log, reader) = UnixStream::pair().unwrap();
         drop(reader);
         let mut command = Command::new(env!("CARGO_BIN_EXE_harbormaster"));
@@ -296,8 +302,8 @@ while ($line = [Console]::In.ReadLine()) {
         let path = Running::database("nolog");
         let _cleanup = Cleanup(path.clone());
         let mut started = None;
-        for _ in 0..5 {
-            started = start_unheard(&path).await;
+        for attempt in 0..5 {
+            started = start_unheard(&path, attempt).await;
             if started.is_some() {
                 break;
             }

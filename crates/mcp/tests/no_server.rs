@@ -10,10 +10,11 @@ use std::collections::BTreeSet;
 use std::future::poll_fn;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crewlog::{Store, connect};
@@ -21,7 +22,7 @@ use harbormaster::{Server, WriterQueue};
 use harbormaster_client::Client;
 use harbormaster_mcp::{CALL_LIMIT, CONNECT_LIMIT, MAX_LINE_BYTES, McpServer, serve};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::time::{Instant, timeout};
 
@@ -699,6 +700,35 @@ async fn an_over_limit_reply_gives_retry_advice_and_does_not_reuse_the_connectio
 }
 
 #[tokio::test]
+async fn an_already_interrupted_client_does_not_say_a_write_may_have_gone_through() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let after_the_first = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        socket.read_line(&mut String::new()).await.unwrap();
+        socket
+            .write_all(line(r#"{"ok":true}"#).as_bytes())
+            .await
+            .unwrap();
+        // The client leaves part of the reply unread, so closing may reset the connection.
+        let mut rest = Vec::new();
+        let _ = socket.read_to_end(&mut rest).await;
+        String::from_utf8(rest).unwrap()
+    });
+    let mut client = Client::connect(addr).await.unwrap();
+    client.set_reply_limit(Some(4));
+    assert!(client.get_note("n1").await.is_err());
+    let mut m = McpServer::new(client);
+    let add = json!({"author": "a", "kind": "k", "body": "hello"});
+    let said = call(&mut m, "note_add", add).await.unwrap_err();
+    assert_eq!(said, "an earlier call was interrupted; connect again");
+    drop(m);
+    let sent = after_the_first.await.unwrap();
+    assert_eq!(sent, "", "the interrupted client sends nothing");
+}
+
+#[tokio::test]
 async fn a_write_that_stops_half_way_through_its_reply_says_it_may_have_gone_through() {
     let (addr, seen) = scripted(vec![vec![r#"{"ok":true"#.into()], vec![line(NOTE)]]).await;
     let mut m = McpServer::connect(addr).await.unwrap();
@@ -864,6 +894,61 @@ async fn served(input: &str) -> Vec<Value> {
     text.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// A writer that only delivers what was written when it is flushed.
+struct FlushOnly {
+    pending: Vec<u8>,
+    flushed: Vec<u8>,
+}
+
+impl AsyncWrite for FlushOnly {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.get_mut().pending.extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        this.flushed.append(&mut this.pending);
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn a_reply_is_flushed_after_it_is_written() {
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let mut out = FlushOnly {
+        pending: Vec::new(),
+        flushed: Vec::new(),
+    };
+    serve(
+        McpServer::connect_lazy("127.0.0.1:1".parse().unwrap()),
+        BufReader::new(input.as_bytes()),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out.flushed).unwrap();
+    let reply: Value = serde_json::from_str(text.trim_end()).unwrap();
+    assert_eq!(reply["id"], 1, "{reply}");
+    assert_eq!(reply["result"], json!({}), "{reply}");
+}
+
+#[tokio::test]
+async fn a_blank_line_is_skipped_and_the_next_line_is_served() {
+    let replies = served("   \n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n").await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0]["id"], 1, "{replies:?}");
+    assert_eq!(replies[0]["result"], json!({}), "{replies:?}");
 }
 
 #[tokio::test]
