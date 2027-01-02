@@ -7,6 +7,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use crewlog::{Db, NewTask, SCHEMA_NUMBER, Store};
+use sqlx::PgConnection;
 
 mod place;
 
@@ -388,11 +389,27 @@ async fn migrate_adds_the_notes_index_to_a_database_that_has_the_number_and_not_
     }
 }
 
-/// Finding the newest notes must not mean sorting or cutting every body. On Turso, which
-/// reads every body to find them, a search that matches nothing is the measure. The bodies
-/// there are not ASCII: Turso takes far longer to cut or sort such a text than to read it,
-/// so the right query stays well under the search, and a wrong one goes well over it.
-/// Postgres need not read the bodies, so there the measure is a count.
+/// The ids of the 20 newest notes. A Turso store opens a connection for each such read, and
+/// so does this. One of Postgres keeps them open, so there it is `postgres`.
+async fn newest_ids(place: &Place, postgres: Option<&mut PgConnection>) -> Vec<String> {
+    match postgres {
+        None => {
+            let sql = "SELECT id FROM notes ORDER BY ts DESC, id DESC LIMIT 20";
+            texts(place, sql).await
+        }
+        Some(conn) => {
+            let sql = "SELECT id FROM notes ORDER BY ts DESC, id COLLATE \"C\" DESC LIMIT 20";
+            sqlx::query_scalar(sql).fetch_all(conn).await.unwrap()
+        }
+    }
+}
+
+/// Finding the newest notes must not mean sorting or cutting every body. The measure is a
+/// search of every note for the newest ids alone, which is most of the work of the right
+/// query, so the two keep their ratio on every machine. A wrong query does that work too, and
+/// then sorts or cuts every body. The bodies on Turso are not ASCII, which makes that take
+/// many times as long. What each query does with the bodies is tested without a clock beside
+/// the stores.
 #[tokio::test]
 async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
     let mut slow = Vec::new();
@@ -404,7 +421,7 @@ async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
             "INSERT INTO notes (id, ts, author, kind, body)
              SELECT 'n' || i, i, 'ann', 'k',
                  (SELECT string_agg(md5(i || ' ' || j), '') FROM generate_series(1, 128) j)
-             FROM generate_series(1, 20000) i"
+             FROM generate_series(1, 40000) i"
         } else {
             "WITH RECURSIVE n (i) AS
                  (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
@@ -415,28 +432,28 @@ async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
         if postgres {
             place.sql(&["ANALYZE notes".into()]).await;
         }
+        let count = if postgres { 40_000 } else { 2_000 };
+        assert_eq!(s.count_notes().await.unwrap(), count);
+        let expected: Vec<_> = (0..20).map(|i| format!("n{}", count - i)).collect();
+        let mut conn = match &place {
+            Place::Turso { .. } => None,
+            Place::Postgres { url, schema } => Some(pg_connection(url, schema).await),
+        };
         let mut least = [Duration::MAX; 2];
         for _ in 0..SAMPLES {
             let measure = timed(async {
-                if postgres {
-                    assert_eq!(s.count_notes().await.unwrap(), 20_000);
-                } else {
-                    assert!(s.search_notes("zzz").await.unwrap().is_empty());
-                }
+                assert_eq!(newest_ids(&place, conn.as_mut()).await, expected);
             });
             least[0] = least[0].min(measure.await);
             let newest = timed(async {
                 let got = s.list_recent_notes(&Default::default()).await.unwrap();
-                assert_eq!(got.len(), 20);
+                assert!(got.iter().map(|n| &n.id).eq(&expected));
             });
             least[1] = least[1].min(newest.await);
         }
         let [measure, newest] = least;
         println!("{}: measure {measure:?}, newest {newest:?}", place.name());
-        let times = if postgres { 4 } else { 1 };
-        if newest > measure * times + Duration::from_millis(ALLOWED_MS) {
-            slow.push(format!("{}: {measure:?}, then {newest:?}", place.name()));
-        }
+        slow.extend(grown(&place, ["list_recent_notes"], [[measure], [newest]]));
         drop_schema(&place).await;
     }
     assert!(slow.is_empty(), "{slow:#?}");
