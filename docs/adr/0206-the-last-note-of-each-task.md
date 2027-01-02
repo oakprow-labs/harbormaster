@@ -1,4 +1,4 @@
-# 9004. The last note of each task
+# 206. The last note of each task
 
 Status: proposed, 2026-12-31. Updates [ADR 0205](0205-the-dashboard-takes-last-notes-from-the-newest-200.md), and adds to [ADR 0151](0151-index-the-unfinished-tasks-by-repo.md) and [ADR 0203](0203-list-the-newest-notes-without-their-bodies.md).
 

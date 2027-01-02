@@ -80,7 +80,7 @@ Schema number 5 changes no table: from it on a task can be `cancelled` (ADR 0068
 | `owner` | TEXT | who failed it; NULL for a cancelled one |
 | `ended_at` | integer | its `updated_at` before the reopen; NULL if it ended before schema number 2 |
 
-Beside the primary keys there are two indexes: `tasks_unfinished`, `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)), and `notes_last_by_task`, `notes (task, ts DESC, id DESC)` where `task` is not null, on Postgres with the first 256 characters of `task` and `id` ([ADR 9004](adr/9004-the-last-note-of-each-task.md)). `migrate` makes each if it is missing, also in a database that has the schema number already; one whose table is missing is not made. Note search scans `body`, with `LIKE`, or with `instr` for a keyword on Turso (see ADR 0011).
+Beside the primary keys there are two indexes: `tasks_unfinished`, `tasks (repo)` where `state` is not `done`, `failed` or `cancelled` ([ADR 0151](adr/0151-index-the-unfinished-tasks-by-repo.md)), and `notes_last_by_task`, `notes (task, ts DESC, id DESC)` where `task` is not null, on Postgres with the first 256 characters of `task` and `id` ([ADR 0206](adr/0206-the-last-note-of-each-task.md)). `migrate` makes each if it is missing, also in a database that has the schema number already; one whose table is missing is not made. Note search scans `body`, with `LIKE`, or with `instr` for a keyword on Turso (see ADR 0011).
 
 ## Store trait
 Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
@@ -111,7 +111,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `insert_note_on_task(note, task_id, now)`: writes the note, with its task, whatever the task's state and whoever holds it. Without such a task it is refused as `no_such_task`. A repeated id is a no-op, as in `insert_note`.
 - `list_notes(task_id) -> Vec<Note>`: the notes that belong to the task, by `ts`, then `id`; none for a task that does not exist.
 - `list_recent_notes(&NoteFilter) -> Vec<NoteSummary>`: the newest notes first, by `ts`, then by id in byte order, optionally only those of one `author` and one `kind`, exactly. At most `limit`: 20 when left out, from 0 to 200, otherwise `invalid`. Each has the first 200 characters of its body, author and kind, and the body's length in bytes, not the whole body ([ADR 0203](adr/0203-list-the-newest-notes-without-their-bodies.md)).
-- `list_last_notes() -> Vec<NoteSummary>`: the last note of each task that has one, newest first by `ts`, then id in byte order, with the same fields as `list_recent_notes`. A note without a task is not included. It has no limit: like `list_tasks`, it grows with the tasks, and not with the notes of each ([ADR 9004](adr/9004-the-last-note-of-each-task.md)).
+- `list_last_notes() -> Vec<NoteSummary>`: the last note of each task that has one, newest first by `ts`, then id in byte order, with the same fields as `list_recent_notes`. A note without a task is not included. It has no limit: like `list_tasks`, it grows with the tasks, and not with the notes of each ([ADR 0206](adr/0206-the-last-note-of-each-task.md)).
 
 `connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
 

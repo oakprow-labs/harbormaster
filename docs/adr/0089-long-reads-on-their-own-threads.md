@@ -127,4 +127,4 @@ Edit (2026-12-29): the server now sends a long list in several writes, which Rej
 
 Edit (2026-12-29): `list_recent_notes` ([ADR 0203](0203-list-the-newest-notes-without-their-bodies.md)) is a list that goes through every note, and it runs on the threads of the searches and backups, so no other list or count waits for it.
 
-Edit (2027-01-01): on Turso `list_notes` searches the index `notes_last_by_task` for its task ([ADR 9004](9004-the-last-note-of-each-task.md)), so it no longer holds up other lists and counts for a scan of the whole table, as Limits says it does.
+Edit (2027-01-01): on Turso `list_notes` searches the index `notes_last_by_task` for its task ([ADR 0206](0206-the-last-note-of-each-task.md)), so it no longer holds up other lists and counts for a scan of the whole table, as Limits says it does.
