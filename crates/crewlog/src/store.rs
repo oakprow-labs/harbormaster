@@ -77,6 +77,24 @@ pub struct NoteSummary {
     pub body_bytes: u64,
 }
 
+/// Which tasks [`Store::claim_next_task`] may choose. The default is all tasks, including
+/// those without a repo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NextFilter {
+    /// Only tasks of exactly this repo.
+    pub repo: Option<String>,
+}
+
+/// The answer of [`Store::claim_next_task`] when a task was claimed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NextTask {
+    pub task: Task,
+    /// True if an earlier claim on the task had run out and this call took it over.
+    pub taken_over: bool,
+}
+
 /// A task that one owner can claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -593,6 +611,36 @@ pub trait Store {
         now: i64,
         ttl: i64,
     ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Claims the first ready task for `owner`, or `None` if none is ready now.
+    ///
+    /// READY means [`claim_task_leased`](Self::claim_task_leased) or
+    /// [`reclaim_expired`](Self::reclaim_expired) by `owner` would win at `now`: the task is
+    /// `open`, or `claimed` with `lease_until <= now` (a claim without a lease is never
+    /// ready); every blocker is `done`; its assignee is absent or `owner` fits it; its repo
+    /// has no limit or fewer live claims than that limit (0 is never ready, and a task
+    /// without a repo has no limit). With `filter.repo`, only tasks of exactly that repo;
+    /// without it, all tasks including those without a repo.
+    ///
+    /// Tasks whose assignee `owner` fits come first, then tasks for anyone; then the lowest
+    /// `updated_at`, with NULL before all; then the lowest id in the order of its bytes. Open
+    /// tasks and ended claims share one order. The order may change, and `None` describes
+    /// this moment only.
+    ///
+    /// It picks the first ready task in one read with its brief and blockers, then claims it
+    /// with [`claim_task_leased`](Self::claim_task_leased), or takes it over with
+    /// [`reclaim_expired`](Self::reclaim_expired) if its claim had ended, at the version it
+    /// read. If another store wins first, it picks again, at most 16 times, then gives
+    /// [`Error::Busy`] with `attempts: 16`. Every other error goes to the caller.
+    ///
+    /// `owner`, `ttl` and `filter.repo` are checked as in `claim_task_leased` and
+    /// `create_task`, before the first read: a bad one is an error even when nothing is ready.
+    fn claim_next_task(
+        &self,
+        owner: &str,
+        filter: &NextFilter,
+        now: i64,
+        ttl: i64,
+    ) -> impl Future<Output = Result<Option<NextTask>, Error>> + Send;
     /// Extends `owner`'s live lease to `now + ttl`; false if it is not theirs, has
     /// expired, or `version` is not the claim's version, which stays the same.
     fn renew_lease(

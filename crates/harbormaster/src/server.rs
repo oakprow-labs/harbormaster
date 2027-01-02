@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use crewlog::{
     DEFAULT_LEASE_SECS, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson,
-    LessonFilter, NewTask, Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo, Store, Task,
+    LessonFilter, NewTask, NextFilter, Note, NoteFilter, NoteSummary, OWN_FAILURE_PREFIX, Repo,
+    Store, Task,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -72,6 +73,7 @@ enum Request {
         #[serde(default)]
         shows_brief: Option<bool>,
     },
+    ClaimNextTask(ClaimNextTask),
     RenewLease {
         id: String,
         owner: String,
@@ -177,6 +179,16 @@ impl From<CreateTask> for NewTask {
         new.blocked_by = t.blocked_by.unwrap_or_default();
         new
     }
+}
+
+/// Refuses a field it does not know, as `CreateTask` does. `repo` and `ttl` may be left
+/// out or null: any repo, and the usual lease.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimNextTask {
+    owner: String,
+    repo: Option<String>,
+    ttl: Option<i64>,
 }
 
 /// Refuses a field it does not know, as `CreateTask` does. `assignee` must be there, and
@@ -656,6 +668,17 @@ async fn handle(
                 && q.claim_task_leased(&id, &owner, expected_version, now, ttl)
                     .await?;
             lease_json("claimed", claimed, now, ttl)
+        }
+        Request::ClaimNextTask(t) => {
+            let now = now();
+            let ttl = checked_ttl(t.ttl.unwrap_or(DEFAULT_LEASE_SECS))?;
+            let mut filter = NextFilter::default();
+            filter.repo = t.repo;
+            let next = q.claim_next_task(&t.owner, &filter, now, ttl).await?;
+            match next {
+                Some(next) => json!({"task": task_json(&next.task), "taken_over": next.taken_over}),
+                None => json!({"task": null}),
+            }
         }
         Request::RenewLease {
             id,

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use crate::{
     CheckpointTask, Created, Error, Failure, FailureEvent, FailureFilter, Lesson, LessonFilter,
-    NewTask, Note, NoteFilter, NoteSummary, PgStore, Repo, RestoreRows, Snapshot, SnapshotRow,
-    Store, Task, TursoStore,
+    NewTask, NextFilter, NextTask, Note, NoteFilter, NoteSummary, PgStore, Repo, RestoreRows,
+    Snapshot, SnapshotRow, Store, Task, TursoStore,
 };
 
 /// A store opened from a URL; see [`connect`].
@@ -177,6 +177,18 @@ impl Store for Db {
                 s.claim_task_leased(id, owner, expected_version, now, ttl)
                     .await
             }
+        }
+    }
+    async fn claim_next_task(
+        &self,
+        owner: &str,
+        filter: &NextFilter,
+        now: i64,
+        ttl: i64,
+    ) -> Result<Option<NextTask>, Error> {
+        match self {
+            Db::Turso(s) => s.claim_next_task(owner, filter, now, ttl).await,
+            Db::Postgres(s) => s.claim_next_task(owner, filter, now, ttl).await,
         }
     }
     async fn renew_lease(

@@ -15,9 +15,9 @@ use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Failure, FailureEvent, FailureFilter, Lesson, LessonFilter,
-    Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
-    RestoreRows, Restored, Snapshot, SnapshotRow, Store, Task, TaskEnd, failures, indexes, json,
-    links,
+    Link, NEW_REPO, NOTE_START_CHARS, NewTask, NextFilter, NextTask, Note, NoteFilter, NoteSummary,
+    Repo, RepoLimit, RestoreRows, Restored, Snapshot, SnapshotRow, Store, Task, TaskEnd, failures,
+    indexes, json, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -155,6 +155,12 @@ const HAS_ROOM: &str = "NOT EXISTS (SELECT 1 FROM repo_limits l WHERE l.repo = t
 /// Whether the id in `?1` is in no link.
 const NOT_IN_A_LINK: &str =
     "NOT EXISTS (SELECT 1 FROM task_blockers WHERE task = ?1 OR blocker = ?1)";
+
+/// Whether the task's repo has room at the time in `?2`, working the full repos out once.
+const NEXT_ROOM: &str = "(tasks.repo IS NULL OR tasks.repo NOT IN (SELECT l.repo FROM repo_limits l
+     WHERE l.repo IS NOT NULL AND l.max_claims <= (SELECT COUNT(*) FROM tasks c WHERE c.repo = l.repo
+       AND c.state = 'claimed' AND c.state NOT IN ('done', 'failed', 'cancelled')
+       AND (c.lease_until IS NULL OR c.lease_until > ?2))))";
 
 /// Handle to a background checkpoint loop; dropping it stops the loop.
 pub struct CheckpointTask(tokio::task::JoinHandle<()>);
@@ -404,6 +410,42 @@ fn listed(row: &Row) -> Result<links::Listed, turso::Error> {
     let state = text(row.get_value(13)?)?;
     let task = text(row.get_value(0)?)?;
     Ok(links::Listed::Link(task, Blocker { id, state }))
+}
+
+/// What makes a task ready to be claimed or taken over by the owner in `?1` at `?2`.
+fn next_ready() -> String {
+    format!(
+        "tasks.state NOT IN ('done', 'failed', 'cancelled')
+         AND (tasks.state = 'open' OR (tasks.state = 'claimed'
+           AND tasks.lease_until IS NOT NULL AND tasks.lease_until <= ?2))
+         AND NOT {} AND {FOR_OWNER} AND {NEXT_ROOM}",
+        links::waits("tasks")
+    )
+}
+
+/// Reads the whole first ready task, with its brief and blockers, in one statement. The id
+/// is chosen in a query of its own, so its limit does not cut the blockers. Without a repo
+/// filter the two selects keep the index of the unfinished tasks in use.
+fn next_pick_sql(repo: Option<&str>) -> String {
+    let ready = next_ready();
+    let columns = "tasks.id AS id,
+        CASE WHEN tasks.assignee IS NULL THEN 1 ELSE 0 END AS assignee_rank,
+        CASE WHEN tasks.updated_at IS NULL THEN 0 ELSE 1 END AS updated_null,
+        tasks.updated_at AS updated_at";
+    let pick = match repo {
+        Some(_) => format!(
+            "SELECT {columns} FROM tasks WHERE {ready} AND tasks.repo = ?3
+             ORDER BY assignee_rank, updated_null, updated_at, id LIMIT 1"
+        ),
+        None => format!(
+            "SELECT id FROM (
+               SELECT {columns} FROM tasks WHERE {ready} AND tasks.repo >= ''
+               UNION ALL
+               SELECT {columns} FROM tasks WHERE {ready} AND tasks.repo IS NULL
+             ) ORDER BY assignee_rank, updated_null, updated_at, id LIMIT 1"
+        ),
+    };
+    links::select_picked(&format!("{TASK}, brief"), &pick)
 }
 
 /// The tasks of a list and, as rows of their own, their links. It is one statement, so they
@@ -920,6 +962,22 @@ impl TursoStore {
             )
             .await?;
         Ok(rows.into_iter().next())
+    }
+
+    /// The first ready task for `owner`, with its brief and blockers, in one read.
+    async fn pick_next_task(
+        &self,
+        owner: &str,
+        filter: &NextFilter,
+        now: i64,
+    ) -> Result<Option<Task>, Error> {
+        let mut params = vec![s(owner), Value::Integer(now)];
+        if let Some(repo) = &filter.repo {
+            params.push(s(repo));
+        }
+        let sql = next_pick_sql(filter.repo.as_deref());
+        let rows = self.rows(&sql, params, task).await?;
+        Ok(links::gather(rows).into_iter().next())
     }
 
     /// [`Store::get_task`] without giving way, for a write that reads after it has run.
@@ -1810,6 +1868,48 @@ impl Store for TursoStore {
         }
         let free = crate::claimable(self.task_by_id(id).await?, expected_version);
         self.lost(free, owner, now).await
+    }
+
+    async fn claim_next_task(
+        &self,
+        owner: &str,
+        filter: &NextFilter,
+        now: i64,
+        ttl: i64,
+    ) -> Result<Option<NextTask>, Error> {
+        crate::check_text("owner", owner)?;
+        let until = crate::lease_end(now, ttl)?;
+        if let Some(repo) = &filter.repo {
+            crate::check_name("repo", repo)?;
+        }
+        for _ in 0..16 {
+            let Some(mut task) = self.pick_next_task(owner, filter, now).await? else {
+                return Ok(None);
+            };
+            let taken_over = task.state == "claimed";
+            let won = if taken_over {
+                self.reclaim_expired(&task.id, owner, task.version, now, ttl)
+                    .await
+            } else {
+                self.claim_task_leased(&task.id, owner, task.version, now, ttl)
+                    .await
+            };
+            match won {
+                Ok(true) => {
+                    task.state = "claimed".into();
+                    task.owner = Some(owner.to_owned());
+                    task.version = task.version.saturating_add(1);
+                    task.lease_until = Some(until);
+                    task.updated_at = Some(now);
+                    return Ok(Some(NextTask { task, taken_over }));
+                }
+                Ok(false) => {}
+                Err(Error::Refused { code, .. })
+                    if matches!(&*code, "not_for_you" | "waiting" | "repo_full") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::Busy { attempts: 16 })
     }
 
     async fn renew_lease(

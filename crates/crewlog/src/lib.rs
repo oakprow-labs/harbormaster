@@ -50,8 +50,8 @@ pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
 pub(crate) use store::Restored;
 pub use store::{
-    Blocker, Created, Error, Link, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
-    RestoreRows, Snapshot, SnapshotRow, Store, Task, TaskEnd,
+    Blocker, Created, Error, Link, NewTask, NextFilter, NextTask, Note, NoteFilter, NoteSummary,
+    Repo, RepoLimit, RestoreRows, Snapshot, SnapshotRow, Store, Task, TaskEnd,
 };
 pub use turso_store::{CheckpointTask, TursoStore};
 

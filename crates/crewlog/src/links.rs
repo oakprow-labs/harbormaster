@@ -139,6 +139,20 @@ pub(crate) fn select(columns: &str, filter: &str) -> String {
     )
 }
 
+/// Reads `columns` of the one task whose id `pick` chooses, with its reported state, one row
+/// for each blocker, and the blocker's reported state. `pick` is a query of its own, so a
+/// `LIMIT 1` on it chooses the id before the blockers repeat the rows.
+pub(crate) fn select_picked(columns: &str, pick: &str) -> String {
+    let (state, blocker_state) = (reported("tasks"), blocker_state());
+    format!(
+        "SELECT {columns}, {state}, k.blocker, {blocker_state}
+         FROM (SELECT id AS pick_id FROM ({pick}) p0) p
+         JOIN tasks ON tasks.id = p.pick_id
+         LEFT JOIN task_blockers k ON k.task = tasks.id
+         ORDER BY tasks.id"
+    )
+}
+
 /// One task for the rows of each id, which must follow each other.
 pub(crate) fn gather(rows: Vec<(Task, Option<Blocker>)>) -> Vec<Task> {
     let mut tasks: Vec<Task> = Vec::new();

@@ -1,7 +1,9 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use crewlog::{Created, Db, Error, Failure, FailureEvent, Lesson, NewTask, Note, Store};
+use crewlog::{
+    Created, Db, Error, Failure, FailureEvent, Lesson, NewTask, NextFilter, NextTask, Note, Store,
+};
 use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -11,6 +13,7 @@ enum Job {
     InsertTask(String, String, i64, Reply<()>),
     CreateTask(NewTask, i64, Reply<Created>),
     ClaimLeased(String, String, i64, i64, i64, Reply<bool>),
+    ClaimNext(String, NextFilter, i64, i64, Reply<Option<NextTask>>),
     RenewLease(String, String, i64, i64, i64, Reply<bool>),
     Reclaim(String, String, i64, i64, i64, Reply<bool>),
     Finish(String, String, i64, i64, String, Reply<bool>),
@@ -112,6 +115,9 @@ impl WriterQueue {
                     }
                     Job::ClaimLeased(id, owner, v, now, ttl, r) => {
                         answer(r, worker.claim_task_leased(&id, &owner, v, now, ttl)).await
+                    }
+                    Job::ClaimNext(owner, filter, now, ttl, r) => {
+                        answer(r, worker.claim_next_task(&owner, &filter, now, ttl)).await
                     }
                     Job::RenewLease(id, owner, v, now, ttl, r) => {
                         answer(r, worker.renew_lease(&id, &owner, v, now, ttl)).await
@@ -231,6 +237,17 @@ impl WriterQueue {
             )
         })
         .await
+    }
+
+    pub async fn claim_next_task(
+        &self,
+        owner: &str,
+        filter: &NextFilter,
+        now: i64,
+        ttl: i64,
+    ) -> Result<Option<NextTask>, Error> {
+        self.submit(|r| Job::ClaimNext(owner.to_owned(), filter.clone(), now, ttl, r))
+            .await
     }
 
     pub async fn renew_lease(
