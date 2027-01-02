@@ -380,6 +380,10 @@ fn a_scheme_word_after_a_type_is_followed() {
     ] {
         assert_masks(before, &secret, "", "named_value");
     }
+    // One on its own is kept, with or without a blank.
+    for text in [r#"token: str = "bearer""#, "token: str= basic"] {
+        assert_keeps(text);
+    }
 }
 
 #[test]
@@ -556,6 +560,62 @@ fn an_escaped_quote_that_closes_the_string_around_a_name_opens_no_value() {
         (r#"{"cmd":"echo \"password=bearer "#, r#"" && ls -l /x y"}"#),
     ] {
         assert_masks(before, r"fur\", after, "named_value");
+    }
+}
+
+#[test]
+fn a_quote_or_type_that_may_end_a_string_hides_no_later_value() {
+    let secret = made_up(14);
+    let spaced = format!(" {secret}");
+    for (before, read, between, later, after) in [
+        (
+            r#"{"cmd":"psql \"host=h password=fur\""#,
+            " && run --password ",
+            r#"\""#,
+            &secret,
+            r#"\" now"}"#,
+        ),
+        (
+            r#"{"cmd":"sh -c \"deploy --env a --token $@\""#,
+            " && PASSWORD=",
+            r#"\""#,
+            &secret,
+            r#"\" ./run"}"#,
+        ),
+        (r#"--token rb\""#, "--password=", r#"\""#, &secret, ""),
+        (r#"--token rb\""#, "password: str = ", r#"\""#, &secret, ""),
+        (
+            r#"echo "token: str=""#,
+            " && run --password ",
+            r#"""#,
+            &secret,
+            r#"" now"#,
+        ),
+        (
+            r#"echo \"token: str=\""#,
+            " && run --password ",
+            r#"\""#,
+            &secret,
+            r#"\" now"#,
+        ),
+        (
+            r#"token: str = bearer ""#,
+            "--password ",
+            r#"""#,
+            &spaced,
+            "",
+        ),
+    ] {
+        for (start, end) in [("", ""), ("one\n", "\ntwo")] {
+            let kept = masked(&format!(
+                "{start}{before}{read}{between}{later}{after}{end}"
+            ));
+            let shown = format!("{start}{before}{GONE}{between}{GONE}{after}{end}");
+            assert_eq!(kept.text, shown);
+            let mark = json!({"redactions":
+                [{"strategy": "masked", "reason": "secret", "code": "named_value", "count": 2}]});
+            assert_eq!(kept.mark, Some(json!(mark)), "{before}");
+        }
     }
 }
 
