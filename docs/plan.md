@@ -274,7 +274,7 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   Done when page tests cover a task with notes and one without, and the times.
   _Depends on: nothing._
 
-- [ ] **DASH-2. Decide how the dashboard shows who needs attention.**
+- [x] **DASH-2. Decide how the dashboard shows who needs attention.**
   Tasks that wait for a person, and holders who went quiet. Not decided: how the board knows either.
   Done when a design is accepted and its steps are added here.
   _Depends on: nothing._
