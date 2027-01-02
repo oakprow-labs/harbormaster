@@ -84,10 +84,36 @@ fn clean(c: char) -> char {
     }
 }
 
+/// Whether nothing of `text` would be seen: it has only white space and characters that
+/// show nothing alone, of those that [`Html::text`] leaves as they are.
+pub(crate) fn looks_empty(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || unseen_alone(c))
+}
+
+/// What Unicode calls default ignorable, without the characters that [`clean`] replaces.
+fn unseen_alone(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200c}'..='\u{200d}'
+            | '\u{2065}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0080}'..='\u{e0fff}'
+    )
+}
+
 /// Invisible or blank characters that can make a title look empty or two ids look the same.
 /// Some ordinary text has them and gets marks too: Khmer words may be separated by U+200B,
-/// and U+2800 is the blank cell of braille. Characters that shape the text around them
-/// stay, such as joiners, variation selectors and the soft hyphen.
+/// U+2800 is the blank cell of braille, and some scripts hold a place with a blank sign.
+/// Characters that shape the text around them stay, such as joiners, variation selectors
+/// and the soft hyphen.
 fn shows_nothing(c: char) -> bool {
     matches!(
         c,
@@ -95,9 +121,13 @@ fn shows_nothing(c: char) -> bool {
             | '\u{200b}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2800}'
+            | '\u{303f}'
             | '\u{3164}'
             | '\u{feff}'
             | '\u{ffa0}'
+            | '\u{13441}'..='\u{13442}'
+            | '\u{1d159}'
+            | '\u{1da7f}'..='\u{1da80}'
             | '\u{e0000}'..='\u{e007f}'
     )
 }

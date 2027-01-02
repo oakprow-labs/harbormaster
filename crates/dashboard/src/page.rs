@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use harbormaster_client::Task;
 
 use crate::board::{Snapshot, View};
-use crate::html::Html;
+use crate::html::{Html, looks_empty};
 use crate::rules::{self, Badge, Ended, PASSED_AROUND_VERSION, Section, place};
 
 /// The most characters shown of a title.
@@ -275,7 +275,7 @@ fn write_parts(html: &mut Html, snapshot: &Snapshot, parts: &[Part]) {
 
 fn row(html: &mut Html, task: &Task, now: i64, columns: &[Column]) {
     html.fixed("<tr><td><strong>");
-    if task.title.trim().is_empty() {
+    if looks_empty(&task.title) {
         html.fixed("(no title)");
     } else {
         html.text(&task.title, TITLE);

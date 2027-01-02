@@ -84,8 +84,17 @@ fn characters_that_reorder_text_are_replaced_and_their_neighbours_are_not() {
 #[test]
 fn characters_that_show_nothing_and_shape_nothing_are_replaced() {
     let single = ['\u{200b}', '\u{2800}', '\u{3164}', '\u{feff}', '\u{ffa0}'];
+    let blank_signs = [
+        '\u{303f}',
+        '\u{13441}',
+        '\u{13442}',
+        '\u{1d159}',
+        '\u{1da7f}',
+        '\u{1da80}',
+    ];
     for c in single
         .into_iter()
+        .chain(blank_signs)
         .chain('\u{115f}'..='\u{1160}')
         .chain('\u{2060}'..='\u{2064}')
         .chain('\u{e0000}'..='\u{e007f}')
@@ -108,9 +117,12 @@ fn characters_that_shape_the_text_around_them_are_unchanged() {
         "\u{645}\u{6cc}\u{200c}\u{62e}",
         "co\u{ad}operate",
         "\u{1820}\u{180b}\u{1821}",
+        "\u{1820}\u{180e}\u{1821}",
         "\u{115e}\u{1161}",
         "\u{27ff}\u{2801}",
         "\u{3163}\u{3165}",
+        "\u{303e}\u{13440}\u{13443}",
+        "\u{1d158}\u{1d15a}\u{1da7e}\u{1da81}",
     ] {
         assert_eq!(text(s, 100), format!("<bdi>{s}</bdi>"), "{s:?}");
     }

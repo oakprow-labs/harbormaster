@@ -429,6 +429,82 @@ mod contents {
         }
     }
 
+    /// Without marks and without "(no title)", such a row would look empty.
+    #[tokio::test]
+    async fn a_title_of_only_characters_that_show_nothing_alone_says_so() {
+        let ends_of_each_range = [
+            '\u{ad}',
+            '\u{34f}',
+            '\u{17b4}',
+            '\u{17b5}',
+            '\u{180b}',
+            '\u{180f}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{2065}',
+            '\u{206a}',
+            '\u{206f}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{fff0}',
+            '\u{fff8}',
+            '\u{1bca0}',
+            '\u{1bca3}',
+            '\u{1d173}',
+            '\u{1d17a}',
+            '\u{e0080}',
+            '\u{e0100}',
+            '\u{e0fff}',
+        ];
+        let mut titles: Vec<String> = ends_of_each_range.map(String::from).into();
+        titles.push(" \u{fe0f}\t\u{3000}\u{ad}\n".to_owned());
+        for title in &titles {
+            let page = board(&[Row {
+                title,
+                ..open("t1")
+            }])
+            .await;
+            let cell = "<td><strong>(no title)</strong> <code>";
+            assert!(page.contains(cell), "{title:?}: {page}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_title_with_one_character_that_can_be_seen_is_shown_whole() {
+        let beside_each_range = [
+            '\u{ac}',
+            '\u{ae}',
+            '\u{34e}',
+            '\u{350}',
+            '\u{17b3}',
+            '\u{17b6}',
+            '\u{180a}',
+            '\u{1810}',
+            '\u{2010}',
+            '\u{2070}',
+            '\u{fdff}',
+            '\u{fe10}',
+            '\u{ffef}',
+            '\u{fff9}',
+            '\u{1bc9f}',
+            '\u{1bca4}',
+            '\u{1d172}',
+            '\u{1d17b}',
+            '\u{e1000}',
+        ];
+        let mut titles: Vec<String> = beside_each_range.map(String::from).into();
+        titles.push("\u{200d}a\u{fe0f}".to_owned());
+        for title in &titles {
+            let page = board(&[Row {
+                title,
+                ..open("t1")
+            }])
+            .await;
+            let cell = format!("<td><strong><bdi>{title}</bdi></strong> <code>");
+            assert!(page.contains(&cell), "{title:?}: {page}");
+        }
+    }
+
     #[tokio::test]
     async fn a_title_that_would_look_empty_shows_a_mark_for_each_character() {
         let page = board(&[Row {
