@@ -402,14 +402,20 @@ impl TursoStore {
     /// Opens (creating if needed) the database at `path`; `:memory:` works too.
     pub async fn open(path: &str) -> Result<Self, Error> {
         let new = path != ":memory:" && new_mvcc::is_new(path);
-        let store = panic_as_corrupt(Self::build(path))
-            .await
-            .map_err(|e| cannot_open(path, &e))?;
+        let store = Self::open_keeping_modes(path).await?;
         if new {
             let [.., wal] = new_mvcc::files(path);
             private::restrict(&wal);
         }
         Ok(store)
+    }
+
+    /// [`open`](Self::open) without changing the mode of a log, for the making of an MVCC
+    /// database: its log may still turn out to be in use.
+    pub(crate) async fn open_keeping_modes(path: &str) -> Result<Self, Error> {
+        panic_as_corrupt(Self::build(path))
+            .await
+            .map_err(|e| cannot_open(path, &e))
     }
 
     async fn build(path: &str) -> Result<Self, turso::Error> {
@@ -450,8 +456,9 @@ impl TursoStore {
     /// A new database is made in files called `<path>.unfinished.*` and gets its own
     /// name when it is complete, so a program that is cut off meanwhile can start again
     /// (ADR 0084). If `path` is a symbolic link, it is made where that leads. An empty file
-    /// that is already there is filled in place. If there is no database at `path` but one of
-    /// its logs holds data, it gives `Error::Config`.
+    /// that is already there is filled in place, under the lock that keeps two programs from
+    /// filling it at once. If there is no database at `path` but one of its logs holds data,
+    /// it gives `Error::Config`.
     pub async fn open_mvcc(path: &str) -> Result<Self, Error> {
         if path == ":memory:" {
             return Err(Error::Unsupported("MVCC mode on :memory:".into()));
