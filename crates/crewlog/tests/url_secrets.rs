@@ -419,16 +419,11 @@ async fn a_connection_that_the_server_ends_gives_our_words() {
     let lock = format!("BEGIN; LOCK TABLE {schema}.tasks IN ACCESS EXCLUSIVE MODE");
     run(&mut admin, lock).await;
     let end = async {
-        let end = format!(
-            "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+        let end = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
              WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid()
-               AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-        );
+               AND pg_backend_pid() = ANY(pg_blocking_pids(pid))";
         for _ in 0..400 {
-            let ended: i64 = sqlx::query_scalar(AssertSqlSafe(end.clone()))
-                .fetch_one(&mut admin)
-                .await
-                .unwrap();
+            let ended: i64 = sqlx::query_scalar(end).fetch_one(&mut admin).await.unwrap();
             if ended > 0 {
                 break;
             }
