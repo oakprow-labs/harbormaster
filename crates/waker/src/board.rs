@@ -18,6 +18,25 @@ const PATIENCE: Duration = Duration::from_secs(120);
 /// The longest answer that is read.
 const MOST_BYTES: usize = 64 * 1024 * 1024;
 
+/// A list that can be longer than that: what it is, and what a person can do then.
+struct List {
+    name: &'static str,
+    help: &'static str,
+}
+
+const PINGS: List = List {
+    name: "the pings on the board",
+    help: "no note is ever removed, see Known limits in docs/WAKER.md",
+};
+const OPEN_TASKS: List = List {
+    name: "the open tasks",
+    help: "cancel the ones that nobody is to do",
+};
+const CLAIMED_TASKS: List = List {
+    name: "the claimed tasks",
+    help: "see Known limits in docs/WAKER.md",
+};
+
 pub(crate) struct Reader {
     server: SocketAddr,
     /// The tasks that have more pings than any session allows. Notes are never removed, so
@@ -48,23 +67,25 @@ impl Reader {
     /// Everything but the switch, which has just been seen on.
     pub(crate) async fn board(
         &mut self,
-        Connection(client): &mut Connection,
+        connection: &mut Connection,
         config: &Config,
         state: &State,
     ) -> Result<Board, Failure> {
         let names = config.sessions.iter().map(|session| session.name.as_str());
         let pattern = ping::search_pattern(names);
         // Claimed first: a claim made between the two is then in neither list.
-        let claimed = in_time(client.list_tasks_with_time(Some("claimed"))).await?;
-        let open_tasks = in_time(client.list_tasks(Some("open"))).await?;
-        let notes = in_time(client.search_notes_pattern(&pattern)).await?;
+        let client = &mut connection.0;
+        let ask = client.list_tasks_with_time(Some("claimed"));
+        let claimed = listed(ask, &CLAIMED_TASKS).await?;
+        let open_tasks = listed(client.list_tasks(Some("open")), &OPEN_TASKS).await?;
+        let notes = listed(client.search_notes_pattern(&pattern), &PINGS).await?;
         let limits = config.sessions.iter().map(|s| s.limits.pings_per_task);
         let highest = limits.max().unwrap_or(0) as usize;
         let mut pings_on_task = BTreeMap::new();
         for task in tasks_to_count(config, state, &notes) {
             let count = match self.full.get(&task) {
                 Some(count) => *count,
-                None => ping::count(&in_time(client.list_notes(&task)).await?),
+                None => self.count_pings(connection, &task).await?,
             };
             if count > highest {
                 self.full.insert(task.clone(), count);
@@ -79,6 +100,24 @@ impl Reader {
             claimed_tasks: claimed.tasks,
             server_time: claimed.server_time,
         })
+    }
+
+    /// How many pings the task has. Its notes can be too long for one answer, also when few
+    /// of them are pings, and notes are never removed. The pings of the whole board are then
+    /// asked for instead, which have all of this task's among them.
+    async fn count_pings(&self, connection: &mut Connection, task: &str) -> Result<usize, Failure> {
+        match answer(connection.0.list_notes(task)).await? {
+            Err(Error::ReplyTooLarge { .. }) => {
+                // The rest of the answer is unread.
+                *connection = self.connect().await?;
+                let every_ping = ping::search_pattern([]);
+                let ask = connection.0.search_notes_pattern(&every_ping);
+                let mut notes = listed(ask, &PINGS).await?;
+                notes.retain(|note| note.task.as_deref() == Some(task));
+                Ok(ping::count(&notes))
+            }
+            notes => Ok(ping::count(&notes.map_err(failure)?)),
+        }
     }
 }
 
@@ -118,8 +157,25 @@ fn as_it_stands(task: &Task) -> impl PartialEq + '_ {
 }
 
 async fn in_time<T>(ask: impl Future<Output = Result<T, Error>>) -> Result<T, Failure> {
-    match tokio::time::timeout(PATIENCE, ask).await {
-        Ok(answer) => answer.map_err(|e| shown(&e.to_string())),
-        Err(_) => Err("no answer in time".into()),
-    }
+    answer(ask).await?.map_err(failure)
+}
+
+/// Like [`in_time`], for a list: one that is too long is named.
+async fn listed<T>(ask: impl Future<Output = Result<T, Error>>, list: &List) -> Result<T, Failure> {
+    answer(ask).await?.map_err(|e| match e {
+        Error::ReplyTooLarge { .. } => format!("{}: {e}; {}", list.name, list.help),
+        e => failure(e),
+    })
+}
+
+/// What the server said, if it did in time.
+async fn answer<T>(
+    ask: impl Future<Output = Result<T, Error>>,
+) -> Result<Result<T, Error>, Failure> {
+    let answer = tokio::time::timeout(PATIENCE, ask).await;
+    answer.map_err(|_| "no answer in time".into())
+}
+
+fn failure(error: Error) -> Failure {
+    shown(&error.to_string())
 }
