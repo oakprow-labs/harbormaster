@@ -272,6 +272,31 @@ async fn the_place_of_a_board_names_no_part_of_a_misplaced_password() {
     }
 }
 
+/// sqlx keeps the host of a URL as it was typed, and `hostaddr` lets such a URL connect. Runs
+/// only with `HARBORMASTER_TEST_PG_URL`, for a server on this machine.
+#[tokio::test]
+async fn the_place_of_a_board_names_no_host_that_may_hold_a_password() {
+    let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+        assert!(
+            std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+            "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+        );
+        eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+        return;
+    };
+    let sep = if url.contains('?') { '&' } else { '?' };
+    for host in ["u%253AMADEUP%2540h", "u%3AMADEUP%40h", "MADEUP%2540h"] {
+        let query = format!("host={host}&hostaddr=127.0.0.1");
+        let store = PgStore::open(&format!("{url}{sep}{query}")).await;
+        let said = match store {
+            Ok(store) => store.location().await.unwrap(),
+            Err(e) => panic!("{query}: {e}"),
+        };
+        assert!(!said.contains("MADEUP"), "{query}: {said}");
+        assert!(said.contains("is not named"), "{query}: {said}");
+    }
+}
+
 /// A file that was made without MVCC is refused by its path, which is not shown. `%40` stands
 /// for `@`, and a file name may hold it on every system.
 #[tokio::test]

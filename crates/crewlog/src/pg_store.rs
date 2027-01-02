@@ -1387,3 +1387,44 @@ impl Store for PgStore {
         read_all(query, &self.pool, note).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_at_sign_after_any_end_of_the_host_part_is_late() {
+        for url in [
+            "postgres://h:1/db@x",
+            "postgres://h:1?x@y",
+            "postgres://h:1#x@y",
+        ] {
+            assert!(has_late_at(url), "{url}");
+        }
+        assert!(!has_late_at("postgres://u:p@h/db"));
+    }
+
+    #[test]
+    fn a_socket_or_host_that_may_hold_a_password_is_not_named() {
+        let plain = PgConnectOptions::new_without_pgpass().port(5432);
+        for options in [
+            plain.clone().socket("/run/u:MADEUP@h"),
+            plain.clone().socket("/run/u%3AMADEUP%40h"),
+            plain.clone().host("MADEUP@h"),
+            plain.clone().host("u%3AMADEUP%40h"),
+        ] {
+            let said = place(false, "db", &options);
+            assert!(!said.contains("MADEUP"), "{said}");
+            assert!(said.contains("is not named"), "{said}");
+        }
+        assert_eq!(
+            place(false, "db", &plain.clone().host("h")),
+            "database db on h:5432"
+        );
+        let socket = plain.socket("/run/postgresql");
+        assert_eq!(
+            place(false, "db", &socket),
+            "database db on /run/postgresql"
+        );
+    }
+}

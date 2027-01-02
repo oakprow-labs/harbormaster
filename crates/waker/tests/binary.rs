@@ -161,6 +161,8 @@ fn a_database_url_in_any_place_is_not_shown() {
         &["stop", url],
         &["stop", "u:MADEUP"],
         &["stop", "MADEUP@h:1"],
+        &["stop", "u%3AMADEUP%40h"],
+        &["stop", "u%3AMADEUP%40[::1]:1"],
         &["stop", "--now", server, url],
         &["switch-on", url],
         &["start", server, url],

@@ -102,7 +102,13 @@ fn backup_with_a_url_for_the_file_gives_the_order() {
 #[test]
 fn a_url_for_the_server_address_is_not_shown() {
     let dir = Dir::new("address");
-    for url in URLS.into_iter().chain(["u:MADEUP", "MADEUP@host:1"]) {
+    let others = [
+        "u:MADEUP",
+        "MADEUP@host:1",
+        "u%3AMADEUP%40h",
+        "u%3AMADEUP%40[::1]:1",
+    ];
+    for url in URLS.into_iter().chain(others) {
         let asking: [&[&str]; 3] = [
             &["backup", url, "new.json"],
             &["list-repos", url],

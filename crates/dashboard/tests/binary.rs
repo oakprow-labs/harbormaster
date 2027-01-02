@@ -193,6 +193,8 @@ fn a_database_url_for_an_address_is_not_shown() {
         "u:MADEUP@host:1",
         "u:MADEUP",
         "host?password=MADEUP",
+        "u%3AMADEUP%40h",
+        "u%3AMADEUP%40[::1]:1",
     ] {
         for args in [[url, "127.0.0.1:0"], ["127.0.0.1:7878", url]] {
             let output = run(&args);
