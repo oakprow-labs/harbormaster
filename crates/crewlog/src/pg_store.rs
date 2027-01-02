@@ -275,7 +275,9 @@ fn next_ready() -> String {
         "tasks.state NOT IN ('done', 'failed', 'cancelled')
          AND (tasks.state = 'open' OR (tasks.state = 'claimed'
            AND tasks.lease_until IS NOT NULL AND tasks.lease_until <= ?))
+         AND tasks.version < {}
          AND NOT {} AND {FOR_OWNER} AND {NEXT_ROOM}",
+        i64::MAX,
         links::waits("tasks")
     )
 }
@@ -1746,7 +1748,7 @@ impl Store for PgStore {
                 Ok(true) => {
                     task.state = "claimed".into();
                     task.owner = Some(owner.to_owned());
-                    task.version = task.version.saturating_add(1);
+                    task.version += 1;
                     task.lease_until = Some(until);
                     task.updated_at = Some(now);
                     return Ok(Some(NextTask { task, taken_over }));

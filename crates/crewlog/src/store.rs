@@ -618,7 +618,8 @@ pub trait Store {
     /// `open`, or `claimed` with `lease_until <= now` (a claim without a lease is never
     /// ready); every blocker is `done`; its assignee is absent or `owner` fits it; its repo
     /// has no limit or fewer live claims than that limit (0 is never ready, and a task
-    /// without a repo has no limit). With `filter.repo`, only tasks of exactly that repo;
+    /// without a repo has no limit). A task at version `i64::MAX`, which only a restored board can
+    /// have, is never ready: no claim can raise it. With `filter.repo`, only tasks of exactly that repo;
     /// without it, all tasks including those without a repo.
     ///
     /// Tasks whose assignee `owner` fits come first, then tasks for anyone; then the lowest

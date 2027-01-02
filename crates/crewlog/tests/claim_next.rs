@@ -1471,6 +1471,40 @@ async fn a_takeover_that_another_caller_won_picks_again() {
     }
 }
 
+/// A claim raises the version, so it cannot win a task at the highest number, which only a
+/// restored board can have. Such a task must not stand in the way of the others.
+#[tokio::test]
+async fn a_task_at_the_highest_version_is_left_out() {
+    for place in Place::all("highest_version") {
+        let s = place.store().await;
+        for (state, owner, lease) in [("open", None, None), ("claimed", Some("old"), Some(100))] {
+            clear(&place).await;
+            let (max, last) = (i64::MAX, i64::MAX - 1);
+            put_task(&place, "max", state, owner, max, lease, None, None, Some(1)).await;
+            put_task(
+                &place,
+                "last",
+                state,
+                owner,
+                last,
+                lease,
+                None,
+                None,
+                Some(2),
+            )
+            .await;
+            let got = pick(&s, "ann", &NextFilter::default(), 100, 60).await;
+            let got = got.expect("one below the highest is ready").task;
+            assert_eq!((got.id.as_str(), got.version), ("last", max));
+            assert_eq!(s.get_task("last").await.unwrap().unwrap(), got);
+            let none = pick(&s, "ann", &NextFilter::default(), 100, 60).await;
+            assert!(none.is_none(), "{}: {state}: {none:?}", place.name());
+            let stored = s.get_task("max").await.unwrap().unwrap();
+            assert_eq!((stored.state.as_str(), stored.version), (state, max));
+        }
+    }
+}
+
 struct Rolls(u64);
 
 impl Rolls {
