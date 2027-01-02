@@ -2,6 +2,8 @@
 //! MVCC, and on Postgres if `HARBORMASTER_TEST_PG_URL` is set.
 //! `HM_KILL_ROUNDS` stretches the kill tests into a longer run.
 
+#[cfg(target_os = "linux")]
+mod one_machine;
 #[cfg(unix)]
 mod runbook;
 
