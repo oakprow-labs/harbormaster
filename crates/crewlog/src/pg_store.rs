@@ -2,7 +2,9 @@ use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgExecutor, PgPoolOptions, PgRow};
+use sqlx::postgres::{
+    PgConnectOptions, PgConnection, PgDatabaseError, PgExecutor, PgPoolOptions, PgRow, PgSeverity,
+};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, Postgres, Row, Transaction};
 use tokio::sync::Mutex;
 use tokio::task::yield_now;
@@ -140,15 +142,35 @@ pub struct PgStore {
 }
 
 fn backend(e: sqlx::Error) -> Error {
-    Error::Backend(e.to_string())
+    Error::Backend(said(&e))
+}
+
+/// The text of `e`. What sqlx says about a login and what Postgres says about a connection
+/// can repeat parts of the URL, so a fixed text goes in their place.
+fn said(e: &sqlx::Error) -> String {
+    if matches!(e, sqlx::Error::Configuration(_)) {
+        return "the database user or password has a character that harbormaster cannot use to \
+                log in; set a password of ASCII letters, digits and marks"
+            .into();
+    }
+    let severity = e
+        .as_database_error()
+        .and_then(|e| e.try_downcast_ref::<PgDatabaseError>())
+        .map(PgDatabaseError::severity);
+    match severity {
+        // Postgres uses these when it refuses or ends a connection.
+        Some(PgSeverity::Fatal | PgSeverity::Panic) => refusal(e),
+        _ => None,
+    }
+    .unwrap_or_else(|| e.to_string())
 }
 
 /// A password with a `/`, `?` or `#` that is not percent-encoded ends the host early and
-/// leaves the `@` behind it.
+/// leaves the `@`, or its `%40`, behind it.
 fn has_late_at(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.find(['/', '?', '#'])
-        .is_some_and(|end| rest[end..].contains('@'))
+        .is_some_and(|end| rest[end..].contains('@') || rest[end..].contains("%40"))
 }
 
 /// The line of [`PgStore::location`] for the database `name` reached with `options`.
@@ -182,7 +204,7 @@ fn refused(e: sqlx::Error) -> Error {
     refusal(&e).map_or_else(|| backend(e), Error::Backend)
 }
 
-/// The text for [`refused`]. `None` if the error is not the server's own.
+/// The fixed text for an error that the server gave. `None` if the error is not its own.
 fn refusal(e: &sqlx::Error) -> Option<String> {
     let server = e.as_database_error()?;
     let code = server.code().unwrap_or_default();
@@ -192,7 +214,8 @@ fn refusal(e: &sqlx::Error) -> Option<String> {
         "22023" | "42601" | "42704" => "refused an option in the database URL; check its options",
         "42501" => "does not let this user connect to the database",
         "53300" => "has too many connections",
-        _ => "refused the connection",
+        "57P01" | "57P02" | "57P03" => "is starting or stopping, or ended the connection",
+        _ => "refused or ended the connection",
     };
     Some(format!("the server {why} (SQLSTATE {code})"))
 }
@@ -426,25 +449,21 @@ impl PgStore {
         asking.map_err(|_| Error::NotHeld(reason))?
     }
 
-    async fn try_lock(&self) -> Result<Option<PgConnection>, sqlx::Error> {
+    async fn try_lock(&self) -> Result<Option<PgConnection>, String> {
         let connected = self.pool.connect_options().connect().await;
-        let mut conn = connected.map_err(|e| match refusal(&e) {
-            Some(why) => sqlx::Error::Configuration(why.into()),
-            None => e,
-        })?;
+        let mut conn = connected.map_err(|e| refusal(&e).unwrap_or_else(|| said(&e)))?;
         let locked: Option<bool> = sqlx::query_scalar(
             "SELECT pg_try_advisory_lock($1, (
                SELECT oid::int4 FROM pg_namespace WHERE nspname = current_schema()))",
         )
         .bind(LOCK_CLASS)
         .fetch_one(&mut conn)
-        .await?;
+        .await
+        .map_err(|e| said(&e))?;
         match locked {
             Some(true) => Ok(Some(conn)),
             Some(false) => Ok(None),
-            None => Err(sqlx::Error::Configuration(
-                "the schema in the database URL does not exist".into(),
-            )),
+            None => Err("the schema in the database URL does not exist".into()),
         }
     }
 
@@ -927,7 +946,7 @@ async fn write_board(conn: &mut PgConnection, board: &Snapshot) -> Result<(), Er
 /// Names the row that could not be written. Until ADR 0060 Turso took text and ids that
 /// Postgres cannot store; those are a refusal, since the board has to change first.
 fn refused_row(what: &str, id: &str, e: &sqlx::Error) -> Error {
-    let message = format!("{what} {id:?} cannot be stored: {e}");
+    let message = format!("{what} {id:?} cannot be stored: {}", said(e));
     match e.as_database_error().and_then(|e| e.code()) {
         Some(code) if code == CHARACTER_NOT_IN_REPERTOIRE || code == PROGRAM_LIMIT_EXCEEDED => {
             crate::invalid(message)
