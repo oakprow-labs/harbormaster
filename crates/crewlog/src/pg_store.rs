@@ -771,6 +771,15 @@ async fn upgrade(conn: &mut PgConnection, steps: &[Step]) -> Result<(), Error> {
     end(tx, done).await
 }
 
+/// The texts are cut outside, or Postgres cuts every note before it picks.
+fn recent_notes_sql(newest: &str) -> String {
+    numbered_placeholders(&format!(
+        "SELECT id, ts, left(author, {NOTE_START_CHARS}), left(kind, {NOTE_START_CHARS}),
+         task, received_at, left(body, {NOTE_START_CHARS}), octet_length(body)::bigint
+         FROM (SELECT * FROM notes{newest}) n ORDER BY ts DESC, id COLLATE \"C\" DESC"
+    ))
+}
+
 /// The index finds the last note of each task. It has only the starts of the two ids, so
 /// the order names the start and then the whole id, which is the same order.
 fn last_notes_sql() -> String {
@@ -1454,12 +1463,7 @@ impl Store for PgStore {
 
     async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
         let (newest, texts, limit) = crate::recent_notes(filter, " COLLATE \"C\"")?;
-        // The texts are cut outside, or Postgres cuts every note before it picks.
-        let sql = numbered_placeholders(&format!(
-            "SELECT id, ts, left(author, {NOTE_START_CHARS}), left(kind, {NOTE_START_CHARS}),
-             task, received_at, left(body, {NOTE_START_CHARS}), octet_length(body)::bigint
-             FROM (SELECT * FROM notes{newest}) n ORDER BY ts DESC, id COLLATE \"C\" DESC"
-        ));
+        let sql = recent_notes_sql(&newest);
         let mut query = sqlx::query(AssertSqlSafe(sql));
         for text in texts {
             query = query.bind(text);
@@ -1482,20 +1486,81 @@ mod tests {
 
     use super::*;
 
-    /// Without the index it would read every note of the board.
-    #[tokio::test]
-    async fn the_last_notes_are_found_in_the_index() {
+    /// A migrated store in a schema of its own, and the statement that drops it; nothing if
+    /// no server is named.
+    async fn store(test: &str) -> Option<(PgStore, String)> {
         let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
             assert!(
                 std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
                 "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
             );
             eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
-            return;
+            return None;
         };
-        let schema = format!("last_notes_plan_{}", std::process::id());
+        let schema = format!("{test}_{}", std::process::id());
         let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
         s.migrate().await.unwrap();
+        Some((s, format!("DROP SCHEMA {schema} CASCADE")))
+    }
+
+    /// Whether the plan of `sql` has anything made of a body before the newest notes are
+    /// picked. A body that is only passed on stays where it is stored.
+    async fn makes_something_of_every_body(s: &PgStore, sql: &str, texts: &[&str]) -> bool {
+        let explain = AssertSqlSafe(format!("EXPLAIN (VERBOSE) {sql}"));
+        let mut query = sqlx::query_scalar(explain);
+        for text in texts {
+            query = query.bind(*text);
+        }
+        let plan: Vec<String> = query.bind(20_i64).fetch_all(&s.pool).await.unwrap();
+        let plan = plan.join("\n");
+        let (_, picked_from) = plan.split_once("->  Sort").expect("a Sort in the plan");
+        let mut columns = picked_from
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("Output: "))
+            .flat_map(|l| l.split(", "));
+        columns.any(|c| c.contains("body") && c != "notes.body" && c != "body")
+    }
+
+    /// What a cut of every body takes differs from machine to machine, so this looks at the
+    /// plan. The wrong queries show that it would tell.
+    #[tokio::test]
+    async fn the_newest_notes_are_picked_before_their_bodies_are_cut() {
+        let Some((s, drop)) = store("recent_notes_plan").await else {
+            return;
+        };
+        let filter = NoteFilter {
+            author: Some("ann".into()),
+            kind: Some("k".into()),
+            ..Default::default()
+        };
+        for filter in [&NoteFilter::default(), &filter] {
+            let (newest, texts, _) = crate::recent_notes(filter, " COLLATE \"C\"").unwrap();
+            let right = recent_notes_sql(&newest);
+            let wrong = ["left(body, 200)", "octet_length(body)", "body || ''"];
+            let wrong = wrong.map(|made| {
+                // The newest are still picked inside, so that each plan has the same form.
+                let sql = format!("SELECT * FROM (SELECT id, {made} FROM notes{newest}) n");
+                numbered_placeholders(&sql)
+            });
+            let found = makes_something_of_every_body(&s, &right, &texts).await;
+            assert!(!found, "{right}");
+            for wrong in wrong {
+                let found = makes_something_of_every_body(&s, &wrong, &texts).await;
+                assert!(found, "{wrong}");
+            }
+        }
+        sqlx::query(AssertSqlSafe(drop))
+            .execute(&s.pool)
+            .await
+            .unwrap();
+    }
+
+    /// Without the index it would read every note of the board.
+    #[tokio::test]
+    async fn the_last_notes_are_found_in_the_index() {
+        let Some((s, drop)) = store("last_notes_plan").await else {
+            return;
+        };
         for sql in [
             "INSERT INTO tasks (id, title, state, version)
              SELECT 't' || i, 'x', 'open', 0 FROM generate_series(0, 9) i",
@@ -1509,8 +1574,10 @@ mod tests {
         let sql = AssertSqlSafe(format!("EXPLAIN {}", last_notes_sql()));
         let plan: Vec<String> = sqlx::query_scalar(sql).fetch_all(&s.pool).await.unwrap();
         let plan = plan.join("\n");
-        let drop = AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE"));
-        sqlx::query(drop).execute(&s.pool).await.unwrap();
+        sqlx::query(AssertSqlSafe(drop))
+            .execute(&s.pool)
+            .await
+            .unwrap();
         assert!(plan.contains("using notes_last_by_task on notes"), "{plan}");
         assert!(!plan.contains("Seq Scan on notes"), "{plan}");
         // The index gives the order, so only entries of one second with the same start of
