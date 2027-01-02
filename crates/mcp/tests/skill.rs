@@ -487,3 +487,22 @@ async fn the_lines_for_agents_md_are_short_and_name_only_real_tools() {
         assert!(lines.contains(part), "missing {part}");
     }
 }
+
+#[test]
+fn it_says_what_to_do_with_each_answer_of_task_claim_next() {
+    let line = |start: &str| SKILL.lines().find(|l| l.starts_with(start)).unwrap();
+    let asking = line("2. ");
+    for part in [
+        "`task_claim_next` with `owner` and `repo`",
+        "`claimed` true",
+        "do not claim it again",
+        "`taken_over` true",
+        "`claimed` false",
+        "ask again after some minutes",
+        "database was busy",
+    ] {
+        assert!(asking.contains(part), "missing {part}");
+    }
+    assert!(line("3. ").contains("unless `task_claim_next` gave it to you"));
+    assert!(SKILL.contains("`task_claim`, `task_claim_next` and `task_create` refuse"));
+}

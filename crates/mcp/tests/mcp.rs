@@ -1873,3 +1873,70 @@ fn the_skill_says_to_read_the_notes_when_their_number_has_grown() {
     let skill = include_str!("../../../skills/harbormaster/SKILL.md");
     assert!(skill.contains("`notes` has grown, read them with `task_notes`"));
 }
+
+#[tokio::test]
+async fn the_description_of_task_claim_next_says_what_each_answer_means() {
+    let mut m = mcp().await;
+    let r = call(
+        &mut m,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await;
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let tool = tools
+        .iter()
+        .find(|t| t["name"] == "task_claim_next")
+        .unwrap();
+    let said = tool["description"].as_str().unwrap();
+    for part in [
+        "with its brief",
+        "taken_over",
+        "claimed false means nothing is ready now",
+        "ask again later",
+    ] {
+        assert!(said.contains(part), "missing {part:?}: {said}");
+    }
+    assert_eq!(
+        tool["inputSchema"]["properties"]["repo"]["description"],
+        "the repo you work in; left out, a task of any repo"
+    );
+}
+
+/// The claim with a lease of 0 seconds has ended at once, so the next caller takes it over.
+#[tokio::test]
+async fn task_claim_next_hands_out_takes_over_and_runs_out_of_tasks_on_a_real_server() {
+    let mut m = McpServer::connect(start_server().await).await.unwrap();
+    let create =
+        json!({"id":"t1","title":"first","repo":"web","brief":"do it","created_by":"pc/lead"});
+    call(&mut m, tool("task_create", create)).await;
+    let create =
+        json!({"id":"t2","title":"second","repo":"web","blocked_by":["t1"],"created_by":"pc/lead"});
+    call(&mut m, tool("task_create", create)).await;
+    let next = |args: Value| tool("task_claim_next", args);
+
+    let elsewhere = call(&mut m, next(json!({"owner":"pc/a","repo":"api"}))).await;
+    assert_eq!(text(&elsewhere), json!({"claimed":false}));
+    let got = text(&call(&mut m, next(json!({"owner":"pc/a","ttl_seconds":0}))).await);
+    assert_eq!(got["claimed"], true, "{got}");
+    assert_eq!(got["id"], "t1", "{got}");
+    assert_eq!(got["brief"], "do it", "{got}");
+    assert_eq!(got["version"], 1, "{got}");
+    assert_eq!(got["taken_over"], false, "{got}");
+    assert_eq!(got["notes"], 0, "{got}");
+
+    let got = text(&call(&mut m, next(json!({"owner":"pc/b","repo":"web"}))).await);
+    assert_eq!(got["id"], "t1", "{got}");
+    assert_eq!(got["version"], 2, "{got}");
+    assert_eq!(got["taken_over"], true, "{got}");
+
+    let none = call(&mut m, next(json!({"owner":"pc/a"}))).await;
+    assert!(!is_error(&none), "{none}");
+    assert_eq!(text(&none), json!({"claimed":false}));
+
+    let done = json!({"id":"t1","owner":"pc/b","version":got["version"]});
+    let done = call(&mut m, tool("task_done", done)).await;
+    assert!(!is_error(&done), "{done}");
+    let got = text(&call(&mut m, next(json!({"owner":"pc/a"}))).await);
+    assert_eq!(got["id"], "t2", "{got}");
+    assert_eq!(got["brief"], Value::Null, "{got}");
+}

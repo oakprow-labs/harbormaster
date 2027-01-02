@@ -142,7 +142,7 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web; if the reply has a `hint`, check the spelling"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "blocked_by": {"type": "array", "items": {"type": "string"}, "description": "ids of existing tasks, at most 100; it cannot be claimed until all are done. No link can be added later"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over an expired claim. The reply has its brief (what to do), how many notes task_notes will show, and lessons if any.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
-        {"name": "task_claim_next", "description": "Claims the next task that is ready for you and returns it with its brief; claimed false means nothing is ready now.",
+        {"name": "task_claim_next", "description": "Claims the next task ready for you, with its brief. taken_over: see what was left. claimed false means nothing is ready now; ask again later.",
          "inputSchema": s(json!({"owner": session, "repo": {"type": "string", "description": "the repo you work in; left out, a task of any repo"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned. The reply counts the task's notes.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
@@ -574,6 +574,11 @@ fn is_too_old(e: &Error, op: &str) -> bool {
     matches!(e, Error::Server(said) if said.starts_with(&format!("bad request: unknown variant `{op}`")))
 }
 
+/// Whether the server gave up because others held the database. The request changed nothing.
+fn is_busy(e: &Error) -> bool {
+    matches!(e, Error::Server(said) if said.starts_with("database busy "))
+}
+
 /// Whether this is the answer of a server that knows the request but not `field` in it.
 /// Only a request that refuses unknown fields gets one. It did nothing.
 fn lacks_field(e: &Error, field: &str) -> bool {
@@ -990,6 +995,9 @@ impl McpServer {
                     Err(e) if is_too_old(&e, "claim_next_task") => {
                         Err("nothing was claimed: the harbormaster server is too old for task_claim_next; upgrade the server".into())
                     }
+                    Err(e) if is_busy(&e) => Err(format!(
+                        "nothing was claimed: {e}. Call task_claim_next again after a few seconds"
+                    )),
                     Err(e) => Err(fail_lease("task_claim_next", &e)),
                 }
             }

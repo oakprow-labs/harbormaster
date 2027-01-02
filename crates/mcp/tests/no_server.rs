@@ -951,6 +951,28 @@ async fn task_claim_next_with_nothing_ready_answers_claimed_false_and_asks_nothi
 }
 
 #[tokio::test]
+async fn task_claim_next_on_a_busy_database_says_nothing_was_claimed_and_to_call_again() {
+    let (addr, seen) = scripted(vec![vec![
+        line(r#"{"error":"database busy after 16 attempts"}"#),
+        line(r#"{"error":"database busy after 1 attempts"}"#),
+    ]])
+    .await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    for attempts in [16, 1] {
+        let said = call(&mut m, "task_claim_next", json!({"owner": "pc/a"}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            said,
+            format!(
+                "nothing was claimed: server: database busy after {attempts} attempts. Call task_claim_next again after a few seconds"
+            )
+        );
+    }
+    assert_eq!(ops(&seen), ["claim_next_task", "claim_next_task"]);
+}
+
+#[tokio::test]
 async fn task_claim_next_on_an_old_server_says_nothing_was_claimed() {
     let old = r#"{"error":"bad request: unknown variant `claim_next_task`, expected one of `insert_note`, `insert_task` at line 1 column 20"}"#;
     let (addr, seen) = scripted(vec![vec![line(old)]]).await;
@@ -993,7 +1015,7 @@ async fn task_claim_next_advises_looking_for_the_claimed_task_when_the_link_is_c
 }
 
 #[tokio::test]
-async fn a_late_answer_to_task_claim_next_fails_on_the_call_limit_and_keeps_the_advice() {
+async fn no_answer_to_task_claim_next_fails_on_the_call_limit_and_keeps_the_advice() {
     let (addr, seen) = scripted(vec![vec![FROZEN.into()], vec![line(r#"{"task":null}"#)]]).await;
     let mut m = McpServer::connect(addr).await.unwrap();
     let said = call_frozen(
@@ -1032,6 +1054,7 @@ async fn task_claim_next_refuses_arguments_before_anything_is_sent() {
             "`ttl_seconds`",
         ),
         (json!({"owner": "pc/a", "extra": 1}), "extra"),
+        (json!({"owner": "pc/a", "extra": null}), "extra"),
     ] {
         let said = call(&mut m, "task_claim_next", args.clone())
             .await
