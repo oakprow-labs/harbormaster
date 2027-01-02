@@ -110,6 +110,25 @@ def check(records, ask):
     return failures
 
 
+def read_record(path):
+    """The calls in the record file, and what is wrong with the rest of it."""
+    try:
+        lines = path.read_bytes().splitlines()
+    except OSError as e:
+        return [], [f"cannot read {path}: {e.strerror}"]
+    records, broken = [], []
+    for number, line in enumerate(lines, 1):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        if isinstance(record, dict) and {"tool", "args", "outcome", "reply"} <= record.keys():
+            records.append(record)
+        else:
+            broken.append(f"{path} line {number}: not a whole record")
+    return records, broken
+
+
 class Session:
     """One `harbormaster-mcp` process, as a Claude Code session would run it."""
 
@@ -211,9 +230,9 @@ class Trial:
                 return reader.call(tool, args, record=False)
 
             if step == "check":
-                lines = self.record_path.read_text(encoding="utf-8").splitlines()
-                self.failures = check([json.loads(line) for line in lines], ask)
-                self.say(f"checked {len(lines)} recorded calls")
+                records, broken = read_record(self.record_path)
+                self.failures = check(records, ask) + broken
+                self.say(f"checked {len(records)} recorded calls")
                 return
             require_throwaway(ask)
             getattr(self, step.replace("-", "_"))(self.session("trial/a"), self.session("trial/b"))
