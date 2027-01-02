@@ -236,7 +236,10 @@ async fn the_place_of_a_board_names_no_part_of_a_misplaced_password() {
     let pid = std::process::id();
     let sep = if url.contains('?') { '&' } else { '?' };
     for (name, query) in [
-        (format!("MADEUP_{pid}@h/db"), format!("dbname=MADEUP_{pid}@h/db")),
+        (
+            format!("MADEUP_{pid}@h/db"),
+            format!("dbname=MADEUP_{pid}@h/db"),
+        ),
         (
             format!("MADEUP_{pid}@h"),
             format!("dbname=MADEUP_{pid}%40h"),
@@ -290,5 +293,8 @@ async fn a_refusal_to_switch_to_mvcc_does_not_show_a_path_that_looks_like_a_url(
     assert!(matches!(e, Error::Config(_)), "{e:?}");
     let said = format!("{e} {e:?}");
     assert!(!said.contains("MADEUP"), "{said}");
-    assert!(said.contains("its path looks like a database URL"), "{said}");
+    assert!(
+        said.contains("its path looks like a database URL"),
+        "{said}"
+    );
 }
