@@ -535,6 +535,7 @@ fn a_prefixed_string_is_masked_inside_its_quotes() {
         (r#"password = f\""#, r#"\""#),
         (r#"password: str = b\""#, r#"\""#),
         (r#"{"new":"API_TOKEN = f\""#, r#"\""}"#),
+        (r#"password = f\\\""#, r#"\\\" tail"#),
         // The quote before the name is escaped differently, or does not
         // stand right before it.
         (r#"x = \\\"password=f\""#, r#"\" tail"#),
