@@ -1,4 +1,4 @@
-# 9003. The dashboard takes last notes from the newest 200
+# 205. The dashboard takes last notes from the newest 200
 
 Status: proposed, 2026-12-30. Adds to [ADR 0072](0072-dashboard-shared-copy.md), [ADR 0079](0079-dashboard-page.md) and [ADR 0203](0203-list-the-newest-notes-without-their-bodies.md).
 
@@ -30,7 +30,7 @@ This covers the column on the page and the request that gives it every task's la
 - `list_notes` for each task: one request per task in each read, each with every body on that task.
 - A search that matches every note: it brings all bodies of the board, up to 16 MiB in each read, and then none.
 - Ordering `list_recent_notes` by the server's receipt time, so that a writer's clock cannot hide notes: it changes the answer of that request from the order of ADR 0203, which its tests expect.
-- A new request for the last note of each task: it would leave no task out, but adds to the wire format and to both stores.
+- A new request for the last note of each task, for this change; see above. It would leave no task out, but adds to the wire format and to both stores.
 - A "Created" column: a task that nobody touched has that time as "Last changed" already.
 
 ## Consequences

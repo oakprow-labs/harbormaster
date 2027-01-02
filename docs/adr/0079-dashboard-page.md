@@ -61,4 +61,4 @@ Edit (2026-12-29): the page now reads `updated_at` and shows it in a "Last chang
 
 Edit (2027-01-02): PR #201. The design for questions to a person and for quiet holders is accepted (ADR 0201). It is not built yet, so the page still says that questions are not shown and that quiet holders are not found. The plan steps DASH-4, DASH-6 and DASH-7 change those sentences.
 
-Edit (2026-12-30): the page now has a "Last note" column ([ADR 9003](9003-the-dashboard-takes-last-notes-from-the-newest-200.md)). Its text and author are cut after 100 characters like the rest.
+Edit (2026-12-30): the page now has a "Last note" column ([ADR 0205](0205-the-dashboard-takes-last-notes-from-the-newest-200.md)). Its text and author are cut after 100 characters like the rest.
