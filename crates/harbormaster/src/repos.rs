@@ -1,16 +1,11 @@
 //! The commands `harbormaster set-repo-limit` and `harbormaster list-repos` (ADR 0066).
 
-use std::io::{self, ErrorKind, Write};
-
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 
-use crate::commands::{Failure, SILENCE, broke, may_hold_password, reach, say, silent, warn};
+use crate::client::{Server, accepted};
+use crate::commands::{Failure, may_hold_password, print, say, warn};
 use crate::hint::{self, word};
-use crate::shown::address;
 
 #[derive(Deserialize)]
 struct Repo {
@@ -82,13 +77,7 @@ pub async fn list(addr: &str) -> Result<(), Failure> {
         warn("no repo has a limit or an unfinished task");
     }
     let lines: String = repos.iter().map(line).collect();
-    let mut out = io::stdout();
-    match out.write_all(lines.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
-            Err(format!("cannot write the list: {e}").into())
-        }
-        _ => Ok(()),
-    }
+    print("the list", &lines)
 }
 
 fn line(r: &Repo) -> String {
@@ -96,18 +85,7 @@ fn line(r: &Repo) -> String {
     format!("{} limit {limit} claimed {}\n", word(&r.repo), r.claimed)
 }
 
-/// A connection to the running server.
-struct Server<'a> {
-    addr: &'a str,
-    socket: BufReader<TcpStream>,
-}
-
-impl<'a> Server<'a> {
-    async fn reach(addr: &'a str) -> Result<Self, Failure> {
-        let socket = BufReader::new(reach(addr).await?);
-        Ok(Self { addr, socket })
-    }
-
+impl Server<'_> {
     async fn repos(&mut self) -> Result<Vec<Repo>, Failure> {
         let reply = self.ask(&json!({"op": "list_repos"})).await?;
         let mut reply = accepted(reply)?;
@@ -115,38 +93,5 @@ impl<'a> Server<'a> {
         repos
             .and_then(|repos| serde_json::from_value(repos).ok())
             .ok_or_else(|| self.is_another())
-    }
-
-    /// Sends a request and gives the reply, which can be an error from the server.
-    async fn ask(&mut self, request: &Value) -> Result<Value, Failure> {
-        let request = format!("{request}\n");
-        self.socket
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|e| broke(&e))?;
-        let mut reply = Vec::new();
-        timeout(SILENCE, self.socket.read_until(b'\n', &mut reply))
-            .await
-            .map_err(|_| silent())?
-            .map_err(|e| broke(&e))?;
-        if !reply.ends_with(b"\n") {
-            return Err("the server closed the connection without an answer".into());
-        }
-        serde_json::from_slice(&reply).map_err(|_| self.is_another())
-    }
-
-    fn is_another(&self) -> Failure {
-        format!("{} is not a harbormaster server", address(self.addr)).into()
-    }
-}
-
-/// The reply, unless it is an error from the server.
-fn accepted(reply: Value) -> Result<Value, Failure> {
-    match reply.get("error").and_then(Value::as_str) {
-        Some(e) if e.starts_with("bad request: unknown variant") => {
-            Err("the server is too old for this; upgrade it".into())
-        }
-        Some(e) => Err(format!("the server refused: {e}").into()),
-        None => Ok(reply),
     }
 }
