@@ -883,3 +883,20 @@ async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open()
     c.insert_task("t1", "x").await.unwrap();
     finish(c, server);
 }
+
+/// What a program that keeps a connection asks before it sends on it again.
+#[tokio::test]
+async fn a_connection_that_the_server_has_closed_is_seen_as_closed() {
+    let (hang_up, wait) = std::sync::mpsc::channel::<()>();
+    let (addr, server) = listen(move |stream| {
+        wait.recv().unwrap();
+        drop(stream);
+    });
+    let c = Client::connect(addr).await.unwrap();
+    tokio::task::yield_now().await;
+    assert!(!c.is_closed_by_server(), "open and quiet");
+    hang_up.send(()).unwrap();
+    server.join().unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(c.is_closed_by_server());
+}
