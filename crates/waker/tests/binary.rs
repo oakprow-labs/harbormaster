@@ -159,6 +159,8 @@ fn a_database_url_in_any_place_is_not_shown() {
         &["status", server, url, "folder"],
         &["status", server, "config", url],
         &["stop", url],
+        &["stop", "u:MADEUP"],
+        &["stop", "MADEUP@h:1"],
         &["stop", "--now", server, url],
         &["switch-on", url],
         &["start", server, url],
