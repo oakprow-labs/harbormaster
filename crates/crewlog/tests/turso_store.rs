@@ -1,6 +1,6 @@
 mod common;
 
-use crewlog::{Note, Snapshot, Store, TursoStore};
+use crewlog::{Note, Snapshot, Store, Task, TursoStore};
 
 async fn store() -> TursoStore {
     let s = TursoStore::open(":memory:").await.unwrap();
@@ -39,6 +39,10 @@ contract!(
     concurrent_claims_have_one_winner,
     keyword_search_is_literal,
     keyword_search_ignores_case,
+    pattern_search_orders_notes_of_one_second_by_id,
+    keyword_search_orders_notes_of_one_second_by_id,
+    a_note_is_read_by_its_exact_id,
+    a_fenced_note_needs_the_exact_task_and_owner,
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
     list_tasks_orders_by_id_and_filters_by_state,
@@ -216,6 +220,91 @@ async fn search_folds_ascii_case_only() {
         let ids: Vec<_> = found.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids, [id]);
     }
+}
+
+/// A restored task may keep an empty repo from an older build, and it is still a repo.
+#[tokio::test]
+async fn a_repo_whose_name_is_empty_is_still_listed() {
+    let s = store().await;
+    let mut task = Task::new("t", "x");
+    task.repo = Some(String::new());
+    let mut board = Snapshot::default();
+    board.tasks.push(task);
+    s.restore(&board, 10).await.unwrap();
+    let repos = s.list_repos(10).await.unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].repo, "");
+    assert_eq!(repos[0].claimed, 0);
+}
+
+/// An empty repo is still a repo, and its unfinished task is still listed.
+#[tokio::test]
+async fn a_task_whose_repo_is_empty_is_still_listed() {
+    let s = store().await;
+    let mut task = Task::new("t", "x");
+    task.repo = Some(String::new());
+    let mut board = Snapshot::default();
+    board.tasks.push(task);
+    s.restore(&board, 10).await.unwrap();
+    let ids = |tasks: Vec<Task>| tasks.into_iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(s.list_tasks(None).await.unwrap()), ["t"]);
+    assert_eq!(ids(s.list_tasks(Some("open")).await.unwrap()), ["t"]);
+}
+
+async fn old_claim_store(tag: &str, lease: &str) -> (String, TursoStore) {
+    let path = std::env::temp_dir().join(format!("crewlog-{tag}-{}.db", std::process::id()));
+    let p = path.to_str().unwrap().to_owned();
+    TursoStore::open(&p).await.unwrap().migrate().await.unwrap();
+    {
+        let db = turso::Builder::new_local(&p).build().await.unwrap();
+        let old = db.connect().unwrap();
+        old.execute(
+            &format!(
+                "INSERT INTO tasks (id, title, state, owner, version, lease_until)
+                 VALUES ('old', 'x', 'claimed', 'ann', 1, {lease})"
+            ),
+            (),
+        )
+        .await
+        .unwrap();
+    }
+    let s = TursoStore::open(&p).await.unwrap();
+    (p, s)
+}
+
+fn cleanup_db(p: &str) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{p}{suffix}"));
+    }
+}
+
+/// An old claim without a lease can still be noted by its owner.
+#[tokio::test]
+async fn an_old_claim_without_a_lease_accepts_a_fenced_note() {
+    let (p, s) = old_claim_store("old-fenced", "NULL").await;
+    let n = common::note("n", 1, "x");
+    let written = s.insert_note_fenced(&n, "old", "ann", 1, 100).await;
+    assert!(written.unwrap());
+    let stored = s.get_note("n").await.unwrap().unwrap();
+    assert_eq!(
+        (stored.task.as_deref(), stored.received_at),
+        (Some("old"), Some(100))
+    );
+    cleanup_db(&p);
+}
+
+/// An old claim without a lease can still be failed by its owner.
+#[tokio::test]
+async fn an_old_claim_without_a_lease_can_fail() {
+    let (p, s) = old_claim_store("old-fail", "NULL").await;
+    let failed = s.finish_task("old", "ann", 1, 100, "failed").await;
+    assert!(failed.unwrap());
+    let t = s.get_task("old").await.unwrap().unwrap();
+    assert_eq!(
+        (t.state.as_str(), t.owner.as_deref(), t.lease_until),
+        ("failed", Some("ann"), None)
+    );
+    cleanup_db(&p);
 }
 
 /// Turso panics on some damaged files; opening one must be an error, not a crash.

@@ -63,22 +63,32 @@ impl Drop for Folder {
 }
 
 pub async fn server() -> SocketAddr {
+    queued_server().await.0
+}
+
+/// A server, with the queue that it writes through.
+async fn queued_server() -> (SocketAddr, WriterQueue) {
     let db = connect("turso://:memory:").await.unwrap();
     db.migrate().await.unwrap();
-    let server = Server::bind("127.0.0.1:0", WriterQueue::new(Arc::new(db)))
-        .await
-        .unwrap();
+    let queue = WriterQueue::new(Arc::new(db));
+    let server = Server::bind("127.0.0.1:0", queue.clone()).await.unwrap();
     let addr = server.local_addr();
     tokio::spawn(server.serve());
-    addr
+    (addr, queue)
 }
 
 /// A server with the switch on.
 pub async fn board() -> (SocketAddr, Client) {
-    let addr = server().await;
+    let (addr, client, _) = queued_board().await;
+    (addr, client)
+}
+
+/// The same, with its queue, which takes the time of a claim from its caller.
+pub async fn queued_board() -> (SocketAddr, Client, WriterQueue) {
+    let (addr, queue) = queued_server().await;
     let mut client = Client::connect(addr).await.unwrap();
     task(&mut client, SWITCH_TASK, "nobody").await;
-    (addr, client)
+    (addr, client, queue)
 }
 
 pub async fn task(client: &mut Client, id: &str, assignee: &str) {

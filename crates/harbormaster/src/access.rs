@@ -52,7 +52,15 @@ impl Access {
     /// Adds a CIDR range (`10.1.0.0/16`, `fd00::/8`). Only private ranges are
     /// accepted: a range that reaches public address space is refused.
     pub fn allow(mut self, cidr: &str) -> Result<Self, Error> {
-        let bad = |why: &str| Error::Config(format!("bad CIDR {cidr:?}: {why}"));
+        // A list cut at its commas can leave any part of a database URL here.
+        let (start, rest) = cidr.split_once('/').unwrap_or((cidr, ""));
+        let plain = start.parse::<IpAddr>().is_ok() && rest.bytes().all(|b| b.is_ascii_digit());
+        let bad = |why: &str| {
+            Error::Config(match plain {
+                true => format!("bad CIDR {cidr:?}: {why}"),
+                false => format!("bad CIDR, not shown as it is no address/prefix: {why}"),
+            })
+        };
         let (addr, prefix) = cidr
             .split_once('/')
             .ok_or_else(|| bad("expected addr/prefix"))?;

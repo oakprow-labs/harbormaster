@@ -432,7 +432,10 @@ class AgainstAServer(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
-        self.assertIn("listening", self.server.stderr.readline())
+        said = ""
+        while "listening on " not in said and (line := self.server.stderr.readline()):
+            said += line
+        self.assertIn("listening", said)
         self.relay = Relay(port)
         self.trial = tt.Trial(
             str(Path(BINARIES, "harbormaster-mcp")), self.relay.addr, Path(self.dir.name, "record.jsonl"), ttl=4, settle=1

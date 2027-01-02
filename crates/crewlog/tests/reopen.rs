@@ -371,6 +371,7 @@ async fn a_database_that_has_only_records_is_not_empty() {
         let mut board = Snapshot::default();
         board.task_ends = vec![TaskEnd::new("t", 1, "failed")];
         s.restore(&board, 7).await.unwrap();
+        let before = s.snapshot().await.unwrap();
         match s.restore(&Snapshot::default(), 8).await {
             Err(Error::Refused { code, message }) => {
                 assert_eq!(code, "not_empty", "{}", place.name());
@@ -382,5 +383,6 @@ async fn a_database_that_has_only_records_is_not_empty() {
             other => panic!("{}: {other:?}", place.name()),
         }
         assert_eq!(ends(&s).await.len(), 1);
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
     }
 }

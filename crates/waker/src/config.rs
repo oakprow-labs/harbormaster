@@ -135,10 +135,10 @@ impl Config {
                     return fail("a session is written [machine/name]".into());
                 };
                 if !is_session_name(name) {
-                    return fail(format!("{} is not a name like pc/alice", shown(name)));
+                    return fail(format!("{} is not a name like pc/alice", quoted(name)));
                 }
                 if sessions.iter().any(|(_, other, _)| other == name) {
-                    return fail(format!("{} is listed twice", shown(name)));
+                    return fail(format!("{} is listed twice", quoted(name)));
                 }
                 sessions.push((line, name.to_owned(), Keys::default()));
                 continue;
@@ -148,14 +148,14 @@ impl Config {
             };
             let (key, value) = (key.trim(), value.trim());
             if value.is_empty() {
-                return fail(format!("{} has no value", shown(key)));
+                return fail(format!("{} has no value", quoted(key)));
             }
             let keys = match sessions.last_mut() {
                 Some((_, _, keys)) => keys,
                 None => &mut general,
             };
             if key != "arg" && keys.0.iter().any(|(_, other, _)| other == key) {
-                return fail(format!("{} is given twice", shown(key)));
+                return fail(format!("{} is given twice", quoted(key)));
             }
             keys.0.push((line, key.to_owned(), value.to_owned()));
         }
@@ -168,7 +168,7 @@ impl Config {
         for (line, name, keys) in sessions {
             let session = session(line, name, keys)?;
             if session.stream.is_some() && streams.is_none() {
-                let name = shown(&session.name);
+                let name = quoted(&session.name);
                 let message = format!("{name} has `stream`, which needs `streams` at the top");
                 return Err(ConfigError { line, message });
             }
@@ -199,7 +199,7 @@ impl Config {
 
 fn session(line: usize, name: String, mut keys: Keys) -> Result<Session, ConfigError> {
     let Some(program) = keys.path("program")? else {
-        let message = format!("{} has no `program`", shown(&name));
+        let message = format!("{} has no `program`", quoted(&name));
         return Err(ConfigError { line, message });
     };
     let dir = keys.path("dir")?;
@@ -257,6 +257,15 @@ fn session(line: usize, name: String, mut keys: Keys) -> Result<Session, ConfigE
     })
 }
 
+/// `text` as [`shown`] gives it, unless it may be a database URL or a part of one.
+fn quoted(text: &str) -> String {
+    if text.contains([':', '@', '?', '=']) || text.contains("%40") {
+        "a text that is not shown, as it may hold a password".into()
+    } else {
+        shown(text)
+    }
+}
+
 /// Letters, digits and marks of ASCII only, as other text can look the same and differ.
 /// `:` and `,` end the name in a ping, so a name cannot have them.
 fn is_session_name(name: &str) -> bool {
@@ -309,7 +318,7 @@ impl Keys {
         if Path::new(&value).is_absolute() {
             return Ok(Some(value.into()));
         }
-        let message = format!("`{key}` is a whole path, not {}", shown(&value));
+        let message = format!("`{key}` is a whole path, not {}", quoted(&value));
         Err(ConfigError { line, message })
     }
 
@@ -318,7 +327,7 @@ impl Keys {
             None => Ok(()),
             Some((line, key, _)) => Err(ConfigError {
                 line: *line,
-                message: format!("{} is not a key that is known here", shown(key)),
+                message: format!("{} is not a key that is known here", quoted(key)),
             }),
         }
     }

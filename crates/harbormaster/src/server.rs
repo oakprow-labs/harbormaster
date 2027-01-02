@@ -9,9 +9,10 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::watch;
 
+use crate::shown::address;
 use crate::{Access, WriterQueue, backup, hint};
 
 #[derive(Deserialize)]
@@ -82,6 +83,8 @@ enum Request {
     ListTasks {
         #[serde(default)]
         state: Option<String>,
+        #[serde(default)]
+        with_time: Option<bool>,
     },
     FinishTask {
         id: String,
@@ -292,7 +295,8 @@ async fn write_piece<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// Writes `{"<name>":[<rows>]}` and its newline in pieces of about [`TURN`] bytes,
+/// Writes `{"<name>":[<rows>]}`, with a `time` after the rows if there is one, and its
+/// newline in pieces of about [`TURN`] bytes,
 /// giving other tasks a turn between pieces. A list can be as long as the board, and
 /// writing one in a single turn would hold up the other connections, while building
 /// the whole line first would hold the whole reply in memory (ADR 0089).
@@ -301,6 +305,7 @@ async fn write_list<T, W: AsyncWrite + Unpin>(
     name: &str,
     rows: &[T],
     json: fn(&T) -> Value,
+    time: Option<i64>,
 ) -> std::io::Result<()> {
     let mut piece = format!("{{\"{name}\":[");
     for (i, row) in rows.iter().enumerate() {
@@ -313,7 +318,11 @@ async fn write_list<T, W: AsyncWrite + Unpin>(
         }
         piece += &json(row).to_string();
     }
-    piece += "]}\n";
+    piece.push(']');
+    if let Some(time) = time {
+        piece += &format!(",\"time\":{time}");
+    }
+    piece += "}\n";
     write_piece(write, &mut piece).await
 }
 
@@ -329,7 +338,7 @@ enum Reply {
     Line(Value),
     // Each list is one line, with its newline, written in pieces as it is made.
     ListNotes(Vec<Note>),
-    ListTasks(Vec<Task>),
+    ListTasks(Vec<Task>, Option<i64>),
     ListRepos(Vec<Repo>),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
@@ -439,10 +448,12 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             let reclaimed = allowed && q.reclaim_expired(&id, &owner, version, now, ttl).await?;
             lease_json("reclaimed", reclaimed, now, ttl)
         }
-        Request::ListTasks { state } => {
-            return Ok(Reply::ListTasks(
-                q.store().list_tasks(state.as_deref()).await?,
-            ));
+        Request::ListTasks { state, with_time } => {
+            // Read before the tasks: a lease that had ended by then cannot have been
+            // renewed since, so the list is at least as new as the time says.
+            let time = (with_time == Some(true)).then(now);
+            let tasks = q.store().list_tasks(state.as_deref()).await?;
+            return Ok(Reply::ListTasks(tasks, time));
         }
         Request::FinishTask {
             id,
@@ -485,9 +496,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
 async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     match reply {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
-        Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json).await,
-        Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
-        Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
+        Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json, None).await,
+        Reply::ListTasks(rows, time) => write_list(write, "tasks", &rows, listed_json, time).await,
+        Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json, None).await,
         Reply::Board(board, taken_at) => {
             let mut write = BufWriter::new(write);
             for line in backup::lines(&board, taken_at) {
@@ -640,6 +651,56 @@ fn log(message: impl Display) {
 /// How long `serve` waits for the last replies once the writer task has stopped.
 const LAST_REPLIES: Duration = Duration::from_secs(5);
 
+/// An address that is taken and not yet listened on; see [`Server::reserve`].
+pub struct Reserved {
+    socket: TcpSocket,
+    access: Access,
+}
+
+impl Reserved {
+    /// Starts to accept connections, for a server on `queue`.
+    pub fn listen(self, queue: WriterQueue) -> Result<Server, Error> {
+        let failed = |e: std::io::Error| Error::Backend(e.to_string());
+        let listener = self.socket.listen(BACKLOG).map_err(failed)?;
+        let addr = listener.local_addr().map_err(failed)?;
+        Ok(Server {
+            listener,
+            addr,
+            queue,
+            access: self.access,
+        })
+    }
+}
+
+/// As many as the standard library lets wait to be accepted.
+const BACKLOG: u32 = 128;
+
+/// A socket bound to the first of `addresses` that can be had.
+fn bind_first(addresses: &[SocketAddr]) -> std::io::Result<TcpSocket> {
+    let mut failed = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+    for &address in addresses {
+        match bind_one(address) {
+            Ok(socket) => return Ok(socket),
+            Err(e) => failed = e,
+        }
+    }
+    Err(failed)
+}
+
+fn bind_one(address: SocketAddr) -> std::io::Result<TcpSocket> {
+    let socket = if address.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // So that a restart can take the port while old connections fade, as
+    // `TcpListener::bind` does. On Windows it would let another program take a busy port.
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    Ok(socket)
+}
+
 /// Newline-delimited JSON over TCP, bound to loopback only.
 pub struct Server {
     listener: TcpListener,
@@ -662,12 +723,21 @@ impl Server {
     /// public addresses are always refused. The address is checked before
     /// anything is bound.
     pub async fn bind_with(addr: &str, queue: WriterQueue, access: Access) -> Result<Self, Error> {
+        Self::reserve(addr, access).await?.listen(queue)
+    }
+
+    /// The first half of [`Server::bind_with`]: takes the address, so that a busy one is
+    /// known before anything else is done, and lets nobody connect yet.
+    pub async fn reserve(addr: &str, access: Access) -> Result<Reserved, Error> {
         let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
             .await
-            .map_err(|e| Error::Config(format!("cannot resolve {addr}: {e}")))?
+            .map_err(|e| Error::Config(format!("cannot resolve {}: {e}", address(addr))))?
             .collect();
         if resolved.is_empty() {
-            return Err(Error::Config(format!("{addr} resolves to no address")));
+            return Err(Error::Config(format!(
+                "{} resolves to no address",
+                address(addr)
+            )));
         }
         for a in &resolved {
             let ip = a.ip();
@@ -685,16 +755,8 @@ impl Server {
                 )));
             }
         }
-        let listener = TcpListener::bind(resolved.as_slice())
-            .await
-            .map_err(|e| Error::Backend(e.to_string()))?;
-        let bound = listener
-            .local_addr()
-            .map_err(|e| Error::Backend(e.to_string()))?;
-        Ok(Self {
-            listener,
-            addr: bound,
-            queue,
+        Ok(Reserved {
+            socket: bind_first(&resolved).map_err(|e| Error::Backend(e.to_string()))?,
             access,
         })
     }
@@ -932,7 +994,7 @@ mod tests {
         let mut out = VecWriter::default();
         let mut turns = 0;
         {
-            let mut writing = std::pin::pin!(write_list(&mut out, "notes", rows, note_json));
+            let mut writing = std::pin::pin!(write_list(&mut out, "notes", rows, note_json, None));
             std::future::poll_fn(|cx| {
                 turns += 1;
                 writing.as_mut().poll(cx)
@@ -968,7 +1030,7 @@ mod tests {
         MADE.store(0, Ordering::SeqCst);
         let rows: Vec<usize> = (0..200).collect();
         let mut out = VecWriter::default();
-        write_list(&mut out, "rows", &rows, counted_row)
+        write_list(&mut out, "rows", &rows, counted_row, None)
             .await
             .unwrap();
         let first = out.made.first().copied().unwrap();

@@ -44,7 +44,7 @@ sudo -u postgres createdb --owner harbormaster harbormaster
 
 The database URL is then `postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql`. Keep Postgres off every non-local interface (`listen_addresses = 'localhost'`). The server creates its tables on start and adds new columns itself on upgrade.
 
-If you must use a password, never put it in the URL: the URL is on the server's command line, where any local user can read it with `ps`. Set it with `sudo -u postgres createuser --pwprompt harbormaster` in place of the `createuser` line above, use `postgres://harbormaster@127.0.0.1:5432/harbormaster` as the URL, and add `PGPASSWORD=...` to the root-only environment file below. The `sudo -u harbormaster pg_dump` and `pg_restore` lines in section 5 use the local socket, so keep `peer` authentication for it (the default).
+If you must use a password, never put it in the URL: the URL is on the server's command line, where any local user can read it with `ps`. Set it with `sudo -u postgres createuser --pwprompt harbormaster` in place of the `createuser` line above, use `postgres://harbormaster@127.0.0.1:5432/harbormaster` as the URL, and add `PGPASSWORD=...` to the root-only environment file below. Use only ASCII characters, without control characters, in the password. A file named by `PGPASSFILE`, with mode 0600, works in place of `PGPASSWORD`. Do not start the waker with either variable, because its agents inherit its environment. The `sudo -u harbormaster pg_dump` and `pg_restore` lines in section 5 use the local socket, so keep `peer` authentication for it (the default).
 
 ## 2. The server
 Run it as that user, bound to the hub's mesh address. List the addresses that may connect, the hub's own included: without it, sessions and checks on the hub are closed with no reply.
@@ -87,6 +87,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now harbormaster
 journalctl -u harbormaster
 ```
+
+The log says before `listening on` which board the server opened, and whether it made a new, empty one: if it did and you did not expect that, stop it and check `HARBORMASTER_URL`. A new Turso database is readable by the server's user alone (mode 0600).
 
 Also block the port with the host firewall for anything but the mesh interface and the loopback interface. Sessions and checks on the hub, even ones that use the mesh address, go over loopback, and so does the SSH tunnel. The allowlist already drops other peers, but a closed port is a second gate.
 

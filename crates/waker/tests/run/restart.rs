@@ -278,6 +278,8 @@ async fn write_start(scene: &mut Scene) {
         open_tasks: Vec::new(),
         notes: Vec::new(),
         pings_on_task: [("about".to_owned(), 1)].into(),
+        claimed_tasks: Vec::new(),
+        server_time: None,
     };
     // Pings that are there at the first look start nobody.
     let first = decide(&config, &State::default(), &board, 1000);

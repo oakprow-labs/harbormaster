@@ -70,6 +70,8 @@ impl Seen {
             open_tasks: self.tasks.clone(),
             notes: self.notes.clone(),
             pings_on_task,
+            claimed_tasks: Vec::new(),
+            server_time: None,
         }
     }
 }

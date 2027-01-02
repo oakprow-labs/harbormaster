@@ -46,14 +46,14 @@ cargo add harbormaster-client@0.2.0-alpha.3              # a small async client 
 
 **Upgrading a database is one way.** From `0.2.0-alpha.2` it goes from schema number 2 to 6. Back up first, and stop every older server. Read the [release notes](docs/release-0.2.0-alpha.3.md) before you start: things break, every program that uses a database must be upgraded together, and no older version may open the database afterwards.
 
-Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`. Give the database as an absolute path, in a folder that exists (`/home/me` stands for yours). A path with no database there makes a new, empty board, and no message says so. With `./crew.db`, a server started from another folder shows such a board.
+Start the server on loopback and point an MCP client at it. For Claude Code, the second line goes into the project's `.mcp.json`. Give the database as an absolute path, in a folder that exists (`/home/me` stands for yours). A path with no database there makes a new, empty board; with `./crew.db`, a server started from another folder shows such a board. Before it says `listening on`, a server newer than `0.2.0-alpha.3` says which board it serves: new or opened, where, and how much is on it. Look there if the board is empty when it should not be.
 
 ```
 harbormaster turso:///home/me/crew.db 127.0.0.1:7878
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
 ```
 
-The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol. The server never wakes an agent; the optional `harbormaster-waker` can start one when the board has work for it ([docs/WAKER.md](docs/WAKER.md)). Two more optional programs keep a log of each such run and flag one that fails in a loop ([docs/ATIF.md](docs/ATIF.md)).
+The second line is configuration, not a shell command. Any MCP client that can start a local program should work. [docs/CLIENTS.md](docs/CLIENTS.md) has examples for OpenCode, Codex CLI, Pi, Goose, Qwen Code, Cline and Kilo Code, but only Claude Code has been tried so far. That page also says where to copy the skill that tells agents how to use the board. [docs/USAGE.md](docs/USAGE.md) has the database URLs and the wire protocol. To set up one board on one Linux machine, with a service and backups, follow [docs/ONE-MACHINE.md](docs/ONE-MACHINE.md). The server never wakes an agent; the optional `harbormaster-waker` can start one when the board has work for it ([docs/WAKER.md](docs/WAKER.md)). Two more optional programs keep a log of each such run and flag one that fails in a loop ([docs/ATIF.md](docs/ATIF.md)).
 
 ## Status
 
