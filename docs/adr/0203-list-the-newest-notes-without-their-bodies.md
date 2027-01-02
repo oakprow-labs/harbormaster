@@ -1,4 +1,4 @@
-# 9001. List the newest notes without their bodies
+# 203. List the newest notes without their bodies
 
 Status: proposed, 2026-12-29. Adds to ADR 0081 and 0089.
 
@@ -34,16 +34,15 @@ Whoever has their own `Store` in Rust must add the method. No existing request, 
 - No text at all, only the length: an id says little about a note.
 - Positional arguments `author`, `kind` and `limit`: a later filter would change the signature.
 - Order by `received_at`, one clock for all: every other list of notes goes by `ts` (ADR 0081), and notes from before schema number 2 have none.
+- A length limit on a new note's `author` and `kind` (the author's own alternative), instead of cutting them in the summary: it would refuse notes that are taken today.
 - An index on `notes (ts, id)`: it makes each new note write one page more, Turso also takes it for `list_notes` and the searches, which made `list_notes` about 1.8 times as slow (20,000 notes of 4 KB), and with it the two tests in `crewlog/tests/checkpoint.rs` that fill the log before a scheduled checkpoint found it already emptied by Turso's own.
 
 ## Consequences
 - A note with a `ts` far ahead, such as one in milliseconds, stays in front of all others for good. One from a machine whose clock is behind can miss the newest 20. `received_at` is in each summary, so a caller can see it.
 - On Turso the read grows with the board. With 20,000 notes of 4 KB (debug build) the newest 20 took 0.33 s and the newest 200 took 0.86 s. It holds up no list or count, and it waits while all threads of the searches are busy.
-- The authors and kinds of a summary are not cut, and have no limit of their own, so only the request line limit of 1 MiB bounds each.
+- A summary has only the first 200 characters of `author` and of `kind`, as of the body, since 200 notes with long ones could make a reply too long to read. A filter still matches the whole text, and `get_note` gives it.
 - The MCP server has no tool for this yet, and the skill does not name it. The next change is to add them, as ADR 0083 followed ADR 0081, with the same short form.
 
 Revisit: if the order by the writers' clocks hides notes in use; order by `received_at`, and by `ts` where it is missing, in both stores. It changes no field.
 
 Revisit: if the read is too slow on a large board; add the index, made like the one of ADR 0151, and keep Turso off it in the other reads with `ORDER BY +ts, id`.
-
-Edit (2026-12-30): a summary now has only the first 200 characters of `author` and of `kind`, as of the body: 200 notes with long ones could make a reply too long to read. A filter still matches the whole text, and `get_note` gives it. Rejected (the author's own alternative): a length limit on a new note's `author` and `kind`, which would refuse notes that are taken today.

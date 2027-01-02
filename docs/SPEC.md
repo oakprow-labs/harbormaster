@@ -110,7 +110,7 @@ Async. SQL is written once with `?` and rewritten to `$n` for Postgres.
 - `insert_note_fenced(note, task_id, owner, version, now) -> bool`: writes the note, with its task, only while the claim at that version is live ([ADR 0044](adr/0044-fenced-notes.md)).
 - `insert_note_on_task(note, task_id, now)`: writes the note, with its task, whatever the task's state and whoever holds it. Without such a task it is refused as `no_such_task`. A repeated id is a no-op, as in `insert_note`.
 - `list_notes(task_id) -> Vec<Note>`: the notes that belong to the task, by `ts`, then `id`; none for a task that does not exist.
-- `list_recent_notes(&NoteFilter) -> Vec<NoteSummary>`: the newest notes first, by `ts`, then by id in byte order, optionally only those of one `author` and one `kind`, exactly. At most `limit`: 20 when left out, from 0 to 200, otherwise `invalid`. Each has the first 200 characters of its body, author and kind, and the body's length in bytes, not the whole body ([ADR 9001](adr/9001-list-the-newest-notes-without-their-bodies.md)).
+- `list_recent_notes(&NoteFilter) -> Vec<NoteSummary>`: the newest notes first, by `ts`, then by id in byte order, optionally only those of one `author` and one `kind`, exactly. At most `limit`: 20 when left out, from 0 to 200, otherwise `invalid`. Each has the first 200 characters of its body, author and kind, and the body's length in bytes, not the whole body ([ADR 0203](adr/0203-list-the-newest-notes-without-their-bodies.md)).
 
 `connect(config)` picks the backend from the URL: `turso://path` or `sqlite://path` (Turso), `turso://path?mvcc` (Turso with MVCC), `postgres://...` (Postgres).
 
