@@ -217,7 +217,12 @@ fn refusal(e: &sqlx::Error) -> Option<String> {
         "57P01" | "57P02" | "57P03" => "is starting or stopping, or ended the connection",
         _ => "refused or ended the connection",
     };
-    Some(format!("the server {why} (SQLSTATE {code})"))
+    // The code is the server's text too, so it is shown only in the form of a SQLSTATE.
+    if code.len() == 5 && code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Some(format!("the server {why} (SQLSTATE {code})"))
+    } else {
+        Some(format!("the server {why}"))
+    }
 }
 
 fn note(row: &PgRow) -> Result<Note, sqlx::Error> {
