@@ -82,6 +82,8 @@ enum Request {
     ListTasks {
         #[serde(default)]
         state: Option<String>,
+        #[serde(default)]
+        with_time: Option<bool>,
     },
     FinishTask {
         id: String,
@@ -292,7 +294,8 @@ async fn write_piece<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// Writes `{"<name>":[<rows>]}` and its newline in pieces of about [`TURN`] bytes,
+/// Writes `{"<name>":[<rows>]}`, with a `time` after the rows if there is one, and its
+/// newline in pieces of about [`TURN`] bytes,
 /// giving other tasks a turn between pieces. A list can be as long as the board, and
 /// writing one in a single turn would hold up the other connections, while building
 /// the whole line first would hold the whole reply in memory (ADR 0089).
@@ -301,6 +304,7 @@ async fn write_list<T, W: AsyncWrite + Unpin>(
     name: &str,
     rows: &[T],
     json: fn(&T) -> Value,
+    time: Option<i64>,
 ) -> std::io::Result<()> {
     let mut piece = format!("{{\"{name}\":[");
     for (i, row) in rows.iter().enumerate() {
@@ -313,7 +317,11 @@ async fn write_list<T, W: AsyncWrite + Unpin>(
         }
         piece += &json(row).to_string();
     }
-    piece += "]}\n";
+    piece.push(']');
+    if let Some(time) = time {
+        piece += &format!(",\"time\":{time}");
+    }
+    piece += "}\n";
     write_piece(write, &mut piece).await
 }
 
@@ -329,7 +337,7 @@ enum Reply {
     Line(Value),
     // Each list is one line, with its newline, written in pieces as it is made.
     ListNotes(Vec<Note>),
-    ListTasks(Vec<Task>),
+    ListTasks(Vec<Task>, Option<i64>),
     ListRepos(Vec<Repo>),
     /// The backup file itself, the only reply with more than one line. The board was
     /// read at the given time.
@@ -439,10 +447,12 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             let reclaimed = allowed && q.reclaim_expired(&id, &owner, version, now, ttl).await?;
             lease_json("reclaimed", reclaimed, now, ttl)
         }
-        Request::ListTasks { state } => {
-            return Ok(Reply::ListTasks(
-                q.store().list_tasks(state.as_deref()).await?,
-            ));
+        Request::ListTasks { state, with_time } => {
+            // Read before the tasks: a lease that had ended by then cannot have been
+            // renewed since, so the list is at least as new as the time says.
+            let time = (with_time == Some(true)).then(now);
+            let tasks = q.store().list_tasks(state.as_deref()).await?;
+            return Ok(Reply::ListTasks(tasks, time));
         }
         Request::FinishTask {
             id,
@@ -485,9 +495,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
 async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     match reply {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
-        Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json).await,
-        Reply::ListTasks(rows) => write_list(write, "tasks", &rows, listed_json).await,
-        Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json).await,
+        Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json, None).await,
+        Reply::ListTasks(rows, time) => write_list(write, "tasks", &rows, listed_json, time).await,
+        Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json, None).await,
         Reply::Board(board, taken_at) => {
             let mut write = BufWriter::new(write);
             for line in backup::lines(&board, taken_at) {
@@ -980,7 +990,7 @@ mod tests {
         let mut out = VecWriter::default();
         let mut turns = 0;
         {
-            let mut writing = std::pin::pin!(write_list(&mut out, "notes", rows, note_json));
+            let mut writing = std::pin::pin!(write_list(&mut out, "notes", rows, note_json, None));
             std::future::poll_fn(|cx| {
                 turns += 1;
                 writing.as_mut().poll(cx)
@@ -1016,7 +1026,7 @@ mod tests {
         MADE.store(0, Ordering::SeqCst);
         let rows: Vec<usize> = (0..200).collect();
         let mut out = VecWriter::default();
-        write_list(&mut out, "rows", &rows, counted_row)
+        write_list(&mut out, "rows", &rows, counted_row, None)
             .await
             .unwrap();
         let first = out.made.first().copied().unwrap();

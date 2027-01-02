@@ -13,6 +13,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::place::{Folder, Waker, config, shell, until};
 
+/// A `get_task` for any task but the switch.
+const THE_TASK: &str = "get_task of a task";
+
 /// When each request came.
 pub type Counts = Arc<Mutex<BTreeMap<String, Vec<Instant>>>>;
 
@@ -35,7 +38,10 @@ async fn serve(stream: TcpStream, answer: fn(&str, usize) -> Value, counts: Coun
     let mut lines = BufReader::new(from).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let request: Value = serde_json::from_str(&line).unwrap();
-        let op = request["op"].as_str().unwrap().to_owned();
+        let mut op = request["op"].as_str().unwrap().to_owned();
+        if op == "get_task" && request["id"] != SWITCH_TASK {
+            op = THE_TASK.into();
+        }
         let number = {
             let mut counts = counts.lock().unwrap();
             let times = counts.entry(op.clone()).or_default();
@@ -68,10 +74,75 @@ pub fn switch(state: &str) -> Value {
 fn one_task(op: &str) -> Value {
     match op {
         "get_task" => switch("open"),
-        "list_tasks" => json!({"tasks": [
-            {"id": "t1", "title": "T", "state": "open", "version": 0, "assignee": "pc/alice"}]}),
+        "list_tasks" => json!({"tasks": [open_task()]}),
+        THE_TASK => json!({"task": open_task()}),
         _ => json!({"notes": []}),
     }
+}
+
+fn open_task() -> Value {
+    json!({"id": "t1", "title": "T", "state": "open", "version": 0, "assignee": "pc/alice"})
+}
+
+/// `t1`, claimed by pc/alice until `ends`.
+fn claimed_task(ends: i64) -> Value {
+    json!({"id": "t1", "title": "T", "state": "claimed", "version": 1, "owner": "pc/alice",
+        "assignee": "pc/alice", "lease_until": ends})
+}
+
+/// A board with that one task, from a server whose clock says `time`.
+fn one_claim(op: &str, ends: i64, time: i64) -> Value {
+    match op {
+        "get_task" => switch("open"),
+        "list_tasks" => json!({"tasks": [claimed_task(ends)], "time": time}),
+        THE_TASK => json!({"task": claimed_task(ends)}),
+        _ => json!({"notes": []}),
+    }
+}
+
+/// Long past by the clock of this machine, and live by the server's.
+#[tokio::test]
+async fn a_claim_that_is_live_by_the_servers_clock_starts_nobody() {
+    let (addr, counts) = server(|op, _| one_claim(op, 1500, 1000)).await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    until("more looks", || count(&counts, "search_notes_pattern") >= 3).await;
+    waker.quit().await.unwrap();
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
+}
+
+/// Far ahead by the clock of this machine, and ended by the server's.
+#[tokio::test]
+async fn a_claim_that_has_ended_by_the_servers_clock_starts_one_agent() {
+    let (addr, counts) = server(|op, _| one_claim(op, 3_999_999_000, 4_000_000_000)).await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let text = shell("pc/alice", &work, "touch started") + "starts-per-task = 1\n";
+    let waker = Waker::start(addr, config(&text), &state);
+    waker.says("the run is over").await;
+    let looks = count(&counts, "search_notes_pattern");
+    until("more looks", || {
+        count(&counts, "search_notes_pattern") >= looks + 3
+    })
+    .await;
+    assert_eq!(waker.said().matches("started for").count(), 1);
+    waker.quit().await.unwrap();
+}
+
+#[tokio::test]
+async fn nobody_is_started_if_the_task_cannot_be_read_right_before() {
+    let (addr, counts) = server(|op, _| match op {
+        THE_TASK => json!({"error": "no"}),
+        _ => one_task(op),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    waker.says("cannot read the board").await;
+    until("more looks", || count(&counts, THE_TASK) >= 3).await;
+    waker.quit().await.unwrap();
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
 }
 
 #[tokio::test]
@@ -104,7 +175,8 @@ async fn nobody_is_started_if_the_switch_cannot_be_read_right_before() {
     waker.says("cannot read the board").await;
     until("more looks", || count(&counts, "get_task") >= 4).await;
     waker.quit().await.unwrap();
-    assert_eq!(count(&counts, "list_tasks"), 1);
+    // One look asks for the open tasks and for the claimed ones.
+    assert_eq!(count(&counts, "list_tasks"), 2);
     assert!(work.names("").is_empty() && state.names("output-").is_empty());
 }
 
@@ -186,8 +258,9 @@ async fn a_slow_look_is_followed_by_a_long_wait() {
     let (state, work) = (Folder::new(), Folder::new());
     let config = config(&shell("pc/alice", &work, "touch started"));
     let waker = Waker::start(addr, config, &state);
-    let time = time_until(&counts, "list_tasks", 2).await;
-    assert!(time >= 10 * SLOW, "{time:?}");
+    // A look asks twice, so it takes twice as long, and the next one begins with the third.
+    let time = time_until(&counts, "list_tasks", 3).await;
+    assert!(time >= 20 * SLOW, "{time:?}");
     waker.quit().await.unwrap();
 }
 
@@ -201,4 +274,39 @@ async fn looks_that_fail_come_less_and_less_often() {
     let time = time_until(&counts, "get_task", 4).await;
     assert!(time >= Duration::from_millis(200 + 400 + 800), "{time:?}");
     waker.quit().await.unwrap();
+}
+
+/// A server up to `0.2.0-alpha.3` gives no time, and this machine's clock is not asked.
+#[tokio::test]
+async fn an_ended_claim_of_a_server_that_gives_no_time_starts_nobody() {
+    let (addr, counts) = server(|op, _| match op {
+        "get_task" => switch("open"),
+        "list_tasks" => json!({"tasks": [
+            {"id": "t1", "title": "T", "state": "claimed", "version": 1, "owner": "pc/alice",
+                "assignee": "pc/alice", "lease_until": 1000}]}),
+        _ => json!({"notes": []}),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    until("more looks", || count(&counts, "search_notes_pattern") >= 3).await;
+    waker.quit().await.unwrap();
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
+}
+
+/// A renewal that the server wrote late changes the end of the claim and nothing else.
+#[tokio::test]
+async fn nobody_is_started_if_the_claim_was_renewed_since_the_look() {
+    let (addr, counts) = server(|op, _| match op {
+        THE_TASK => json!({"task": claimed_task(9000)}),
+        _ => one_claim(op, 1000, 5000),
+    })
+    .await;
+    let (state, work) = (Folder::new(), Folder::new());
+    let config = config(&shell("pc/alice", &work, "touch started"));
+    let waker = Waker::start(addr, config, &state);
+    until("more looks", || count(&counts, THE_TASK) >= 3).await;
+    waker.quit().await.unwrap();
+    assert!(work.names("").is_empty() && state.names("output-").is_empty());
 }

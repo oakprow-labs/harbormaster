@@ -38,6 +38,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}  -> {"ok":true}   (needs no claim; an error if there is no such task)
 {"op":"list_notes","task":"t1"}  -> {"notes":[...]}   (the notes on this task, by `ts`)
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
+{"op":"list_tasks","state":"claimed","with_time":true}  -> {"tasks":[...],"time":1766275600}   (the server's clock, in Unix seconds, read before the tasks; not in 0.2.0-alpha.3)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
 {"op":"release_task","id":"t1","owner":"oakprow","version":1}  -> {"released":true}   (the task is open again and its version rises, so the old holder is fenced out)
 {"op":"assign_task","id":"t1","assignee":"box","expected_version":0}  -> {"assigned":true}   (null for anyone; an open task, or a claim that has ended, at its current version, which rises by one)
