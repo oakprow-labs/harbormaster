@@ -331,6 +331,12 @@ impl Store for Db {
             Db::Postgres(s) => s.list_recent_notes(filter).await,
         }
     }
+    async fn list_last_notes(&self) -> Result<Vec<NoteSummary>, Error> {
+        match self {
+            Db::Turso(s) => s.list_last_notes().await,
+            Db::Postgres(s) => s.list_last_notes().await,
+        }
+    }
 }
 
 #[cfg(test)]

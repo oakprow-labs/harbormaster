@@ -15,7 +15,7 @@ use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter,
-    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, indexes, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -296,6 +296,16 @@ fn summary(row: &Row) -> Result<NoteSummary, turso::Error> {
         task: note.task,
         received_at: note.received_at,
     })
+}
+
+const LAST_NOTES: &str = "SELECT n.id, n.ts, n.author, n.kind, n.body, n.task, n.received_at
+     FROM tasks t
+     JOIN notes n ON n.id = (
+         SELECT l.id FROM notes l WHERE l.task = t.id ORDER BY l.ts DESC, l.id DESC LIMIT 1
+     )";
+
+fn newest_first(notes: &mut [NoteSummary]) {
+    notes.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
 }
 
 /// A task as its row is, without its blockers.
@@ -887,21 +897,32 @@ impl TursoStore {
         schema::missing(steps, self.schema_number().await?).map(drop)
     }
 
-    /// Also for a database that has the number already: the index is no step (ADR 0151).
-    async fn add_index(&self) -> Result<(), Error> {
-        if self.has_index().await? {
-            return Ok(());
+    /// Also for a database that has the number already: an index is no step (ADR 0151).
+    async fn add_indexes(&self) -> Result<(), Error> {
+        for (table, name, sql) in indexes("task, ts DESC, id DESC") {
+            if !self.has_table(table).await? || self.has_index(name).await? {
+                continue;
+            }
+            if let Err(failed) = self.run(&sql, vec![]).await
+                // Another store may have made it in the meantime.
+                && !self.has_index(name).await?
+            {
+                return Err(failed);
+            }
         }
-        match self.run(UNFINISHED_INDEX, vec![]).await {
-            // Another store may have made it in the meantime.
-            Err(failed) if !self.has_index().await? => Err(failed),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
-    async fn has_index(&self) -> Result<bool, Error> {
-        let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'tasks_unfinished'";
-        Ok(!self.look_up(sql, vec![], |_| Ok(())).await?.is_empty())
+    async fn has_table(&self, table: &str) -> Result<bool, Error> {
+        let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1";
+        let rows = self.look_up(sql, vec![s(table)], |_| Ok(())).await?;
+        Ok(!rows.is_empty())
+    }
+
+    async fn has_index(&self, name: &str) -> Result<bool, Error> {
+        let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?1";
+        let rows = self.look_up(sql, vec![s(name)], |_| Ok(())).await?;
+        Ok(!rows.is_empty())
     }
 
     async fn columns(&self, table: &str) -> Result<Vec<String>, Error> {
@@ -1186,7 +1207,7 @@ fn s(v: &str) -> Value {
 impl Store for TursoStore {
     async fn migrate(&self) -> Result<(), Error> {
         self.upgrade(&STEPS).await?;
-        self.add_index().await
+        self.add_indexes().await
     }
 
     async fn insert_note(&self, n: &Note, now: i64) -> Result<(), Error> {
@@ -1640,7 +1661,17 @@ impl Store for TursoStore {
         params.push(Value::Integer(limit));
         let sql = format!("SELECT {NOTE} FROM notes WHERE id IN (SELECT id FROM notes{newest})");
         let mut notes = self.rows_on(&self.searches, &sql, params, summary).await?;
-        notes.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
+        newest_first(&mut notes);
+        Ok(notes)
+    }
+
+    /// The index finds the last note of each task. An `ORDER BY` would hold the whole body
+    /// of each. All of these are read for their lengths, so it runs with the searches.
+    async fn list_last_notes(&self) -> Result<Vec<NoteSummary>, Error> {
+        let mut notes = self
+            .rows_on(&self.searches, LAST_NOTES, vec![], summary)
+            .await?;
+        newest_first(&mut notes);
         Ok(notes)
     }
 }
