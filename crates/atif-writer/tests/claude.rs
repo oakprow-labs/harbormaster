@@ -881,17 +881,23 @@ fn an_empty_list_of_replaced_messages_replaces_nothing() {
 fn argument_names_that_are_masked_to_the_same_keep_both_values() {
     let first = ["ghp_", "hidden0123456789abcdef"].concat();
     let second = ["ghp_", "hidden9876543210fedcba"].concat();
+    let third = ["ghp_", "hiddenzzzz0123456789ab"].concat();
     let mut input = json!({});
     input[first.as_str()] = json!("one");
     input[second.as_str()] = json!("two");
+    input[third.as_str()] = json!("three");
     let mut fed = Fed::new();
     fed.line(call(1, "call-1", "Tool", input));
     let action = fed.action("call-1");
     assert_eq!(
         action["arguments"],
-        json!({"[REDACTED]": "one", "[REDACTED]#2": "two"})
+        json!({"[REDACTED]": "one", "[REDACTED]#2": "two", "[REDACTED]#3": "three"})
     );
-    for field in ["arguments.[REDACTED]", "arguments.[REDACTED]#2"] {
+    for field in [
+        "arguments.[REDACTED]",
+        "arguments.[REDACTED]#2",
+        "arguments.[REDACTED]#3",
+    ] {
         assert_eq!(
             action["modified_fields"][field]["redactions"][0]["strategy"], "masked",
             "{field}"
@@ -943,6 +949,11 @@ fn the_mark_of_an_argument_tells_what_changed_in_its_name_and_in_its_value() {
             json!({"redactions": [masked("key_prefix", 2)]}),
         ),
         (long(300), json!(long(500)), json!({"truncation": cut(500)})),
+        (
+            [secret(), "ftp://u:hidden-word@host.example".to_owned()].join(" "),
+            json!(long(500)),
+            json!({"redactions": [key(), masked("url_password", 1)], "truncation": cut(500)}),
+        ),
         (
             [secret(), secret()].join(" "),
             json!([secret(), secret(), secret()].join(" ")),
@@ -1013,7 +1024,7 @@ fn a_line_of_8_mib_is_read_and_one_byte_more_is_not() {
 fn a_value_under_a_secret_name_is_masked_at_any_depth() {
     let input = json!({
         "env": {"password": {"value": "hidden-one"}},
-        "list": [{"PASSWORDS": ["hidden-two"]}],
+        "list": [{"PASSWORDS": ["hidden-two"]}, {"PASSWORDS": ["hidden-three"]}],
         "options": {"api_token": 7, "secret": null, "password": 12345},
         "plain": {"name": "kept"},
     });
@@ -1026,7 +1037,7 @@ fn a_value_under_a_secret_name_is_masked_at_any_depth() {
         action["arguments"],
         json!({
             "env": {"password": "[REDACTED]"},
-            "list": [{"PASSWORDS": "[REDACTED]"}],
+            "list": [{"PASSWORDS": "[REDACTED]"}, {"PASSWORDS": "[REDACTED]"}],
             "options": {"api_token": 7, "secret": null, "password": "[REDACTED]"},
             "plain": {"name": "kept"},
         })
