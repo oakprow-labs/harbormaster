@@ -566,6 +566,17 @@ fn an_existing_file_is_not_overwritten() {
 }
 
 #[test]
+fn an_existing_file_is_refused_before_the_server_is_asked() {
+    let dir = Dir::new("exists-first");
+    let file = dir.file("board");
+    std::fs::write(&file, "mine").unwrap();
+    // Nothing can listen on port 0.
+    let error = fails(&["backup", "127.0.0.1:0", &file]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[test]
 fn a_file_that_comes_while_the_backup_runs_is_not_overwritten() {
     let dir = Dir::new("late");
     let file = dir.file("board");
@@ -1156,6 +1167,40 @@ fn a_restore_into_memory_leaves_nothing_behind() {
     assert!(out.status.success(), "{}", said(&out));
     let told = String::from_utf8(out.stdout).unwrap();
     assert!(told.contains("3 tasks and 3 notes"), "{told}");
+    assert_eq!(dir.names(), ["board"]);
+}
+
+#[test]
+fn a_restore_into_an_existing_database_leaves_no_wal() {
+    let dir = Dir::new("wal");
+    let file = dir.file("board");
+    let board = large_board(3);
+    write(&file, &board);
+    let database = Database::new("turso").unwrap();
+    let path = database.file().unwrap();
+    run(async {
+        let db = connect(&database.url).await.unwrap();
+        db.migrate().await.unwrap();
+    });
+    let wal = format!("{}-wal", path.display());
+    let wal_size = || std::fs::metadata(&wal).map_or(0, |m| m.len());
+    assert!(wal_size() > 0, "the WAL should have grown");
+    succeeds(&["restore", &file, &database.url]);
+    assert_eq!(wal_size(), 0);
+    assert_eq!(without_versions(database.board()), board);
+}
+
+#[test]
+fn a_restore_into_memory_creates_no_file() {
+    let dir = Dir::new("memory-file");
+    let file = dir.file("board");
+    write(&file, &large_board(1));
+    let out = Command::new(PROGRAM)
+        .current_dir(&dir.0)
+        .args(["restore", &file, "turso://:memory:"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
     assert_eq!(dir.names(), ["board"]);
 }
 
