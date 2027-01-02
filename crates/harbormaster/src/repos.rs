@@ -150,3 +150,26 @@ fn accepted(reply: Value) -> Result<Value, Failure> {
         None => Ok(reply),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `list-repos` and `set-repo-limit` both begin with this question.
+    #[tokio::test]
+    async fn a_question_about_the_repos_is_given_up_after_60_seconds_of_silence() {
+        // Connects, and then says nothing: nobody accepts it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let mut server = Server::reach(&addr).await.unwrap();
+        // From here the clock jumps to the next timer whenever nothing else is left to do.
+        tokio::time::pause();
+        let asked = tokio::time::Instant::now();
+
+        let gave_up = timeout(2 * SILENCE, server.repos()).await;
+
+        let said = gave_up.expect("it waits on").map(|_| ()).unwrap_err();
+        assert_eq!(said.to_string(), "the server sent nothing for 60 seconds");
+        assert_eq!(asked.elapsed().as_secs(), 60);
+    }
+}

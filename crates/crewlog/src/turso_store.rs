@@ -1072,14 +1072,18 @@ async fn schema_number(conn: &Connection) -> Result<i64, turso::Error> {
     Ok(numbers.first().copied().unwrap_or(0))
 }
 
+/// The number of rows in `table`, where the scan stops at `?1` rows.
+fn count_up_to(table: &str) -> String {
+    format!("SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT ?1)")
+}
+
 /// See [`Db::count_board`](crate::Db::count_board).
 async fn count_board(conn: &Connection, at_most: i64) -> Result<Option<(i64, i64)>, turso::Error> {
     let mut counts = [None; 2];
     for (table, rows) in ["tasks", "notes"].into_iter().zip(&mut counts) {
         if table_exists(conn, table).await? {
-            let sql = format!("SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT ?1)");
             let params = vec![Value::Integer(at_most.max(0))];
-            let found = fetch(conn, &sql, params, |r| int(r.get_value(0)?)).await?;
+            let found = fetch(conn, &count_up_to(table), params, |r| int(r.get_value(0)?)).await?;
             *rows = Some(found.first().copied().unwrap_or(0));
         }
     }
@@ -1970,6 +1974,25 @@ mod tests {
             let failed: Result<Vec<()>, _> = failed.await;
             assert!(matches!(failed, Err(Error::Backend(_))), "{failed:?}");
             assert_eq!(s.count_notes().await.unwrap(), 1);
+        }
+    }
+
+    /// The start counts the board up to a bound, so that a large one does not hold it up.
+    /// The counts alone do not show that the scan stops there, and the program that Turso
+    /// makes of the statement does.
+    #[tokio::test]
+    async fn counting_the_board_stops_the_scan_at_the_bound() {
+        for (_folder, s) in stores("count-plan").await {
+            for table in ["tasks", "notes"] {
+                let sql = format!("EXPLAIN {}", count_up_to(table));
+                let program = s.rows(&sql, vec![Value::Integer(10)], |row| {
+                    text(row.get_value(1)?)
+                });
+                let program = program.await.unwrap();
+                // The limit is counted down inside the loop over the rows.
+                let stops = program.windows(2).any(|w| w == ["DecrJumpZero", "Next"]);
+                assert!(stops, "{table}: {program:?}");
+            }
         }
     }
 }
