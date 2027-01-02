@@ -44,3 +44,5 @@ Tests: `mcp/tests/spec.rs`, `mcp/tests/mcp.rs` and `mcp/tests/skill.rs`.
 Revisit: filter in the server if long lists become slow, with a new request, because of older servers. The other tools can refuse unknown arguments later, when a break is due anyway.
 
 Edit (2026-12-24): the tools that refuse unknown arguments now ignore one, `wait_for_previous`, because Gemini CLI adds it to every tool ([ADR 0086](0086-null-and-an-argument-a-client-adds.md)).
+
+Edit (2027-01-01): every tool now refuses an argument it does not have and names those it takes, so "Refusing unknown arguments in all eleven tools" is no longer rejected. A caller that sends an extra argument to one of the tools that ignored it gets an error and nothing is done. `wait_for_previous` is still let through ([ADR 0086](0086-null-and-an-argument-a-client-adds.md)).

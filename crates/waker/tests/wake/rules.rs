@@ -386,6 +386,8 @@ fn a_ping_on_a_task_that_nobody_counted_starts_nobody() {
             open_tasks: Vec::new(),
             notes: notes.clone(),
             pings_on_task: counted,
+            claimed_tasks: Vec::new(),
+            server_time: None,
         };
         let decision = decide(&config, &state, &board, 1000);
         assert_eq!(decision.start, None);
@@ -805,6 +807,42 @@ fn a_waker_that_was_stopped_stays_stopped_with_the_switch_on() {
     assert_eq!(waker.look(&seen, 1000), None);
     waker.state.resume();
     assert!(waker.look(&seen, 1001).is_some());
+}
+
+/// A note from a server that did not keep the time of arrival must not keep a later copy
+/// with a time from starting the session.
+#[test]
+fn a_note_without_a_time_does_not_hide_a_later_copy_with_one() {
+    let mut waker = Waker::new(alice());
+    let mut old = note("n1", "x", "", 0, "@pc/alice look");
+    old.received_at = None;
+    let copy = note("n2", "x", "", 100, "@pc/alice look");
+    let seen = pings(vec![old, copy]);
+    let start = waker
+        .look(&seen, 1000)
+        .expect("the copy with a time starts the session");
+    assert_eq!(start.note.as_deref(), Some("n2"));
+    waker.state.run_ended("pc/alice", true, 1001);
+    assert!(!waker.runs(&seen, 1002), "the copy does not start twice");
+}
+
+/// A copy without a time must not move the remembered arrival of a ping back to zero,
+/// which would forget it first and let it start again.
+#[test]
+fn a_note_without_a_time_does_not_move_the_arrival_back_to_zero() {
+    let flood = |n: i64| note(&format!("n{n}"), "x", "", n, &format!("@pc/alice {n}"));
+    let mut notes: Vec<Note> = (1..=REMEMBERED_PINGS as i64).map(flood).collect();
+    let mut old = note("old", "x", "", 0, "@pc/alice look");
+    old.received_at = None;
+    notes.push(note("timed", "x", "", 9000, "@pc/alice look"));
+    notes.push(old);
+    let seen = pings(notes);
+
+    let mut waker = Waker::new(loose(""));
+    let start = waker.look(&seen, 1000).expect("the ping starts once");
+    assert_eq!(start.pings, REMEMBERED_PINGS + 1);
+    waker.state.run_ended("pc/alice", true, 1001);
+    assert!(!waker.runs(&seen, 1002), "the ping does not start twice");
 }
 
 /// No more than the highest hourly limit can matter.

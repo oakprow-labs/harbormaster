@@ -185,3 +185,64 @@ fn an_address_it_may_not_listen_on_is_refused() {
         assert!(error.contains("not a loopback address"), "{error}");
     }
 }
+
+#[test]
+fn a_database_url_for_an_address_is_not_shown() {
+    for url in [
+        "postgres://u:MADEUP@host/db",
+        "u:MADEUP@host:1",
+        "u:MADEUP",
+        "host?password=MADEUP",
+        "u%3AMADEUP%40h",
+        "u%3AMADEUP%40[::1]:1",
+    ] {
+        for args in [[url, "127.0.0.1:0"], ["127.0.0.1:7878", url]] {
+            let output = run(&args);
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(!error.contains("MADEUP"), "{error}");
+            assert_eq!(output.status.code(), Some(2), "{error}");
+            assert!(error.contains("is not an address with a port"), "{error}");
+        }
+    }
+}
+
+/// The errors for `arg` given as the server and as the page's address.
+fn refused_in_each_place(arg: &str) -> [(&'static str, String); 2] {
+    [
+        ("the first argument", [arg, "127.0.0.1:0"]),
+        ("the second argument", ["127.0.0.1:7878", arg]),
+    ]
+    .map(|(place, args)| {
+        let output = run(&args);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {error}");
+        (place, error)
+    })
+}
+
+#[test]
+fn only_an_ip_address_a_port_or_both_are_quoted() {
+    for arg in [
+        "MADEUP",
+        "crew:MADEUP",
+        "MADEUP:7878",
+        "localhost",
+        "127.0.0.1:65536",
+        "localhost:65536",
+        "localhost:+80",
+        "65536",
+        "+65535",
+    ] {
+        for (place, error) in refused_in_each_place(arg) {
+            assert!(!error.contains(arg), "{error}");
+            let told = format!("{place} is not an address with a port, such as 127.0.0.1:7878");
+            assert!(error.contains(&told), "{error}");
+        }
+    }
+    for arg in ["65535", "localhost:65535", "127.0.0.1", "::1"] {
+        for (_, error) in refused_in_each_place(arg) {
+            let told = format!("\"{arg}\" is not an address with a port");
+            assert!(error.contains(&told), "{error}");
+        }
+    }
+}

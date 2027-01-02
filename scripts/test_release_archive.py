@@ -42,6 +42,9 @@ class Archive(unittest.TestCase):
         (self.repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3-alpha.1"\n')
         (self.repo / "LICENSE").write_text("agpl")
         (self.repo / "NOTICE").write_text("notice")
+        self.skill = self.repo / "skills" / "harbormaster" / "SKILL.md"
+        self.skill.parent.mkdir(parents=True)
+        self.skill.write_text("skill")
         for name in ra.PROGRAMS:
             (self.bin / name).write_text(name)
         self.third = self.root / "third.txt"
@@ -69,10 +72,24 @@ class Archive(unittest.TestCase):
                 f"{top}/README.md": 0o644,
                 f"{top}/THIRD-PARTY-LICENCES.txt": 0o644,
                 f"{top}/RUST-STANDARD-LIBRARY-COPYRIGHT.html": 0o644,
+                f"{top}/skills/harbormaster/SKILL.md": 0o644,
             },
         )
         for part in ("v1.2.3-alpha.1", "AGPL-3.0-only", "glibc 2.34", "127.0.0.1:7878"):
             self.assertIn(part, readme)
+
+    def test_the_skill_is_that_of_the_repository_and_the_readme_names_it(self):
+        top = "harbormaster-1.2.3-alpha.1-x86_64-linux"
+        with tarfile.open(self.build()) as tar:
+            skill = tar.extractfile(f"{top}/skills/harbormaster/SKILL.md").read()
+            readme = tar.extractfile(f"{top}/README.md").read().decode()
+        self.assertEqual(skill, self.skill.read_bytes())
+        self.assertIn("skills/harbormaster/SKILL.md", readme)
+
+    def test_a_missing_skill_fails(self):
+        self.skill.unlink()
+        with self.assertRaisesRegex(ra.Refused, "SKILL.md"):
+            self.build()
 
     def test_the_checksum_file_is_that_of_the_archive(self):
         archive = self.build()

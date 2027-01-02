@@ -983,6 +983,24 @@ async fn an_id_that_is_left_in_a_link_is_refused_until_the_link_is_removed() {
     }
 }
 
+/// An id left in links is matched exactly, not as a pattern.
+#[tokio::test]
+async fn a_link_left_for_an_id_needs_its_exact_id() {
+    for (place, s) in boards("left_exact").await {
+        for id in ["a", "b"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        put(&place, &[], &[("T", "a"), ("t", "b")]).await;
+        let says = "T is in links that a deleted task left: T waits for a; remove them first";
+        match s.insert_task("T", "x", 10).await {
+            Err(Error::Refused { code, message }) => {
+                assert_eq!((code.as_str(), message.as_str()), ("has_links", says));
+            }
+            other => panic!("{}: {other:?}", place.name()),
+        }
+    }
+}
+
 #[tokio::test]
 async fn removing_a_blocker_takes_away_one_link_and_changes_no_task() {
     for (place, s) in boards("remove").await {
@@ -1012,6 +1030,28 @@ async fn removing_a_blocker_takes_away_one_link_and_changes_no_task() {
         let after = s.snapshot().await.unwrap();
         assert_eq!(after.tasks, before.tasks, "{}", place.name());
         assert_eq!(after.links, [Link::new("u", "a"), Link::new("u", "b")]);
+    }
+}
+
+/// A blocker is removed by its exact task and blocker ids, not as a pattern.
+#[tokio::test]
+async fn removing_a_blocker_needs_the_exact_ids() {
+    for (place, s) in boards("remove_exact").await {
+        for id in ["T", "B"] {
+            assert!(make(&s, id, &[]).await);
+        }
+        put(&place, &[], &[("T", "B")]).await;
+        let before = s.snapshot().await.unwrap();
+        for (task, blocker) in [("t", "B"), ("T", "b"), ("T%", "B"), ("T", "B%")] {
+            assert!(
+                !s.remove_blocker(task, blocker).await.unwrap(),
+                "{}: {task:?}, {blocker:?}",
+                place.name()
+            );
+        }
+        assert_eq!(s.snapshot().await.unwrap(), before, "{}", place.name());
+        assert!(s.remove_blocker("T", "B").await.unwrap());
+        assert!(s.snapshot().await.unwrap().links.is_empty());
     }
 }
 

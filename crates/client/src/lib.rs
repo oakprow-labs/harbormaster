@@ -6,10 +6,11 @@
 //! later calls return [`Error::Interrupted`]. Connect again.
 
 use std::net::SocketAddr;
+use std::task::{Context, Poll, Waker};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
@@ -200,6 +201,16 @@ pub struct Created {
     pub hint: Option<String>,
 }
 
+/// The answer of [`Client::list_tasks_with_time`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TimedTasks {
+    pub tasks: Vec<Task>,
+    /// Unix seconds by the server's clock, read before the tasks. A claim whose
+    /// `lease_until` is not after it has ended. `None` from a server up to `0.2.0-alpha.3`.
+    pub server_time: Option<i64>,
+}
+
 /// The answer to a request for a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -253,6 +264,24 @@ impl Client {
     /// every later call returns [`Error::Interrupted`]. Connect again.
     pub fn is_usable(&self) -> bool {
         !self.awaiting_reply
+    }
+
+    /// Whether the server is already seen to have closed the connection, as a restarted
+    /// server has. Ask before sending on a connection that was idle: on true, connect
+    /// again, and nothing has been sent. It waits for nothing and takes no byte.
+    ///
+    /// It sees what the tokio runtime has been told of, so yield to the runtime first.
+    /// False is no promise: the server may close just afterwards. It is also false while
+    /// bytes from the server wait to be read.
+    pub fn is_closed_by_server(&self) -> bool {
+        let stream: &TcpStream = self.reader.get_ref().as_ref();
+        let mut byte = [0];
+        let mut context = Context::from_waker(Waker::noop());
+        match stream.poll_peek(&mut context, &mut ReadBuf::new(&mut byte)) {
+            Poll::Ready(Ok(read)) => read == 0,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        }
     }
 
     async fn call(&mut self, request: Value) -> Result<Value, Error> {
@@ -603,11 +632,28 @@ impl Client {
     /// Tasks in id order, without their briefs; with `state`, only those in that state. A
     /// task that waits for another one is in `waiting` and not in `open`.
     pub async fn list_tasks(&mut self, state: Option<&str>) -> Result<Vec<Task>, Error> {
-        let mut request = json!({"op": "list_tasks"});
-        if let Some(state) = state {
-            request["state"] = state.into();
+        self.field(list_request(state), "tasks").await
+    }
+
+    /// Like [`list_tasks`](Self::list_tasks), with the server's clock, so that the ends of
+    /// claims can be judged by it and not by the clock of this machine.
+    pub async fn list_tasks_with_time(&mut self, state: Option<&str>) -> Result<TimedTasks, Error> {
+        let mut request = list_request(state);
+        request["with_time"] = true.into();
+        let mut reply = self.call(request).await?;
+        let tasks = reply
+            .get_mut("tasks")
+            .map(Value::take)
+            .ok_or_else(|| Error::Protocol("reply has no `tasks`".into()))?;
+        let tasks =
+            serde_json::from_value(tasks).map_err(|e| Error::Protocol(format!("`tasks`: {e}")))?;
+        let time = reply.get("time").unwrap_or(&Value::Null);
+        let server_time = Option::<i64>::deserialize(time)
+            .map_err(|e| Error::Protocol(format!("`time`: {e}")))?;
+        if server_time.is_some_and(|time| time < 0) {
+            return Err(Error::Protocol("`time`: negative".into()));
         }
-        self.field(request, "tasks").await
+        Ok(TimedTasks { tasks, server_time })
     }
 
     /// Ends the owner's live claim as `outcome` (`done` or `failed`); `version` is
@@ -699,4 +745,12 @@ impl Client {
         )
         .await
     }
+}
+
+fn list_request(state: Option<&str>) -> Value {
+    let mut request = json!({"op": "list_tasks"});
+    if let Some(state) = state {
+        request["state"] = state.into();
+    }
+    request
 }

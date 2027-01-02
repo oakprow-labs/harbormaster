@@ -73,10 +73,10 @@ impl Server {
             .spawn()
             .unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        stderr.read_line(&mut line).unwrap();
-        assert!(line.contains("listening"), "server said: {line:?}");
-        let addr = line.trim().rsplit(' ').next().unwrap().to_owned();
+        let mut said = String::new();
+        while !said.contains("listening on ") && stderr.read_line(&mut said).unwrap() > 0 {}
+        assert!(said.contains("listening"), "server said: {said:?}");
+        let addr = said.trim().rsplit(' ').next().unwrap().to_owned();
         (Self { child, addr }, stderr)
     }
 
