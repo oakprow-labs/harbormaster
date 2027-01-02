@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harbormaster_client::{
-    Client, Error, Failure, FailureFile, FailureFilter, Lesson, NewTask, Note, NoteFilter,
-    NoteSummary, Task,
+    Client, Error, Failure, FailureFile, FailureFilter, Lesson, NewTask, NextFilter, Note,
+    NoteFilter, NoteSummary, Task,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -33,13 +33,14 @@ const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// How long a client may cache the tool list and discovery result, which only
 /// change with the binary.
 const CACHE_TTL_MS: u64 = 3_600_000;
-const TOOL_NAMES: [&str; 21] = [
+const TOOL_NAMES: [&str; 22] = [
     "note_add",
     "note_get",
     "note_search",
     "note_list",
     "task_create",
     "task_claim",
+    "task_claim_next",
     "task_renew",
     "task_get",
     "task_list",
@@ -141,6 +142,8 @@ fn tool_defs() -> Value {
          "inputSchema": s(json!({"title": {"type": "string"}, "created_by": session, "brief": {"type": "string", "description": "what to do, in full, for someone who knows only this; at most 32768 bytes"}, "repo": {"type": "string", "description": "for example web; if the reply has a `hint`, check the spelling"}, "assignee": {"type": "string", "description": "who it is meant for: a machine (pc) or one session (pc/alice)"}, "blocked_by": {"type": "array", "items": {"type": "string"}, "description": "ids of existing tasks, at most 100; it cannot be claimed until all are done. No link can be added later"}, "id": {"type": "string", "description": "your own id, so that repeating the call is safe; made up if left out"}}), &["title", "created_by"])},
         {"name": "task_claim", "description": "Claim an open task with a lease, or take over an expired claim. The reply has its brief (what to do), how many notes task_notes will show, and lessons if any.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": session, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["id", "owner"])},
+        {"name": "task_claim_next", "description": "Claims the next task that is ready for you and returns it with its brief; claimed false means nothing is ready now.",
+         "inputSchema": s(json!({"owner": session, "repo": {"type": "string", "description": "the repo you work in; left out, a task of any repo"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, default 900, at most 28800"}}), &["owner"])},
         {"name": "task_renew", "description": "Extend your live lease on a task. Pass the version task_claim returned. The reply counts the task's notes.",
          "inputSchema": s(json!({"id": {"type": "string"}, "owner": {"type": "string"}, "version": {"type": "integer"}, "ttl_seconds": {"type": "integer", "minimum": 0, "description": "lease length in seconds, at most 28800"}}), &["id", "owner", "version", "ttl_seconds"])},
         {"name": "task_get", "description": "Read a task: its brief, repo, assignee, blockers, state, owner, version, lease expiry, when it was made and last changed.",
@@ -583,6 +586,8 @@ fn failure_advice(tool: &str) -> &'static str {
         "It only reads, so it is safe to repeat"
     } else if tool == "task_claim" {
         "The write may have gone through, so check the board before repeating it. If the task is now held under your name, do not work on it, even if task_get shows your name: nobody got its version, and another session may use the same name. Claim it again once its lease has ended (after `lease_until`)"
+    } else if tool == "task_claim_next" {
+        "The write may have gone through, so check the board before repeating it: a task may have been claimed under this name. Look for it with task_list in state claimed. If a task is now held under your name, do not work on it, even if task_get shows your name: nobody got its version, and another session may use the same name. It is free again when its lease ends; asking again takes another task"
     } else {
         "The write may have gone through, so check the board before repeating it"
     }
@@ -710,12 +715,23 @@ impl McpServer {
         let mut outcome = timeout_at(deadline, Self::run_tool(&mut client, name, args, deadline))
             .await
             .map_err(|_| no_answer(name))?;
-        if matches!(name, "task_claim" | "task_renew" | "task_done")
-            && let Ok(reply) = &mut outcome
+        if matches!(
+            name,
+            "task_claim" | "task_claim_next" | "task_renew" | "task_done"
+        ) && let Ok(reply) = &mut outcome
+            && (name != "task_claim_next" || reply.get("claimed") == Some(&json!(true)))
         {
             let deadline = deadline.min(Instant::now() + EXTRA_LIMIT);
-            reply["notes"] = json!(Self::count_notes(&mut client, args, deadline).await);
-            if name == "task_claim" {
+            let id = reply
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| str_arg(args, "id").ok());
+            reply["notes"] = json!(match id {
+                Some(id) => Self::count_notes(&mut client, &id, deadline).await,
+                None => None,
+            });
+            if matches!(name, "task_claim" | "task_claim_next") {
                 Self::add_lessons(&mut client, reply, deadline).await;
             }
         }
@@ -950,6 +966,32 @@ impl McpServer {
                 let (id, owner) = (str_arg(args, "id")?, session_arg(args, "owner")?);
                 let ttl = ttl_arg(args, Some(DEFAULT_TTL))?;
                 Self::claim(client, &id, &owner, ttl).await
+            }
+            "task_claim_next" => {
+                only_args(args, &["owner", "repo", "ttl_seconds"])?;
+                let owner = session_arg(args, "owner")?;
+                let mut filter = NextFilter::default();
+                filter.repo = optional_arg(args, "repo")?;
+                let ttl = ttl_arg(args, Some(DEFAULT_TTL))?;
+                match client.claim_next_task(&owner, &filter, ttl).await {
+                    Ok(Some(next)) => Ok(json!({
+                        "claimed": true,
+                        "id": next.task.id,
+                        "owner": owner,
+                        "ttl_seconds": ttl,
+                        "version": next.task.version,
+                        "lease_until": next.task.lease_until,
+                        "title": next.task.title,
+                        "repo": next.task.repo,
+                        "brief": next.task.brief,
+                        "taken_over": next.taken_over,
+                    })),
+                    Ok(None) => Ok(json!({"claimed": false})),
+                    Err(e) if is_too_old(&e, "claim_next_task") => {
+                        Err("nothing was claimed: the harbormaster server is too old for task_claim_next; upgrade the server".into())
+                    }
+                    Err(e) => Err(fail_lease("task_claim_next", &e)),
+                }
             }
             "task_renew" => {
                 only_args(args, &["id", "owner", "version", "ttl_seconds"])?;
@@ -1206,14 +1248,9 @@ impl McpServer {
     /// How many notes the task has, for the reply to a claim, a renewal or `task_done`;
     /// `None` if that is not known by `deadline` or within `EXTRA_LIMIT`. It cannot fail:
     /// the write has been made, and only the reply to a claim has its version.
-    async fn count_notes(
-        client: &mut Client,
-        args: &Map<String, Value>,
-        deadline: Instant,
-    ) -> Option<usize> {
-        let id = str_arg(args, "id").ok()?;
+    async fn count_notes(client: &mut Client, id: &str, deadline: Instant) -> Option<usize> {
         let deadline = deadline.min(Instant::now() + EXTRA_LIMIT);
-        let notes = timeout_at(deadline, client.list_notes(&id)).await.ok()?;
+        let notes = timeout_at(deadline, client.list_notes(id)).await.ok()?;
         notes.ok().map(|notes| notes.len())
     }
 

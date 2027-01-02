@@ -346,6 +346,24 @@ impl LessonFilter {
     }
 }
 
+/// Which task [`Client::claim_next_task`] may take. The default is any repo, also tasks
+/// without one. Only what is set is sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NextFilter {
+    /// Only a task of exactly this repo. `None` is any repo, including none.
+    pub repo: Option<String>,
+}
+
+/// The task that [`Client::claim_next_task`] claimed, as it is after the claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NextTask {
+    pub task: Task,
+    /// True if an earlier claim on the task had run out.
+    pub taken_over: bool,
+}
+
 /// A task that one owner can claim.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[non_exhaustive]
@@ -964,6 +982,52 @@ impl Client {
     pub async fn get_task(&mut self, id: &str) -> Result<Option<Task>, Error> {
         self.field(json!({"op": "get_task", "id": id}), "task")
             .await
+    }
+
+    /// Claims the next task that is ready for `owner`, for `ttl` seconds by the server's
+    /// clock, and returns it as it is after the claim, with its brief. `None` means that
+    /// nothing is ready at this moment; a task may become ready later, so ask again after
+    /// a pause.
+    ///
+    /// This needs no [`show_briefs`](Self::show_briefs). The caller must give `task.brief`
+    /// to whoever does the work.
+    ///
+    /// A reply without `task`, a task without `taken_over`, or a field of the wrong type
+    /// is [`Error::Protocol`], never `None`: `None` would hide a task that is claimed.
+    ///
+    /// A server that is too old to know this request changes nothing and gives
+    /// [`Error::Server`].
+    pub async fn claim_next_task(
+        &mut self,
+        owner: &str,
+        filter: &NextFilter,
+        ttl: i64,
+    ) -> Result<Option<NextTask>, Error> {
+        let mut request = json!({"op": "claim_next_task", "owner": owner, "ttl": ttl});
+        if let Some(repo) = &filter.repo {
+            request["repo"] = repo.as_str().into();
+        }
+        let mut reply = self.call(request).await?;
+        let task = reply
+            .get_mut("task")
+            .map(Value::take)
+            .ok_or_else(|| Error::Protocol("reply has no `task`".into()))?;
+        if task.is_null() {
+            if reply
+                .get("taken_over")
+                .is_some_and(|value| value.as_bool().is_none())
+            {
+                return Err(Error::Protocol("`taken_over`: not a boolean".into()));
+            }
+            return Ok(None);
+        }
+        let task: Task =
+            serde_json::from_value(task).map_err(|e| Error::Protocol(format!("`task`: {e}")))?;
+        let taken_over = reply
+            .get("taken_over")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| Error::Protocol("reply has no `taken_over`".into()))?;
+        Ok(Some(NextTask { task, taken_over }))
     }
 
     /// Claims an open task if its version is `expected_version`, for `ttl` seconds by the

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use harbormaster_client::{
     Client, Error, Failure, FailureEvent, FailureFile, FailureFilter, Lesson, LessonFilter,
-    NewTask, Note, NoteFilter, Task,
+    NewTask, NextFilter, Note, NoteFilter, Task,
 };
 use serde_json::Value;
 
@@ -643,6 +643,98 @@ async fn the_newer_fields_are_read_and_are_none_when_a_server_leaves_them_out() 
     assert_eq!(t.updated_at, Some(1_766_275_300));
     assert_eq!(t.brief.as_deref(), Some("do this"));
     assert_eq!(t.blocked_by, []);
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn claim_next_task_is_sent_as_documented_and_both_answers_are_read() {
+    let with_repo = r#"{"op":"claim_next_task","owner":"pc/alice","repo":"web","ttl":900}"#;
+    let without_repo = r#"{"op":"claim_next_task","owner":"pc/alice","ttl":900}"#;
+    const TASK_REPLY: &str = r#"{"task":{"id":"t1","title":"fix","state":"claimed","owner":"pc/alice","version":3,"lease_until":1766275500,"repo":"web","assignee":null,"created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"do the work","blocked_by":[]},"taken_over":true}"#;
+    const TASK_REPLY_FALSE: &str = r#"{"task":{"id":"t2","title":"other","state":"claimed","owner":"pc/alice","version":4,"lease_until":1766275600,"repo":"web","assignee":null,"created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"other work","blocked_by":[]},"taken_over":false}"#;
+    documented(with_repo, r#"{"task":{...},"taken_over":false}"#);
+    let (mut c, server) = scripted(vec![
+        (with_repo, TASK_REPLY),
+        (with_repo, TASK_REPLY_FALSE),
+        (with_repo, r#"{"task":null}"#),
+        (without_repo, r#"{"task":null}"#),
+    ])
+    .await;
+    let mut filter = NextFilter::default();
+    filter.repo = Some("web".into());
+    let got = c
+        .claim_next_task("pc/alice", &filter, 900)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(got.taken_over);
+    assert_eq!(got.task.id, "t1");
+    assert_eq!(got.task.state, "claimed");
+    assert_eq!(got.task.owner.as_deref(), Some("pc/alice"));
+    assert_eq!(got.task.version, 3);
+    assert_eq!(got.task.lease_until, Some(1_766_275_500));
+    assert_eq!(got.task.brief.as_deref(), Some("do the work"));
+    let again = c
+        .claim_next_task("pc/alice", &filter, 900)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!again.taken_over);
+    assert_eq!(again.task.id, "t2");
+    assert_eq!(
+        c.claim_next_task("pc/alice", &filter, 900).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        c.claim_next_task("pc/alice", &NextFilter::default(), 900)
+            .await
+            .unwrap(),
+        None
+    );
+    finish(c, server);
+}
+
+#[tokio::test]
+async fn a_broken_claim_next_task_reply_is_a_protocol_error_and_an_old_server_is_an_error() {
+    let request = r#"{"op":"claim_next_task","owner":"pc/alice","ttl":900}"#;
+    const NO_TAKEN_OVER: &str = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/alice","version":1,"lease_until":1766275500}}"#;
+    const WRONG_TAKEN_OVER: &str = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/alice","version":1,"lease_until":1766275500},"taken_over":"false"}"#;
+    const WRONG_TASK_FIELD: &str = r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/alice","version":"1","lease_until":1766275500},"taken_over":false}"#;
+    const SHORT_TASK: &str = r#"{"task":{"id":"t1"},"taken_over":false}"#;
+    const NULL_WITH_BAD_TAKEN_OVER: &str = r#"{"task":null,"taken_over":"false"}"#;
+    let (mut c, server) = scripted(vec![
+        (request, r#"{}"#),
+        (request, r#"{"taken_over":false}"#),
+        (request, r#"{"task":5,"taken_over":false}"#),
+        (request, NO_TAKEN_OVER),
+        (request, WRONG_TAKEN_OVER),
+        (request, WRONG_TASK_FIELD),
+        (request, SHORT_TASK),
+        (request, NULL_WITH_BAD_TAKEN_OVER),
+        (
+            request,
+            r#"{"error":"bad request: unknown variant `claim_next_task`, expected one of `insert_note`, `insert_task` at line 1 column 20"}"#,
+        ),
+    ])
+    .await;
+    for case in 0..8 {
+        let got = c
+            .claim_next_task("pc/alice", &NextFilter::default(), 900)
+            .await;
+        assert!(
+            matches!(got, Err(Error::Protocol(_))),
+            "case {case}: {got:?}"
+        );
+        assert!(c.is_usable());
+    }
+    let too_old = c
+        .claim_next_task("pc/alice", &NextFilter::default(), 900)
+        .await;
+    assert!(
+        matches!(&too_old, Err(Error::Server(m)) if m.contains("unknown variant `claim_next_task`")),
+        "{too_old:?}"
+    );
+    assert!(c.is_usable());
     finish(c, server);
 }
 

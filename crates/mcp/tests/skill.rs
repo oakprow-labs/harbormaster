@@ -7,13 +7,14 @@ use harbormaster_mcp::McpServer;
 use serde_json::{Value, json};
 
 const SKILL: &str = include_str!("../../../skills/harbormaster/SKILL.md");
-const TOOLS: [&str; 21] = [
+const TOOLS: [&str; 22] = [
     "note_add",
     "note_get",
     "note_search",
     "note_list",
     "task_create",
     "task_claim",
+    "task_claim_next",
     "task_renew",
     "task_get",
     "task_list",

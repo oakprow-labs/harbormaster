@@ -358,6 +358,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ),
         ("task_claim", lease, json!(["id", "owner"])),
         (
+            "task_claim_next",
+            "owner:string repo:string ttl_seconds:integer",
+            json!(["owner"]),
+        ),
+        (
             "task_renew",
             "id:string owner:string ttl_seconds:integer version:integer",
             json!(["id", "owner", "version", "ttl_seconds"]),
@@ -1830,7 +1835,7 @@ fn task_unblock_removes_one_link_and_says_if_there_was_one() {
 }
 
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 21] = {
+const CALLS: [(&str, &str, &[&str]); 22] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
@@ -1854,6 +1859,14 @@ const CALLS: [(&str, &str, &[&str]); 21] = {
             "task_claim",
             r#"{"id":"t1","owner":"pc/a"}"#,
             &[TASK, r#"{"claimed":true,"lease_until":1}"#, NOTES],
+        ),
+        (
+            "task_claim_next",
+            r#"{"owner":"pc/a","ttl_seconds":900}"#,
+            &[
+                r#"{"task":{"id":"t1","title":"x","state":"claimed","owner":"pc/a","version":1,"lease_until":1,"repo":null,"brief":"b"},"taken_over":false}"#,
+                NOTES,
+            ],
         ),
         (
             "task_renew",

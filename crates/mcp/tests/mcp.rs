@@ -120,6 +120,7 @@ async fn tools_list_names_every_tool_with_an_object_schema() {
             "task_assign",
             "task_cancel",
             "task_claim",
+            "task_claim_next",
             "task_create",
             "task_done",
             "task_fail",
@@ -161,7 +162,7 @@ async fn modern_discover_and_list_carry_the_result_type() {
     )
     .await;
     assert_eq!(l["result"]["resultType"], "complete");
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 22);
 }
 
 #[tokio::test]

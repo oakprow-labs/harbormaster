@@ -233,6 +233,7 @@ A tunnel that drops fails the call at once; one that hangs fails it after 30 sec
 | `failure_report` | `failure_list` with the `task` | do not report it again |
 | `lesson_propose` | no tool shows it | repeat it with the same `id` if you gave one; it is then stored once |
 | `task_claim` | `task_get` | do not work on it, even under your name: nobody got the `version`. Claim again after `lease_until` |
+| `task_claim_next` | `task_list` in state `claimed` | do not work on it, even under your name: nobody got the `version`. Asking again takes another task; it is free again after its lease ends |
 | `task_renew` | `task_get` | a later `lease_until` means it worked |
 | `task_done`, `task_fail`, `task_release` | `task_get` | the state shows it |
 | `task_assign` | `task_get` | the `assignee` shows it. Repeating it with the same `expected_version` is safe: it cannot take effect twice |

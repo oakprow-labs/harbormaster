@@ -322,6 +322,7 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
             true,
         ),
         ("task_claim", claim, true),
+        ("task_claim_next", json!({"owner": "pc/a"}), true),
         ("task_renew", renew, true),
         ("task_done", held.clone(), true),
         ("task_fail", held.clone(), true),
@@ -614,6 +615,7 @@ fn every_tool() -> Vec<(&'static str, Value, bool)> {
             true,
         ),
         ("task_claim", json!({"id": "t1", "owner": "pc/a"}), true),
+        ("task_claim_next", json!({"owner": "pc/a"}), true),
         (
             "task_renew",
             json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60}),
@@ -825,6 +827,226 @@ async fn a_claim_cut_after_it_was_sent_is_not_reported_as_a_claim() {
 }
 
 #[tokio::test]
+async fn task_claim_next_returns_a_task_with_the_notes_and_lessons_of_the_reply() {
+    const TASK: &str = r#"{"task":{"id":"t2","title":"fix the login test","state":"claimed","owner":"pc/a","version":5,"lease_until":4102444800,"repo":"web","assignee":null,"created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"Run it 50 times.","blocked_by":[]},"taken_over":true}"#;
+    const TASK_FALSE: &str = r#"{"task":{"id":"t3","title":"fix the signup test","state":"claimed","owner":"pc/b","version":7,"lease_until":4102444900,"repo":"api","assignee":null,"created_by":"lead","created_at":1766275200,"updated_at":1766275300,"brief":"Run it 60 times.","blocked_by":[]},"taken_over":false}"#;
+    const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/b","kind":"handoff","body":"a","task":"t2","received_at":2},{"id":"n2","ts":2,"author":"pc/b","kind":"observation","body":"b","task":"t2","received_at":3}]}"#;
+    const NOTES_T3: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/b","kind":"handoff","body":"a","task":"t3","received_at":2}]}"#;
+    const LESSONS: &str = r#"{"lessons":[{"id":"l1","failure":"f1","repo":"web","paths":["a.rs"],"text":"check it","test":null,"state":"active","times_shown":1,"times_failed_after":0}]}"#;
+    const LESSONS_API: &str = r#"{"lessons":[{"id":"l2","failure":"f2","repo":"api","paths":["b.rs"],"text":"check that","test":null,"state":"active","times_shown":1,"times_failed_after":0}]}"#;
+    let (addr, seen) = scripted(vec![vec![
+        line(TASK),
+        line(NOTES),
+        line(LESSONS),
+        line(TASK_FALSE),
+        line(NOTES_T3),
+        line(LESSONS_API),
+    ]])
+    .await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call(&mut m, "task_claim_next", json!({"owner": "pc/a"}))
+        .await
+        .unwrap();
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["claimed"], true, "{said}");
+    assert_eq!(said["id"], "t2", "{said}");
+    assert_eq!(said["owner"], "pc/a", "{said}");
+    assert_eq!(said["ttl_seconds"], 900, "{said}");
+    assert_eq!(said["version"], 5, "{said}");
+    assert_eq!(said["lease_until"], 4102444800_i64, "{said}");
+    assert_eq!(said["title"], "fix the login test", "{said}");
+    assert_eq!(said["repo"], "web", "{said}");
+    assert_eq!(said["brief"], "Run it 50 times.", "{said}");
+    assert_eq!(said["taken_over"], true, "{said}");
+    assert_eq!(said["notes"], 2, "{said}");
+    assert_eq!(said["lessons"]["shown"][0]["id"], "l1", "{said}");
+    let said = call(
+        &mut m,
+        "task_claim_next",
+        json!({"owner": "pc/b", "repo": "web", "ttl_seconds": 60}),
+    )
+    .await
+    .unwrap();
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["claimed"], true, "{said}");
+    assert_eq!(said["id"], "t3", "{said}");
+    assert_eq!(said["owner"], "pc/b", "{said}");
+    assert_eq!(said["ttl_seconds"], 60, "{said}");
+    assert_eq!(said["version"], 7, "{said}");
+    assert_eq!(said["lease_until"], 4102444900_i64, "{said}");
+    assert_eq!(said["title"], "fix the signup test", "{said}");
+    assert_eq!(said["repo"], "api", "{said}");
+    assert_eq!(said["brief"], "Run it 60 times.", "{said}");
+    assert_eq!(said["taken_over"], false, "{said}");
+    assert_eq!(said["notes"], 1, "{said}");
+    assert_eq!(said["lessons"]["shown"][0]["id"], "l2", "{said}");
+    assert_eq!(
+        ops(&seen),
+        [
+            "claim_next_task",
+            "list_notes",
+            "show_lessons",
+            "claim_next_task",
+            "list_notes",
+            "show_lessons"
+        ]
+    );
+    let requests = seen.requests.lock().unwrap();
+    assert_eq!(
+        requests[0],
+        json!({"op": "claim_next_task", "owner": "pc/a", "ttl": 900})
+    );
+    assert_eq!(requests[1], json!({"op": "list_notes", "task": "t2"}));
+    assert_eq!(requests[2], json!({"op": "show_lessons", "repo": "web"}));
+    assert_eq!(
+        requests[3],
+        json!({"op": "claim_next_task", "owner": "pc/b", "repo": "web", "ttl": 60})
+    );
+    assert_eq!(requests[4], json!({"op": "list_notes", "task": "t3"}));
+    assert_eq!(requests[5], json!({"op": "show_lessons", "repo": "api"}));
+}
+
+#[tokio::test]
+async fn task_claim_next_ttl_refusal_is_said_to_be_the_arguments_fault() {
+    let refused = r#"{"error":"bad configuration: ttl must be at most 28800 seconds; renew the lease for longer work"}"#;
+    let (addr, seen) = scripted(vec![vec![line(refused)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call(
+        &mut m,
+        "task_claim_next",
+        json!({"owner": "pc/a", "ttl_seconds": 28801}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        said,
+        "server: `ttl_seconds` must be at most 28800 seconds; renew the lease for longer work"
+    );
+    assert_eq!(ops(&seen), ["claim_next_task"]);
+    let requests = seen.requests.lock().unwrap();
+    assert_eq!(
+        requests[0],
+        json!({"op": "claim_next_task", "owner": "pc/a", "ttl": 28801})
+    );
+}
+
+#[tokio::test]
+async fn task_claim_next_with_nothing_ready_answers_claimed_false_and_asks_nothing() {
+    let (addr, seen) = scripted(vec![vec![line(r#"{"task":null}"#)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call(
+        &mut m,
+        "task_claim_next",
+        json!({"owner": "pc/a", "repo": "web", "ttl_seconds": 0}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(said, r#"{"claimed":false}"#);
+    assert_eq!(ops(&seen), ["claim_next_task"]);
+    let requests = seen.requests.lock().unwrap();
+    assert_eq!(
+        requests[0],
+        json!({"op": "claim_next_task", "owner": "pc/a", "repo": "web", "ttl": 0})
+    );
+}
+
+#[tokio::test]
+async fn task_claim_next_on_an_old_server_says_nothing_was_claimed() {
+    let old = r#"{"error":"bad request: unknown variant `claim_next_task`, expected one of `insert_note`, `insert_task` at line 1 column 20"}"#;
+    let (addr, seen) = scripted(vec![vec![line(old)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call(&mut m, "task_claim_next", json!({"owner": "pc/a"}))
+        .await
+        .unwrap_err();
+    assert!(said.contains("nothing was claimed"), "{said}");
+    assert!(said.contains("task_claim_next"), "{said}");
+    assert!(said.contains("upgrade the server"), "{said}");
+    assert_eq!(ops(&seen), ["claim_next_task"]);
+}
+
+#[tokio::test]
+async fn task_claim_next_advises_looking_for_the_claimed_task_when_the_link_is_cut() {
+    let (addr, seen) = scripted(vec![vec![HANGS_UP.into()], vec![line(r#"{"task":null}"#)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call(&mut m, "task_claim_next", json!({"owner": "pc/a"}))
+        .await
+        .unwrap_err();
+    for part in [
+        "may have gone through",
+        "check the board",
+        "may have been claimed under this name",
+        "task_list",
+        "claimed",
+        "do not work on it",
+        "nobody got its version",
+        "lease ends",
+        "asking again takes another task",
+    ] {
+        assert!(said.contains(part), "missing {part:?}: {said}");
+    }
+    assert_eq!(ops(&seen), ["claim_next_task"], "the tool is not repeated");
+    let next = call(&mut m, "task_claim_next", json!({"owner": "pc/a"}))
+        .await
+        .unwrap();
+    assert_eq!(next, r#"{"claimed":false}"#);
+    assert_eq!(ops(&seen), ["claim_next_task", "claim_next_task"]);
+}
+
+#[tokio::test]
+async fn a_late_answer_to_task_claim_next_fails_on_the_call_limit_and_keeps_the_advice() {
+    let (addr, seen) = scripted(vec![vec![FROZEN.into()], vec![line(r#"{"task":null}"#)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    let said = call_frozen(
+        &mut m,
+        &seen,
+        "task_claim_next",
+        json!({"owner": "pc/a"}),
+        CALL_LIMIT,
+    )
+    .await;
+    assert!(said.contains("30s"), "{said}");
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(said.contains("task_list"), "{said}");
+    assert!(said.contains("do not work on it"), "{said}");
+    assert_eq!(ops(&seen), ["claim_next_task"]);
+    let next = call(&mut m, "task_claim_next", json!({"owner": "pc/a"}))
+        .await
+        .unwrap();
+    assert_eq!(next, r#"{"claimed":false}"#);
+    assert_eq!(ops(&seen), ["claim_next_task", "claim_next_task"]);
+}
+
+#[tokio::test]
+async fn task_claim_next_refuses_arguments_before_anything_is_sent() {
+    let (addr, seen) = scripted(vec![vec![line(r#"{"task":null}"#)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    for (args, part) in [
+        (json!({}), "`owner` is missing"),
+        (json!({"owner": "alice"}), "`owner` must be your name"),
+        (json!({"owner": null}), "`owner` is missing"),
+        (json!({"owner": "pc/a", "repo": 5}), "`repo`"),
+        (json!({"owner": "pc/a", "repo": ""}), "`repo`"),
+        (json!({"owner": "pc/a", "ttl_seconds": -1}), "`ttl_seconds`"),
+        (
+            json!({"owner": "pc/a", "ttl_seconds": "900"}),
+            "`ttl_seconds`",
+        ),
+        (json!({"owner": "pc/a", "extra": 1}), "extra"),
+    ] {
+        let said = call(&mut m, "task_claim_next", args.clone())
+            .await
+            .unwrap_err();
+        assert!(said.contains(part), "{args}: {said}");
+    }
+    assert!(ops(&seen).is_empty(), "nothing was sent");
+    let next = call(&mut m, "task_claim_next", json!({"owner": "pc/a"}))
+        .await
+        .unwrap();
+    assert_eq!(next, r#"{"claimed":false}"#);
+    assert_eq!(ops(&seen), ["claim_next_task"]);
+}
+
+#[tokio::test]
 async fn a_cut_on_the_read_after_a_false_reply_is_still_an_error() {
     // task_notes reads the task again when the note list is empty.
     let (addr, seen) = scripted(vec![vec![line(r#"{"notes":[]}"#), HANGS_UP.into()]]).await;
@@ -924,7 +1146,7 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
 
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
     let tools: Value = serde_json::from_str(&ask(list).await).unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 22);
 
     let create = request("task_create", &json!({"title": "x", "created_by": "pc/a"}));
     let said = outcome(&ask(create.clone()).await).unwrap_err();
