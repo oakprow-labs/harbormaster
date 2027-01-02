@@ -168,7 +168,7 @@ Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is
 ```
 harbormaster import-plan 127.0.0.1:7878 < docs/plan.md
 ```
-The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 0215](adr/0215-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
+The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 0215](adr/0215-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that does not count as finished: one that is unticked, or ticked but not accepted by the reader, or ticked while its own task is not `done` or `cancelled`. At the end the command writes one line to stdout:
 ```
 tasks made: 3, notes written: 0, items left unchanged: 12
 ```
@@ -181,7 +181,7 @@ tasks made: 3, notes written: 0, items left unchanged: 12
   - an unticked item whose ID belongs to a task that somebody else made;
   - an item that depends on one that has no task to link to, and so everything behind it;
   - an item that the server refuses, for example for more than 100 dependencies.
-- A new item that depends on an item whose task is `cancelled`, and that is unticked, or ticked but not accepted by the reader, is still made and linked, as the plan says, so its task waits. One line names the new task and every such task, and the command exits 1. A later run does not report it again; `remove_blocker` takes the link away.
+- A new item that depends on an item whose task is `cancelled`, and that is unticked, or ticked but not accepted by the reader, is still made and linked, as the plan says, so its task waits. One line names the new task and every such task, and the command exits 1. A later run does not report it again. `remove_blocker` takes the link away, but then the plan has to change too (drop the dependency, or have the item count as finished, for example by ticking it), or every later run reports a new dependency.
 - To settle a link that differs, send [`remove_blocker`](#a-task-that-waits-for-others) or change the plan. No request adds a link to a task that exists.
 - Problems from the reader go to stderr and make the command exit 1. An item the reader does not accept is skipped and the others are imported; if it accepts none, nothing is imported.
 - An import that was cut off is completed by running it again.
