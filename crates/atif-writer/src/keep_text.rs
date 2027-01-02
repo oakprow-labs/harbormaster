@@ -86,11 +86,44 @@ fn hidden_by_name(mark: Option<Value>, count: u64) -> Value {
     let entry =
         json!({"strategy": "masked", "reason": "secret", "code": "named_value", "count": count});
     let mut mark = mark.unwrap_or_else(|| json!({}));
-    match mark["redactions"].as_array_mut() {
-        Some(entries) => entries.push(entry),
-        None => mark["redactions"] = json!([entry]),
-    }
+    add_masked(&mut mark, [entry]);
     mark
+}
+
+/// Adds what was masked, with one entry for each kind.
+fn add_masked(mark: &mut Value, more: impl IntoIterator<Item = Value>) {
+    let mut entries = mark["redactions"].as_array().cloned().unwrap_or_default();
+    for entry in more {
+        match entries
+            .iter_mut()
+            .find(|known| known["code"] == entry["code"])
+        {
+            Some(known) => {
+                let count = |entry: &Value| entry["count"].as_u64().unwrap_or(0);
+                known["count"] = (count(known) + count(&entry)).into();
+            }
+            None => entries.push(entry),
+        }
+    }
+    mark["redactions"] = entries.into();
+}
+
+/// The mark of an argument, from that of its value and that of its name. Of two
+/// cuts it gives that of the value.
+pub(crate) fn with_name(value: Option<Value>, name: Option<Value>) -> Option<Value> {
+    let (mut mark, name) = match (value, name) {
+        (Some(value), Some(name)) => (value, name),
+        (value, name) => return value.or(name),
+    };
+    if let Some(masked) = name["redactions"].as_array() {
+        add_masked(&mut mark, masked.iter().cloned());
+    }
+    if mark.get("truncation").is_none()
+        && let Some(cut) = name.get("truncation")
+    {
+        mark["truncation"] = cut.clone();
+    }
+    Some(mark)
 }
 
 /// As in a text: a count such as `max_tokens` stays.

@@ -80,15 +80,24 @@ th {
 }
 
 th:first-child {
-  width: 45%;
+  width: 35%;
+}
+
+th:last-child {
+  width: 20%;
 }
 
 td strong {
   display: block;
 }
 
-td code {
+td code,
+.by {
   color: var(--muted);
+}
+
+.by {
+  display: block;
 }
 
 /* On a phone each task is a card, with the name of the column before each value. */

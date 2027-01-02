@@ -21,6 +21,7 @@ pub struct Note {
 }
 
 impl Note {
+    /// A note with no task and no `received_at`.
     pub fn new(
         id: impl Into<String>,
         ts: i64,
@@ -38,6 +39,40 @@ impl Note {
             received_at: None,
         }
     }
+}
+
+/// Which notes [`Store::list_recent_notes`] gives. The default is the newest 20 of all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoteFilter {
+    /// Only notes of exactly this author. Case counts.
+    pub author: Option<String>,
+    /// Only notes of exactly this kind. Case counts.
+    pub kind: Option<String>,
+    /// How many at most, from 0 to 200. `None` is 20.
+    pub limit: Option<i64>,
+}
+
+/// A note as [`Store::list_recent_notes`] gives it: with the start of its long texts only.
+/// [`Store::get_note`] has the whole of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoteSummary {
+    pub id: String,
+    /// Unix seconds, by the writer's clock.
+    pub ts: i64,
+    /// The first 200 characters of the author, or all of a shorter one.
+    pub author: String,
+    /// The first 200 characters of the kind, or all of a shorter one.
+    pub kind: String,
+    /// As [`Note::task`].
+    pub task: Option<String>,
+    /// As [`Note::received_at`].
+    pub received_at: Option<i64>,
+    /// The first 200 characters of the body, or all of a shorter one.
+    pub body_start: String,
+    /// The length of the whole body in bytes.
+    pub body_bytes: u64,
 }
 
 /// A task that one owner can claim.
@@ -321,6 +356,27 @@ impl std::error::Error for Error {}
 /// What is written must be storable on every backend: an operation that would store
 /// text containing U+0000, or a new note or task id over 1024 bytes, is
 /// `Error::Refused` with the code `invalid` and changes nothing.
+/// ```
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), crewlog::Error> {
+/// use crewlog::{Note, Store, connect};
+///
+/// let db = connect("turso://:memory:").await?;
+/// db.migrate().await?;
+/// db.insert_task("t1", "write spec", 100).await?;
+///
+/// // A claim names the version that was read. It lasts 30 seconds here.
+/// assert!(db.claim_task_leased("t1", "ann", 0, 100, 30).await?);
+/// assert!(!db.claim_task_leased("t1", "bob", 1, 100, 30).await?);
+///
+/// // The claim raised the version to 1, which its holder names from now on.
+/// let note = Note::new("n1", 110, "ann", "observation", "found the bug");
+/// assert!(db.insert_note_fenced(&note, "t1", "ann", 1, 110).await?);
+/// assert!(db.finish_task("t1", "ann", 1, 120, "done").await?);
+/// assert_eq!(db.list_notes("t1").await?.len(), 1);
+/// # Ok(())
+/// # }
+/// ```
 pub trait Store {
     /// Creates the tables if they are missing, brings an older database up to date and
     /// writes its schema number. A database with a number from a newer version is left
@@ -342,6 +398,20 @@ pub trait Store {
     ///
     /// The backends differ outside ASCII: Turso folds the case of ASCII letters
     /// only, Postgres follows the database's locale (ADR 0050).
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), crewlog::Error> {
+    /// use crewlog::{Note, Store, connect};
+    ///
+    /// let db = connect("turso://:memory:").await?;
+    /// db.migrate().await?;
+    /// db.insert_note(&Note::new("n1", 1, "ann", "observation", "100% Done"), 1).await?;
+    /// db.insert_note(&Note::new("n2", 2, "ann", "observation", "100 done"), 2).await?;
+    /// assert_eq!(db.search_notes("100% done").await?.len(), 1);
+    /// assert_eq!(db.search_notes_pattern("100% done").await?.len(), 2);
+    /// # Ok(())
+    /// # }
+    /// ```
     fn search_notes(&self, keyword: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
     /// Notes whose whole body matches the SQL `LIKE` `pattern`, ignoring case
     /// as `search_notes` does, oldest first. `%` matches any run of characters,
@@ -377,6 +447,25 @@ pub trait Store {
     /// The message names the links, and [`remove_blocker`](Self::remove_blocker) removes
     /// them (ADR 0067). On Postgres a task with blockers can give `Error::Busy`, as a claim
     /// can.
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), crewlog::Error> {
+    /// use crewlog::{Error, NewTask, Store, connect};
+    ///
+    /// let db = connect("turso://:memory:").await?;
+    /// db.migrate().await?;
+    /// let mut task = NewTask::new("t1", "write spec", "lead");
+    /// assert!(db.create_task(&task, 100).await?.created);
+    /// assert!(!db.create_task(&task, 200).await?.created);
+    ///
+    /// task.title = "write tests".into();
+    /// assert!(matches!(
+    ///     db.create_task(&task, 300).await,
+    ///     Err(Error::Refused { code, .. }) if code == "already_exists"
+    /// ));
+    /// # Ok(())
+    /// # }
+    /// ```
     fn create_task(
         &self,
         task: &NewTask,
@@ -426,6 +515,20 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, Error>> + Send;
     /// Gives a task whose lease has expired (`now >= lease_until`) to `owner`, with a
     /// new lease, if `version` is the expired claim's version. The version rises by one.
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), crewlog::Error> {
+    /// use crewlog::{Store, connect};
+    ///
+    /// let db = connect("turso://:memory:").await?;
+    /// db.migrate().await?;
+    /// db.insert_task("t1", "write spec", 0).await?;
+    /// assert!(db.claim_task_leased("t1", "ann", 0, 100, 30).await?);
+    /// assert!(!db.reclaim_expired("t1", "bob", 1, 129, 30).await?);
+    /// assert!(db.reclaim_expired("t1", "bob", 1, 130, 30).await?);
+    /// # Ok(())
+    /// # }
+    /// ```
     fn reclaim_expired(
         &self,
         id: &str,
@@ -456,6 +559,26 @@ pub trait Store {
     /// past the versions in `board`.
     ///
     /// On Postgres this takes the lock that `migrate` takes, with the same errors.
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), crewlog::Error> {
+    /// use crewlog::{Error, Store, connect};
+    ///
+    /// let old = connect("turso://:memory:").await?;
+    /// old.migrate().await?;
+    /// old.insert_task("t1", "write spec", 0).await?;
+    /// let board = old.snapshot().await?;
+    ///
+    /// let new = connect("turso://:memory:").await?;
+    /// new.restore(&board, 100).await?;
+    /// assert_eq!(new.get_task("t1").await?.unwrap().title, "write spec");
+    /// assert!(matches!(
+    ///     new.restore(&board, 200).await,
+    ///     Err(Error::Refused { code, .. }) if code == "not_empty"
+    /// ));
+    /// # Ok(())
+    /// # }
+    /// ```
     fn restore(&self, board: &Snapshot, now: i64)
     -> impl Future<Output = Result<(), Error>> + Send;
     /// Ends `owner`'s claim as `outcome` (`done` or `failed`) if `version` is the
@@ -569,4 +692,12 @@ pub trait Store {
     /// The notes that belong to `task_id`, oldest first by their `ts`, then by id. A task
     /// without notes and one that does not exist give none.
     fn list_notes(&self, task_id: &str) -> impl Future<Output = Result<Vec<Note>, Error>> + Send;
+    /// The newest notes first, by `ts`, the writers' clocks, then by id in the order of its
+    /// bytes. A note with a `ts` far ahead stays in front, and one with a `ts` far behind
+    /// drops out. There is no way past the limit. A limit under 0 or over 200, or U+0000
+    /// in a filter, is `Error::Refused` with the code `invalid`.
+    fn list_recent_notes(
+        &self,
+        filter: &NoteFilter,
+    ) -> impl Future<Output = Result<Vec<NoteSummary>, Error>> + Send;
 }

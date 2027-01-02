@@ -3,7 +3,9 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crewlog::{DEFAULT_LEASE_SECS, Error, NewTask, Note, Repo, Snapshot, Store, Task};
+use crewlog::{
+    DEFAULT_LEASE_SECS, Error, NewTask, Note, NoteFilter, NoteSummary, Repo, Snapshot, Store, Task,
+};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -37,6 +39,7 @@ enum Request {
     },
     InsertNoteOnTask(NoteOnTask),
     ListNotes(NotesOfTask),
+    ListRecentNotes(RecentNotes),
     GetNote {
         id: String,
     },
@@ -123,6 +126,16 @@ struct NoteOnTask {
 #[serde(deny_unknown_fields)]
 struct NotesOfTask {
     task: String,
+}
+
+/// The filters and limit of `list_recent_notes`. Refuses a field it does not know, as
+/// `CreateTask` does. A missing or null limit means the store's default.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecentNotes {
+    author: Option<String>,
+    kind: Option<String>,
+    limit: Option<i64>,
 }
 
 /// Refuses a field it does not know, unlike the older requests above: a caller must not
@@ -250,6 +263,12 @@ fn note_json(n: &Note) -> Value {
         "task": n.task, "received_at": n.received_at})
 }
 
+/// A note as `list_recent_notes` shows it: a body can be long, so only its start.
+fn summary_json(n: &NoteSummary) -> Value {
+    json!({"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "task": n.task,
+        "received_at": n.received_at, "body_start": n.body_start, "body_bytes": n.body_bytes})
+}
+
 /// A task as `list_tasks` shows it: a brief can be long, so only `get_task` has it.
 fn listed_json(t: &Task) -> Value {
     let blockers = t.blocked_by.iter();
@@ -338,6 +357,7 @@ enum Reply {
     Line(Value),
     // Each list is one line, with its newline, written in pieces as it is made.
     ListNotes(Vec<Note>),
+    ListRecentNotes(Vec<NoteSummary>),
     ListTasks(Vec<Task>, Option<i64>),
     ListRepos(Vec<Repo>),
     /// The backup file itself, the only reply with more than one line. The board was
@@ -378,6 +398,17 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
         }
         Request::ListNotes(NotesOfTask { task }) => {
             return Ok(Reply::ListNotes(q.store().list_notes(&task).await?));
+        }
+        Request::ListRecentNotes(RecentNotes {
+            author,
+            kind,
+            limit,
+        }) => {
+            let mut filter = NoteFilter::default();
+            (filter.author, filter.kind, filter.limit) = (author, kind, limit);
+            return Ok(Reply::ListRecentNotes(
+                q.store().list_recent_notes(&filter).await?,
+            ));
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})
@@ -497,6 +528,7 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
     match reply {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
         Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json, None).await,
+        Reply::ListRecentNotes(rows) => write_list(write, "notes", &rows, summary_json, None).await,
         Reply::ListTasks(rows, time) => write_list(write, "tasks", &rows, listed_json, time).await,
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json, None).await,
         Reply::Board(board, taken_at) => {

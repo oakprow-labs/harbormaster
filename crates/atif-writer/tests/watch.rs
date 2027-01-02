@@ -703,6 +703,40 @@ mod unix {
     }
 
     #[test]
+    fn a_removal_of_raw_files_is_not_finished_while_the_runs_cannot_be_listed() {
+        let folders = Folders::new("half-unlisted");
+        folders.start("a", 1);
+        fs::remove_file(folders.streams.join("a/stream.jsonl")).unwrap();
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, LATEST_END).is_empty());
+        mode(&folders.streams, 0o300);
+        let said = look(&mut watch, LATEST_END + 300);
+        let kept = folders.raw("a");
+        mode(&folders.streams, 0o700);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("cannot list the runs: "), "{said:?}");
+        assert!(kept);
+        assert!(look(&mut watch, LATEST_END + 301).is_empty());
+        assert!(!folders.raw("a"));
+    }
+
+    #[test]
+    fn a_run_that_was_seen_is_followed_while_the_runs_cannot_be_listed() {
+        let folders = Folders::new("seen-unlisted");
+        folders.start("a", 1);
+        let mut watch = folders.watch();
+        assert!(look(&mut watch, 100).is_empty());
+        folders.start("a", 2);
+        mode(&folders.streams, 0o300);
+        let said = look(&mut watch, 101);
+        mode(&folders.streams, 0o700);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let mut so_far = expected(2);
+        so_far.pop();
+        assert_eq!(ids(&folders.log("a")), so_far);
+    }
+
+    #[test]
     fn a_removal_that_failed_is_not_finished_once_the_stream_is_there_again() {
         let folders = Folders::new("left-over-reset");
         folders.start("a", 1);

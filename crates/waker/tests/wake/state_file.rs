@@ -164,6 +164,24 @@ fn another_format_is_refused_and_left_alone() {
     assert_eq!(fs::read_to_string(folder.state()).unwrap(), text);
 }
 
+/// The limit is 64 MiB. Both files have holes where the file system allows it.
+#[test]
+fn a_file_over_the_size_limit_is_damaged_and_one_at_the_limit_is_read() {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let folder = Folder::new("size");
+    let path = folder.state();
+    fs::write(&path, "harbormaster-waker state 2\n").unwrap();
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+
+    file.set_len(LIMIT).unwrap();
+    let read = load(&path);
+    assert!(matches!(read, Err(StateError::OtherFormat)), "{read:?}");
+
+    file.set_len(LIMIT + 1).unwrap();
+    let read = load(&path);
+    assert!(matches!(read, Err(StateError::Damaged)), "{read:?}");
+}
+
 #[test]
 fn a_second_waker_is_refused_until_the_first_is_gone() {
     let folder = Folder::new("lock");

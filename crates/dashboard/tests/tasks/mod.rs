@@ -1,5 +1,13 @@
 //! Tasks as a server would send them.
 
+/// The last note on a task.
+#[derive(Clone, Copy)]
+pub struct NoteRow<'a> {
+    pub text: &'a str,
+    pub author: &'a str,
+    pub received_at: Option<i64>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Row<'a> {
     pub id: &'a str,
@@ -9,6 +17,7 @@ pub struct Row<'a> {
     pub version: i64,
     pub lease_until: Option<i64>,
     pub updated_at: Option<i64>,
+    pub note: Option<NoteRow<'a>>,
 }
 
 pub fn open(id: &str) -> Row<'_> {
@@ -20,6 +29,7 @@ pub fn open(id: &str) -> Row<'_> {
         version: 0,
         lease_until: None,
         updated_at: None,
+        note: None,
     }
 }
 
@@ -44,7 +54,8 @@ pub fn list(rows: &[Row<'_>]) -> String {
     format!("{{\"tasks\":[{}]}}\n", rows.join(","))
 }
 
-fn string(s: &str) -> String {
+/// The text in JSON.
+pub fn string(s: &str) -> String {
     let escape = |unit: u16| match u8::try_from(unit).map(char::from) {
         Ok(c) if c.is_ascii_alphanumeric() => c.to_string(),
         _ => format!("\\u{unit:04x}"),

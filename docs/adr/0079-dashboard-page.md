@@ -60,3 +60,5 @@ Edit (2026-12-25): where the Edit of 2026-12-23 says "a task that was unfinished
 Edit (2026-12-29): the page now reads `updated_at` and shows it in a "Last changed" column, as a time ago, or "not known" for a task that has none. It does not use those times to find old tasks under Stuck or to sort Failed and Done yet, so the two sentences still say that.
 
 Edit (2027-01-02): PR #201. The design for questions to a person and for quiet holders is accepted (ADR 0201). It is not built yet, so the page still says that questions are not shown and that quiet holders are not found. The plan steps DASH-4, DASH-6 and DASH-7 change those sentences.
+
+Edit (2026-12-30): the page now has a "Last note" column ([ADR 0205](0205-the-dashboard-takes-last-notes-from-the-newest-200.md)). Its text and author are cut after 100 characters like the rest.

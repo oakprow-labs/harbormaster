@@ -20,3 +20,5 @@ Faults were planted in the waker one at a time. Some passed every test. Tests we
 
 - Two faults still pass every test: the number of held sessions in one log line when there are more than 20, and the size limit of a state file of more than 64 MiB.
 - Revisit: when the waker gets a new limit or cause; add its test in the same change. Cheap to change, as only tests rest on this.
+
+Edit (2027-01-02): the two faults named under Consequences now fail a test each, in `crates/waker/tests/run/agents.rs` and `crates/waker/tests/wake/state_file.rs`.

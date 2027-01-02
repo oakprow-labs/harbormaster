@@ -46,6 +46,12 @@ contract!(
     pattern_search_uses_like_wildcards,
     pattern_search_can_escape_with_backslash,
     list_tasks_orders_by_id_and_filters_by_state,
+    recent_notes_are_newest_first_and_filter_by_author_and_kind,
+    recent_notes_cut_a_long_author_and_kind,
+    recent_notes_limit_defaults_to_20_and_is_at_most_200,
+    recent_notes_of_one_second_are_in_the_byte_order_of_their_ids,
+    a_listed_note_has_the_start_of_its_body_and_its_length,
+    a_filter_with_u0000_is_refused,
     finish_needs_the_live_claim_at_its_version,
     a_failed_task_stays_failed,
     finish_rejects_an_unknown_outcome,
@@ -158,6 +164,17 @@ async fn rows_stored_before_the_text_rules_can_still_be_read_and_ended() {
     for suffix in ["", "-wal"] {
         let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
+}
+
+/// Turso's `substr` ends a text at U+0000, so the start of a listed note is not cut in SQL.
+#[tokio::test]
+async fn a_listed_note_keeps_what_follows_a_zero_byte() {
+    let s = store().await;
+    let mut board = Snapshot::default();
+    board.notes.push(Note::new("nul", 1, "ann", "k", "a\0b"));
+    s.restore(&board, 10).await.unwrap();
+    let got = s.list_recent_notes(&Default::default()).await.unwrap();
+    assert_eq!((got[0].body_start.as_str(), got[0].body_bytes), ("a\0b", 3));
 }
 
 /// Old rows may hold U+0000, and a keyword is still looked for in the whole body
