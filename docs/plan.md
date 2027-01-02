@@ -254,18 +254,18 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   _Depends on: nothing._
 
 - [ ] **MCP-2. Short lists for agents.**
-  `task_list` and `note_search` give one page: 50 entries unless asked otherwise, 200 at most, newest notes first, finished tasks only when asked for. The reply says how many entries are left out and how to get the next page, so its form changes from a bare list to an object. It gets its own ADR first.
+  `task_list` and `note_search` give one page: 50 entries unless asked otherwise, 200 at most, newest notes first, finished tasks only when asked for; the reply says how many entries are left out and how to get the next page. So `note_search`'s reply changes from a bare list to an object, and `task_list` keeps its `tasks` list and gains these two, as its own ADR will set out.
   Done when tests show a page at and over each limit, newest notes first, the count of left-out entries, the next page reached from a reply, and finished tasks only when asked for.
   _Depends on: GRAPH-1._
 
 - [ ] **MCP-3. Send a note again safely.**
-  `note_add` takes an id of the caller's choice, so that repeating a call after a lost reply does not store the note twice. An id that belongs to another note is refused. It gets its own ADR first.
+  `note_add` takes an id of the caller's choice, so that repeating a call after a lost reply does not store the note twice; an id that belongs to another note is refused. It gets its own ADR first.
   Done when a test sends the same note twice and finds it once, and another note under that id is refused.
   _Depends on: MCP-2._
 
 - [ ] **MCP-4. Say at a claim how often the task failed before.**
-  The number only, never the texts, and a claim still stands if the number cannot be read. It needs the records of failed work with their texts, which are not merged yet; the record a reopen keeps is a different one. It gets its own ADR first.
-  Done when tests show the number at a claim of a task that failed before, and a claim that stands when the number cannot be read.
+  The number only, never the texts, and a claim still stands if the number cannot be read; it gets its own ADR first. It needs the records of failed work with their texts, which are not merged yet (the record a reopen keeps is a different one).
+  Done when tests show the number at a claim of a task that failed before, whose reply holds no failure text, and a claim that stands when the number cannot be read.
   _Depends on: MCP-3._
 
 - [ ] **DASH-1. Show the last notes and times of change on the dashboard.**
@@ -305,6 +305,6 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   _Depends on: DASH-2, DASH-4._
 
 - [ ] **CMD-1. Commands for a person.**
-  List tasks, show one with its notes, and free a claim of the person's own machine or one whose time has run out; a claim that another machine still holds cannot be freed. Every command sends the machine's token once there are tokens. It gets its own ADR first.
+  List tasks, show one with its notes, and free a claim of the person's own machine or one whose time has run out; a claim that another machine still holds cannot be freed. Every command sends the machine's token once there are tokens, and the details come in its own ADR first.
   Done when tests run each command against a real server, freeing another machine's live claim is refused, and each command sends the token.
   _Depends on: SRV-2._
