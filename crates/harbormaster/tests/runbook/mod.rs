@@ -211,6 +211,13 @@ fn the_lines_of_free_a_stuck_claim_release_a_claim_with_or_without_a_lease() {
                 serde_json::from_str(&line).unwrap()
             };
             assert_eq!(c.ask(&free(&json!(1))), json!({"released": false}), "{id}");
+            let owner = &task["owner"];
+            let finish = json!({"op":"finish_task","id":id,"owner":owner,"version":1,
+                "outcome":"done"});
+            assert_eq!(c.ask(&finish), json!({"finished": false}), "{id}");
+            let note = json!({"op":"insert_note_fenced","id":format!("stale-{id}"),"ts":1,
+                "author":owner,"kind":"k","body":"x","task":id,"owner":owner,"version":1});
+            assert_eq!(c.ask(&note), json!({"written": false}), "{id}");
             let reply = c.ask(&free(&task["version"]));
             assert_eq!(reply, json!({"released": true}), "{}: {id}", database.kind);
             let after = c.ask(&json!({"op":"get_task","id":id}));
