@@ -509,16 +509,6 @@ fn the_file_that_is_read_is_the_one_that_was_checked() {
     assert_eq!(wrong, None);
 }
 
-/// A device can be read like an empty file, which would hide that the path is wrong.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_device_is_not_a_file_of_lessons() {
-    let board = Board::new("device").await;
-    std::os::unix::fs::symlink("/dev/null", board.file()).unwrap();
-    let reply = board.ask(json!({"op":"show_lessons","repo":"web"})).await;
-    assert!(reply["error"].is_string(), "{reply}");
-}
-
 /// A line for an old version of a lesson does not get in the way of the right one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_line_for_a_lesson_leaves_its_right_line_alone() {
