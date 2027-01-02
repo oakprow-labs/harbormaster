@@ -14,8 +14,8 @@ use crate::private;
 use crate::readers::{self, Readers};
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
-    Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
-    Store, Task, TaskEnd, UNFINISHED_INDEX, links,
+    Blocker, Claims, Created, Error, Link, NEW_REPO, NOTE_START_CHARS, NewTask, Note, NoteFilter,
+    NoteSummary, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd, UNFINISHED_INDEX, links,
 };
 
 const MAX_ATTEMPTS: u32 = 8;
@@ -278,6 +278,23 @@ fn note(row: &Row) -> Result<Note, turso::Error> {
         body: text(row.get_value(4)?)?,
         task: nullable(row.get_value(5)?, text)?,
         received_at: nullable(row.get_value(6)?, int)?,
+    })
+}
+
+/// A row of [`NOTE`] as a list shows it. The body is cut here: Turso's `substr` ends a
+/// text at U+0000, which an old note can hold.
+fn summary(row: &Row) -> Result<NoteSummary, turso::Error> {
+    let note = note(row)?;
+    let start = |text: &str| text.chars().take(NOTE_START_CHARS).collect();
+    Ok(NoteSummary {
+        body_bytes: u64::try_from(note.body.len()).unwrap_or(u64::MAX),
+        body_start: start(&note.body),
+        id: note.id,
+        ts: note.ts,
+        author: start(&note.author),
+        kind: start(&note.kind),
+        task: note.task,
+        received_at: note.received_at,
     })
 }
 
@@ -1612,6 +1629,19 @@ impl Store for TursoStore {
             note,
         )
         .await
+    }
+
+    /// The ids are picked first: a sort of whole rows would copy every body, which takes
+    /// several times as long as to read them all. It reads every note, so it runs with
+    /// the searches, and no list waits for it.
+    async fn list_recent_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>, Error> {
+        let (newest, texts, limit) = crate::recent_notes(filter, "")?;
+        let mut params: Vec<_> = texts.into_iter().map(s).collect();
+        params.push(Value::Integer(limit));
+        let sql = format!("SELECT {NOTE} FROM notes WHERE id IN (SELECT id FROM notes{newest})");
+        let mut notes = self.rows_on(&self.searches, &sql, params, summary).await?;
+        notes.sort_unstable_by(|a, b| (b.ts, &b.id).cmp(&(a.ts, &a.id)));
+        Ok(notes)
     }
 }
 

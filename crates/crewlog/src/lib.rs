@@ -41,7 +41,8 @@ pub use db::{Db, connect};
 pub use pg_store::PgStore;
 pub use schema::SCHEMA_NUMBER;
 pub use store::{
-    Blocker, Created, Error, Link, NewTask, Note, Repo, RepoLimit, Snapshot, Store, Task, TaskEnd,
+    Blocker, Created, Error, Link, NewTask, Note, NoteFilter, NoteSummary, Repo, RepoLimit,
+    Snapshot, Store, Task, TaskEnd,
 };
 pub use turso_store::{CheckpointTask, TursoStore};
 
@@ -64,6 +65,13 @@ pub const DEFAULT_LEASE_SECS: i64 = 900;
 
 /// The longest a claim, a renewal or a takeover may last, in seconds (8 hours).
 pub const MAX_LEASE_SECS: i64 = 28_800;
+
+/// How many notes `list_recent_notes` returns when no limit is given.
+pub const DEFAULT_RECENT_NOTES_LIMIT: i64 = 20;
+/// The most notes `list_recent_notes` returns at once.
+pub const MAX_RECENT_NOTES_LIMIT: i64 = 200;
+/// How many characters of each body, author and kind `list_recent_notes` returns.
+pub const NOTE_START_CHARS: usize = 200;
 
 /// The second at which a lease of `ttl` seconds taken at `now` ends.
 pub(crate) fn lease_end(now: i64, ttl: i64) -> Result<i64, Error> {
@@ -199,6 +207,35 @@ fn check_limit(limit: i64) -> Result<(), Error> {
         return Err(invalid(format!("`limit` must be 0 or more, not {limit}")));
     }
     Ok(())
+}
+
+/// The `WHERE`, `ORDER BY` and `LIMIT` of `list_recent_notes` with `?` markers, the texts
+/// for all but the last marker, and the limit. `id_order` follows `id`.
+pub(crate) fn recent_notes<'a>(
+    filter: &'a NoteFilter,
+    id_order: &str,
+) -> Result<(String, Vec<&'a str>, i64), Error> {
+    let limit = filter.limit.unwrap_or(DEFAULT_RECENT_NOTES_LIMIT);
+    check_limit(limit)?;
+    if limit > MAX_RECENT_NOTES_LIMIT {
+        return Err(invalid(format!(
+            "`limit` must be at most {MAX_RECENT_NOTES_LIMIT}, not {limit}"
+        )));
+    }
+    let (mut conds, mut texts) = (Vec::new(), Vec::new());
+    for (field, value) in [("author", &filter.author), ("kind", &filter.kind)] {
+        if let Some(value) = value {
+            check_text(field, value)?;
+            conds.push(format!("{field} = ?"));
+            texts.push(value.as_str());
+        }
+    }
+    let mut sql = String::new();
+    if !conds.is_empty() {
+        sql = format!(" WHERE {}", conds.join(" AND "));
+    }
+    sql.push_str(&format!(" ORDER BY ts DESC, id{id_order} DESC LIMIT ?"));
+    Ok((sql, texts, limit))
 }
 
 /// The unfinished tasks by repo. What asks for them says `state NOT IN` in the same words,
