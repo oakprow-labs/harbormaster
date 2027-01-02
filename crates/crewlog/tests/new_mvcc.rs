@@ -169,6 +169,70 @@ async fn an_existing_database_opens_while_another_program_keeps_the_lock_file() 
     );
 }
 
+/// Only a file that was empty at the start can still be half filled.
+#[tokio::test(start_paused = true)]
+async fn a_database_completed_during_the_wait_opens_while_the_lock_stays_held() {
+    let made = Folder::new("completed-source");
+    write(
+        &TursoStore::open_mvcc(&made.file("crew.db")).await.unwrap(),
+        "n1",
+    )
+    .await;
+    let folder = Folder::new("completed");
+    let path = folder.file("crew.db");
+    let lock = File::create(folder.file("crew.db.unfinished.lock")).unwrap();
+    lock.lock().unwrap();
+    let opening = tokio::spawn({
+        let path = path.clone();
+        async move { TursoStore::open_mvcc(&path).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!opening.is_finished(), "another program holds the lock");
+    // The database gets its name last.
+    let mut names = made.names();
+    names.reverse();
+    for name in names {
+        fs::rename(made.file(&name), folder.file(&name)).unwrap();
+    }
+
+    let store = opening.await.unwrap().unwrap();
+    assert!(store.get_note("n1").await.unwrap().is_some());
+}
+
+/// Another program that holds the lock may be filling the file, so it is not opened.
+#[tokio::test(start_paused = true)]
+async fn an_empty_file_is_not_opened_while_another_program_keeps_the_lock_file() {
+    let folder = Folder::new("empty-locked");
+    let path = folder.file("crew.db");
+    File::create(&path).unwrap();
+    let lock_file = folder.file("crew.db.unfinished.lock");
+    let lock = File::create(&lock_file).unwrap();
+    lock.lock().unwrap();
+    let opening = tokio::spawn(async move { refusal(&path).await });
+    tokio::task::yield_now().await;
+    assert!(!opening.is_finished(), "another program holds the lock");
+    fs::write(folder.file("crew.db"), "half made").unwrap();
+
+    let said = opening.await.unwrap();
+    assert!(said.contains(&lock_file), "{said:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_appears_empty_during_the_wait_is_not_opened_while_the_lock_stays_held() {
+    let folder = Folder::new("appears-empty");
+    let path = folder.file("crew.db");
+    let lock_file = folder.file("crew.db.unfinished.lock");
+    let lock = File::create(&lock_file).unwrap();
+    lock.lock().unwrap();
+    let opening = tokio::spawn(async move { refusal(&path).await });
+    tokio::task::yield_now().await;
+    assert!(!opening.is_finished(), "another program holds the lock");
+    File::create(folder.file("crew.db")).unwrap();
+
+    let said = opening.await.unwrap();
+    assert!(said.contains(&lock_file), "{said:?}");
+}
+
 /// Without the lock, two programs could make one database at the same time.
 #[tokio::test]
 async fn a_missing_database_is_not_made_beside_leftovers_that_cannot_be_cleared() {
@@ -205,6 +269,53 @@ async fn stores_that_make_one_database_at_the_same_time_share_it() {
         }
         assert_eq!(folder.names(), ["crew.db", "crew.db-log", "crew.db-wal"]);
     }
+}
+
+/// An empty file is filled in place under the lock too, so two programs that start on it
+/// do not both change its mode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stores_that_fill_one_empty_file_at_the_same_time_share_it() {
+    for round in 0..10 {
+        let folder = Folder::new(&format!("empty-same-{round}"));
+        let path = folder.file("crew.db");
+        fs::write(&path, "").unwrap();
+        let opening: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                tokio::spawn(async move { TursoStore::open_mvcc(&path).await })
+            })
+            .collect();
+        let mut stores = Vec::new();
+        for store in opening {
+            stores.push(store.await.unwrap().unwrap());
+        }
+        write(&stores[0], "n1").await;
+        for store in &stores {
+            assert!(store.get_note("n1").await.unwrap().is_some());
+        }
+        assert_eq!(folder.names(), ["crew.db", "crew.db-log", "crew.db-wal"]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_empty_file_behind_a_link_is_filled_beside_the_link() {
+    let folder = Folder::new("empty-link");
+    let link = link(&folder);
+    fs::write(folder.file("crew.db"), "").unwrap();
+    write(&TursoStore::open_mvcc(&link).await.unwrap(), "n1").await;
+    assert_eq!(
+        folder.names(),
+        [
+            "crew.db",
+            "crew.db-log",
+            "link.db",
+            "link.db-wal",
+            "second.db"
+        ]
+    );
+    let store = TursoStore::open_mvcc(&link).await.unwrap();
+    assert!(store.get_note("n1").await.unwrap().is_some());
 }
 
 #[tokio::test]
