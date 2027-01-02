@@ -396,14 +396,19 @@ fn closing_triple(text: &str, from: usize, quotes: &str) -> usize {
 /// and the like is not part of it.
 fn value_at(text: &str, from: usize) -> Range<usize> {
     let mut open = run_end(text, from, |byte| byte == b'\\');
-    let escapes = open - from;
+    let mut escapes = open - from;
     let prefix = text.as_bytes()[open..]
         .iter()
         .take(3)
         .take_while(|byte| b"bfruBFRUL$#@".contains(byte))
         .count();
-    if matches!(text.as_bytes().get(open + prefix), Some(b'"' | b'\'')) {
-        open += prefix;
+    // The quote may be escaped between the prefix and itself, as in `f\"…\"`.
+    let quote = run_end(text, open + prefix, |byte| byte == b'\\');
+    if matches!(text.as_bytes().get(quote), Some(b'"' | b'\'')) {
+        if quote > open + prefix {
+            escapes = quote - open - prefix;
+        }
+        open = quote;
     }
     let triple = ["\"\"\"", "'''"]
         .into_iter()

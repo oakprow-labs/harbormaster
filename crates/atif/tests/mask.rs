@@ -529,6 +529,15 @@ fn a_prefixed_string_is_masked_inside_its_quotes() {
     }
     assert_masks("password = r#\"", &secret, "\"#", "named_value");
     assert_masks("password = r##\"", &secret, "\"##", "named_value");
+    // Escaped quotes, as in source code inside another string.
+    let secret = format!("{} {}", made_up(8), made_up(8));
+    for (before, after) in [
+        (r#"password = f\""#, r#"\""#),
+        (r#"password: str = b\""#, r#"\""#),
+        (r#"{"new":"API_TOKEN = f\""#, r#"\""}"#),
+    ] {
+        assert_masks(before, &secret, after, "named_value");
+    }
 }
 
 #[test]
