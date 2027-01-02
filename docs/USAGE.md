@@ -1,6 +1,6 @@
 # Using harbormaster ourselves (draft)
 
-This page describes `0.2.0-alpha.3` ([release notes](release-0.2.0-alpha.3.md)). For an older release, read the page at its tag, for example [that of `0.2.0-alpha.2`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/USAGE.md).
+This page describes `0.2.0-alpha.3` ([release notes](release-0.2.0-alpha.3.md)) and what has been added after it, which is not released yet. For a release, read the page at its tag, for example [that of `0.2.0-alpha.3`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.3/docs/USAGE.md).
 
 To set it up on one machine, with a service and backups, follow [ONE-MACHINE.md](ONE-MACHINE.md).
 
@@ -39,6 +39,8 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"insert_note_fenced","id":"n2","ts":5,"author":"oakprow","kind":"observation","body":"...","task":"t1","owner":"oakprow","version":1}  -> {"written":true}   (false and nothing stored once the claim expired, was taken over or released)
 {"op":"insert_note_on_task","id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","body":"Leave the old table alone.","task":"t1"}  -> {"ok":true}   (needs no claim; an error if there is no such task)
 {"op":"list_notes","task":"t1"}  -> {"notes":[...]}   (the notes on this task, by `ts`)
+{"op":"list_recent_notes"}  -> {"notes":[...]}   (the newest 20 notes, each with the start of its body)
+{"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}  -> {"notes":[...]}
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"list_tasks","state":"claimed","with_time":true}  -> {"tasks":[...],"time":1766275600}   (the server's clock, in Unix seconds, read before the tasks; not in 0.2.0-alpha.3)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
@@ -182,6 +184,17 @@ A note belongs to a task if it was written under a claim with `insert_note_fence
 
 In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. For an MCP session they are `note_add` with `about`, and `task_notes`.
 
+### The newest notes
+`list_recent_notes` shows which notes there are, on a task or not ([ADR 9001](adr/9001-list-the-newest-notes-without-their-bodies.md)).
+
+- Each has `id`, `ts`, `author`, `kind`, `task`, `received_at`, `body_start` and `body_bytes`: `{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","task":"t1","received_at":1766275201,"body_start":"Leave the old table alone.","body_bytes":26}`. `body_start` is the first 200 characters and `body_bytes` the length of the whole body. `author` and `kind` are cut after 200 characters too. `get_note` gives all of them.
+- The newest is first, by `ts`, the writers' clocks. Notes of one second go by the bytes of their ids, the highest first.
+- A `ts` far ahead, such as one in milliseconds, keeps its note in front for good. A note from a machine whose clock is behind can miss the list.
+- `author` and `kind` are optional, must match exactly, and case counts.
+- `limit` is 20 when left out and at most 200. Another number is refused as `invalid`, as is U+0000 in a filter. There is no way to get further back.
+- It refuses a field it does not know. A server without it answers `unknown variant`.
+- In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. For an MCP session it is `note_list`.
+
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
 
@@ -236,7 +249,7 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 ## MCP server
 
-`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Sixteen tools: `note_add`, `note_get`, `note_search`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The replies of `task_claim`, `task_renew` and `task_done` have `notes`, how many notes are on the task, or null if they could not be counted. A `task_done`, `task_fail`, `task_release` or `note_add` refused for lack of a live claim says why where the task shows it: the lease ended, another holds the task, it is open or finished, or there is no such task. In `0.2.0-alpha.3` it gives none of these reasons. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call, and one that it sees the server has closed, as at a restart, it replaces before it sends anything (the replacing is not in 0.2.0-alpha.3; [ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). Any MCP client that can start a local program should be able to use it; [CLIENTS.md](CLIENTS.md) has examples and says which were tried. For Claude Code, an entry in `.mcp.json` is enough:
+`harbormaster-mcp <127.0.0.1:port>` (or `HARBORMASTER_ADDR`) speaks MCP on stdio and forwards to a running harbormaster server (ADR 0022). Seventeen tools: `note_add`, `note_get`, `note_search`, `note_list`, `task_create`, `task_claim`, `task_renew`, `task_get`, `task_list`, `task_notes`, `task_done`, `task_fail`, `task_release`, `task_assign`, `task_unblock`, `task_cancel`, `task_reopen`. `task_claim` takes a lease (default 900 seconds, at most 28800) and takes over a claim only after its lease has expired, by the server's clock; a refusal says who holds the task and until when, whom it is for, or what it waits for. `task_renew` needs the `version` that `task_claim` returned. A `harbormaster-mcp` from `0.1.0-alpha.1` does not send it, so upgrade the server and every `harbormaster-mcp` together. `task_claim` and `task_renew` reply with `lease_until`, so no `task_get` is needed to learn when the lease ends. The replies of `task_claim`, `task_renew` and `task_done` have `notes`, how many notes are on the task, or null if they could not be counted. A `task_done`, `task_fail`, `task_release` or `note_add` refused for lack of a live claim says why where the task shows it: the lease ended, another holds the task, it is open or finished, or there is no such task. In `0.2.0-alpha.3` it gives none of these reasons. The reply to `task_claim` also has the task's `title`, `repo` and `brief`. If someone else was faster, it says to list the open tasks again and pick another one at random, so that waiting sessions do not all go for the same task. It needs no running server to start, and after a lost connection it reconnects on the next tool call, and one that it sees the server has closed, as at a restart, it replaces before it sends anything (the replacing is not in 0.2.0-alpha.3; [ADR 0038](adr/0038-mcp-reconnects.md), [ADR 0055](adr/0055-mcp-without-a-server.md)). Any MCP client that can start a local program should be able to use it; [CLIENTS.md](CLIENTS.md) has examples and says which were tried. For Claude Code, an entry in `.mcp.json` is enough:
 
 ```json
 {"mcpServers": {"harbormaster": {"command": "harbormaster-mcp", "args": ["127.0.0.1:7878"]}}}
@@ -262,6 +275,8 @@ Never copy the files of a running Turso database. [RUNBOOK.md](RUNBOOK.md) says 
 
 **`task_cancel` and `task_reopen`** [end a task that nobody is to do, or open a failed or cancelled one again](#cancel-and-reopen). Both take the task's `id` and `expected_version`, the `version` that `task_get` or `task_list` shows. They answer `{"cancelled":true,"version":2}` or `{"reopened":true,"version":3}`, with the new version. If nothing changed, the error says why. With a server that is too old for them, nothing changes and it says to upgrade the server.
 
+**`note_list`** shows [the newest notes](#the-newest-notes), for a session that does not know a word to search for. It takes `author`, `kind` and `limit` and answers `{"notes":[...]}`, each note with only the start of its body. `"cut":true` on a note means that `note_get` may have more of it. A list ends before it is over 64 KiB, and `omitted` then says how many more there were. With a server that is too old for it, it says to upgrade the server.
+
 Every tool refuses an argument it does not know and names those it takes, so that a misspelled `ttl_seconds`, `brief`, filter or `about` is noticed. In `0.2.0-alpha.3` only `task_create`, `task_list`, `task_notes`, `note_add`, `task_assign`, `task_unblock`, `task_cancel` and `task_reopen` refuse one. The tools ignore only `wait_for_previous`, which Gemini CLI adds to every tool ([ADR 0086](adr/0086-null-and-an-argument-a-client-adds.md)).
 
 In every tool, leave an optional argument out, or send null; an empty string is an error, except for `version` in a `note_add` with neither `task` nor `about`, which is not looked at. `task_claim` with `"ttl_seconds":null` takes the default of 900 seconds.
@@ -271,7 +286,7 @@ A line sent to `harbormaster-mcp` may be at most 1 MiB, not counting its newline
 `harbormaster-mcp` starts and lists its tools with no server running. Each tool call connects if it has to, waits at most 5 seconds for the connection and then at most 30 seconds for the answer (ADR 0055):
 
 - "cannot reach harbormaster at ...": nothing was sent. The next call tries again.
-- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
+- "harbormaster did not answer ... within 30s": the server may still have done the write, and `harbormaster-mcp` never repeats one by itself. Look first, with `note_search`, `note_list`, `task_notes`, `task_list` or `task_get`. A tool that only reads can simply be called again.
 - "the server closed the connection", an error that starts with "io:", or a reply that could not be read ("protocol:"): the call may have reached the server, so a write may have gone through here too. The error says when a tool only reads, or when nothing was changed, and so is safe to repeat.
 - A `task_claim` that failed without an answer may have taken the task. Nobody got its `version`, so do not work on that claim, even if `task_get` shows your name: another session may use the same name. Claim the task again once its lease has ended. If no other session uses your name, you can also free it at once: call `task_release` with that name and the `version` that `task_get` shows.
 
