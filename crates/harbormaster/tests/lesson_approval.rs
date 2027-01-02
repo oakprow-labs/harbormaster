@@ -518,3 +518,57 @@ async fn a_device_is_not_a_file_of_lessons() {
     let reply = board.ask(json!({"op":"show_lessons","repo":"web"})).await;
     assert!(reply["error"].is_string(), "{reply}");
 }
+
+/// A line for an old version of a lesson does not get in the way of the right one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_line_for_a_lesson_leaves_its_right_line_alone() {
+    let board = Board::new("wrong_and_right").await;
+    for id in ["l1", "l2"] {
+        board.propose(&lesson(id, "check it")).await;
+    }
+    let (one, two) = (board.line("l1").await, board.line("l2").await);
+    let [wrong_one, wrong_two] = [&one, &two].map(|line| line.replace("check it", "other"));
+    assert_ne!(wrong_one, one);
+    board.approve(format!("{wrong_one}{one}{two}{wrong_two}"));
+    assert_eq!(board.shown("web").await, ["l1", "l2"]);
+    for id in ["l1", "l2"] {
+        assert_eq!(board.times_shown(id).await, 1, "{id}");
+    }
+}
+
+/// The safe way to change the file while the server runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_moved_into_place_counts_at_once() {
+    let board = Board::new("moved").await;
+    for id in ["l1", "l2"] {
+        board.propose(&lesson(id, "check it")).await;
+    }
+    board.approve(board.line("l1").await);
+    assert_eq!(board.shown("web").await, ["l1"]);
+    let next = board.dir.join("next");
+    std::fs::write(&next, board.line("l2").await).unwrap();
+    std::fs::rename(&next, board.file()).unwrap();
+    assert_eq!(board.shown("web").await, ["l2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_line_shows_hidden_characters_in_every_field_that_may_have_them() {
+    let board = Board::new("hidden_fields").await;
+    let hidden = "\u{202e}\u{303f}\u{13441}\u{13442}\u{1d159}\u{1da7f}\u{1da80}\u{301}";
+    let failure = format!("f{hidden}");
+    let record = Failure::new(&failure, "t1", 1, "failed", "pc/a", 2, "broke");
+    board.db.insert_failure(&record).await.unwrap();
+    let mut proposed = lesson(&format!("l{hidden}"), &format!("text{hidden}"));
+    proposed.failure = failure;
+    proposed.paths = vec![format!("src/{hidden}")];
+    proposed.test = Some(format!("test{hidden}"));
+    board.propose(&proposed).await;
+
+    let line = board.line(&proposed.id).await;
+    assert!(line.is_ascii(), "{line}");
+    let sent = json!({"id":proposed.id,"failure":proposed.failure,"repo":"web",
+        "paths":proposed.paths,"text":proposed.text,"test":proposed.test});
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), sent);
+    board.approve(&line);
+    assert_eq!(board.shown("web").await, [proposed.id]);
+}
