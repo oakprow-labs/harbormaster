@@ -639,6 +639,21 @@ fn an_id_that_is_too_long_or_has_control_characters_is_not_handed_on() {
     }
 }
 
+#[test]
+fn a_task_with_an_unusable_id_leaves_the_sessions_other_tasks_startable() {
+    let odd = ("t\n1", "pc/alice", 0);
+    let good = ("t2", "pc/alice", 0);
+    for names in [[odd, good], [good, odd]] {
+        let decision = Waker::new(alice()).decide(&tasks(&names), 1000);
+        let start = decision.start.expect("the other task is ready");
+        assert_eq!((start.task.as_deref(), start.tasks), (Some("t2"), 1));
+        assert_eq!(
+            Vec::from_iter(decision.held.into_iter().map(|held| held.cause)),
+            [Cause::OddId { id: odd.0.into() }]
+        );
+    }
+}
+
 /// Also a repeat of a forgotten ping starts nobody while its last note is no newer than what
 /// was forgotten.
 #[test]

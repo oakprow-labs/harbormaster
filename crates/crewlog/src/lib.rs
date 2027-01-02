@@ -2,6 +2,13 @@
 
 /// Rewrites `?` markers into numbered `$n` markers, skipping string
 /// literals and quoted identifiers.
+/// ```
+/// let sql = "SELECT '?' AS q FROM tasks WHERE id = ? AND owner = ?";
+/// assert_eq!(
+///     crewlog::numbered_placeholders(sql),
+///     "SELECT '?' AS q FROM tasks WHERE id = $1 AND owner = $2"
+/// );
+/// ```
 pub fn numbered_placeholders(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len() + 8);
     let mut quote: Option<char> = None;
