@@ -347,6 +347,11 @@ fn tools_list_is_cacheable_and_describes_each_tools_arguments() {
         ("note_get", "id:string", json!(["id"])),
         ("note_search", "keyword:string", json!(["keyword"])),
         (
+            "note_list",
+            "author:string kind:string limit:integer",
+            json!([]),
+        ),
+        (
             "task_create",
             "assignee:string blocked_by:array brief:string created_by:string id:string repo:string title:string",
             json!(["title", "created_by"]),
@@ -583,6 +588,160 @@ fn a_note_about_a_task_is_put_on_it_without_a_claim() {
     ] {
         check_call("note_add", args, &[(line, reply)], &says);
     }
+}
+
+#[test]
+fn note_list_sends_filters_and_says_when_the_server_is_too_old() {
+    const SUMMARY: &str = r#"{"id":"n1","ts":1766275200,"author":"ann","kind":"decision","task":"t1","received_at":1766275201,"body_start":"use plain WAL","body_bytes":13}"#;
+    check_call(
+        "note_list",
+        r#"{}"#,
+        &[(
+            r#"{"op":"list_recent_notes"}"#,
+            &format!(r#"{{"notes":[{SUMMARY}]}}"#),
+        )],
+        &Says::Json(&format!(r#"{{"notes":[{SUMMARY}]}}"#)),
+    );
+    check_call(
+        "note_list",
+        r#"{"author":"ann","kind":"decision","limit":5}"#,
+        &[(
+            r#"{"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}"#,
+            r#"{"notes":[]}"#,
+        )],
+        &Says::Json(r#"{"notes":[]}"#),
+    );
+    check_call(
+        "note_list",
+        r#"{"author":null,"kind":null,"limit":null}"#,
+        &[(r#"{"op":"list_recent_notes"}"#, r#"{"notes":[]}"#)],
+        &Says::Json(r#"{"notes":[]}"#),
+    );
+    check_call(
+        "note_list",
+        r#"{"author":"ann"}"#,
+        &[(
+            r#"{"op":"list_recent_notes","author":"ann"}"#,
+            r#"{"error":"bad request: unknown variant `list_recent_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
+        )],
+        &Says::Error("the harbormaster server is too old for note_list; upgrade the server"),
+    );
+    check_call(
+        "note_list",
+        r#"{"limit":1}"#,
+        &[(
+            r#"{"op":"list_recent_notes","limit":1}"#,
+            r#"{"error":"disk full"}"#,
+        )],
+        &Says::Error("disk full"),
+    );
+}
+
+#[test]
+fn null_arguments_are_the_same_as_no_arguments() {
+    check_call(
+        "note_list",
+        "null",
+        &[(r#"{"op":"list_recent_notes"}"#, r#"{"notes":[]}"#)],
+        &Says::Json(r#"{"notes":[]}"#),
+    );
+}
+
+#[test]
+fn a_long_list_of_notes_is_cut_and_says_how_many_are_missing() {
+    let quotes = |n: usize| "\"".repeat(n);
+    let notes: Vec<Value> = (0..200)
+        .map(|i| {
+            json!({"id": format!("{i:03}{}", quotes(1021)), "ts": i, "author": quotes(200),
+                "kind": quotes(200), "task": quotes(1024), "received_at": null,
+                "body_start": quotes(200), "body_bytes": 5000})
+        })
+        .collect();
+    let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": notes}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    let rows = got["notes"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert_eq!(got["omitted"], 200 - rows.len());
+    for (row, note) in rows.iter().zip(&notes) {
+        let mut whole = note.clone();
+        whole["cut"] = true.into();
+        assert_eq!(*row, whole);
+    }
+
+    // An old note can have ids and names of any length.
+    let long = "x".repeat(100_000);
+    let old = json!({"id": long, "ts": 1, "author": long, "kind": long, "task": long,
+        "received_at": null, "body_start": "b", "body_bytes": 1});
+    let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": [old]}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    assert_eq!(got["notes"][0]["cut"], true);
+    assert_eq!(got.get("omitted"), None);
+}
+
+#[test]
+fn every_row_of_a_long_list_is_shown_or_counted_as_omitted() {
+    let note = json!({"id": "i".repeat(1024), "ts": 1, "author": "a".repeat(200),
+        "kind": "k".repeat(200), "task": null, "received_at": null,
+        "body_start": "b".repeat(200), "body_bytes": 200});
+    let (one, _) = shown("note_list", &json!({}), &json!({"notes": [note.clone()]}));
+    let fit = 64 * 1024 / (one["notes"][0].to_string().len() + 1);
+    for count in fit - 2..=fit + 2 {
+        let notes = vec![note.clone(); count];
+        let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": notes}));
+        assert!(bytes <= 64 * 1024, "{bytes} bytes");
+        let rows = got["notes"].as_array().unwrap().len();
+        let omitted = got["omitted"].as_u64().unwrap_or(0) as usize;
+        assert_eq!(rows + omitted, count);
+    }
+}
+
+#[test]
+fn what_is_around_the_rows_of_a_list_counts_toward_64_kib() {
+    let note = |pad: usize| {
+        json!({"id": format!("n{}", "x".repeat(pad)), "ts": 1, "author": "a",
+            "kind": "k", "task": null, "received_at": null, "body_start": "b",
+            "body_bytes": 1})
+    };
+    let (one, _) = shown("note_list", &json!({}), &json!({"notes": [note(0)]}));
+    let row = one["notes"][0].to_string().len() + 1;
+    // Rows that with their commas are 5 bytes short of 64 KiB.
+    let sum = 64 * 1024 - 5;
+    let (full, rest) = (sum / row, sum % row);
+    let mut notes = vec![note(0); full - 1];
+    notes.push(note(rest));
+    let (got, bytes) = shown("note_list", &json!({}), &json!({"notes": notes}));
+    assert!(bytes <= 64 * 1024, "{bytes} bytes");
+    assert!(got["omitted"].as_u64().is_some(), "{}", got["omitted"]);
+}
+
+#[test]
+fn a_note_in_a_list_says_when_there_is_more_of_it() {
+    for (author, bytes, cut) in [
+        (199, 400, None),
+        (200, 400, Some(true)),
+        (3, 401, Some(true)),
+        (3, 399, None),
+    ] {
+        let note = json!({"id": "n1", "ts": 1, "author": "a".repeat(author), "kind": "k",
+            "task": null, "received_at": null, "body_start": "é".repeat(200),
+            "body_bytes": bytes});
+        let (got, _) = shown("note_list", &json!({}), &json!({"notes": [note]}));
+        let row = &got["notes"][0];
+        assert_eq!(row["body_start"], "é".repeat(200));
+        assert_eq!(
+            row.get("cut").and_then(Value::as_bool),
+            cut,
+            "{author} {bytes}"
+        );
+    }
+}
+
+#[test]
+fn a_note_in_a_list_says_when_only_its_kind_was_cut() {
+    let note = json!({"id": "n1", "ts": 1, "author": "ann", "kind": "k".repeat(200),
+        "task": null, "received_at": null, "body_start": "short", "body_bytes": 5});
+    let (got, _) = shown("note_list", &json!({}), &json!({"notes": [note]}));
+    assert_eq!(got["notes"][0]["cut"], true);
 }
 
 #[test]
@@ -1327,6 +1486,12 @@ fn arguments_that_break_the_schema_are_tool_errors_and_send_nothing() {
         ("task_notes", "{}", "id"),
         ("task_notes", r#"{"id":5}"#, "id"),
         ("task_notes", r#"{"id":"t1","kind":"handoff"}"#, "kind"),
+        ("note_list", r#"{"limit":201}"#, "limit"),
+        ("note_list", r#"{"limit":"5"}"#, "limit"),
+        ("note_list", r#"{"author":5}"#, "author"),
+        ("note_list", r#"{"author":""}"#, "author"),
+        ("note_list", r#"{"kind":""}"#, "kind"),
+        ("note_list", r#"{"author":"a","extra":1}"#, "extra"),
         (
             "task_claim",
             r#"{"id":"t1","owner":"pc/a","ttl_seconds":-1}"#,
@@ -1558,7 +1723,7 @@ fn task_unblock_removes_one_link_and_says_if_there_was_one() {
 }
 
 /// A good call of each tool with only what it needs, and the server's replies to it.
-const CALLS: [(&str, &str, &[&str]); 16] = {
+const CALLS: [(&str, &str, &[&str]); 17] = {
     const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}}"#;
     const NOTES: &str = r#"{"notes":[{"id":"n1","ts":1,"author":"pc/a","kind":"k","body":"b"}]}"#;
     const TASK: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
@@ -1571,6 +1736,7 @@ const CALLS: [(&str, &str, &[&str]); 16] = {
         ),
         ("note_get", r#"{"id":"n1"}"#, &[NOTE]),
         ("note_search", r#"{"keyword":"b"}"#, &[NOTES]),
+        ("note_list", "{}", &[r#"{"notes":[]}"#]),
         (
             "task_create",
             r#"{"title":"x","created_by":"pc/a"}"#,
@@ -1662,7 +1828,7 @@ fn null_for_an_optional_argument_is_the_same_as_leaving_it_out() {
 
 #[test]
 fn a_null_ttl_is_the_default_for_a_claim_and_missing_for_a_renewal() {
-    let (_, _, replies) = CALLS[4];
+    let (_, _, replies) = CALLS[5];
     for (ttl, asked) in [("null", 900), ("0", 0), ("1", 1)] {
         let arguments = format!(r#"{{"id":"t1","owner":"pc/a","ttl_seconds":{ttl}}}"#);
         let arguments = serde_json::from_str(&arguments).unwrap();
@@ -1686,7 +1852,7 @@ fn a_null_ttl_is_the_default_for_a_claim_and_missing_for_a_renewal() {
 
 #[test]
 fn a_whole_float_is_an_integer_up_to_the_largest_u32() {
-    let (_, _, claim_replies) = CALLS[4];
+    let (_, _, claim_replies) = CALLS[5];
     for (ttl, asked) in [
         ("1.0", 1),
         ("1e3", 1000),
@@ -1766,6 +1932,7 @@ fn only_that_name_is_let_through() {
             "title, created_by, brief, repo, assignee, blocked_by, id",
         ),
         ("task_list", "state, repo, for"),
+        ("note_list", "author, kind, limit"),
         ("task_notes", "id"),
         ("task_assign", "id, assignee, expected_version"),
         ("task_unblock", "id, blocker"),
@@ -1791,6 +1958,7 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         "note_add",
         "task_create",
         "task_list",
+        "note_list",
         "task_notes",
         "task_assign",
         "task_unblock",
@@ -1806,6 +1974,28 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         assert!(text.contains("unknown argument `z`"), "{tool}: {text}");
         assert!(!text.contains("wait_for_previous"), "{tool}: {text}");
     }
+}
+
+/// What the text of a call's only reply says, and how long it is.
+fn shown(tool: &str, arguments: &Value, reply: &Value) -> (Value, usize) {
+    let mut mcp = Mcp::start(&[&reply.to_string()]);
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":tool,"arguments":arguments}});
+    let answer = mcp.ask(&call.to_string());
+    mcp.finish();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    (serde_json::from_str(text).unwrap(), text.len())
+}
+
+#[test]
+fn an_old_server_error_is_only_recognized_at_the_start() {
+    let reply = r#"{"error":"disk full; bad request: unknown variant `list_recent_notes`"}"#;
+    check_call(
+        "note_list",
+        "{}",
+        &[(r#"{"op":"list_recent_notes"}"#, reply)],
+        &Says::Error("server: disk full; bad request: unknown variant `list_recent_notes`"),
+    );
 }
 
 #[test]
