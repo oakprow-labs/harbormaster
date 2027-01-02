@@ -301,6 +301,25 @@ fn a_log_replaced_by_a_new_file_is_read_again_from_its_start() {
 }
 
 #[test]
+fn a_log_replaced_by_one_of_the_same_length_is_read_again_from_its_start() {
+    let logs = logs("same-length");
+    let old = format!("{META}{}{}", failures("a", 0..3), filler(2000));
+    put(&logs, "a", &old);
+    let mut follow = open(&logs);
+    assert!(look(&mut follow).is_empty());
+
+    let next = logs.join("a/next");
+    let head = format!("{META}{}", failures("a", 3..7));
+    // `filler` adds the line end to the length it is given.
+    let new = format!("{head}{}", filler(old.len() - head.len() - 1));
+    assert_eq!(new.len(), old.len());
+    fs::write(&next, new).unwrap();
+    fs::rename(&next, logs.join("a/log.atif-e.jsonl")).unwrap();
+
+    assert_eq!(look(&mut follow), ["a repeat-failure"]);
+}
+
+#[test]
 fn a_log_that_was_gone_for_a_look_is_read_again_from_its_start() {
     let logs = logs("gone");
     let old = format!("{META}{}{}", failures("a", 0..3), filler(2000));

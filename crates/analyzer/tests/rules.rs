@@ -180,6 +180,10 @@ fn an_error_or_an_exit_code_decides_the_outcome() {
     for (result, fails) in [
         (json!({"error": {"code": "timeout"}}), true),
         (
+            json!({"errored": false, "error": {"code": "timeout"}}),
+            true,
+        ),
+        (
             json!({"canonical": {"shell_command": {"exit_code": 1}}}),
             true,
         ),
@@ -221,6 +225,18 @@ fn actions_in_a_step_count_too() {
         let mut action = shell("cargo test");
         action["errored"] = json!(true);
         log.event("run", json!({"step": {"actions": [action]}}));
+    }
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
+
+    // An event may have an action beside its step.
+    let mut log = Log::default();
+    for _ in 0..2 {
+        let mut action = shell("cargo test");
+        action["errored"] = json!(true);
+        log.event(
+            "run",
+            json!({"action": action, "step": {"actions": [action]}}),
+        );
     }
     assert_eq!(log.kinds(), [Kind::RepeatFailure]);
 }
@@ -281,6 +297,24 @@ fn other_actions_are_the_same_by_name_arguments_and_noted_sizes() {
         }
         log.call(last.clone(), failed());
         assert_eq!(!log.kinds().is_empty(), same, "{last}");
+    }
+}
+
+#[test]
+fn actions_that_differ_only_after_what_is_shown_are_not_the_same() {
+    let long = "x".repeat(200);
+    let search = |query: String| json!({"name": "search", "arguments": {"query": query}});
+    for (first, second) in [
+        (shell(&format!("{long}a")), shell(&format!("{long}b"))),
+        (search(format!("{long}a")), search(format!("{long}b"))),
+    ] {
+        let mut log = Log::default();
+        for action in [&first, &second] {
+            for _ in 0..3 {
+                log.call(action.clone(), failed());
+            }
+        }
+        assert_eq!(log.kinds(), [], "{first}");
     }
 }
 
@@ -357,6 +391,14 @@ fn the_end_of_a_background_task_counts_for_its_start() {
         (summary.actions, summary.failed, summary.unknown),
         (4, 4, 0)
     );
+
+    // The end may come in another trajectory.
+    let mut log = Log::default();
+    log.fail("cargo test", 3);
+    start(&mut log, "cargo test", "bg");
+    let action = json!({"name": "task_end", "task_id": "bg", "errored": true});
+    log.event("run/sub", json!({ "action": action }));
+    assert_eq!(log.kinds(), [Kind::RepeatFailure]);
 }
 
 #[test]
@@ -689,6 +731,8 @@ fn gaps_take_the_largest_count_of_a_run_and_add_what_was_skipped() {
         .push(" ".repeat(harbormaster_atif::MAX_LINE_BYTES + 1));
     log.trajectory(ours(2, 3));
     log.trajectory(ours(5, 4));
+    // A later, smaller report takes nothing back.
+    log.trajectory(ours(2, 3));
     for i in 0..1001 {
         log.fail(&format!("other {i}"), 1);
     }
