@@ -1,11 +1,13 @@
-//! The shared copy, against a hand-written server that records every request. The clock
-//! stands still unless a test moves it, so each time limit is checked to the millisecond.
+//! The shared copy, against a hand-written server that records every request for the tasks.
+//! The clock stands still unless a test moves it, so each time limit is checked to the
+//! millisecond.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use harbormaster_dashboard::board::{Board, MAX_READ, Snapshot, Trouble, View};
+use harbormaster_dashboard::board::{Board, MAX_READ, Snapshot, TaskNote, Trouble, View};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -66,15 +68,32 @@ fn list(id: &str) -> Vec<u8> {
     ))
 }
 
+/// The reply to a request for the notes: the task, the text and the time of each.
+fn notes(of: &[(Option<&str>, &str, Option<i64>)]) -> Vec<u8> {
+    let number = |n: Option<i64>| n.map_or("null".to_owned(), |n| n.to_string());
+    let notes: Vec<String> = of
+        .iter()
+        .map(|(task, text, received_at)| {
+            let task = task.map_or("null".to_owned(), |task| format!("\"{task}\""));
+            let received_at = number(*received_at);
+            format!(
+                r#"{{"id":"n","ts":5,"author":"ann","kind":"note","task":{task},"received_at":{received_at},"body_start":"{text}","body_bytes":9}}"#
+            )
+        })
+        .collect();
+    line(&format!(r#"{{"notes":[{}]}}"#, notes.join(",")))
+}
+
 /// The first bytes of [`list`].
 fn part() -> Vec<u8> {
     list("part")[..30].to_vec()
 }
 
-/// Serves one connection after the other, one act for each request.
+/// Serves one connection after the other, one act for each request for the tasks. A request
+/// for the notes gets the same reply each time.
 struct Fake {
     addr: SocketAddr,
-    /// The number of the connection that each request came on.
+    /// The number of the connection that each request for the tasks came on.
     seen: watch::Receiver<Vec<usize>>,
     server: JoinHandle<()>,
     _clock: StoppedClock,
@@ -86,6 +105,14 @@ impl Fake {
     }
 
     async fn start_at(addr: SocketAddr, acts: impl IntoIterator<Item = Act>) -> Self {
+        Self::start_with_notes(addr, acts, notes(&[])).await
+    }
+
+    async fn start_with_notes(
+        addr: SocketAddr,
+        acts: impl IntoIterator<Item = Act>,
+        notes: Vec<u8>,
+    ) -> Self {
         let clock = StoppedClock::new();
         let listener = TcpListener::bind(addr).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -93,7 +120,7 @@ impl Fake {
         Self {
             addr,
             seen,
-            server: tokio::spawn(serve(listener, acts.into_iter().collect(), record)),
+            server: tokio::spawn(serve(listener, acts.into_iter().collect(), notes, record)),
             _clock: clock,
         }
     }
@@ -123,7 +150,12 @@ impl Fake {
     }
 }
 
-async fn serve(listener: TcpListener, acts: Vec<Act>, record: watch::Sender<Vec<usize>>) {
+async fn serve(
+    listener: TcpListener,
+    acts: Vec<Act>,
+    notes: Vec<u8>,
+    record: watch::Sender<Vec<usize>>,
+) {
     let mut acts = acts.into_iter();
     for connection in 1.. {
         let mut stream = BufReader::new(listener.accept().await.unwrap().0);
@@ -131,6 +163,10 @@ async fn serve(listener: TcpListener, acts: Vec<Act>, record: watch::Sender<Vec<
             let mut request = String::new();
             if !matches!(stream.read_line(&mut request).await, Ok(1..)) {
                 break;
+            }
+            if request == "{\"limit\":200,\"op\":\"list_recent_notes\"}\n" {
+                let _ = stream.write_all(&notes).await;
+                continue;
             }
             assert_eq!(request, "{\"op\":\"list_tasks\"}\n");
             let act = acts.next().expect("one request too many");
@@ -374,6 +410,121 @@ mod time {
         settle().await;
         let shown = fails_after(secs(5), looking).await;
         assert_eq!(shown, (Trouble::Unreachable, None));
+    }
+}
+
+mod last_notes {
+    use super::*;
+
+    async fn fake(notes: Vec<u8>, acts: impl IntoIterator<Item = Act>) -> Fake {
+        Fake::start_with_notes("127.0.0.1:0".parse().unwrap(), acts, notes).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_of_a_task_in_the_reply_is_its_last_note() {
+        let reply = notes(&[
+            (None, "on no task", Some(9)),
+            (Some("t1"), "new", Some(7)),
+            (Some("t2"), "other", None),
+            (Some("t1"), "old", Some(8)),
+        ]);
+        let fake = fake(reply, [Act::Send(list("t1"))]).await;
+        let snapshot = current(fake.board().look().await);
+        let shown = snapshot.last_notes.as_ref().unwrap();
+        assert!(shown.all);
+        let note = |text: &str, received_at| TaskNote {
+            text: text.to_owned(),
+            author: "ann".to_owned(),
+            received_at,
+        };
+        let expected = [("t1", note("new", Some(7))), ("t2", note("other", None))];
+        let expected = expected.map(|(task, note)| (task.to_owned(), note));
+        assert_eq!(shown.by_task, HashMap::from(expected));
+    }
+
+    /// At the limit of the request there may be older notes that did not come.
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_of_200_notes_may_not_be_all() {
+        for (count, all) in [(0, true), (199, true), (200, false)] {
+            let reply = notes(&vec![(Some("t1"), "x", None); count]);
+            let fake = fake(reply, [Act::Send(list("t1"))]).await;
+            let snapshot = current(fake.board().look().await);
+            assert_eq!(snapshot.last_notes.as_ref().unwrap().all, all, "{count}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_instead_of_notes_leaves_the_tasks_and_the_connection() {
+        for reply in [
+            r#"{"error":"bad request: unknown variant `list_recent_notes`"}"#,
+            r#"{"error":"no","code":"invalid"}"#,
+            "{}",
+            r#"{"notes":[{"id":"n"}]}"#,
+            "not JSON",
+        ] {
+            let fake = fake(line(reply), ["t1", "t2"].map(|id| Act::Send(list(id)))).await;
+            let board = fake.board();
+            for id in ["t1", "t2"] {
+                let snapshot = current(board.look().await);
+                assert_eq!(ids(&snapshot), [id], "{reply}");
+                assert_eq!(snapshot.last_notes, None, "{reply}");
+                advance(secs(5)).await;
+            }
+            assert_eq!(fake.requests(), [1, 1], "{reply}");
+        }
+    }
+
+    /// The rest of the reply may still come, so the next read needs a new connection.
+    #[tokio::test(start_paused = true)]
+    async fn too_many_bytes_of_notes_leave_the_tasks() {
+        let long = "a".repeat(MAX_READ);
+        let reply = notes(&[(Some("t1"), &long, None)]);
+        let fake = fake(reply, ["t1", "t2"].map(|id| Act::Send(list(id)))).await;
+        let board = fake.board();
+        for id in ["t1", "t2"] {
+            let snapshot = current(board.look().await);
+            assert_eq!(ids(&snapshot), [id]);
+            assert_eq!(snapshot.last_notes, None);
+            advance(secs(5)).await;
+        }
+        assert_eq!(fake.requests(), [1, 2]);
+    }
+
+    /// The page does not wait long for notes, and they never outlast the read.
+    #[tokio::test(start_paused = true)]
+    async fn notes_that_hang_end_with_the_read() {
+        let mut fake = fake(
+            Vec::new(),
+            [
+                Act::SendAfter(secs(4), list("t1")),
+                Act::Send(list("t2")),
+                Act::SendAfter(secs(9), list("t3")),
+            ],
+        )
+        .await;
+        let board = fake.board();
+        for (request, id, tasks_after, over_after) in [
+            (1, "t1", secs(4), secs(6)),
+            (2, "t2", Duration::ZERO, secs(2)),
+            (3, "t3", secs(9), secs(10)),
+        ] {
+            let looking = look(&board);
+            fake.arrived(request).await;
+            settle().await;
+            advance(tasks_after).await;
+            settle().await;
+            advance(over_after - tasks_after - MS).await;
+            settle().await;
+            assert!(!looking.is_finished(), "too early");
+            advance(MS).await;
+            settle().await;
+            assert!(looking.is_finished(), "too late");
+            let snapshot = current(looking.await.unwrap());
+            assert_eq!(ids(&snapshot), [id]);
+            assert_eq!(snapshot.last_notes, None);
+            advance(secs(5)).await;
+        }
+        assert_eq!(fake.requests(), [1, 2, 3]);
     }
 }
 

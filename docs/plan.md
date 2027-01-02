@@ -268,7 +268,7 @@ These are coarse on purpose. The milestones from 0.5.0 to 1.0.0 (indexes, vector
   Done when tests show the number at a claim of a task that failed before, whose reply holds no failure text, and a claim that stands when the number cannot be read.
   _Depends on: MCP-3._
 
-- [ ] **DASH-1. Show the last notes and times of change on the dashboard.**
+- [x] **DASH-1. Show the last notes and times of change on the dashboard.**
   Each task on the page shows what was last written on it, and its times of change, which the server
   already sends.
   Done when page tests cover a task with notes and one without, and the times.

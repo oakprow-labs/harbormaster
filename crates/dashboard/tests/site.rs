@@ -9,18 +9,22 @@ use std::time::Duration;
 use harbormaster_dashboard::http::{Content, Route, Status, response_head};
 use harbormaster_dashboard::listener::{Limits, Listener};
 use harbormaster_dashboard::site::Site;
-use tasks::{Row, list, open};
+use tasks::{NoteRow, Row, list, open, string};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::{advance, pause, resume, timeout};
 
 const LONG: Duration = Duration::from_secs(30);
+const LIST_TASKS: &str = "{\"op\":\"list_tasks\"}\n";
+const LAST_NOTES: &str = "{\"limit\":200,\"op\":\"list_recent_notes\"}\n";
 
-/// A server that gives the same answer until it is told another.
+/// A server that gives the same answers until it is told others: one for the tasks, and
+/// one for the notes.
 struct Fake {
     addr: SocketAddr,
     answer: Arc<Mutex<String>>,
+    notes: Arc<Mutex<String>>,
     requests: Arc<Mutex<Vec<String>>>,
     server: JoinHandle<()>,
 }
@@ -34,11 +38,18 @@ impl Fake {
         let listener = TcpListener::bind(addr).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let answer = Arc::new(Mutex::new(answer));
+        let notes = Arc::new(Mutex::new(notes(&[])));
         let requests = Arc::default();
-        let server = tokio::spawn(serve(listener, Arc::clone(&answer), Arc::clone(&requests)));
+        let server = tokio::spawn(serve(
+            listener,
+            Arc::clone(&answer),
+            Arc::clone(&notes),
+            Arc::clone(&requests),
+        ));
         Self {
             addr,
             answer,
+            notes,
             requests,
             server,
         }
@@ -61,6 +72,7 @@ impl Fake {
 async fn serve(
     listener: TcpListener,
     answer: Arc<Mutex<String>>,
+    notes: Arc<Mutex<String>>,
     requests: Arc<Mutex<Vec<String>>>,
 ) {
     loop {
@@ -70,6 +82,11 @@ async fn serve(
             if !matches!(stream.read_line(&mut request).await, Ok(1..)) {
                 break;
             }
+            let answer = if request == LAST_NOTES {
+                &notes
+            } else {
+                &answer
+            };
             requests.lock().unwrap().push(request);
             let answer = answer.lock().unwrap().clone();
             if stream.write_all(answer.as_bytes()).await.is_err() {
@@ -77,6 +94,24 @@ async fn serve(
             }
         }
     }
+}
+
+/// The reply to `list_recent_notes` with the note of each row that has one.
+fn notes(rows: &[Row<'_>]) -> String {
+    let notes: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let note = row.note?;
+            Some(format!(
+                r#"{{"id":"n","ts":0,"author":{},"kind":"note","task":{},"received_at":{},"body_start":{},"body_bytes":0}}"#,
+                string(note.author),
+                string(row.id),
+                note.received_at.map_or("null".to_owned(), |n| n.to_string()),
+                string(note.text),
+            ))
+        })
+        .collect();
+    format!("{{\"notes\":[{}]}}\n", notes.join(","))
 }
 
 /// The dashboard for the server at `server`.
@@ -140,7 +175,7 @@ async fn the_board_is_served_and_read_again() {
     let page = get(dashboard, "/finished", Status::Ok).await;
     assert!(page.contains("<code><bdi>t2</bdi></code>"), "{page}");
     assert!(!page.contains("<code><bdi>t1</bdi></code>"), "{page}");
-    assert_eq!(fake.requests().len(), 1);
+    assert_eq!(fake.requests(), [LIST_TASKS, LAST_NOTES]);
 
     fake.answer(list(&[open("t3")]));
     later(5).await;
@@ -149,7 +184,7 @@ async fn the_board_is_served_and_read_again() {
     assert!(!page.contains("<code><bdi>t1</bdi></code>"), "{page}");
     let page = get(dashboard, "/finished", Status::Ok).await;
     assert!(!page.contains("<code>"), "{page}");
-    assert_eq!(fake.requests().len(), 2);
+    assert_eq!(fake.requests(), [LIST_TASKS, LAST_NOTES].repeat(2));
 }
 
 /// The path that a page names for its refresh is the one it is served at.
@@ -188,7 +223,7 @@ async fn the_last_copy_stays_while_the_server_is_away() {
     let page = get(dashboard, "/", Status::Ok).await;
     assert!(page.contains("<code><bdi>t2</bdi></code>"), "{page}");
     assert!(!page.contains("class=\"away\""), "{page}");
-    assert_eq!(fake.requests().len(), 1);
+    assert_eq!(fake.requests(), [LIST_TASKS, LAST_NOTES]);
 }
 
 #[tokio::test]
@@ -201,7 +236,8 @@ async fn a_server_that_is_not_harbormaster_shows_nothing_of_its_answer() {
     }
 }
 
-/// No request of a browser causes any other request to the server.
+/// No request of a browser causes any other request to the server. The newest notes come
+/// with the tasks.
 #[tokio::test]
 async fn the_server_is_only_ever_asked_for_its_tasks() {
     let fake = Fake::start(list(&[open("t1")])).await;
@@ -221,7 +257,7 @@ async fn the_server_is_only_ever_asked_for_its_tasks() {
         assert!(ask(line).await.starts_with("HTTP/1.1 200 "), "{line}");
         later(5).await;
     }
-    assert_eq!(fake.requests(), ["{\"op\":\"list_tasks\"}\n"; 3]);
+    assert_eq!(fake.requests(), [LIST_TASKS, LAST_NOTES].repeat(3));
 }
 
 #[tokio::test]
@@ -238,6 +274,25 @@ async fn a_hostile_board_arrives_as_text() {
     let shown = "<bdi>&lt;/bdi&gt;&lt;script&gt;alert(1)&lt;/script&gt;\u{fffd}\u{fffd}</bdi>";
     assert_eq!(page.matches(shown).count(), 4, "{page}");
     assert_eq!(page.matches("alert").count(), 4, "{page}");
+}
+
+#[tokio::test]
+async fn a_hostile_note_arrives_as_text() {
+    let text = "</bdi><script>alert(1)</script>\u{202e}\0";
+    let row = Row {
+        note: Some(NoteRow {
+            text,
+            author: text,
+            received_at: None,
+        }),
+        ..open("t1")
+    };
+    let fake = Fake::start(list(&[row])).await;
+    *fake.notes.lock().unwrap() = notes(&[row]);
+    let page = get(dashboard(fake.addr).await, "/", Status::Ok).await;
+    let shown = "<bdi>&lt;/bdi&gt;&lt;script&gt;alert(1)&lt;/script&gt;\u{fffd}\u{fffd}</bdi>";
+    assert_eq!(page.matches(shown).count(), 2, "{page}");
+    assert_eq!(page.matches("alert").count(), 2, "{page}");
 }
 
 /// A page can be many MiB long, and up to 32 viewers may hold it at once.
