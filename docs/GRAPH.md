@@ -1,6 +1,6 @@
 # Graph layer (proposed)
 
-Status: proposed, 2026-12-21. One piece is built, released in 0.2.0-alpha.3: a task can wait for other tasks ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)). The rest is not started and not scheduled, and follows cross-device sync; no code exists for it. Everything here is open to change; each phase gets its own ADR before code.
+Status: proposed, 2026-12-21. One piece is built, released in 0.2.0-alpha.3: a task can wait for other tasks ([ADR 0067](adr/0067-a-task-can-wait-for-other-tasks.md)). The rest is not started, and no code exists for it. Claim-next comes before the shared server, because it is useful on one machine too (decided 2027-01-02; `GRAPH-1` in [plan.md](plan.md)); it has no release and no date. Phases G2 to G5 are not scheduled and follow cross-device sync. Everything here is open to change; each phase gets its own ADR before code.
 
 ## Goal
 Replace token-heavy chat between agents with shared, queryable structure: tasks that block each other, symbols and specs that other work depends on, and a small tool surface an agent can read cheaply. Several organisations and repositories may share one deployment, so isolation is part of the design, not an add-on. Example names below (`org_a`, `org_b`, `repo_1`) are placeholders.
@@ -55,7 +55,7 @@ Extend the current tools; keep schemas and answers terse.
 ## Phases
 | Phase | Scope |
 |---|---|
-| G1 | edges, `BLOCKS`, claim-next-unblocked, `done` and `failed`. Overlaps the task-listing and done-state work. |
+| G1 | edges, `BLOCKS`, claim-next-unblocked, `done` and `failed`. Overlaps the task-listing and done-state work. Claim-next comes before the shared server. |
 | G2 | nodes, visibility and row-level security |
 | G3 | traversal and `graph_context` |
 | G4 | embeddings and hybrid search |
