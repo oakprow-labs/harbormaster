@@ -112,6 +112,16 @@ impl Db {
         }
     }
 
+    /// The number of tasks and of notes, each counted no further than `at_most`, so that
+    /// it takes a bounded time on a large board. `None` if there is no board yet, as
+    /// before the first [`migrate`](Store::migrate) of a new database.
+    pub async fn count_board(&self, at_most: i64) -> Result<Option<(i64, i64)>, Error> {
+        match self {
+            Db::Turso(s) => s.count_board(at_most).await,
+            Db::Postgres(s) => s.count_board(at_most).await,
+        }
+    }
+
     /// Checkpoints a Turso database every `interval` until the returned handle
     /// is dropped or the database is. On Postgres the schedule does nothing.
     /// Holds only a weak reference, so it never keeps the database alive.

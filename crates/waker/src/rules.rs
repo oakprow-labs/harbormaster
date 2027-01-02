@@ -16,6 +16,11 @@ pub const SWITCH_TASK: &str = "harbormaster-waker-switch";
 /// The longest id that is given to a program, in bytes: the longest that a server takes.
 const MAX_ID_BYTES: usize = 1024;
 
+/// How long after the end of a claim, by the server's clock, its task counts again, in
+/// seconds. A renewal that the server took in time and has not written yet, and a small
+/// correction of the server's clock, fit in it.
+const ENDED_CLAIM_MARGIN: i64 = 60;
+
 /// Reads the board's answer to a question for [`SWITCH_TASK`]. No such task is off, and so
 /// is every state but `open`.
 pub fn is_switch_on(task: Option<&Task>) -> bool {
@@ -33,15 +38,21 @@ pub struct Board {
     pub notes: Vec<Note>,
     /// How many pings each task has, for the tasks that [`tasks_to_count`] gave.
     pub pings_on_task: BTreeMap<String, usize>,
+    /// The claimed tasks, with claims that are live and claims that have ended.
+    pub claimed_tasks: Vec<Task>,
+    /// The server's clock when it was asked for `claimed_tasks`. `None` from a server
+    /// that does not say, and then no claim counts as ended.
+    pub server_time: Option<i64>,
 }
 
 /// A session to start, and what for. The ids are safe to hand to a program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
     pub session: String,
-    /// An open task for the session: the one that was the reason for the fewest starts.
+    /// An open task for the session, or one whose claim by the session has ended: the one
+    /// that was the reason for the fewest starts.
     pub task: Option<String>,
-    /// How many open tasks there are for it.
+    /// How many such tasks there are for it.
     pub tasks: usize,
     /// The ping that arrived first.
     pub note: Option<String>,
@@ -80,7 +91,7 @@ pub enum Cause {
     PingsOnTask { task: String },
     /// Nobody counted the pings on the task.
     PingsNotCounted { task: String },
-    /// The open task was the reason for as many starts as it may be.
+    /// The task was the reason for as many starts as it may be.
     TaskStarts { task: String, version: i64 },
     /// The server did not say when the note arrived.
     NoArrival { note: String },
@@ -145,12 +156,25 @@ pub fn tasks_to_count(config: &Config, state: &State, notes: &[Note]) -> BTreeSe
     found
 }
 
+/// `state`, with the pings that are there at the first look for a session taken as handled.
+pub(crate) fn after_first_looks(config: &Config, state: &State, notes: &[Note]) -> State {
+    let mut state = state.clone();
+    for session in &config.sessions {
+        if !state.sessions.contains_key(&session.name) {
+            let past = state.sessions.entry(session.name.clone()).or_default();
+            let pings = new_pings(past, session, notes);
+            past.remember(pings.into_iter().map(Ping::handled));
+        }
+    }
+    state
+}
+
 /// Decides whom to start, if anybody. `now` is in Unix seconds, by this machine's clock.
 ///
 /// Once a run has ended, take a new look at the board first: an old one may still show the
 /// task that the run has done.
 pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decision {
-    let mut state = state.clone();
+    let mut state = after_first_looks(config, state, &board.notes);
     let mut held = BTreeSet::new();
     let mut hold = |session: Option<&Session>, cause| {
         let session = session.map(|session| session.name.clone());
@@ -163,14 +187,23 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
         hold(None, Cause::Stopped);
     }
 
+    // A claim raises the version of its task. That is no change that earns new starts, or an
+    // agent that claims and dies each time would be started without end.
+    for task in &board.claimed_tasks {
+        if config.sessions.iter().any(|session| holds(session, task)) {
+            state.follow_claim(&task.id, task.version);
+        }
+    }
+
+    // The two lists are read one after the other, so a task can be in both. The higher
+    // version is the later one, and at the same version the claim holds.
+    let claimed_at = versions(&board.claimed_tasks, "claimed");
+    let open_at = versions(&board.open_tasks, "open");
+
     let mut ready = Vec::new();
     for session in &config.sessions {
-        let is_first_look = !state.sessions.contains_key(&session.name);
         let past = state.sessions.entry(session.name.clone()).or_default();
         let mut pings = new_pings(past, session, &board.notes);
-        if is_first_look {
-            past.remember(pings.drain(..).map(Ping::handled));
-        }
         let past = past.clone();
         let mut hold = |cause| hold(Some(session), cause);
 
@@ -185,7 +218,23 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
             cause.map(&mut hold).is_none()
         });
         let mut tasks: Vec<&Task> = Vec::new();
-        for task in board.open_tasks.iter().filter(|task| is_for(task, session)) {
+        let open = board
+            .open_tasks
+            .iter()
+            .filter(|task| is_open(task, session))
+            .filter(|task| {
+                let claim = claimed_at.get(task.id.as_str());
+                claim.is_none_or(|claim| *claim < task.version)
+            });
+        let left = board
+            .claimed_tasks
+            .iter()
+            .filter(|task| holds(session, task) && has_ended(task.lease_until, board.server_time))
+            .filter(|task| {
+                let open = open_at.get(task.id.as_str());
+                open.is_none_or(|open| *open <= task.version)
+            });
+        for task in open.chain(left) {
             if !is_plain_id(&task.id) {
                 hold(Cause::OddId {
                     id: task.id.clone(),
@@ -233,7 +282,8 @@ pub fn decide(config: &Config, state: &State, board: &Board, now: i64) -> Decisi
         .filter(|_| may_start)
         .min_by_key(|(last_start, ..)| *last_start);
     let start = next.map(|(_, session, tasks, pings)| {
-        state.forget_tasks(|id| board.open_tasks.iter().any(|task| task.id == id));
+        let listed = || board.open_tasks.iter().chain(&board.claimed_tasks);
+        state.forget_tasks(|id| listed().any(|task| task.id == id));
         record(&mut state, session, &tasks, pings, now)
     });
     Decision { state, start, held }
@@ -330,9 +380,32 @@ fn ping_cause(note: &Note, board: &Board, pings_per_task: u32) -> Option<Cause> 
     }
 }
 
+/// The version of each task of a list that is in this state.
+fn versions<'a>(tasks: &'a [Task], state: &str) -> BTreeMap<&'a str, i64> {
+    let tasks = tasks.iter().filter(|task| task.state == state);
+    tasks.map(|task| (task.id.as_str(), task.version)).collect()
+}
+
+fn is_open(task: &Task, session: &Session) -> bool {
+    task.state == "open" && is_for(task, session)
+}
+
+/// Whether the task is for the session and claimed by it, whether or not the claim is live.
+fn holds(session: &Session, task: &Task) -> bool {
+    task.state == "claimed" && task.owner.as_deref() == Some(&session.name) && is_for(task, session)
+}
+
+/// Whether a claim ended long enough ago. Only the server's clock says so: the one of this
+/// machine may be wrong by any amount.
+fn has_ended(lease_until: Option<i64>, server_time: Option<i64>) -> bool {
+    match (lease_until, server_time) {
+        (Some(until), Some(now)) => now.saturating_sub(until) >= ENDED_CLAIM_MARGIN,
+        _ => false,
+    }
+}
+
 fn is_for(task: &Task, session: &Session) -> bool {
-    task.state == "open"
-        && task.id != SWITCH_TASK
+    task.id != SWITCH_TASK
         && task.assignee.as_deref().is_some_and(|assignee| {
             assignee == session.name || (session.machine_tasks && assignee == session.machine())
         })

@@ -5,6 +5,8 @@ mod agents;
 #[cfg(unix)]
 mod chain;
 #[cfg(unix)]
+mod claims;
+#[cfg(unix)]
 mod commands;
 #[cfg(unix)]
 mod place;

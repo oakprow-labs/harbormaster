@@ -517,7 +517,10 @@ fn note_tools_send_the_documented_lines() {
     check_call(
         "note_add",
         args,
-        &[(fenced, r#"{"written":false}"#)],
+        &[
+            (fenced, r#"{"written":false}"#),
+            (r#"{"op":"get_task","id":"t1"}"#, r#"{"task":null}"#),
+        ],
         &Says::Error("no live claim on t1"),
     );
     let get = r#"{"op":"get_note","id":"n1"}"#;
@@ -667,8 +670,11 @@ fn task_tools_send_the_documented_lines() {
     check_call(
         "task_renew",
         args,
-        &[(renew, r#"{"extended":true,"lease_until":1766275500}"#)],
-        &Says::Json(r#"{"renewed":true,"lease_until":1766275500}"#),
+        &[
+            (renew, r#"{"extended":true,"lease_until":1766275500}"#),
+            (r#"{"op":"list_notes","task":"t1"}"#, r#"{"notes":[]}"#),
+        ],
+        &Says::Json(r#"{"renewed":true,"lease_until":1766275500,"notes":0}"#),
     );
     check_call(
         "task_renew",
@@ -697,16 +703,21 @@ fn task_tools_send_the_documented_lines() {
             "open",
         ),
     ] {
+        let done = format!(r#"{{"{field}":true}}"#);
+        let mut exchanges = vec![(wire, done.as_str())];
+        let mut says = format!(r#"{{"state":"{state}"}}"#);
+        if tool == "task_done" {
+            exchanges.push((r#"{"op":"list_notes","task":"t1"}"#, r#"{"notes":[]}"#));
+            says = format!(r#"{{"state":"{state}","notes":0}}"#);
+        }
+        check_call(tool, args, &exchanges, &Says::Json(&says));
         check_call(
             tool,
             args,
-            &[(wire, &format!(r#"{{"{field}":true}}"#))],
-            &Says::Json(&format!(r#"{{"state":"{state}"}}"#)),
-        );
-        check_call(
-            tool,
-            args,
-            &[(wire, &format!(r#"{{"{field}":false}}"#))],
+            &[
+                (wire, &format!(r#"{{"{field}":false}}"#)),
+                (r#"{"op":"get_task","id":"t1"}"#, r#"{"task":null}"#),
+            ],
             &Says::Error("no live claim on t1"),
         );
     }
@@ -1469,12 +1480,16 @@ const CALLS: [(&str, &str, &[&str]); 16] = {
         (
             "task_renew",
             r#"{"id":"t1","owner":"pc/a","version":1,"ttl_seconds":300}"#,
-            &[r#"{"extended":true,"lease_until":1}"#],
+            &[r#"{"extended":true,"lease_until":1}"#, r#"{"notes":[]}"#],
         ),
         ("task_get", r#"{"id":"t1"}"#, &[TASK]),
         ("task_list", "{}", &[r#"{"tasks":[]}"#]),
         ("task_notes", r#"{"id":"t1"}"#, &[NOTES]),
-        ("task_done", HELD, &[r#"{"finished":true}"#]),
+        (
+            "task_done",
+            HELD,
+            &[r#"{"finished":true}"#, r#"{"notes":[]}"#],
+        ),
         ("task_fail", HELD, &[r#"{"finished":true}"#]),
         ("task_release", HELD, &[r#"{"released":true}"#]),
         (

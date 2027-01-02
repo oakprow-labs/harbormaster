@@ -28,6 +28,8 @@ use tokio::time::{Instant, timeout};
 const FROZEN: &str = "";
 /// In place of a reply: the peer closes the connection.
 const HANGS_UP: &str = "hangs up";
+/// After a reply: the peer closes the connection without waiting for another request.
+const CLOSES: &str = "closes";
 const NOTE: &str = r#"{"note":{"id":"n1","ts":1,"author":"a","kind":"k","body":"hello"}}"#;
 const OPEN: &str = r#"{"task":{"id":"t1","title":"x","state":"open","owner":null,"version":0,"lease_until":null}}"#;
 const CLAIMED: &str = r#"{"claimed":true,"lease_until":4102444800}"#;
@@ -68,6 +70,9 @@ async fn scripted(connections: Vec<Vec<String>>) -> (SocketAddr, Seen) {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
             for reply in replies {
+                if reply == CLOSES {
+                    continue 'connections;
+                }
                 let mut request = String::new();
                 socket.read_line(&mut request).await.unwrap();
                 log.requests
@@ -290,7 +295,9 @@ async fn a_peer_that_stops_half_way_through_a_reply_fails_the_call_and_the_next_
 
 #[tokio::test]
 async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
-    let claim = json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60});
+    let claim = json!({"id": "t1", "owner": "pc/a", "ttl_seconds": 60});
+    let renew = json!({"id": "t1", "owner": "pc/a", "version": 1, "ttl_seconds": 60});
+    let held = json!({"id": "t1", "owner": "pc/a", "version": 1});
     let cases = [
         ("note_get", json!({"id": "n1"}), false),
         ("note_search", json!({"keyword": "k"}), false),
@@ -312,11 +319,11 @@ async fn only_the_calls_that_write_say_that_the_write_may_have_gone_through() {
             json!({"title": "x", "created_by": "pc/a"}),
             true,
         ),
-        ("task_claim", claim.clone(), true),
-        ("task_renew", claim.clone(), true),
-        ("task_done", claim.clone(), true),
-        ("task_fail", claim.clone(), true),
-        ("task_release", claim, true),
+        ("task_claim", claim, true),
+        ("task_renew", renew, true),
+        ("task_done", held.clone(), true),
+        ("task_fail", held.clone(), true),
+        ("task_release", held, true),
         (
             "task_assign",
             json!({"id": "t1", "assignee": "box", "expected_version": 1}),
@@ -901,4 +908,152 @@ async fn handle_line_answers_a_line_of_any_length() {
     let reply: Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(reply["id"], 1, "{reply}");
     assert_eq!(reply["result"], json!({}), "{reply}");
+}
+
+/// A server that was restarted while a session was idle. Nothing of the next request has been
+/// sent, so it goes on a new connection.
+#[tokio::test]
+async fn a_connection_closed_while_idle_is_reopened_before_anything_is_sent() {
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let (addr, seen) = scripted(vec![
+        vec![line(NOTE), CLOSES.into()],
+        vec![line(r#"{"released":true}"#)],
+    ])
+    .await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let said = call(&mut m, "task_release", finish).await.unwrap();
+    assert!(said.contains("open"), "{said}");
+    assert_eq!(ops(&seen), ["get_note", "release_task"]);
+}
+
+/// The server closes after the connection was found open: the write has been sent, so it is
+/// not sent again, although another connection could be had.
+#[tokio::test]
+async fn a_write_is_not_repeated_when_the_server_closes_as_it_is_sent() {
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let (addr, seen) = scripted(vec![vec![line(NOTE), HANGS_UP.into()], vec![line(NOTE)]]).await;
+    let mut m = McpServer::connect(addr).await.unwrap();
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let said = call(&mut m, "task_release", finish).await.unwrap_err();
+    assert!(said.contains("may have gone through"), "{said}");
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    assert_eq!(ops(&seen), ["get_note", "release_task", "get_note"]);
+}
+
+/// The write stands although its notes cannot be counted.
+#[tokio::test]
+async fn a_renewal_and_a_finish_stand_when_the_notes_cannot_be_read() {
+    let held = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let mut renew = held.clone();
+    renew["ttl_seconds"] = json!(60);
+    for (name, args, reply, expected) in [
+        (
+            "task_renew",
+            renew,
+            r#"{"extended":true,"lease_until":4102444800}"#,
+            json!({"renewed": true, "lease_until": 4102444800_i64, "notes": null}),
+        ),
+        (
+            "task_done",
+            held,
+            r#"{"finished":true}"#,
+            json!({"state": "done", "notes": null}),
+        ),
+    ] {
+        for failure in [
+            HANGS_UP.to_owned(),
+            line(r#"{"error":"bad request"}"#),
+            FROZEN.into(),
+        ] {
+            let frozen = failure == FROZEN;
+            let (addr, seen) = scripted(vec![vec![line(reply), failure]]).await;
+            let mut m = McpServer::connect(addr).await.unwrap();
+            let said = if frozen {
+                call_timed(&mut m, &seen, name, args.clone(), Duration::from_secs(5)).await
+            } else {
+                call(&mut m, name, args.clone()).await
+            };
+            let said: Value = serde_json::from_str(&said.unwrap()).unwrap();
+            assert_eq!(said, expected, "{name}");
+            assert_eq!(ops(&seen).last().unwrap(), "list_notes", "{name}");
+        }
+    }
+}
+
+/// The refusal is the server's answer: a failed or silent read after it changes neither that
+/// nor the words, and claims no write.
+#[tokio::test]
+async fn a_refusal_stays_as_it_was_when_the_task_cannot_be_read() {
+    let args = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    for failure in [HANGS_UP.to_owned(), FROZEN.into()] {
+        let frozen = failure == FROZEN;
+        let (addr, seen) = scripted(vec![vec![line(r#"{"finished":false}"#), failure]]).await;
+        let mut m = McpServer::connect(addr).await.unwrap();
+        let said = if frozen {
+            call_timed(
+                &mut m,
+                &seen,
+                "task_done",
+                args.clone(),
+                Duration::from_secs(5),
+            )
+            .await
+        } else {
+            call(&mut m, "task_done", args.clone()).await
+        };
+        assert_eq!(
+            said.unwrap_err(),
+            "pc/a holds no live claim on t1 at version 1; it expired, was taken over, or is already final"
+        );
+        assert_eq!(ops(&seen), ["finish_task", "get_task"]);
+    }
+}
+
+/// The close has arrived, but the runtime has not been told: no task has waited since.
+#[tokio::test]
+async fn a_close_that_the_runtime_has_not_heard_of_yet_is_seen_before_a_write() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (close, closing) = std::sync::mpsc::channel::<()>();
+    let (closed, is_closed) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let answer = |reply: &str| {
+            let (socket, _) = listener.accept().unwrap();
+            let mut socket = std::io::BufReader::new(socket);
+            let mut request = String::new();
+            std::io::BufRead::read_line(&mut socket, &mut request).unwrap();
+            std::io::Write::write_all(socket.get_mut(), line(reply).as_bytes()).unwrap();
+            socket
+        };
+        let first = answer(NOTE);
+        closing.recv().unwrap();
+        drop(first);
+        closed.send(()).unwrap();
+        answer(r#"{"released":true}"#);
+    });
+    let mut m = McpServer::connect(addr).await.unwrap();
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    close.send(()).unwrap();
+    is_closed.recv().unwrap();
+    // Blocks on purpose, so that the runtime does not look at its connections.
+    std::thread::sleep(Duration::from_millis(50));
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let said = call(&mut m, "task_release", finish).await.unwrap();
+    assert!(said.contains("open"), "{said}");
+    server.join().unwrap();
+}
+
+/// There is no address to connect to again, so the call meets the closed connection itself.
+#[tokio::test]
+async fn a_wrapped_connection_that_the_server_closed_is_still_written_on() {
+    let (addr, _) = scripted(vec![vec![line(NOTE), CLOSES.into()]]).await;
+    let mut m = McpServer::new(Client::connect(addr).await.unwrap());
+    assert!(read_note(&mut m).await.unwrap().contains("hello"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let finish = json!({"id": "t1", "owner": "pc/a", "version": 1});
+    let said = call(&mut m, "task_release", finish).await.unwrap_err();
+    assert!(said.contains("may have gone through"), "{said}");
 }

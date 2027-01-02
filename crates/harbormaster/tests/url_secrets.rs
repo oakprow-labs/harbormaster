@@ -220,8 +220,11 @@ fn a_backup_to_a_name_that_looks_like_a_url_does_not_name_it() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut line = String::new();
     let mut stderr = BufReader::new(server.stderr.take().unwrap());
+    // The line about the board comes before the one with the address.
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    line.clear();
     stderr.read_line(&mut line).unwrap();
     let addr = line.trim().rsplit(' ').next().unwrap();
     let out = dir.run(&["backup", addr, "u:MADEUP@h"]);
@@ -231,6 +234,27 @@ fn a_backup_to_a_name_that_looks_like_a_url_does_not_name_it() {
     assert!(out.status.success(), "{said}");
     assert!(said.contains("backed up "), "{said}");
     assert!(!said.contains("MADEUP"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_line_about_the_board_does_not_show_a_path_that_looks_like_a_url() {
+    let dir = Dir::new("board_line");
+    let mut server = Command::new(PROGRAM)
+        .args(["turso://u:MADEUP@h", "127.0.0.1:0"])
+        .current_dir(&dir.0)
+        .env_remove("HARBORMASTER_ALLOW")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut stderr = BufReader::new(server.stderr.take().unwrap());
+    stderr.read_line(&mut line).unwrap();
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(!line.contains("MADEUP"), "{line}");
+    assert!(line.contains("made a new, empty board in "), "{line}");
+    assert!(line.contains("looks like a database URL"), "{line}");
 }
 
 /// The check is written out in three crates, so that none has to make it public.

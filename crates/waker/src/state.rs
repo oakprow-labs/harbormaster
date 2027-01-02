@@ -13,7 +13,7 @@ use crate::fnv;
 /// before starts the session. The same text in a later note counts as new again.
 pub const REMEMBERED_PINGS: usize = 5000;
 
-/// From this many tasks on, the ones that are no longer open are forgotten.
+/// From this many tasks on, the ones that are no longer open or claimed are forgotten.
 const REMEMBERED_TASKS: usize = 5000;
 
 /// More than this many starts of one session cannot matter to its hourly limit. They are
@@ -34,7 +34,7 @@ pub struct State {
     pub(crate) sessions: BTreeMap<String, SessionState>,
 }
 
-/// How often an open task was the reason for a start.
+/// How often a task was the reason for a start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TaskStarts {
@@ -162,7 +162,16 @@ impl State {
         self.tasks.insert(id.to_owned(), task);
     }
 
-    /// A task that is not open now has a higher version once it is open again.
+    /// Takes the starts of a task along to the version that a claim gave it, never back: the
+    /// claim may be older than what was seen of the task.
+    pub(crate) fn follow_claim(&mut self, id: &str, version: i64) {
+        if let Some(task) = self.tasks.get_mut(id) {
+            task.version = task.version.max(version);
+        }
+    }
+
+    /// A task that is neither open nor claimed now has a higher version once it is open
+    /// again.
     pub(crate) fn forget_tasks(&mut self, is_open: impl Fn(&str) -> bool) {
         if self.tasks.len() > REMEMBERED_TASKS {
             self.tasks.retain(|id, _| is_open(id));

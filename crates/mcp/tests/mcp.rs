@@ -1060,7 +1060,7 @@ async fn a_claim_that_is_not_held_is_answered_with_the_id_shown_by_the_same_rule
     let mut m = mcp().await;
     for (id, shown) in ids_and_how_they_are_shown() {
         let expected = json!(format!(
-            "pc/a holds no live claim on {shown} at version 1; it expired, was taken over, or is already final"
+            "pc/a holds no live claim on {shown} at version 1; there is no task {shown}"
         ));
         let claim = json!({"id": id, "owner":"pc/a", "version":1});
         let note = json!({"author":"pc/a","kind":"k","body":"b","task":id,"version":1});
@@ -1345,4 +1345,200 @@ async fn a_search_finds_only_notes_that_contain_the_text_whatever_the_case_of_a_
         let found = text(&found);
         assert_eq!(found.as_array().unwrap().len(), hits, "{keyword}: {found}");
     }
+}
+
+#[tokio::test]
+async fn every_tool_refuses_an_argument_it_does_not_have_and_names_those_it_has() {
+    let mut m = mcp().await;
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let list = call(&mut m, list).await;
+    for t in list["result"]["tools"].as_array().unwrap() {
+        let name = t["name"].as_str().unwrap();
+        let r = call(&mut m, tool(name, json!({"ttl": 60}))).await;
+        assert!(is_error(&r), "{name}: {r}");
+        let said = text(&r);
+        let said = said.as_str().unwrap();
+        let names = said
+            .strip_prefix("unknown argument `ttl`; the arguments are ")
+            .unwrap_or_else(|| panic!("{name}: {said}"));
+        let mut named: Vec<&str> = names.split(", ").collect();
+        named.sort_unstable();
+        let had = t["inputSchema"]["properties"].as_object().unwrap();
+        let had: Vec<&str> = had.keys().map(String::as_str).collect();
+        assert_eq!(named, had, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_claim_with_a_misspelled_ttl_takes_nothing() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    let claim = json!({"id": id, "owner": "pc/a", "ttl": 3600});
+    assert!(is_error(&call(&mut m, tool("task_claim", claim)).await));
+    let task = text(&call(&mut m, tool("task_get", json!({"id": id}))).await);
+    assert_eq!(task["state"], "open", "{task}");
+}
+
+#[tokio::test]
+async fn a_ttl_over_the_limit_is_said_to_be_the_arguments_fault() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    let expected = json!(format!(
+        "server: `ttl_seconds` must be at most {MAX_LEASE_SECS} seconds; renew the lease for longer work"
+    ));
+    let long = MAX_LEASE_SECS + 1;
+    let claim = json!({"id": id, "owner": "pc/a", "ttl_seconds": long});
+    let r = call(&mut m, tool("task_claim", claim.clone())).await;
+    assert_eq!((is_error(&r), text(&r)), (true, expected.clone()));
+    let claim = json!({"id": id, "owner": "pc/a", "ttl_seconds": 0});
+    assert!(!is_error(&call(&mut m, tool("task_claim", claim)).await));
+    for (name, args) in [
+        (
+            "task_claim",
+            json!({"id": id, "owner": "pc/b", "ttl_seconds": long}),
+        ),
+        (
+            "task_renew",
+            json!({"id": id, "owner": "pc/a", "version": 1, "ttl_seconds": long}),
+        ),
+    ] {
+        let r = call(&mut m, tool(name, args)).await;
+        assert_eq!((is_error(&r), text(&r)), (true, expected.clone()), "{name}");
+    }
+}
+
+/// Calls `name` on a claim that is not held and returns what follows the words that all
+/// such refusals start with.
+async fn why_not(m: &mut McpServer, name: &str, id: &str, owner: &str, version: i64) -> String {
+    let args = if name == "note_add" {
+        json!({"author":owner,"kind":"k","body":"b","task":id,"version":version})
+    } else {
+        json!({"id":id,"owner":owner,"version":version})
+    };
+    let r = call(m, tool(name, args)).await;
+    assert!(is_error(&r), "{name}: {r}");
+    let said = text(&r);
+    let said = said.as_str().unwrap();
+    let start = format!("{owner} holds no live claim on {id} at version {version}; ");
+    let why = said.strip_prefix(&start);
+    why.unwrap_or_else(|| panic!("{name}: {said}")).to_owned()
+}
+
+async fn claimed_for(m: &mut McpServer, id: &str, owner: &str, ttl: i64) -> Value {
+    let claim = json!({"id": id, "owner": owner, "ttl_seconds": ttl});
+    let r = call(m, tool("task_claim", claim)).await;
+    assert!(!is_error(&r), "{r}");
+    text(&r)
+}
+
+const CLAIM_TOOLS: [&str; 4] = ["task_done", "task_fail", "task_release", "note_add"];
+
+#[tokio::test]
+async fn a_refusal_says_that_the_claim_expired() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    let until = claimed_for(&mut m, &id, "pc/a", 0).await["lease_until"].clone();
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        assert_eq!(
+            why,
+            format!("its lease ended at {until}; claim the task again with task_claim"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_says_who_holds_a_task_that_was_taken_over() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    claimed_for(&mut m, &id, "pc/a", 0).await;
+    claimed_for(&mut m, &id, "pc/b", 600).await;
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        assert_eq!(
+            why,
+            format!("{id} is now held by pc/b at version 2"),
+            "{name}"
+        );
+    }
+}
+
+/// The same owner, but the claim of the new version is another one.
+#[tokio::test]
+async fn a_refusal_of_an_owners_old_version_does_not_take_it_for_the_new_claim() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    claimed_for(&mut m, &id, "pc/a", 0).await;
+    claimed_for(&mut m, &id, "pc/a", 600).await;
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        let held = format!("{id} is now held by pc/a at version 2");
+        assert_eq!(why, held, "{name}");
+    }
+    let done = json!({"id": id, "owner": "pc/a", "version": 2});
+    assert!(!is_error(&call(&mut m, tool("task_done", done)).await));
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        assert_eq!(why, format!("{id} is already done"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_says_that_the_task_was_cancelled() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    claimed_for(&mut m, &id, "pc/a", 0).await;
+    let cancel = json!({"id": id, "expected_version": 1});
+    let r = call(&mut m, tool("task_cancel", cancel)).await;
+    assert!(!is_error(&r), "{r}");
+    for name in CLAIM_TOOLS {
+        let why = why_not(&mut m, name, &id, "pc/a", 1).await;
+        assert_eq!(why, format!("{id} is already cancelled"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeat_of_ones_own_finish_or_release_is_told_what_happened() {
+    let mut m = mcp().await;
+    for (end, why) in [
+        ("task_done", "is already done, by this claim"),
+        ("task_fail", "is already failed, by this claim"),
+        ("task_release", "is open at version 2 and nobody holds it"),
+    ] {
+        let id = new_task(&mut m, end).await;
+        claimed_for(&mut m, &id, "pc/a", 600).await;
+        let args = json!({"id": id, "owner": "pc/a", "version": 1});
+        assert!(!is_error(&call(&mut m, tool(end, args)).await), "{end}");
+        for name in CLAIM_TOOLS {
+            let said = why_not(&mut m, name, &id, "pc/a", 1).await;
+            assert_eq!(said, format!("{id} {why}"), "{end}, then {name}");
+        }
+        let other = why_not(&mut m, end, &id, "pc/b", 1).await;
+        let why = why.replace(", by this claim", "");
+        assert_eq!(other, format!("{id} {why}"), "{end} by another");
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_and_a_finish_say_how_many_notes_the_task_has_by_then() {
+    let mut m = mcp().await;
+    let id = new_task(&mut m, "x").await;
+    assert_eq!(claimed_for(&mut m, &id, "pc/a", 600).await["notes"], 0);
+    let renew = json!({"id": id, "owner": "pc/a", "version": 1, "ttl_seconds": 600});
+    let r = call(&mut m, tool("task_renew", renew.clone())).await;
+    assert_eq!(text(&r)["notes"], 0, "{r}");
+    let correction = json!({"author":"pc/lead","kind":"decision","body":"stop","about":id});
+    assert!(!is_error(&call(&mut m, tool("note_add", correction)).await));
+    let r = call(&mut m, tool("task_renew", renew)).await;
+    assert_eq!(text(&r)["notes"], 1, "{r}");
+    let done = json!({"id": id, "owner": "pc/a", "version": 1});
+    let r = call(&mut m, tool("task_done", done)).await;
+    assert_eq!(text(&r), json!({"state": "done", "notes": 1}));
+}
+
+#[test]
+fn the_skill_says_to_read_the_notes_when_their_number_has_grown() {
+    let skill = include_str!("../../../skills/harbormaster/SKILL.md");
+    assert!(skill.contains("`notes` has grown, read them with `task_notes`"));
 }

@@ -88,6 +88,8 @@ sudo systemctl enable --now harbormaster
 journalctl -u harbormaster
 ```
 
+The log says before `listening on` which board the server opened, and whether it made a new, empty one: if it did and you did not expect that, stop it and check `HARBORMASTER_URL`. A new Turso database is readable by the server's user alone (mode 0600).
+
 Also block the port with the host firewall for anything but the mesh interface and the loopback interface. Sessions and checks on the hub, even ones that use the mesh address, go over loopback, and so does the SSH tunnel. The allowlist already drops other peers, but a closed port is a second gate.
 
 To see the tasks in a browser, run the dashboard beside the server: [DASHBOARD.md](DASHBOARD.md).

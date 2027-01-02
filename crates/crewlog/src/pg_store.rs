@@ -321,6 +321,41 @@ impl PgStore {
         })
     }
 
+    /// The database and where its server is, as in `database crew on localhost:5432`.
+    /// It never says the user or the password.
+    pub async fn location(&self) -> Result<String, Error> {
+        let name: String = sqlx::query_scalar("SELECT current_database()::text")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(backend)?;
+        let options = self.pool.connect_options();
+        Ok(match options.get_socket() {
+            Some(socket) => format!("database {name} on {}", socket.display()),
+            None => format!(
+                "database {name} on {}:{}",
+                options.get_host(),
+                options.get_port()
+            ),
+        })
+    }
+
+    /// See [`Db::count_board`](crate::Db::count_board).
+    pub(crate) async fn count_board(&self, at_most: i64) -> Result<Option<(i64, i64)>, Error> {
+        let mut conn = self.pool.acquire().await.map_err(backend)?;
+        let mut counts = [None; 2];
+        for (table, rows) in ["tasks", "notes"].into_iter().zip(&mut counts) {
+            if table_exists(&mut conn, table).await? {
+                let sql = format!("SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT $1) t");
+                let query = sqlx::query_scalar(AssertSqlSafe(sql)).bind(at_most.max(0));
+                *rows = Some(query.fetch_one(&mut *conn).await.map_err(backend)?);
+            }
+        }
+        Ok(match counts {
+            [None, None] => None,
+            [tasks, notes] => Some((tasks.unwrap_or(0), notes.unwrap_or(0))),
+        })
+    }
+
     /// Keeps every other holder off these tables; see [`Db::hold`](crate::Db::hold).
     ///
     /// The lock belongs to one connection, and all later writes use that connection,

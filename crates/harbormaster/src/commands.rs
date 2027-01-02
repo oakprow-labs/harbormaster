@@ -339,7 +339,7 @@ fn size(board: &Snapshot) -> String {
 }
 
 /// Whether `text` may have a password in it, so that no message may show it.
-fn may_hold_password(text: &str) -> bool {
+pub fn may_hold_password(text: &str) -> bool {
     // No drive letter is left out: `u:/...` can be a user name and a password.
     let text = text.to_ascii_lowercase();
     let schemes = ["postgres:", "postgresql:", "turso:", "sqlite:"];
