@@ -446,3 +446,21 @@ async fn a_line_without_test_approves_nothing() {
     board.approve(&line);
     assert_eq!(board.shown("web").await, ["l1"]);
 }
+
+/// Whoever reads an array is not told which text is which.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_is_a_json_array_approves_nothing() {
+    let board = Board::new("array").await;
+    for id in ["l1", "l2"] {
+        board.propose(&lesson(id, "check it")).await;
+    }
+    let whole: Value = serde_json::from_str(&board.line("l1").await).unwrap();
+    let fields = ["id", "failure", "repo", "paths", "text", "test"];
+    let array = Value::from(fields.map(|field| whole[field].clone()).to_vec());
+    let two = board.line("l2").await;
+    for before in ["", "  ", "\t"] {
+        board.approve(format!("{before}{array}\n{two}"));
+        assert_eq!(board.shown("web").await, ["l2"], "{before:?}{array}");
+    }
+    assert_eq!(board.times_shown("l1").await, 0);
+}

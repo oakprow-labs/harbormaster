@@ -89,6 +89,8 @@ pub fn read(file: &Path) -> io::Result<Vec<Approval>> {
     }
     let lines = lines.split(|b| *b == b'\n');
     Ok(lines
+        // Serde would also take an array of the six values, which names none of them.
+        .filter(|line| line.trim_ascii_start().starts_with(b"{"))
         .filter_map(|line| serde_json::from_slice(line).ok())
         .collect())
 }
