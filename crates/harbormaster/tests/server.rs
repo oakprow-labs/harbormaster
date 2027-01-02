@@ -2457,3 +2457,24 @@ async fn a_task_list_says_the_servers_time_only_when_asked_for() {
     assert_eq!(r["tasks"], json!([]));
     assert!(r["time"].is_i64(), "{r}");
 }
+
+#[tokio::test]
+async fn every_request_of_talk_to_it_in_usage_md_is_accepted_in_order() {
+    let page = include_str!("../../../docs/USAGE.md");
+    let (_, section) = page.split_once("## Talk to it").unwrap();
+    let (_, block) = section.split_once("```").unwrap();
+    let (block, _) = block.split_once("\n```").unwrap();
+    assert!(!block.trim().is_empty());
+
+    let mut c = start().await;
+    for line in block.trim().lines() {
+        let (request, shown) = line
+            .split_once("->")
+            .unwrap_or_else(|| panic!("no request with its reply: {line}"));
+        serde_json::from_str::<Value>(request).unwrap_or_else(|e| panic!("{e}: {request}"));
+        let key = shown.split('"').nth(1).unwrap();
+        let reply = c.raw(request.trim()).await;
+        assert!(reply.get("error").is_none(), "{request}: {reply}");
+        assert!(reply.get(key).is_some(), "{request}: no {key:?} in {reply}");
+    }
+}
