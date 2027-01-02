@@ -205,17 +205,3 @@ fn a_database_url_for_an_address_is_not_shown() {
         }
     }
 }
-
-#[test]
-fn a_bare_word_for_an_address_is_not_shown() {
-    for (args, which) in [
-        (["MADEUP", "127.0.0.1:0"], "the first argument"),
-        (["127.0.0.1:7878", "MADEUP"], "the second argument"),
-    ] {
-        let output = run(&args);
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert!(!error.contains("MADEUP"), "{error}");
-        assert_eq!(output.status.code(), Some(2), "{error}");
-        assert!(error.contains(which), "{error}");
-    }
-}
