@@ -265,6 +265,8 @@ while ($line = [Console]::In.ReadLine()) {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{path}{suffix}"));
         }
+        // The log of an MVCC board.
+        let _ = std::fs::remove_file(std::path::Path::new(path).with_extension("db-log"));
     }
 
     /// Removes a database also when the test fails. Declare it before the server, so that
@@ -410,6 +412,25 @@ while ($line = [Console]::In.ReadLine()) {
             running.keys.press("c", running.server.0.id());
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_checkpoints_an_mvcc_board() {
+        let path = Running::database("stop-mvcc");
+        let log = std::path::Path::new(&path).with_extension("db-log");
+        let log_size = || std::fs::metadata(&log).map_or(0, |m| m.len());
+        let command = Running::command(&format!("turso://{path}?mvcc"));
+        let mut running = Running::spawn(path, command).listening();
+        let (mut reader, mut writer) = running.connect().await;
+        let reply = insert(&mut reader, &mut writer, "n").await;
+        assert_eq!(reply, Some(json!({"ok": true})));
+        assert!(log_size() > 0, "nothing is left to checkpoint");
+
+        running.ask_to_stop();
+
+        running.assert_clean_exit().await;
+        assert_eq!(log_size(), 0);
+        running.remove();
     }
 
     #[tokio::test]
