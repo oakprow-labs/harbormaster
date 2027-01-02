@@ -39,6 +39,7 @@ enum Request {
     InsertNoteOnTask(NoteOnTask),
     ListNotes(NotesOfTask),
     ListRecentNotes(RecentNotes),
+    ListLastNotes(LastNotes),
     GetNote {
         id: String,
     },
@@ -136,6 +137,11 @@ struct RecentNotes {
     kind: Option<String>,
     limit: Option<i64>,
 }
+
+/// The last note of each task. Refuses a field it does not know.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LastNotes {}
 
 /// Refuses a field it does not know, unlike the older requests above: a caller must not
 /// be told that its task was made when part of it was dropped (ADR 0076).
@@ -357,6 +363,7 @@ enum Reply {
     // Each list is one line, with its newline, written in pieces as it is made.
     ListNotes(Vec<Note>),
     ListRecentNotes(Vec<NoteSummary>),
+    ListLastNotes(Vec<NoteSummary>),
     ListTasks(Vec<Task>, Option<i64>),
     ListRepos(Vec<Repo>),
     /// The backup file itself, the only reply with more than one line. The board was
@@ -408,6 +415,9 @@ async fn handle(q: &WriterQueue, req: Request) -> Result<Reply, Error> {
             return Ok(Reply::ListRecentNotes(
                 q.store().list_recent_notes(&filter).await?,
             ));
+        }
+        Request::ListLastNotes(_) => {
+            return Ok(Reply::ListLastNotes(q.store().list_last_notes().await?));
         }
         Request::GetNote { id } => {
             json!({"note": q.store().get_note(&id).await?.as_ref().map(note_json)})
@@ -528,6 +538,7 @@ async fn send(reply: Reply, write: &mut OwnedWriteHalf) -> std::io::Result<()> {
         Reply::Line(value) => write.write_all(format!("{value}\n").as_bytes()).await,
         Reply::ListNotes(rows) => write_list(write, "notes", &rows, note_json, None).await,
         Reply::ListRecentNotes(rows) => write_list(write, "notes", &rows, summary_json, None).await,
+        Reply::ListLastNotes(rows) => write_list(write, "notes", &rows, summary_json, None).await,
         Reply::ListTasks(rows, time) => write_list(write, "tasks", &rows, listed_json, time).await,
         Reply::ListRepos(rows) => write_list(write, "repos", &rows, repo_json, None).await,
         Reply::Board(board, taken_at) => {

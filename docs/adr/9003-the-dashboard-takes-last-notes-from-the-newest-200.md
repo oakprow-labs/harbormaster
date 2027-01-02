@@ -43,3 +43,5 @@ This covers the column on the page and the request that gives it every task's la
 Revisit: if tasks miss their notes in use, or the read is too slow; add a request for the last note of each task, with an index for it. Only `Board::read` changes in the page.
 
 Revisit: if searches wait while somebody looks at the page; after notes that took too long, ask for them again only a minute later. Only `Board` changes.
+
+Edit (2026-12-31): the page now asks for the last note of each task ([ADR 9004](9004-the-last-note-of-each-task.md)). What this record says still holds for a server that does not know that request.

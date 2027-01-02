@@ -23,7 +23,7 @@ pub const NOTES_TIME: Duration = Duration::from_secs(2);
 /// How much each reply of a read may bring, in bytes: 16 MiB.
 pub const MAX_READ: usize = 16 * 1024 * 1024;
 
-/// How many of the newest notes a read asks for, the most that the server gives.
+/// How many of the newest notes a read asks an older server for, the most that it gives.
 pub const NEWEST_NOTES: u8 = 200;
 
 /// The last note on a task.
@@ -36,11 +36,11 @@ pub struct TaskNote {
     pub received_at: Option<i64>,
 }
 
-/// What the newest notes of the board say about its tasks.
+/// What the notes of the board say about its tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastNotes {
     pub by_task: HashMap<String, TaskNote>,
-    /// Whether these were all notes. If not, a task without one here can have an older one.
+    /// Whether every task with a note is here. If not, one that is not can have an older note.
     pub all: bool,
 }
 
@@ -164,11 +164,10 @@ impl Board {
             .unwrap_or(Err(Trouble::Slow))?;
         // The tasks are worth showing without the notes.
         let notes_end = end.min(Instant::now() + NOTES_TIME);
-        let newest = connection.list_recent_notes(NEWEST_NOTES.into());
-        let newest = timeout_at(notes_end, newest).await;
+        let last = timeout_at(notes_end, last_notes_from(&mut connection)).await;
         let snapshot = Snapshot {
             tasks,
-            last_notes: newest.ok().and_then(Result::ok).map(last_notes),
+            last_notes: last.ok().and_then(Result::ok),
             now,
             began,
         };
@@ -193,11 +192,26 @@ impl Board {
     }
 }
 
-/// `newest` has the newest note first.
-fn last_notes(newest: Vec<NoteSummary>) -> LastNotes {
-    let all = newest.len() < usize::from(NEWEST_NOTES);
+/// Asks for the last note of each task, or a server that is too old for that for its newest
+/// notes (ADR 9003).
+async fn last_notes_from(connection: &mut Reads) -> Result<LastNotes, Error> {
+    match connection.list_last_notes().await {
+        Ok(notes) => Ok(collect_last_notes(notes, true)),
+        Err(Error::Server(said))
+            if said.starts_with("bad request: unknown variant `list_last_notes`") =>
+        {
+            let newest = connection.list_recent_notes(NEWEST_NOTES.into()).await?;
+            let all = newest.len() < usize::from(NEWEST_NOTES);
+            Ok(collect_last_notes(newest, all))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The first note of a task in `notes` is its last one. `all` is false if there can be more.
+fn collect_last_notes(notes: Vec<NoteSummary>, all: bool) -> LastNotes {
     let mut by_task = HashMap::new();
-    for note in newest {
+    for note in notes {
         if let Some(task) = note.task {
             by_task.entry(task).or_insert(TaskNote {
                 text: note.body_start,

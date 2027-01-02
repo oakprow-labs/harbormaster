@@ -27,6 +27,11 @@ impl Reads {
         self.0.list_recent_notes(&filter).await
     }
 
+    /// The last note of each task that has one.
+    pub async fn list_last_notes(&mut self) -> Result<Vec<NoteSummary>, Error> {
+        self.0.list_last_notes().await
+    }
+
     /// False once a reply was not read to its end. Connect again.
     pub fn is_usable(&self) -> bool {
         self.0.is_usable()

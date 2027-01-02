@@ -491,6 +491,15 @@ impl Client {
         self.field(request, "notes").await
     }
 
+    /// The last note of each task that has one, newest first by `ts`, then by id in the
+    /// order of its bytes. Each has the start of its long texts only, as
+    /// [`Client::list_recent_notes`] gives them. The reply grows with the tasks, as that of
+    /// [`Client::list_tasks`] does. A server that is too old for this request gives
+    /// [`Error::Server`].
+    pub async fn list_last_notes(&mut self) -> Result<Vec<NoteSummary>, Error> {
+        self.field(json!({"op": "list_last_notes"}), "notes").await
+    }
+
     pub async fn get_note(&mut self, id: &str) -> Result<Option<Note>, Error> {
         self.field(json!({"op": "get_note", "id": id}), "note")
             .await

@@ -49,3 +49,5 @@ Revisit:
 - When a read needs more than one request, they must share the 16 MiB. The client does not say how long a reply was, so it would have to.
 
 Edit (2026-12-30): a read is now two requests, `list_tasks` and then `list_recent_notes` for the newest 200 notes ([ADR 9003](9003-the-dashboard-takes-last-notes-from-the-newest-200.md)). They share the 10 seconds, but each reply may be 16 MiB. `Reads` sends these two and no other.
+
+Edit (2026-12-31): the second request of a read is now `list_last_notes`, and `list_recent_notes` follows only if the server does not know it ([ADR 9004](9004-the-last-note-of-each-task.md)). `Reads` sends these three and no other.
