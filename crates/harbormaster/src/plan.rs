@@ -64,6 +64,7 @@ pub struct Problem {
 /// Reads a plan. It never fails: see [`Plan::problems`].
 pub fn read(text: &str) -> Plan {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let mut problems = Vec::new();
     // Each item with the words after its title and where its lines end.
@@ -84,6 +85,12 @@ pub fn read(text: &str) -> Plan {
         }
         let at_margin = !trimmed.is_empty() && !raw.starts_with([' ', '\t']);
         near &= !raw.starts_with('#');
+        if is_near_dependency_line(raw) {
+            report(&mut problems, line, "bad dependency line");
+            if let Some((item, ..)) = found.last_mut().filter(|_| near) {
+                item.importable = false;
+            }
+        }
         if (at_margin || !inside) && trimmed.starts_with("_Depends on:") {
             report(&mut problems, line, "a dependency line outside an item");
             if let Some((item, ..)) = found.last_mut().filter(|_| near) {
@@ -93,7 +100,7 @@ pub fn read(text: &str) -> Plan {
         if !at_margin {
             if let Some((.., end)) = found.last_mut().filter(|_| inside) {
                 *end = line;
-            } else if is_box(trimmed) {
+            } else if is_box(unmarked(raw)) {
                 // `near` stays: a dependency line below may still be the last item's.
                 report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
             }
@@ -104,7 +111,7 @@ pub fn read(text: &str) -> Plan {
             inside = false;
             let starts = ["- [", "* [", "+ ["];
             let broken = starts.iter().any(|start| raw.starts_with(start));
-            if broken || is_box(raw) {
+            if broken || is_box(unmarked(raw)) {
                 // A box of another shape may be a step, as in the indented case.
                 near &= !broken;
                 report(&mut problems, line, "not an item: `- [ ] **ID. Title.**`");
@@ -117,6 +124,26 @@ pub fn read(text: &str) -> Plan {
 fn report(problems: &mut Vec<Problem>, line: usize, message: impl Into<String>) {
     let message = message.into();
     problems.push(Problem { line, message });
+}
+
+/// Spaces, also those of no width, which `trim_start` leaves.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
+}
+
+/// The line without the spaces and block quote marks before it.
+fn unmarked(line: &str) -> &str {
+    line.trim_start_matches(|c| c == '>' || is_space(c))
+}
+
+/// Whether the line starts like a dependency line but not in its exact form.
+fn is_near_dependency_line(line: &str) -> bool {
+    let words = line.trim_start_matches(is_space);
+    let starts = words
+        .get(.."_depends".len())
+        .is_some_and(|start| start.eq_ignore_ascii_case("_depends"));
+    // The exact form after a space of no width is not read either.
+    starts && !line.trim_start().starts_with("_Depends on:")
 }
 
 /// Whether the line starts a bulleted or numbered entry with a checkbox, however it is spaced.
@@ -132,6 +159,7 @@ fn is_box(line: &str) -> bool {
         .and_then(|rest| rest.trim_start().strip_prefix('['))
         .and_then(|rest| rest.split_once(']'))
         .is_some_and(|(mark, rest)| {
+            let mark = mark.trim();
             mark.chars().count() <= 1
                 && !mark.starts_with(|c: char| c.is_ascii_digit())
                 && !rest.starts_with('(')
