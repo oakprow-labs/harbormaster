@@ -152,12 +152,13 @@ async fn a_peer_outside_the_allowlist_is_dropped_and_one_inside_is_served() {
         .await
         .unwrap();
     let addr = server.local_addr();
-    tokio::spawn(server.serve());
+    let serving = tokio::spawn(server.serve());
     assert_eq!(
         first_reply(addr).await,
         None,
         "loopback is not on this list"
     );
+    assert!(!serving.is_finished(), "a refused peer ended the server");
 
     let inside = Access::default().allow("127.0.0.0/8").unwrap();
     let server = Server::bind_with("127.0.0.1:0", queue().await, inside)
