@@ -1,4 +1,4 @@
-# 9006. The import reports what differs and never removes a link
+# 215. The import reports what differs and never removes a link
 
 Status: proposed, 2026-12-30. Builds on [ADR 0133](0133-plan-file-with-one-item-per-step.md) and [ADR 0071](0071-create-a-task-with-its-brief.md).
 
