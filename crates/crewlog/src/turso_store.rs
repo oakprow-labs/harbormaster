@@ -108,6 +108,7 @@ impl CheckpointTask {
         Self(handle)
     }
 
+    /// Whether the schedule has ended. After its database is dropped it ends at its next tick.
     pub fn is_finished(&self) -> bool {
         self.0.is_finished()
     }
