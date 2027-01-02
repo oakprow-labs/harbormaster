@@ -8,6 +8,7 @@ use tokio::sync::Mutex;
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 
+use crate::db::may_hold_password;
 use crate::schema::{self, SCHEMA_NUMBER, Step};
 use crate::{
     Blocker, Claims, Created, Error, Link, NEW_REPO, NewTask, Note, Repo, RepoLimit, Snapshot,
@@ -128,6 +129,9 @@ const PING_WAIT: Duration = Duration::from_secs(5);
 /// Store backed by Postgres through a `sqlx` connection pool.
 pub struct PgStore {
     pool: PgPool,
+    /// The URL has an `@` after its host part, so a part of a password may have been read
+    /// as the host, the port or the database.
+    late_at: bool,
     /// Set by [`hold`](PgStore::hold); from then on no write uses the pool.
     holding: AtomicBool,
     /// The connection that has the lock. `None` until it is first taken, and after
@@ -137,6 +141,14 @@ pub struct PgStore {
 
 fn backend(e: sqlx::Error) -> Error {
     Error::Backend(e.to_string())
+}
+
+/// A password with a `/`, `?` or `#` that is not percent-encoded ends the host early and
+/// leaves the `@` behind it.
+fn has_late_at(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.find(['/', '?', '#'])
+        .is_some_and(|end| rest[end..].contains('@'))
 }
 
 /// sqlx's own reason can repeat a part of the URL, so it is not shown.
@@ -285,7 +297,7 @@ fn claims(row: &PgRow) -> Result<Claims, sqlx::Error> {
 impl PgStore {
     /// Connects to the database in `url` (for example `postgres://user@host/db`).
     pub async fn open(url: &str) -> Result<Self, Error> {
-        Self::with_options(options(url)?).await
+        Self::with_options(options(url)?, has_late_at(url)).await
     }
 
     /// Like [`open`](Self::open), but creates `schema` and keeps every table in it.
@@ -304,10 +316,11 @@ impl PgStore {
         .execute(&admin.pool)
         .await
         .map_err(backend)?;
-        Self::with_options(options(url)?.options([("search_path", schema)])).await
+        let opts = options(url)?.options([("search_path", schema)]);
+        Self::with_options(opts, has_late_at(url)).await
     }
 
-    async fn with_options(opts: PgConnectOptions) -> Result<Self, Error> {
+    async fn with_options(opts: PgConnectOptions, late_at: bool) -> Result<Self, Error> {
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(5))
@@ -316,18 +329,28 @@ impl PgStore {
             .map_err(refused)?;
         Ok(Self {
             pool,
+            late_at,
             holding: AtomicBool::new(false),
             holder: Mutex::new(None),
         })
     }
 
     /// The database and where its server is, as in `database crew on localhost:5432`.
-    /// It never says the user or the password.
+    /// It never says the user or the password. If the URL or the name of the database looks
+    /// as if a part of a password was read as the host, the port or the database, none of
+    /// the three is said.
     pub async fn location(&self) -> Result<String, Error> {
         let name: String = sqlx::query_scalar("SELECT current_database()::text")
             .fetch_one(&self.pool)
             .await
             .map_err(backend)?;
+        if self.late_at || name.contains('@') || may_hold_password(&name) {
+            return Ok(
+                "a database that is not named, as its URL may have a password \
+                       out of place"
+                    .into(),
+            );
+        }
         let options = self.pool.connect_options();
         Ok(match options.get_socket() {
             Some(socket) => format!("database {name} on {}", socket.display()),
