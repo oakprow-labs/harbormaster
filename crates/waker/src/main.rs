@@ -131,7 +131,9 @@ fn address(text: &str) -> Option<SocketAddr> {
     let address = text.parse().ok();
     if address.is_none() {
         let port = text.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
-        let url = text.contains(['@', '/', '?', '=']) || port.is_some_and(|port| port.is_err());
+        let url = text.contains(['@', '/', '?', '='])
+            || text.contains("%40")
+            || port.is_some_and(|port| port.is_err());
         let given = match url {
             true => "the server argument".into(),
             false => format!("{text:?}"),

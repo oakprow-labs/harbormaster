@@ -153,16 +153,15 @@ fn has_late_at(url: &str) -> bool {
 
 /// The line of [`PgStore::location`] for the database `name` reached with `options`.
 fn place(late_at: bool, name: &str, options: &PgConnectOptions) -> String {
-    if late_at || name.contains('@') || may_hold_password(name) {
+    let socket = options.get_socket().map(|s| s.display().to_string());
+    let server = socket.as_deref().unwrap_or_else(|| options.get_host());
+    let out_of_place = |text: &str| text.contains('@') || may_hold_password(text);
+    if late_at || out_of_place(name) || out_of_place(server) {
         return "a database that is not named, as its URL may have a password out of place".into();
     }
-    match options.get_socket() {
-        Some(socket) => format!("database {name} on {}", socket.display()),
-        None => format!(
-            "database {name} on {}:{}",
-            options.get_host(),
-            options.get_port()
-        ),
+    match socket {
+        Some(socket) => format!("database {name} on {socket}"),
+        None => format!("database {name} on {server}:{}", options.get_port()),
     }
 }
 
@@ -351,9 +350,9 @@ impl PgStore {
     }
 
     /// The database and where its server is, as in `database crew on localhost:5432`.
-    /// It never says the user or the password. If the URL or the name of the database looks
-    /// as if a part of a password was read as the host, the port or the database, none of
-    /// the three is said.
+    /// It never says the user or the password of the URL. If the URL, the name of the
+    /// database or the host looks as if it holds a part of a password, none of the database,
+    /// host and port is said.
     pub async fn location(&self) -> Result<String, Error> {
         let name: String = sqlx::query_scalar("SELECT current_database()::text")
             .fetch_one(&self.pool)

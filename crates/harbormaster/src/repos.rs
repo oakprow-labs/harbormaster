@@ -28,7 +28,8 @@ pub fn limit(text: &str) -> Result<Option<i64>, String> {
         Ok(limit) if limit >= 0 => Ok(Some(limit)),
         _ => {
             // A limit has none of these, and a URL or a part of one does.
-            let given = match text.contains([':', '@', '/', '?', '=']) {
+            let url = text.contains([':', '@', '/', '?', '=']) || text.contains("%40");
+            let given = match url {
                 true => "what looks like a database URL".into(),
                 false => format!("{text:?}"),
             };

@@ -38,7 +38,9 @@ fn address(arg: &str) -> Result<SocketAddr, String> {
     arg.parse().map_err(|_| {
         // Only what can be no database URL, and no part of one, is shown.
         let port = arg.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
-        let url = arg.contains(['@', '/', '?', '=']) || port.is_some_and(|port| port.is_err());
+        let url = arg.contains(['@', '/', '?', '='])
+            || arg.contains("%40")
+            || port.is_some_and(|port| port.is_err());
         let given = match url {
             true => "an argument".into(),
             false => format!("{arg:?}"),
