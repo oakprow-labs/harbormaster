@@ -168,7 +168,7 @@ Programs send `set_repo_limit` and `list_repos`. `limit` must be there; if it is
 ```
 harbormaster import-plan 127.0.0.1:7878 < docs/plan.md
 ```
-The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 9006](adr/9006-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
+The command reads a plan file from standard input, in the format of [docs/plan.md](plan.md), and makes a task for each unticked item that the reader accepts ([ADR 0215](adr/0215-the-import-reports-and-never-removes-a-link.md)). The task's title is the item's title, its brief is the item's text, and `created_by` is `harbormaster`. It waits for each item it depends on that is not ticked. At the end the command writes one line to stdout:
 ```
 tasks made: 3, notes written: 0, items left unchanged: 12
 ```
@@ -268,7 +268,7 @@ Rust callers can use the `harbormaster-client` crate (`crates/client`, ADR 0021)
 
 The crate reads a reply of any length unless you call `set_reply_limit(Some(bytes))`, which counts one reply line without its newline. A longer reply is `Error::ReplyTooLarge` and the connection is then unusable, so connect again. The request had already been sent, so a write may have been applied. The limit is on the client only: the server writes a list reply in pieces as it makes them, but still holds all its rows in memory until the reply is written.
 
-The crate waits without end for a server that is silent, unless you set a time limit ([ADR 9005](adr/9005-client-time-limits.md)). `Client::connect_with_limit(addr, Some(time))` is for connecting, and `set_call_limit(Some(time))` for each call, from sending its request until its whole reply is read. Both give `Error::TimedOut`:
+The crate waits without end for a server that is silent, unless you set a time limit ([ADR 0214](adr/0214-client-time-limits.md)). `Client::connect_with_limit(addr, Some(time))` is for connecting, and `set_call_limit(Some(time))` for each call, from sending its request until its whole reply is read. Both give `Error::TimedOut`:
 
 - `may_have_changed` is false: there was no connection and nothing was sent. It is safe to try again.
 - `may_have_changed` is true: a call ran over. The server may have done what was asked, or may still do it. The crate sends nothing again. Connect again, and look at the board before you repeat a write. If a claim ran over and the task is now held under your name, do not work on it unless you know that no other session uses that name.

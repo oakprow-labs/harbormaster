@@ -1,4 +1,4 @@
-# 9005. A client can limit the time for connecting and for each call
+# 214. A client can limit the time for connecting and for each call
 
 Status: proposed, 2026-12-31. Reverses one rejection of [ADR 0055](0055-mcp-without-a-server.md) and adds to [ADR 0034](0034-client-is-poisoned-by-an-interrupted-call.md).
 
