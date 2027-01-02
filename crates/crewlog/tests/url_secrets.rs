@@ -90,6 +90,7 @@ async fn a_turso_path_with_an_unusual_url_shape_is_not_shown() {
         "turso://no-such-folder/sqlite:u:MADEUP",
         "turso://no-such-folder/x?MADEUP?mvcc",
         "turso://no-such-folder/password=MADEUP",
+        "turso://mysql://u:MADEUP",
     ] {
         let e = refused(url).await;
         let says = "its path looks like a database URL";

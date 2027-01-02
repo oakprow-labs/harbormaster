@@ -672,6 +672,23 @@ mod tests {
     }
 
     #[test]
+    fn finish_does_not_name_a_log_that_looks_like_a_url() {
+        let dir = std::env::temp_dir().join(format!("hm_finish_secret_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // A name that every system allows.
+        let built = dir.join("u%3AMADEUP%40h.db");
+        fs::write(&built, "db").unwrap();
+        fs::write(with_ending(&built, "-wal"), "x").unwrap();
+        let error = finish(&built).unwrap_err();
+        fs::remove_dir_all(&dir).unwrap();
+        let said = format!("{error} {error:?}");
+        assert!(!said.contains("MADEUP"), "{said}");
+        assert!(said.contains("looks like a database URL"), "{said}");
+        assert!(said.contains("still has rows"), "{said}");
+    }
+
+    #[test]
     fn finish_refuses_a_missing_database_file() {
         let path = std::env::temp_dir().join(format!("hm_finish_missing_{}", std::process::id()));
         let _ = fs::remove_file(&path);

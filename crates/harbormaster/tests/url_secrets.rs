@@ -414,6 +414,34 @@ fn a_restore_refused_before_it_starts_shows_none_of_the_url() {
 
 #[cfg(unix)]
 #[test]
+fn a_backup_in_a_folder_that_cannot_be_synced_does_not_name_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Dir::new("unsynced");
+    let server = Server::start();
+    let folder = dir.0.join("wo");
+    std::fs::create_dir(&folder).unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Files can be made in it, but it cannot be opened to be synced.
+    mode(0o300);
+    if std::fs::File::open(&folder).is_ok() {
+        mode(0o700);
+        eprintln!("skipping: this user can read a folder without the right to");
+        return;
+    }
+    let out = dir.run(&["backup", &server.1, "wo/u:MADEUP@h"]);
+    mode(0o700);
+    let said = said(&out);
+    assert!(!said.contains("MADEUP"), "{said}");
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("looks like a database URL"), "{said}");
+    assert!(said.contains("its directory could not be synced"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_refused_work_folder_or_lock_shows_no_password_of_its_path() {
     let dir = Dir::new("links");
     let work = dir.0.join("u:MADEUP@h.restoring");
