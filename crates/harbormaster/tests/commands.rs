@@ -2,6 +2,9 @@
 //! MVCC, and on Postgres if `HARBORMASTER_TEST_PG_URL` is set.
 //! `HM_KILL_ROUNDS` stretches the kill tests into a longer run.
 
+#[cfg(unix)]
+mod runbook;
+
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -169,15 +172,29 @@ impl Server {
 
     /// `allow` is `HARBORMASTER_ALLOW`, which is otherwise left as the tests were given it.
     fn start_on(url: &str, addr: &str, allow: Option<&str>) -> Self {
-        let mut command = Command::new(PROGRAM);
+        let mut command = Self::command(url, addr);
         if let Some(list) = allow {
             command.env("HARBORMASTER_ALLOW", list);
         }
-        let mut child = command
-            .args([url, addr])
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Self::spawn(command)
+    }
+
+    /// A server whose scheduled checkpoint does not come while the test runs.
+    #[cfg(unix)]
+    fn start_without_checkpoints(url: &str) -> Self {
+        let mut command = Self::command(url, "127.0.0.1:0");
+        command.env("HARBORMASTER_CHECKPOINT_SECS", "3600");
+        Self::spawn(command)
+    }
+
+    fn command(url: &str, addr: &str) -> Command {
+        let mut command = Command::new(PROGRAM);
+        command.args([url, addr]).stderr(Stdio::piped());
+        command
+    }
+
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command.spawn().unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let mut said = String::new();
         while !said.contains("listening on ") && stderr.read_line(&mut said).unwrap() > 0 {}
