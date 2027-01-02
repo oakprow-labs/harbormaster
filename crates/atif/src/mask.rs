@@ -289,7 +289,10 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     let rest = |at: usize| &text[at..];
     // The quote that closes a name in JSON, which may be escaped.
     let mut at = run_end(text, end, |byte| byte == b'\\');
-    at += usize::from(rest(at).starts_with(['"', '\'']));
+    let quoted = rest(at).starts_with(['"', '\'']);
+    // Without a quote after the name, one right before it may still be open.
+    let before = if quoted { "" } else { &text[..start] };
+    at += usize::from(quoted);
     // As in `env["API_KEY"] = …`.
     at += usize::from(rest(at).starts_with(']'));
     at = run_end(text, at, is_blank);
@@ -307,14 +310,14 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     // The next flag or a redirection, not a value.
     // A long value may start with one dash.
     let option = rest(at).starts_with('-')
-        && (rest(at).starts_with("--") || value_at(text, at).len() < MIN_KEY);
+        && (rest(at).starts_with("--") || value_at(text, before, at).len() < MIN_KEY);
     if flag && (option || rest(at).starts_with(['<', '|', '>', '&'])) {
         return None;
     }
-    let mut value = value_at(text, at);
+    let mut value = value_at(text, before, at);
     // Before the scheme words, which may also follow a type.
     if separator == Some(":")
-        && let Some(typed) = typed_value(text, at)
+        && let Some(typed) = typed_value(text, before, at)
         // One such as `str=abc` is masked whole.
         && typed.end > value.end
     {
@@ -327,7 +330,7 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
     {
         // A quoted value never ends before a blank.
         if text[value.end..].starts_with([' ', '\t']) {
-            value = value_at(text, run_end(text, value.end, is_blank));
+            value = value_at(text, before, run_end(text, value.end, is_blank));
         } else if !name.contains("PASSWORD") {
             // As in `"token_type": "bearer"`.
             return None;
@@ -350,7 +353,7 @@ fn named(text: &str, start: usize, end: usize) -> Option<Found> {
 }
 
 /// The value after a type, as in `password: str = "…"`.
-fn typed_value(text: &str, from: usize) -> Option<Range<usize>> {
+fn typed_value(text: &str, before: &str, from: usize) -> Option<Range<usize>> {
     let end = run_end(text, from, |byte| {
         byte == b'&' || byte.is_ascii_alphabetic()
     });
@@ -359,7 +362,7 @@ fn typed_value(text: &str, from: usize) -> Option<Range<usize>> {
         return None;
     }
     let after = run_end(text, equals, |byte| byte == b'=');
-    Some(value_at(text, past_blanks(text, after)))
+    Some(value_at(text, before, past_blanks(text, after)))
 }
 
 /// Where a quoted value ends: at the quote that is escaped as often as the
@@ -393,8 +396,8 @@ fn closing_triple(text: &str, from: usize, quotes: &str) -> usize {
 
 /// A quoted value ends at its quote or line, one in triple quotes at those or
 /// at the end of the text, and any other at a blank or quote. The `f` of `f"…"`
-/// and the like is not part of it.
-fn value_at(text: &str, from: usize) -> Range<usize> {
+/// and the like is not part of it. `before` is what stands before the name.
+fn value_at(text: &str, before: &str, from: usize) -> Range<usize> {
     let mut open = run_end(text, from, |byte| byte == b'\\');
     let mut escapes = open - from;
     let prefix = text.as_bytes()[open..]
@@ -405,10 +408,17 @@ fn value_at(text: &str, from: usize) -> Range<usize> {
     // The quote may be escaped between the prefix and itself, as in `f\"…\"`.
     let quote = run_end(text, open + prefix, |byte| byte == b'\\');
     if matches!(text.as_bytes().get(quote), Some(b'"' | b'\'')) {
-        if quote > open + prefix {
-            escapes = quote - open - prefix;
+        // An escaped quote like the one before the name closes that string.
+        let closes = quote > open + prefix
+            && before
+                .strip_suffix(&text[open + prefix..=quote])
+                .is_some_and(|rest| !rest.ends_with('\\'));
+        if !closes {
+            if quote > open + prefix {
+                escapes = quote - open - prefix;
+            }
+            open = quote;
         }
-        open = quote;
     }
     let triple = ["\"\"\"", "'''"]
         .into_iter()

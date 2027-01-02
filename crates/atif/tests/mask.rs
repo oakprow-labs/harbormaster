@@ -535,8 +535,26 @@ fn a_prefixed_string_is_masked_inside_its_quotes() {
         (r#"password = f\""#, r#"\""#),
         (r#"password: str = b\""#, r#"\""#),
         (r#"{"new":"API_TOKEN = f\""#, r#"\""}"#),
+        // The quote before the name is escaped differently, or does not
+        // stand right before it.
+        (r#"x = \\\"password=f\""#, r#"\" tail"#),
+        (r#"{\"password\": f\""#, r#"\"}"#),
+        // A bare quote there does not turn a bare quote of the value around.
+        (r#"run "password=f""#, r#"" tail"#),
     ] {
         assert_masks(before, &secret, after, "named_value");
+    }
+}
+
+#[test]
+fn an_escaped_quote_that_closes_the_string_around_a_name_opens_no_value() {
+    for (before, after) in [
+        (r#"{"cmd":"echo \"password="#, r#"" && ls -l /x y"}"#),
+        (r#"{"cmd":"echo \"--password "#, r#"" && ls -l /x y"}"#),
+        (r#"{"cmd":"echo \"password: str = "#, r#"" && ls -l /x y"}"#),
+        (r#"{"cmd":"echo \"password=bearer "#, r#"" && ls -l /x y"}"#),
+    ] {
+        assert_masks(before, r"fur\", after, "named_value");
     }
 }
 
