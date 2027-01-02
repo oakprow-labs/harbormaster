@@ -24,6 +24,15 @@ pub const SILENCE: Duration = Duration::from_secs(60);
 /// The file has another name until it is whole, on disk and checked, so a file called
 /// `file` is a good backup wherever this stops.
 pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
+    backup_publishing(addr, file, publish).await
+}
+
+/// [`backup`], with the step that gives the file its name, so that a test can make it fail.
+async fn backup_publishing(
+    addr: &str,
+    file: &Path,
+    publish: impl FnOnce(&Path, &Path) -> Result<(), Failure>,
+) -> Result<(), Failure> {
     if file.symlink_metadata().is_ok() {
         return Err(exists(file));
     }
@@ -36,19 +45,20 @@ pub async fn backup(addr: &str, file: &Path) -> Result<(), Failure> {
         ),
         _ => cannot_write(&partial, &e),
     })?;
-    let result: Result<_, Failure> = async {
+    let checked: Result<_, Failure> = async {
         fetch(addr, &mut out, &partial).await?;
         out.sync_all().map_err(|e| cannot_write(&partial, &e))?;
-        let board = check(&partial)?;
-        publish(&partial, file)?;
-        Ok(board)
+        check(&partial)
     }
     .await;
     drop(out);
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    let board = result?.snapshot;
+    let board = checked
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&partial);
+        })?
+        .snapshot;
+    // `publish` removes the partial itself. After it, the name may belong to another backup.
+    publish(&partial, file)?;
     say(&format!("backed up {} to {}", size(&board), file.display()));
     Ok(())
 }
@@ -421,8 +431,16 @@ fn publish(partial: &Path, file: &Path) -> Result<(), Failure> {
         Ok(()) => {
             let _ = fs::remove_file(partial);
         }
-        Err(_) if file.symlink_metadata().is_ok() => return Err(exists(file)),
-        Err(_) => fs::rename(partial, file).map_err(|e| cannot_write(file, &e))?,
+        Err(_) if file.symlink_metadata().is_ok() => {
+            let _ = fs::remove_file(partial);
+            return Err(exists(file));
+        }
+        Err(_) => {
+            if let Err(e) = fs::rename(partial, file) {
+                let _ = fs::remove_file(partial);
+                return Err(cannot_write(file, &e).into());
+            }
+        }
     }
     #[cfg(unix)]
     {
