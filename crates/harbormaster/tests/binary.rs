@@ -265,6 +265,8 @@ while ($line = [Console]::In.ReadLine()) {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{path}{suffix}"));
         }
+        // The log of an MVCC board.
+        let _ = std::fs::remove_file(std::path::Path::new(path).with_extension("db-log"));
     }
 
     /// Removes a database also when the test fails. Declare it before the server, so that
@@ -413,6 +415,25 @@ while ($line = [Console]::In.ReadLine()) {
     }
 
     #[tokio::test]
+    async fn a_stop_checkpoints_an_mvcc_board() {
+        let path = Running::database("stop-mvcc");
+        let log = std::path::Path::new(&path).with_extension("db-log");
+        let log_size = || std::fs::metadata(&log).map_or(0, |m| m.len());
+        let command = Running::command(&format!("turso://{path}?mvcc"));
+        let mut running = Running::spawn(path, command).listening();
+        let (mut reader, mut writer) = running.connect().await;
+        let reply = insert(&mut reader, &mut writer, "n").await;
+        assert_eq!(reply, Some(json!({"ok": true})));
+        assert!(log_size() > 0, "nothing is left to checkpoint");
+
+        running.ask_to_stop();
+
+        running.assert_clean_exit().await;
+        assert_eq!(log_size(), 0);
+        running.remove();
+    }
+
+    #[tokio::test]
     async fn a_stop_sent_as_soon_as_it_listens_exits_cleanly() {
         let mut running = Running::start("at-once");
         running.ask_to_stop();
@@ -503,6 +524,36 @@ while True:
         drop((reader, writer));
 
         running.assert_clean_exit().await;
+        assert_eq!(wal_size(&running.path), 0);
+        running.remove();
+    }
+
+    /// docs/USAGE.md, "Run the server": a connection still busy after 10 seconds is abandoned,
+    /// and the server still checkpoints once and exits 0.
+    #[tokio::test]
+    async fn a_stop_that_gives_up_on_a_client_still_checkpoints() {
+        let mut running = Running::start("abandon");
+        let mut client = Client::connect(&running.addr);
+        let mut note = json!({"op":"insert_note","id":"","ts":1,"author":"a","kind":"k","body":"w".repeat(1_000_000)});
+        for i in 0..20 {
+            note["id"] = format!("n{i}").into();
+            assert_eq!(client.ask(&note.to_string()), json!({"ok": true}));
+        }
+        // A write that the log still holds, whatever Turso has checkpointed by itself.
+        note["id"] = "last".into();
+        note["body"] = "".into();
+        assert_eq!(client.ask(&note.to_string()), json!({"ok": true}));
+        assert!(wal_size(&running.path) > 0, "nothing is left to checkpoint");
+        // One reply that the socket buffers cannot take, so the server is still writing it.
+        let mut stuck = Client::connect(&running.addr);
+        writeln!(stuck.writer, r#"{{"op":"search_notes","keyword":"w"}}"#).unwrap();
+        stuck.reader.read_exact(&mut [0]).unwrap();
+
+        running.ask_to_stop();
+
+        let log = running.assert_clean_exit().await;
+        let abandoned = "connections still open after 10s, stopping anyway";
+        assert!(log.contains(abandoned), "{log}");
         assert_eq!(wal_size(&running.path), 0);
         running.remove();
     }
@@ -701,6 +752,50 @@ fn a_very_long_request_line_is_not_kept_in_memory() {
     let grown = peak_memory_kib(pid).saturating_sub(before);
     // Half of the 64 MiB that were sent.
     assert!(grown < 32 << 10, "the peak grew by {grown} KiB");
+}
+
+/// SECURITY.md counts memory far beyond the size of a request as in scope. The server reads
+/// the next request of a connection once it has written the reply, so a client that reads no
+/// reply has it hold about one.
+#[cfg(target_os = "linux")]
+#[test]
+fn replies_that_are_not_read_are_not_kept_in_memory() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster"))
+        .args(["turso://:memory:", "127.0.0.1:0"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let _guard = Server(child);
+    let line = listening_line(&mut stderr);
+    assert!(line.contains("listening"), "{line}");
+    let addr = line.trim().rsplit(' ').next().unwrap();
+    let mut client = Client::connect(addr);
+    let note = json!({"op":"insert_note","id":"n","ts":1,"author":"a","kind":"k","body":"w".repeat(100_000)});
+    assert_eq!(client.ask(&note.to_string()), json!({"ok": true}));
+    let get = r#"{"op":"get_note","id":"n"}"#;
+    let reply = client.ask(get);
+    assert_eq!(reply["note"]["body"].as_str().map(str::len), Some(100_000));
+
+    let before = peak_memory_kib(pid);
+    // 200 MB of replies, none of which is read.
+    let requests = format!("{get}\n").repeat(2000);
+    client.writer.write_all(requests.as_bytes()).unwrap();
+    let mut peak = before;
+    let mut risen = std::time::Instant::now();
+    // Until the server has stopped making replies.
+    while risen.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = peak_memory_kib(pid);
+        if now > peak {
+            (peak, risen) = (now, std::time::Instant::now());
+        }
+        let grown = peak - before;
+        assert!(grown < 64 << 10, "the peak grew by {grown} KiB");
+    }
+    let count = Client::connect(addr).ask(r#"{"op":"count_notes"}"#);
+    assert_eq!(count, json!({"count": 1}));
 }
 
 /// The commands under "Start the server" in docs/WINDOWS.md, with any free port and the
