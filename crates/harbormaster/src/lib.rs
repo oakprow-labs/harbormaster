@@ -5,6 +5,7 @@
 mod access;
 pub mod backup;
 mod hint;
+pub mod plan;
 mod queue;
 mod server;
 mod shown;
