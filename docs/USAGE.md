@@ -181,7 +181,7 @@ tasks made: 3, notes written: 0, items left unchanged: 12
   - an unticked item whose ID belongs to a task that somebody else made;
   - an item that depends on one that has no task to link to, and so everything behind it;
   - an item that the server refuses, for example for more than 100 dependencies.
-- A new item that depends on an unticked item whose task is `cancelled` is still made and linked, as the plan says, so its task waits. One line names both, and the command exits 1. A later run does not report it again; `remove_blocker` takes the link away.
+- A new item that depends on an item whose task is `cancelled`, and that is unticked, or ticked but not accepted by the reader, is still made and linked, as the plan says, so its task waits. One line names the new task and every such task, and the command exits 1. A later run does not report it again; `remove_blocker` takes the link away.
 - To settle a link that differs, send [`remove_blocker`](#a-task-that-waits-for-others) or change the plan. No request adds a link to a task that exists.
 - Problems from the reader go to stderr and make the command exit 1. An item the reader does not accept is skipped and the others are imported; if it accepts none, nothing is imported.
 - An import that was cut off is completed by running it again.
