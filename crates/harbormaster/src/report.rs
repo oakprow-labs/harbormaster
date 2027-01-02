@@ -56,4 +56,31 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn a_turso_place_shows_no_path_that_looks_like_a_url() {
+        for url in [
+            "turso://postgres://u:MADEUP@h/db",
+            "turso:///u:MADEUP@h",
+            "turso://u:MADEUP@h?mvcc",
+            "sqlite://u:MADEUP@h/db",
+            "sqlite://sqlite://u:MADEUP@h",
+        ] {
+            assert_eq!(
+                turso_place(url),
+                "in a file whose name looks like a database URL",
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_turso_place_shows_an_ordinary_path() {
+        for path in ["crew.db", "me@work/crew.db", r"C:\boards\crew.db"] {
+            let absolute = std::path::absolute(path).unwrap();
+            for url in [format!("turso://{path}"), format!("sqlite://{path}?mvcc")] {
+                assert_eq!(turso_place(&url), format!("in {}", absolute.display()));
+            }
+        }
+    }
 }

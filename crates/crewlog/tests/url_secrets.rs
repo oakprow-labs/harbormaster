@@ -1,6 +1,6 @@
 //! No error may show a part of a database URL that may be a password.
 
-use crewlog::{Error, PgStore, connect};
+use crewlog::{Error, PgStore, Store, TursoStore, connect};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 const STARTS: &str = "it starts with turso://, sqlite://, postgres:// or postgresql://";
@@ -214,4 +214,81 @@ async fn a_refused_lock_connection_names_nothing_from_the_url() {
     assert!(!said.to_ascii_lowercase().contains("madeup"), "{said}");
     assert!(said.contains("too many connections"), "{said}");
     assert!(said.contains("SQLSTATE 53300"), "{said}");
+}
+
+/// A password with a `/` that is not percent-encoded ends the host early, and the rest of it
+/// is read as the database. Runs only with `HARBORMASTER_TEST_PG_URL`.
+#[tokio::test]
+async fn the_place_of_a_board_names_no_part_of_a_misplaced_password() {
+    let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+        assert!(
+            std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+            "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+        );
+        eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+        return;
+    };
+    let honest = PgStore::open(&url).await.unwrap().location().await.unwrap();
+    assert!(honest.starts_with("database "), "{honest}");
+    assert!(honest.contains(" on "), "{honest}");
+
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    let pid = std::process::id();
+    let sep = if url.contains('?') { '&' } else { '?' };
+    for (name, query) in [
+        (format!("MADEUP_{pid}@h/db"), format!("dbname=MADEUP_{pid}@h/db")),
+        (
+            format!("MADEUP_{pid}@h"),
+            format!("dbname=MADEUP_{pid}%40h"),
+        ),
+        (format!("MADEUP_{pid}"), format!("dbname=MADEUP_{pid}&x@h")),
+        (
+            format!("password=MADEUP_{pid}"),
+            format!("dbname=password%3DMADEUP_{pid}"),
+        ),
+    ] {
+        let create = format!("CREATE DATABASE \"{name}\"");
+        sqlx::raw_sql(AssertSqlSafe(create))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        let store = PgStore::open(&format!("{url}{sep}{query}")).await;
+        let said = match &store {
+            Ok(store) => store.location().await,
+            Err(e) => panic!("{query}: {e}"),
+        };
+        drop(store);
+        let remove = format!("DROP DATABASE \"{name}\" WITH (FORCE)");
+        sqlx::raw_sql(AssertSqlSafe(remove))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        let said = said.unwrap();
+        assert!(!said.contains("MADEUP"), "{query}: {said}");
+        assert!(said.contains("is not named"), "{query}: {said}");
+    }
+}
+
+/// A file that was made without MVCC is refused by its path, which is not shown. `%40` stands
+/// for `@`, and a file name may hold it on every system.
+#[tokio::test]
+async fn a_refusal_to_switch_to_mvcc_does_not_show_a_path_that_looks_like_a_url() {
+    let name = format!("crewlog-secret-mvcc-{}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("u%40MADEUP");
+    let path = file.to_str().unwrap();
+    {
+        let store = TursoStore::open(path).await.unwrap();
+        store.migrate().await.unwrap();
+    }
+    let opened = connect(&format!("turso://{path}?mvcc")).await;
+    std::fs::remove_dir_all(&folder).unwrap();
+    let Err(e) = opened else {
+        panic!("{path} opened");
+    };
+    assert!(matches!(e, Error::Config(_)), "{e:?}");
+    let said = format!("{e} {e:?}");
+    assert!(!said.contains("MADEUP"), "{said}");
+    assert!(said.contains("its path looks like a database URL"), "{said}");
 }
