@@ -398,12 +398,31 @@ mod connections {
         drop(kept);
     }
 
+    /// Keeps the stopped clock from jumping ahead while the network is waited for, until
+    /// what is returned is dropped. A test that hangs lets it go in the end.
+    fn hold_the_clock() -> std::sync::mpsc::Sender<()> {
+        let (hold, held) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || held.recv_timeout(LONG));
+        hold
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_closes_gives_its_place_back_at_once() {
+        let _hold = hold_the_clock();
+        let addr = start(Limits {
+            connections: 1,
+            ..RELAXED
+        })
+        .await;
+        let begun = tokio::time::Instant::now();
+        assert_eq!(ask(addr, GET).await, page());
+        assert_eq!(ask(addr, GET).await, page());
+        assert_eq!(begun.elapsed(), ms(0));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_peer_that_never_closes_keeps_its_place_for_1_second_after_the_reply() {
-        // The clock must not jump ahead while the network is waited for. A test that
-        // hangs lets it go in the end.
-        let (_hold, held) = std::sync::mpsc::channel::<()>();
-        tokio::task::spawn_blocking(move || held.recv_timeout(LONG));
+        let _hold = hold_the_clock();
         let addr = start(Limits {
             connections: 1,
             ..RELAXED

@@ -220,6 +220,11 @@ mod sharing {
         let looking = look(&board);
         fake.arrived(1).await;
         let after = unix_now();
+        // A time taken after the read is now later than `after`. The tokio clock stands
+        // still while the thread sleeps.
+        while unix_now() <= after {
+            std::thread::sleep(MS * 10);
+        }
         advance(secs(3)).await;
         let snapshot = current(looking.await.unwrap());
 
