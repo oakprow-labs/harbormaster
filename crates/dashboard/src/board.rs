@@ -1,13 +1,14 @@
 //! The server's tasks, in one copy that everyone who looks at the page shares.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use harbormaster_client::{Error, Task};
+use harbormaster_client::{Error, NoteSummary, Task};
 use tokio::sync::Mutex;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::reads::Reads;
 
@@ -17,14 +18,39 @@ pub const MAX_AGE: Duration = Duration::from_secs(5);
 pub const CONNECT_TIME: Duration = Duration::from_secs(5);
 /// The time for a whole read, connecting and a second attempt included.
 pub const READ_TIME: Duration = Duration::from_secs(10);
-/// How much a read may bring, in bytes: 16 MiB.
+/// The most a read waits for the notes, so that the tasks are not held back for them.
+pub const NOTES_TIME: Duration = Duration::from_secs(2);
+/// How much each reply of a read may bring, in bytes: 16 MiB.
 pub const MAX_READ: usize = 16 * 1024 * 1024;
+
+/// How many of the newest notes a read asks for, the most that the server gives.
+pub const NEWEST_NOTES: u8 = 200;
+
+/// The last note on a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskNote {
+    /// The start of its body.
+    pub text: String,
+    pub author: String,
+    /// Unix seconds by the server's clock. `None` if the server did not keep it.
+    pub received_at: Option<i64>,
+}
+
+/// What the newest notes of the board say about its tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastNotes {
+    pub by_task: HashMap<String, TaskNote>,
+    /// Whether these were all notes. If not, a task without one here can have an older one.
+    pub all: bool,
+}
 
 /// The tasks of one whole read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// In order of id.
     pub tasks: Vec<Task>,
+    /// `None` if the server did not give its notes.
+    pub last_notes: Option<LastNotes>,
     /// Unix seconds by this machine's clock, taken before the read.
     pub now: i64,
     /// The same moment, to tell how old the copy is even if that clock is set.
@@ -113,7 +139,7 @@ impl Board {
         let kept = state.kept.take();
         let view = match self.read(kept).await {
             Ok((connection, snapshot)) => {
-                state.kept = Some(connection);
+                state.kept = connection.is_usable().then_some(connection);
                 View::Current(Arc::new(snapshot))
             }
             Err(trouble) => View::Failed {
@@ -132,10 +158,20 @@ impl Board {
 
     async fn read(&self, kept: Option<Reads>) -> Result<(Reads, Snapshot), Trouble> {
         let (now, began) = (unix_now(), Instant::now());
-        let (connection, tasks) = timeout(READ_TIME, self.list_tasks(kept))
+        let end = began + READ_TIME;
+        let (mut connection, tasks) = timeout_at(end, self.list_tasks(kept))
             .await
             .unwrap_or(Err(Trouble::Slow))?;
-        let snapshot = Snapshot { tasks, now, began };
+        // The tasks are worth showing without the notes.
+        let notes_end = end.min(Instant::now() + NOTES_TIME);
+        let newest = connection.list_recent_notes(NEWEST_NOTES.into());
+        let newest = timeout_at(notes_end, newest).await;
+        let snapshot = Snapshot {
+            tasks,
+            last_notes: newest.ok().and_then(Result::ok).map(last_notes),
+            now,
+            began,
+        };
         Ok((connection, snapshot))
     }
 
@@ -155,6 +191,22 @@ impl Board {
         let tasks = connection.list_tasks().await.map_err(trouble)?;
         Ok((connection, tasks))
     }
+}
+
+/// `newest` has the newest note first.
+fn last_notes(newest: Vec<NoteSummary>) -> LastNotes {
+    let all = newest.len() < usize::from(NEWEST_NOTES);
+    let mut by_task = HashMap::new();
+    for note in newest {
+        if let Some(task) = note.task {
+            by_task.entry(task).or_insert(TaskNote {
+                text: note.body_start,
+                author: note.author,
+                received_at: note.received_at,
+            });
+        }
+    }
+    LastNotes { by_task, all }
 }
 
 fn trouble(error: Error) -> Trouble {
