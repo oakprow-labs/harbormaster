@@ -90,6 +90,7 @@ fn known_key_prefixes_are_masked() {
         ["np", "m_"],
         ["py", "pi-"],
         ["h", "f_"],
+        ["shp", "at_"],
     ];
     for prefix in prefixes {
         let key = prefix.concat() + &made_up(36);
@@ -284,6 +285,7 @@ fn a_scheme_word_on_its_own_is_not_followed() {
         );
     }
     assert_masks("API_TOKEN: token ", &made_up(14), "", "named_value");
+    assert_masks("API_TOKEN: token\t", &made_up(14), "", "named_value");
 }
 
 #[test]
@@ -332,11 +334,68 @@ fn typed_declarations_and_strict_comparisons_hide_the_value() {
         "token: String = \"",
         "password: str = '",
         "password === \"",
+        "password == \"",
     ] {
         assert_masks(before, &secret, &before[before.len() - 1..], "named_value");
     }
     let kept = masked(&format!("token: {secret} = x"));
     assert_eq!(kept.text, format!("token: {GONE} = x"));
+}
+
+#[test]
+fn a_typed_declaration_hides_its_value_however_it_is_spaced() {
+    let secret = made_up(14);
+    for before in [
+        "password: str=\"",
+        "password:str='",
+        "password: str= \"",
+        "password: str =\"",
+        "password: &str=\"",
+        "const password:string='",
+        "let password: String=\"",
+        "password: str=rb\"",
+        "password: string==\"",
+        "password: string === '",
+        "password: str = \\\n    \"",
+        "password: str=\\\r\n\"",
+        "password: str \\\n= \"",
+    ] {
+        let quote = &before[before.len() - 1..];
+        assert_masks(before, &secret, quote, "named_value");
+        assert_masks(before, "two words", quote, "named_value");
+    }
+    assert_masks("password: str= ", &secret, "", "named_value");
+    assert_keeps("password: str=\"\"");
+}
+
+#[test]
+fn a_scheme_word_after_a_type_is_followed() {
+    let secret = made_up(14);
+    for before in [
+        "token: str= bearer ",
+        "password: String = Basic ",
+        "token: str == Bearer ",
+        "api_key: &str= token ",
+        "secret: string === \\\n bearer\t",
+    ] {
+        assert_masks(before, &secret, "", "named_value");
+    }
+    // One on its own is kept, with or without a blank.
+    for text in [r#"token: str = "bearer""#, "token: str= basic"] {
+        assert_keeps(text);
+    }
+}
+
+#[test]
+fn a_value_that_only_starts_like_a_type_is_masked_whole() {
+    for value in ["str=q7Rz", "str=12345678", "strq7Rz=q7Rz"] {
+        assert_masks("token: ", value, "", "named_value");
+        assert_masks("token: \"", value, "\"", "named_value");
+    }
+    assert_masks("token: \"", "str=", "\"", "named_value");
+    for value in ["hunter", "strong"] {
+        assert_masks("token: ", value, " = x", "named_value");
+    }
 }
 
 #[test]
@@ -395,6 +454,14 @@ fn a_password_with_a_colon_or_after_escaped_slashes_is_masked() {
         "url_password",
     );
     assert_keeps(r"https:\/\/host.example:8080\/a@b");
+}
+
+#[test]
+fn an_address_ends_before_an_at_sign_that_is_not_its_own() {
+    for end in [' ', '\t', '?', '#', '"', '\'', '<', '>'] {
+        assert_keeps(&format!("https://host.example:8080{end}me@example.com"));
+    }
+    assert_keeps("https://me:@host.example");
 }
 
 #[test]
@@ -465,6 +532,91 @@ fn a_prefixed_string_is_masked_inside_its_quotes() {
         assert_masks(before, &secret, &before[before.len() - 1..], "named_value");
     }
     assert_masks("password = r#\"", &secret, "\"#", "named_value");
+    assert_masks("password = r##\"", &secret, "\"##", "named_value");
+    // Escaped quotes, as in source code inside another string.
+    let secret = format!("{} {}", made_up(8), made_up(8));
+    for (before, after) in [
+        (r#"password = f\""#, r#"\""#),
+        (r#"password: str = b\""#, r#"\""#),
+        (r#"{"new":"API_TOKEN = f\""#, r#"\""}"#),
+        (r#"password = f\\\""#, r#"\\\" tail"#),
+        // The quote before the name is escaped differently, or does not
+        // stand right before it.
+        (r#"x = \\\"password=f\""#, r#"\" tail"#),
+        (r#"{\"password\": f\""#, r#"\"}"#),
+        // A bare quote there does not turn a bare quote of the value around.
+        (r#"run "password=f""#, r#"" tail"#),
+    ] {
+        assert_masks(before, &secret, after, "named_value");
+    }
+}
+
+#[test]
+fn an_escaped_quote_that_closes_the_string_around_a_name_opens_no_value() {
+    for (before, after) in [
+        (r#"{"cmd":"echo \"password="#, r#"" && ls -l /x y"}"#),
+        (r#"{"cmd":"echo \"--password "#, r#"" && ls -l /x y"}"#),
+        (r#"{"cmd":"echo \"password: str = "#, r#"" && ls -l /x y"}"#),
+        (r#"{"cmd":"echo \"password=bearer "#, r#"" && ls -l /x y"}"#),
+    ] {
+        assert_masks(before, r"fur\", after, "named_value");
+    }
+}
+
+#[test]
+fn a_quote_or_type_that_may_end_a_string_hides_no_later_value() {
+    let secret = made_up(14);
+    let spaced = format!(" {secret}");
+    for (before, read, between, later, after) in [
+        (
+            r#"{"cmd":"psql \"host=h password=fur\""#,
+            " && run --password ",
+            r#"\""#,
+            &secret,
+            r#"\" now"}"#,
+        ),
+        (
+            r#"{"cmd":"sh -c \"deploy --env a --token $@\""#,
+            " && PASSWORD=",
+            r#"\""#,
+            &secret,
+            r#"\" ./run"}"#,
+        ),
+        (r#"--token rb\""#, "--password=", r#"\""#, &secret, ""),
+        (r#"--token rb\""#, "password: str = ", r#"\""#, &secret, ""),
+        (
+            r#"echo "token: str=""#,
+            " && run --password ",
+            r#"""#,
+            &secret,
+            r#"" now"#,
+        ),
+        (
+            r#"echo \"token: str=\""#,
+            " && run --password ",
+            r#"\""#,
+            &secret,
+            r#"\" now"#,
+        ),
+        (
+            r#"token: str = bearer ""#,
+            "--password ",
+            r#"""#,
+            &spaced,
+            "",
+        ),
+    ] {
+        for (start, end) in [("", ""), ("one\n", "\ntwo")] {
+            let kept = masked(&format!(
+                "{start}{before}{read}{between}{later}{after}{end}"
+            ));
+            let shown = format!("{start}{before}{GONE}{between}{GONE}{after}{end}");
+            assert_eq!(kept.text, shown);
+            let mark = json!({"redactions":
+                [{"strategy": "masked", "reason": "secret", "code": "named_value", "count": 2}]});
+            assert_eq!(kept.mark, Some(json!(mark)), "{before}");
+        }
+    }
 }
 
 #[test]
@@ -531,6 +683,7 @@ fn hostile_text_takes_time_in_line_with_its_length() {
         "bearer ",
         "bearer.",
         "token=\\\n",
+        "token:str=\\\n",
         "--token \\\n",
         "token=rb",
         "Bearer a.",
