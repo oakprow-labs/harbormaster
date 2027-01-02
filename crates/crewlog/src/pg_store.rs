@@ -1359,3 +1359,47 @@ impl Store for PgStore {
         read_all(query.bind(limit), &self.pool, summary).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without the index it would read every note of the board.
+    #[tokio::test]
+    async fn the_last_notes_are_found_in_the_index() {
+        let Ok(url) = std::env::var("HARBORMASTER_TEST_PG_URL") else {
+            assert!(
+                std::env::var("HARBORMASTER_REQUIRE_PG").is_err(),
+                "HARBORMASTER_REQUIRE_PG is set but HARBORMASTER_TEST_PG_URL is not"
+            );
+            eprintln!("skipping: HARBORMASTER_TEST_PG_URL is not set");
+            return;
+        };
+        let schema = format!("last_notes_plan_{}", std::process::id());
+        let s = PgStore::open_in_schema(&url, &schema).await.unwrap();
+        s.migrate().await.unwrap();
+        for sql in [
+            "INSERT INTO tasks (id, title, state, version)
+             SELECT 't' || i, 'x', 'open', 0 FROM generate_series(0, 9) i",
+            "INSERT INTO notes (id, ts, author, kind, body, task)
+             SELECT 'n' || i, i, 'ann', 'k', repeat('b', 1000), 't' || i % 10
+             FROM generate_series(1, 5000) i",
+            "ANALYZE tasks, notes",
+        ] {
+            sqlx::query(sql).execute(&s.pool).await.unwrap();
+        }
+        let sql = AssertSqlSafe(format!("EXPLAIN {}", last_notes_sql()));
+        let plan: Vec<String> = sqlx::query_scalar(sql).fetch_all(&s.pool).await.unwrap();
+        let plan = plan.join("\n");
+        let drop = AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE"));
+        sqlx::query(drop).execute(&s.pool).await.unwrap();
+        assert!(plan.contains("using notes_last_by_task on notes"), "{plan}");
+        assert!(!plan.contains("Seq Scan on notes"), "{plan}");
+        // The index gives the order, so only entries of one second with the same start of
+        // their ids are sorted by the whole id.
+        let (_, below) = plan.split_once("->  Limit").expect("a Limit in the plan");
+        assert!(!below.contains("->  Sort "), "{plan}");
+        let presorted = below.lines().find(|l| l.contains("Presorted Key:"));
+        assert!(presorted.is_none_or(|l| l.contains("l.id, 256")), "{plan}");
+    }
+}

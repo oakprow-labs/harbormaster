@@ -1,6 +1,7 @@
 //! What a call takes does not grow with the tasks that have ended, and the answers stay the
 //! same (ADR 0151). Each test runs on every database in `place`.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -320,17 +321,18 @@ async fn the_repos_agree_with_the_tasks_however_they_end_and_come_back() {
     }
 }
 
-async fn has_the_index(place: &Place) -> bool {
+async fn has_index(place: &Place, name: &str) -> bool {
     let sql = match place {
         Place::Turso { .. } => "SELECT name FROM sqlite_schema WHERE type = 'index'",
         Place::Postgres { .. } => {
             "SELECT indexname::text FROM pg_indexes WHERE schemaname = current_schema()"
         }
     };
-    texts(place, sql)
-        .await
-        .iter()
-        .any(|n| n == "tasks_unfinished")
+    texts(place, sql).await.iter().any(|n| n == name)
+}
+
+async fn has_the_index(place: &Place) -> bool {
+    has_index(place, "tasks_unfinished").await
 }
 
 /// An earlier build of this version left the same number and no index.
@@ -348,6 +350,37 @@ async fn migrate_adds_the_index_to_a_database_that_has_the_number_and_not_the_in
         let s = place.store().await;
         assert!(has_the_index(&place).await, "{}", place.name());
         assert_eq!(s.snapshot().await.unwrap(), before);
+        assert_eq!(columns(&place).await, columns_before);
+        let number = texts(&place, "SELECT CAST(version AS TEXT) FROM schema_version").await;
+        assert_eq!(number, [SCHEMA_NUMBER.to_string()]);
+        s.migrate().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn migrate_adds_the_notes_index_to_a_database_that_has_the_number_and_not_the_index() {
+    for place in Place::all("no_notes_index") {
+        let s = place.store().await;
+        assert!(
+            has_index(&place, "notes_last_by_task").await,
+            "{}: a new one",
+            place.name()
+        );
+        s.insert_task("t", "x", 0).await.unwrap();
+        let n = crewlog::Note::new("n", 1, "ann", "k", "x");
+        s.insert_note_on_task(&n, "t", 1).await.unwrap();
+        let before = s.list_last_notes().await.unwrap();
+        let columns_before = columns(&place).await;
+        place.sql(&["DROP INDEX notes_last_by_task".into()]).await;
+        drop(s);
+
+        let s = place.store().await;
+        assert!(
+            has_index(&place, "notes_last_by_task").await,
+            "{}",
+            place.name()
+        );
+        assert_eq!(s.list_last_notes().await.unwrap(), before);
         assert_eq!(columns(&place).await, columns_before);
         let number = texts(&place, "SELECT CAST(version AS TEXT) FROM schema_version").await;
         assert_eq!(number, [SCHEMA_NUMBER.to_string()]);
@@ -405,4 +438,97 @@ async fn the_newest_notes_take_no_longer_than_a_search_of_every_note() {
         drop_schema(&place).await;
     }
     assert!(slow.is_empty(), "{slow:#?}");
+}
+
+/// Letters and digits that no index can make shorter, and `n` picks which.
+fn long_id(mut n: u32) -> String {
+    let mut next = || {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        char::from_digit((n >> 24) % 36, 36).unwrap()
+    };
+    (0..2_600).map(|_| next()).collect()
+}
+
+/// An older build took a longer id than a new one may have, and what is stored stays
+/// (ADR 0060). Two such ids are too long for one entry of an index on Postgres.
+#[tokio::test]
+async fn migrate_and_the_last_notes_take_old_ids_that_are_too_long_for_one_entry() {
+    for place in Place::all("long_ids") {
+        let s = place.store().await;
+        let insert = |table: &str, id: &str, rest: &str| match table {
+            "tasks" => format!(
+                "INSERT INTO tasks (id, title, state, version) VALUES ('{id}', 'x', 'open', 0)"
+            ),
+            _ => format!(
+                "INSERT INTO notes (id, ts, author, kind, body, task)
+                 VALUES ('{id}', 5, 'ann', 'k', 'b', '{rest}')"
+            ),
+        };
+        // They differ only at the end, and so do the notes, which are of one second.
+        let [t1, t2] = ["1", "2"].map(|end| long_id(1) + end);
+        let [low, high] = ["B", "a"].map(|end| long_id(2) + end);
+        let other = long_id(3);
+        place
+            .sql(&[
+                "DROP INDEX notes_last_by_task".into(),
+                insert("tasks", &t1, ""),
+                insert("tasks", &t2, ""),
+                insert("notes", &low, &t1),
+                insert("notes", &high, &t1),
+                insert("notes", &other, &t2),
+            ])
+            .await;
+        s.migrate().await.unwrap();
+        assert!(
+            has_index(&place, "notes_last_by_task").await,
+            "{}",
+            place.name()
+        );
+        let got = s.list_last_notes().await.unwrap();
+        let mut expected = [(&high, &t1), (&other, &t2)];
+        expected.sort_unstable_by(|a, b| b.cmp(a));
+        let got: Vec<_> = got
+            .iter()
+            .map(|n| (&n.id, n.task.as_ref().unwrap()))
+            .collect();
+        assert_eq!(got, expected, "{}", place.name());
+        drop_schema(&place).await;
+    }
+}
+
+/// Whoever asks while notes are written gets one note of the task, and never an older one
+/// than before.
+#[tokio::test]
+async fn two_callers_get_the_last_note_while_notes_are_written() {
+    const WRITTEN: i64 = 30;
+    for place in Place::all("last_at_once") {
+        let s = place.store().await;
+        s.insert_task("t", "x", 0).await.unwrap();
+        let all_written = Cell::new(false);
+        let write = async {
+            for ts in 1..=WRITTEN {
+                let note = crewlog::Note::new(format!("n{ts}"), ts, "ann", "k", "b");
+                s.insert_note_on_task(&note, "t", ts).await.unwrap();
+            }
+            all_written.set(true);
+        };
+        let read = async || {
+            let mut last = 0;
+            loop {
+                let asked_after_the_last = all_written.get();
+                let got = s.list_last_notes().await.unwrap();
+                assert!(got.len() <= 1, "{}: {got:?}", place.name());
+                let ts = got.first().map_or(0, |n| n.ts);
+                assert!(ts >= last, "{}: {last}, then {ts}", place.name());
+                last = ts;
+                if asked_after_the_last {
+                    assert_eq!(last, WRITTEN, "{}: the last note is missing", place.name());
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::join!(write, read(), read());
+        drop_schema(&place).await;
+    }
 }

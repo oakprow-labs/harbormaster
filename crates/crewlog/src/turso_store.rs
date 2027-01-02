@@ -1754,6 +1754,33 @@ mod tests {
         });
     }
 
+    /// It reads the whole body of every last note, so it shares the threads of the searches.
+    #[test]
+    fn the_last_notes_do_not_keep_a_thread_of_the_lists() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("last").await {
+                s.insert_task("t", "work", 0).await.unwrap();
+                let note = Note::new("last", 0, "ann", "k", "b");
+                s.insert_note_on_task(&note, "t", 0).await.unwrap();
+                let _lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
+                assert_eq!(s.list_last_notes().await.unwrap().len(), 1);
+            }
+        });
+    }
+
+    /// Without the index it would read every note for each task, and a sorter would hold
+    /// the whole body of every last note.
+    #[tokio::test]
+    async fn the_last_notes_are_found_in_the_index_and_not_sorted_with_their_bodies() {
+        for (_folder, s) in stores("last-plan").await {
+            let sql = format!("EXPLAIN QUERY PLAN {LAST_NOTES}");
+            let plan = s.rows(&sql, vec![], |row| text(row.get_value(3)?));
+            let plan = plan.await.unwrap().join("\n");
+            assert!(plan.contains("INDEX notes_last_by_task (task=?)"), "{plan}");
+            assert!(!plan.contains("ORDER BY"), "{plan}");
+        }
+    }
+
     #[test]
     fn searches_and_lists_do_not_wait_for_each_other() {
         within_a_minute(async || {
