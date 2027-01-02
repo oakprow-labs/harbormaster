@@ -213,6 +213,62 @@ async fn a_recent_note_says_when_the_server_got_it_not_when_it_was_written() {
 }
 
 #[tokio::test]
+async fn last_notes_are_the_last_of_each_task() {
+    let mut c = start().await;
+    for task in ["t1", "t2", "t3"] {
+        let made = c
+            .ask(json!({"op":"insert_task","id":task,"title":"x"}))
+            .await;
+        assert_eq!(made, json!({"ok": true}));
+    }
+    for (id, task, ts, body) in [
+        ("old", "t1", 1, "old"),
+        ("new", "t1", 2, "new"),
+        ("tie-a", "t2", 5, "a"),
+        ("tie-b", "t2", 5, "b"),
+    ] {
+        let insert = json!({"op":"insert_note_on_task","id":id,"ts":ts,
+            "author":"ann","kind":"k","body":body,"task":task});
+        assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    }
+    let loose = json!({"op":"insert_note","id":"loose","ts":99,
+        "author":"ann","kind":"k","body":"loose"});
+    assert_eq!(c.ask(loose).await, json!({"ok": true}));
+
+    let r = c.ask(json!({"op":"list_last_notes"})).await;
+    let notes = r["notes"].as_array().unwrap();
+    let ids: Vec<_> = notes.iter().map(|n| n["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["tie-b", "new"]);
+    assert_eq!(notes[0]["task"], "t2");
+    assert_eq!(notes[0]["body_start"], "b");
+    assert_eq!(notes[1]["task"], "t1");
+    assert_eq!(notes[1]["body_start"], "new");
+
+    let bad = c.ask(json!({"op":"list_last_notes","extra":true})).await;
+    let text = bad["error"].as_str().unwrap();
+    assert!(text.contains("unknown field `extra`"), "{bad}");
+}
+
+#[tokio::test]
+async fn last_notes_are_not_cut_at_the_limit_of_the_recent_notes() {
+    let mut c = start().await;
+    for i in 0..201 {
+        let task = format!("t{i:03}");
+        let made = c
+            .ask(json!({"op":"insert_task","id":task,"title":"x"}))
+            .await;
+        assert_eq!(made, json!({"ok": true}));
+        let insert = json!({"op":"insert_note_on_task","id":format!("n{i:03}"),"ts":i,
+            "author":"ann","kind":"k","body":"b","task":task});
+        assert_eq!(c.ask(insert).await, json!({"ok": true}));
+    }
+    let r = c.ask(json!({"op":"list_last_notes"})).await;
+    let notes = r["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 201);
+    assert_eq!(notes[200]["id"], "n000");
+}
+
+#[tokio::test]
 async fn recent_notes_break_ties_by_id_and_keep_negative_times() {
     let mut c = start().await;
     for (id, ts, author, kind) in [
