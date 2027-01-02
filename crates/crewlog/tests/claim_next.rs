@@ -797,26 +797,26 @@ async fn order_case(
     at: &str,
 ) {
     let s = place.store().await;
-    clear(place).await;
-    put_task(
-        place,
-        foreign_id,
-        "open",
-        None,
-        0,
-        None,
-        None,
-        Some(foreign_assignee),
-        foreign_updated,
-    )
-    .await;
-    for (id, assignee, updated) in [a, b] {
-        put_task(place, id, "open", None, 0, None, None, assignee, updated).await;
+    for repo in [None, Some("web")] {
+        clear(place).await;
+        put_task(
+            place,
+            foreign_id,
+            "open",
+            None,
+            0,
+            None,
+            repo,
+            Some(foreign_assignee),
+            foreign_updated,
+        )
+        .await;
+        for (id, assignee, updated) in [a, b] {
+            put_task(place, id, "open", None, 0, None, repo, assignee, updated).await;
+        }
+        let got = pick(&s, "ann", &only(repo), 100, 60).await.unwrap();
+        assert_eq!(got.task.id, expected, "{}: {at}, {repo:?}", place.name());
     }
-    let got = pick(&s, "ann", &NextFilter::default(), 100, 60)
-        .await
-        .unwrap();
-    assert_eq!(got.task.id, expected, "{}: {at}", place.name());
 }
 
 #[tokio::test]
@@ -837,19 +837,44 @@ async fn order_prefers_a_task_for_the_owner_over_an_older_task_for_anyone() {
 }
 
 #[tokio::test]
+async fn order_ranks_every_assignee_that_fits_the_owner_alike() {
+    for place in Place::all("order_fits") {
+        let s = place.store().await;
+        let cases = [
+            ((Some("pc"), 20), (None, 10)),
+            ((Some("pc"), 10), (Some("pc/alice"), 20)),
+            ((Some("pc/alice"), 10), (Some("pc"), 20)),
+        ];
+        for (z, a) in cases {
+            for repo in [None, Some("web")] {
+                clear(&place).await;
+                for (id, (assignee, updated)) in [("z", z), ("a", a)] {
+                    let updated = Some(updated);
+                    put_task(&place, id, "open", None, 0, None, repo, assignee, updated).await;
+                }
+                let got = pick(&s, "pc/alice", &only(repo), 100, 60).await.unwrap();
+                assert_eq!(got.task.id, "z", "{}: {z:?} {a:?} {repo:?}", place.name());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn order_puts_null_updated_at_before_a_date() {
     for place in Place::all("order_null") {
-        order_case(
-            &place,
-            "A",
-            "other",
-            None,
-            ("z", None, None),
-            ("a", None, Some(10)),
-            "z",
-            "NULL before a date",
-        )
-        .await;
+        for date in [10, 0, -1, i64::MIN + 1] {
+            order_case(
+                &place,
+                "A",
+                "other",
+                None,
+                ("z", None, None),
+                ("a", None, Some(date)),
+                "z",
+                &format!("NULL before the date {date}"),
+            )
+            .await;
+        }
     }
 }
 
@@ -873,17 +898,20 @@ async fn order_prefers_the_older_updated_at_even_with_a_higher_id() {
 #[tokio::test]
 async fn order_uses_the_bytes_of_the_id_when_updated_at_is_the_same() {
     for place in Place::all("order_id") {
-        order_case(
-            &place,
-            "A",
-            "other",
-            None,
-            ("B", None, Some(10)),
-            ("a", None, Some(10)),
-            "B",
-            "bytes of the id",
-        )
-        .await;
+        let (upper, lower) = (("B", None, Some(10)), ("a", None, Some(10)));
+        for (first, second) in [(upper, lower), (lower, upper)] {
+            order_case(
+                &place,
+                "A",
+                "other",
+                None,
+                first,
+                second,
+                "B",
+                "bytes of the id",
+            )
+            .await;
+        }
     }
 }
 
@@ -1281,6 +1309,165 @@ async fn bad_arguments_are_refused_before_a_read_even_on_an_empty_board() {
             .await
             .unwrap();
         assert!(ok.is_none());
+
+        place
+            .sql(&["ALTER TABLE tasks RENAME TO tasks_gone".into()])
+            .await;
+        let read = s
+            .claim_next_task("ann", &NextFilter::default(), 100, 60)
+            .await;
+        assert!(
+            matches!(read, Err(Error::Backend(_))),
+            "{}: {read:?}",
+            place.name()
+        );
+        for (owner, filter, ttl) in [
+            ("bad\0owner", NextFilter::default(), 60),
+            ("ann", NextFilter::default(), MAX_LEASE_SECS + 1),
+            ("ann", only(Some("has space")), 60),
+        ] {
+            let got = s.claim_next_task(owner, &filter, 100, ttl).await;
+            assert!(
+                matches!(got, Err(Error::Config(_) | Error::Refused { .. })),
+                "{}: {got:?}",
+                place.name()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_repo_filter_takes_no_character_as_a_pattern() {
+    for place in Place::all("repo_pattern") {
+        let s = place.store().await;
+        for (asked, other) in [
+            ("my_repo", "myXrepo"),
+            ("a%", "abc"),
+            ("a%b", "axxb"),
+            ("web", "Web"),
+        ] {
+            clear(&place).await;
+            put_task(&place, "a", "open", None, 0, None, Some(other), None, None).await;
+            let got = pick(&s, "ann", &only(Some(asked)), 100, 60).await;
+            assert!(got.is_none(), "{}: {asked} gave {other}", place.name());
+            put_task(&place, "b", "open", None, 0, None, Some(asked), None, None).await;
+            let got = pick(&s, "ann", &only(Some(asked)), 100, 60).await;
+            assert_eq!(got.unwrap().task.id, "b", "{}: {asked}", place.name());
+        }
+    }
+}
+
+/// Makes the next `losses` updates of a task change nothing, as when another store wins
+/// each time between the pick and the claim.
+async fn lose_claims(place: &Place, losses: u32) {
+    let statements = match place {
+        Place::Turso { .. } => vec![
+            "CREATE TABLE lost (n INTEGER)".into(),
+            format!(
+                "CREATE TRIGGER lose_claims BEFORE UPDATE ON tasks
+                 WHEN (SELECT COUNT(*) FROM lost) < {losses} BEGIN
+                   INSERT INTO lost VALUES (1);
+                   SELECT RAISE(IGNORE);
+                 END"
+            ),
+        ],
+        Place::Postgres { .. } => vec![
+            "CREATE SEQUENCE lost".into(),
+            format!(
+                "CREATE FUNCTION lose_claims() RETURNS trigger AS $$
+                 BEGIN
+                   IF nextval('lost') <= {losses} THEN RETURN NULL; END IF;
+                   RETURN NEW;
+                 END;
+                 $$ LANGUAGE plpgsql"
+            ),
+            "CREATE TRIGGER lose_claims BEFORE UPDATE ON tasks
+             FOR EACH ROW EXECUTE FUNCTION lose_claims()"
+                .into(),
+        ],
+    };
+    place.sql(&statements).await;
+}
+
+#[tokio::test]
+async fn the_sixteenth_pick_can_win_and_there_is_no_seventeenth() {
+    for (losses, ended) in [(15, false), (16, false), (15, true), (16, true)] {
+        for place in Place::all(&format!("picks_{losses}_{ended}")) {
+            let s = place.store().await;
+            let (state, owner, lease) = if ended {
+                ("claimed", Some("old"), Some(100))
+            } else {
+                ("open", None, None)
+            };
+            put_task(&place, "t", state, owner, 1, lease, None, None, None).await;
+            lose_claims(&place, losses).await;
+            let got = s
+                .claim_next_task("ann", &NextFilter::default(), 100, 60)
+                .await;
+            let stored = s.get_task("t").await.unwrap().unwrap();
+            let at = format!("{}: {losses} lost, ended {ended}", place.name());
+            if losses == 15 {
+                assert_eq!(got.unwrap().unwrap().task.id, "t", "{at}");
+                assert_eq!(stored.version, 2, "{at}");
+            } else {
+                assert!(
+                    matches!(got, Err(Error::Busy { attempts: 16 })),
+                    "{at}: {got:?}"
+                );
+                assert_eq!(stored.version, 1, "{at}");
+                assert_eq!(stored.owner.as_deref(), owner, "{at}");
+                assert!(s.list_failures().await.unwrap().is_empty(), "{at}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_takeover_that_another_caller_won_picks_again() {
+    for place in Place::all("lost_takeover") {
+        let s = place.store().await;
+        let old = Some("old");
+        put_task(
+            &place,
+            "t",
+            "claimed",
+            old,
+            1,
+            Some(100),
+            None,
+            None,
+            Some(1),
+        )
+        .await;
+        put_task(&place, "u", "open", None, 0, None, None, None, Some(2)).await;
+        let statements = match &place {
+            Place::Turso { .. } => vec![
+                "CREATE TRIGGER lose_takeover BEFORE UPDATE ON tasks
+                 WHEN NEW.id = 't' AND NEW.owner = 'ann' BEGIN
+                   UPDATE tasks SET lease_until = 1000 WHERE id = 't';
+                   SELECT RAISE(IGNORE);
+                 END"
+                .into(),
+            ],
+            Place::Postgres { .. } => vec![
+                "CREATE FUNCTION lose_takeover() RETURNS trigger AS $$
+                 BEGIN
+                   UPDATE tasks SET lease_until = 1000 WHERE id = 't';
+                   RETURN NULL;
+                 END;
+                 $$ LANGUAGE plpgsql"
+                    .into(),
+                "CREATE TRIGGER lose_takeover BEFORE UPDATE ON tasks
+                 FOR EACH ROW WHEN (NEW.id = 't' AND NEW.owner = 'ann')
+                 EXECUTE FUNCTION lose_takeover()"
+                    .into(),
+            ],
+        };
+        place.sql(&statements).await;
+        let got = pick(&s, "ann", &NextFilter::default(), 100, 60).await;
+        let got = got.expect("u is ready");
+        assert_eq!(got.task.id, "u", "{}", place.name());
+        assert!(!got.taken_over, "{}", place.name());
     }
 }
 

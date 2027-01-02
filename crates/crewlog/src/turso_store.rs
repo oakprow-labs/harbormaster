@@ -2542,6 +2542,40 @@ mod tests {
         }
     }
 
+    /// Without the index a pick would read every ended task each time.
+    #[tokio::test]
+    async fn a_pick_reads_the_unfinished_tasks_by_their_index() {
+        for (_folder, s) in stores("pick-plan").await {
+            for (repo, selects) in [(None, 2), (Some("web"), 1)] {
+                let sql = format!("EXPLAIN QUERY PLAN {}", next_pick_sql(repo));
+                let mut params = vec![Value::Text("ann".into()), Value::Integer(0)];
+                params.extend(repo.map(|r| Value::Text(r.into())));
+                let plan = s.rows(&sql, params, |row| text(row.get_value(3)?));
+                let plan = plan.await.unwrap().join("\n");
+                let search = "SEARCH tasks USING INDEX tasks_unfinished ";
+                assert_eq!(plan.matches(search).count(), selects, "{repo:?}: {plan}");
+            }
+        }
+    }
+
+    /// A pick grows with the board, so it must not read on the thread of its caller.
+    #[test]
+    fn a_pick_waits_for_a_thread_of_the_lists() {
+        within_a_minute(async || {
+            for (_folder, s) in stores("pick-kind").await {
+                let filter = NextFilter::default();
+                let searches = begin((0..100).map(|_| endless(&s, &s.searches))).await;
+                assert!(s.pick_next_task("ann", &filter, 0).await.unwrap().is_none());
+                drop(searches);
+
+                let _lists = begin((0..100).map(|_| endless(&s, &s.lists))).await;
+                let pick = s.pick_next_task("ann", &filter, 0);
+                let waited = tokio::time::timeout(Duration::from_millis(500), pick).await;
+                assert!(waited.is_err());
+            }
+        });
+    }
+
     /// The plain lists of failure memory use the threads of the lists. The newest failures
     /// and the lessons of a repo go through every row, so they use those of the searches. One
     /// on the wrong threads never ends here.

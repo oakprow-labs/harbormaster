@@ -189,6 +189,17 @@ async fn claim_next_task_answers_both_shapes_and_accepts_missing_or_null_fields(
     let r = c.ask(json!({"op":"get_task","id":"t5"})).await;
     assert_eq!(r["task"]["state"], "open", "{r}");
 
+    // The brief is in the reply, so there is no `shows_brief` to send.
+    for shows_brief in [json!(true), json!(false), Value::Null] {
+        let r = c
+            .ask(json!({"op":"claim_next_task","owner":"ann","shows_brief":shows_brief}))
+            .await;
+        let text = r["error"].as_str().unwrap();
+        assert!(text.contains("unknown field `shows_brief`"), "{r}");
+        let r = c.ask(json!({"op":"get_task","id":"t5"})).await;
+        assert_eq!(r["task"]["state"], "open", "{r}");
+    }
+
     // A missing owner is refused, and nothing changes.
     let r = c.ask(json!({"op":"claim_next_task"})).await;
     let text = r["error"].as_str().unwrap();
