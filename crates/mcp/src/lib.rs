@@ -190,7 +190,8 @@ fn only_args(args: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !fits(k)) {
         None => Ok(()),
         Some(k) => Err(format!(
-            "unknown argument `{k}`; the arguments are {}",
+            "unknown argument `{}`; the arguments are {}",
+            shown_id(k),
             known.join(", ")
         )),
     }
@@ -605,7 +606,10 @@ impl McpServer {
             "tools/list" => json!({"tools": tool_defs()}),
             "tools/call" => self.call_tool(params).await?,
             m if m.starts_with("notifications/") => Value::Null,
-            m => return Err(RpcError::new(-32601, format!("method not found: {m}"))),
+            m => {
+                let message = format!("method not found: {}", shown_id(m));
+                return Err(RpcError::new(-32601, message));
+            }
         };
         if modern && let Some(o) = result.as_object_mut() {
             o.insert("resultType".into(), json!("complete"));
@@ -629,7 +633,10 @@ impl McpServer {
             Some(_) => return Err(RpcError::invalid_params("`arguments` must be an object")),
         };
         if !TOOL_NAMES.contains(&name) {
-            return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
+            return Err(RpcError::invalid_params(format!(
+                "unknown tool: {}",
+                shown_id(name)
+            )));
         }
         Ok(tool_result(self.run_limited(name, args).await))
     }
@@ -883,7 +890,7 @@ impl McpServer {
                     Err(e) => Err(fail(name, &e)),
                 }
             }
-            other => Err(format!("unknown tool: {other}")),
+            other => Err(format!("unknown tool: {}", shown_id(other))),
         }
     }
 
