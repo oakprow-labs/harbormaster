@@ -1022,6 +1022,28 @@ async fn an_error_reply_with_a_code_is_a_refusal_and_the_connection_stays_open()
 }
 
 #[tokio::test]
+async fn last_notes_are_sent_and_read() {
+    const REPLY: &str = r#"{"notes":[{"id":"n2","ts":20,"author":"ann","kind":"decision","task":"t1","received_at":21,"body_start":"newer","body_bytes":5}]}"#;
+    let (mut c, server) = scripted(vec![
+        (r#"{"op":"list_last_notes"}"#, REPLY),
+        (
+            r#"{"op":"list_last_notes"}"#,
+            r#"{"error":"bad request: unknown variant `list_last_notes`, expected one of `insert_note`, `insert_task` at line 1 column 18"}"#,
+        ),
+    ])
+    .await;
+    let got = c.list_last_notes().await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].id.as_str(), got[0].task.as_deref()),
+        ("n2", Some("t1"))
+    );
+    let old = c.list_last_notes().await.unwrap_err();
+    assert!(matches!(&old, Error::Server(m) if m.contains("unknown variant `list_last_notes`")));
+    finish(c, server);
+}
+
+#[tokio::test]
 async fn a_reply_missing_its_key_is_a_protocol_error_even_for_an_option() {
     let get = r#"{"op":"get_note","id":"n1"}"#;
     let (mut c, server) = scripted(vec![(get, r#"{}"#), (get, r#"{"note":null}"#)]).await;

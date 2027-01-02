@@ -17,7 +17,7 @@ use tokio::time::{advance, pause, resume, timeout};
 
 const LONG: Duration = Duration::from_secs(30);
 const LIST_TASKS: &str = "{\"op\":\"list_tasks\"}\n";
-const LAST_NOTES: &str = "{\"limit\":200,\"op\":\"list_recent_notes\"}\n";
+const LAST_NOTES: &str = "{\"op\":\"list_last_notes\"}\n";
 
 /// A server that gives the same answers until it is told others: one for the tasks, and
 /// one for the notes.
@@ -96,7 +96,7 @@ async fn serve(
     }
 }
 
-/// The reply to `list_recent_notes` with the note of each row that has one.
+/// The reply to `list_last_notes` with the note of each row that has one.
 fn notes(rows: &[Row<'_>]) -> String {
     let notes: Vec<String> = rows
         .iter()
