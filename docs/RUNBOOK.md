@@ -39,8 +39,10 @@ Create a system user for the server, and a role and database of the same name. P
 ```sh
 sudo useradd --system --shell /usr/sbin/nologin harbormaster
 sudo -u postgres createuser harbormaster
-sudo -u postgres createdb --owner harbormaster harbormaster
+sudo -u postgres createdb --owner harbormaster --encoding UTF8 --template template0 harbormaster
 ```
+
+The database must be UTF8: on SQL_ASCII the list of newest notes can fail.
 
 The database URL is then `postgres://harbormaster@localhost/harbormaster?host=/var/run/postgresql`. Keep Postgres off every non-local interface (`listen_addresses = 'localhost'`). The server creates its tables on start and adds new columns itself on upgrade.
 

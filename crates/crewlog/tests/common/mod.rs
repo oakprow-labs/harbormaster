@@ -470,7 +470,7 @@ pub async fn recent_notes_of_one_second_are_in_the_byte_order_of_their_ids<S: St
 
 pub async fn last_notes_are_one_per_task_newest_first<S: Store>(s: &S) {
     assert!(s.list_last_notes().await.unwrap().is_empty());
-    for task in ["t1", "t2", "t3", "t4", "t5", "t6"] {
+    for task in ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] {
         s.insert_task(task, "x", 0).await.unwrap();
     }
     s.insert_note(&note("loose", 100, "on no task"), 100)
@@ -496,9 +496,13 @@ pub async fn last_notes_are_one_per_task_newest_first<S: Store>(s: &S) {
             .await
             .unwrap();
     }
+    for (id, task) in [("B7", "t7"), ("a7", "t8")] {
+        let n = Note::new(id, 8, "ann", "k", id);
+        s.insert_note_on_task(&n, task, 112).await.unwrap();
+    }
     let got = s.list_last_notes().await.unwrap();
     let ids: Vec<_> = got.iter().map(|n| n.id.as_str()).collect();
-    assert_eq!(ids, ["long", "c1", "b2", "é", "b1"]);
+    assert_eq!(ids, ["long", "c1", "b2", "a7", "B7", "é", "b1"]);
     let b2 = got.iter().find(|n| n.id == "b2").unwrap();
     assert_eq!(
         (

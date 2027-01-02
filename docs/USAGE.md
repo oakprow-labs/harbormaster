@@ -186,7 +186,7 @@ A note belongs to a task if it was written under a claim with `insert_note_fence
 In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `crewlog`. For an MCP session they are `note_add` with `about`, and `task_notes`.
 
 ### The newest notes
-`list_recent_notes` shows which notes there are, on a task or not ([ADR 9001](adr/9001-list-the-newest-notes-without-their-bodies.md)).
+`list_recent_notes` shows which notes there are, on a task or not ([ADR 0203](adr/0203-list-the-newest-notes-without-their-bodies.md)).
 
 - Each has `id`, `ts`, `author`, `kind`, `task`, `received_at`, `body_start` and `body_bytes`: `{"id":"n3","ts":1766275200,"author":"server/lead","kind":"decision","task":"t1","received_at":1766275201,"body_start":"Leave the old table alone.","body_bytes":26}`. `body_start` is the first 200 characters and `body_bytes` the length of the whole body. `author` and `kind` are cut after 200 characters too. `get_note` gives all of them.
 - The newest is first, by `ts`, the writers' clocks. Notes of one second go by the bytes of their ids, the highest first.
@@ -197,7 +197,7 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. For an MCP session it is `note_list`.
 
 ### The last note of each task
-`list_last_notes` gives one note for each task that has one ([ADR 9004](adr/9004-the-last-note-of-each-task.md)).
+`list_last_notes` gives one note for each task that has one ([ADR 0206](adr/0206-the-last-note-of-each-task.md)).
 
 - Each has the same fields as in [the newest notes](#the-newest-notes), cut in the same way.
 - The last note of a task is the one with the latest `ts`, the writers' clocks, and of those of one second the one with the highest id by its bytes. The list is in the same order, the newest first.

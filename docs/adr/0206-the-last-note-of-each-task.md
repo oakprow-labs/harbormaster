@@ -1,6 +1,6 @@
-# 9004. The last note of each task
+# 206. The last note of each task
 
-Status: proposed, 2026-12-31. Updates [ADR 9003](9003-the-dashboard-takes-last-notes-from-the-newest-200.md), and adds to [ADR 0151](0151-index-the-unfinished-tasks-by-repo.md) and [ADR 9001](9001-list-the-newest-notes-without-their-bodies.md).
+Status: proposed, 2026-12-31. Updates [ADR 0205](0205-the-dashboard-takes-last-notes-from-the-newest-200.md), and adds to [ADR 0151](0151-index-the-unfinished-tasks-by-repo.md) and [ADR 0203](0203-list-the-newest-notes-without-their-bodies.md).
 
 ## Context
 The dashboard took the last note of each task from the newest 200 notes of the board. On a board with more notes, older tasks did not show theirs, and on Turso the server went through every note for each read. No request gave the last note of each task.

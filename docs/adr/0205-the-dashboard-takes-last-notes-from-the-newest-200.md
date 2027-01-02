@@ -1,6 +1,6 @@
-# 9003. The dashboard takes last notes from the newest 200
+# 205. The dashboard takes last notes from the newest 200
 
-Status: proposed, 2026-12-30. Adds to [ADR 0072](0072-dashboard-shared-copy.md), [ADR 0079](0079-dashboard-page.md) and [ADR 9001](9001-list-the-newest-notes-without-their-bodies.md).
+Status: proposed, 2026-12-30. Adds to [ADR 0072](0072-dashboard-shared-copy.md), [ADR 0079](0079-dashboard-page.md) and [ADR 0203](0203-list-the-newest-notes-without-their-bodies.md).
 
 ## Context
 Each task on the page should show its last note. The server has no request for the last note of every task. The page reads the board as often as every 5 seconds, so what a read asks for must not grow with the notes.
@@ -29,14 +29,14 @@ This covers the column on the page and the request that gives it every task's la
 ## Rejected
 - `list_notes` for each task: one request per task in each read, each with every body on that task.
 - A search that matches every note: it brings all bodies of the board, up to 16 MiB in each read, and then none.
-- Ordering `list_recent_notes` by the server's receipt time, so that a writer's clock cannot hide notes: it changes the answer of that request from the order of ADR 9001, which its tests expect.
-- A new request for the last note of each task: it would leave no task out, but adds to the wire format and to both stores.
+- Ordering `list_recent_notes` by the server's receipt time, so that a writer's clock cannot hide notes: it changes the answer of that request from the order of ADR 0203, which its tests expect.
+- A new request for the last note of each task, for this change; see above. It would leave no task out, but adds to the wire format and to both stores.
 - A "Created" column: a task that nobody touched has that time as "Last changed" already.
 
 ## Consequences
 - On a board with many notes, older tasks do not show theirs. 200 notes with a time far ahead hide all others until someone deletes them by hand.
-- The reply does not grow with the board, but the server still goes through every note for it (ADR 9001). With 20,000 notes of 4 KB on Turso, a first read and its page took 1.0 s in a debug build.
-- The server cuts bodies, authors and kinds to 200 characters (ADR 9001), so long ones do not make the reply too large.
+- The reply does not grow with the board, but the server still goes through every note for it (ADR 0203). With 20,000 notes of 4 KB on Turso, a first read and its page took 1.0 s in a debug build.
+- The server cuts bodies, authors and kinds to 200 characters (ADR 0203), so long ones do not make the reply too large.
 - A server that hangs on the notes makes each read take up to 2 seconds longer. A board whose notes take longer than that to read has "not known" in the column.
 - The server works on after the page has given up on the notes, and holds a thread of the searches for it. In a debug build on Turso with 20,000 notes of 4 KB, a read of the notes after 40 that were given up took 8 s instead of 0.8 s. Pages ask at most every 5 seconds, so this builds up only on a board so large that one such read takes many seconds.
 
@@ -44,4 +44,4 @@ Revisit: if tasks miss their notes in use, or the read is too slow; add a reques
 
 Revisit: if searches wait while somebody looks at the page; after notes that took too long, ask for them again only a minute later. Only `Board` changes.
 
-Edit (2026-12-31): the page now asks for the last note of each task ([ADR 9004](9004-the-last-note-of-each-task.md)). What this record says still holds for a server that does not know that request.
+Edit (2026-12-31): the page now asks for the last note of each task ([ADR 0206](0206-the-last-note-of-each-task.md)). What this record says still holds for a server that does not know that request.
