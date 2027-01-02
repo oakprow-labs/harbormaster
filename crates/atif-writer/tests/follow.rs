@@ -305,6 +305,20 @@ mod unix {
     }
 
     #[test]
+    fn a_log_written_again_after_a_failed_sync_holds_each_event_once() {
+        let folders = Folders::over("again-once", STREAM);
+        let mut disk = Full {
+            bytes: usize::MAX,
+            syncs: 0,
+        };
+        let mut follower = folders.follower();
+        follower.look(&mut disk, at(100)).unwrap_err();
+        let written = fs::read(folders.log()).unwrap();
+        assert_eq!(look(&mut follower), Look::Ended);
+        assert_eq!(fs::read(folders.log()).unwrap(), written);
+    }
+
+    #[test]
     fn an_ended_log_is_not_written_again_at_a_fresh_start() {
         let folders = Folders::over("fresh", STREAM);
         let raw = raw_files(&folders);

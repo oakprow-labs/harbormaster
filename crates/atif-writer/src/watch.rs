@@ -97,11 +97,12 @@ impl Watch {
             self.said
                 .once(format!("cannot list the runs: {error}"), &mut out);
         }
+        let listed = listed.is_ok();
         self.runs
-            .retain(|name, run| run.look(name, &self.streams, disk, now, &mut out));
+            .retain(|name, run| run.look(name, &self.streams, listed, disk, now, &mut out));
         // After the runs: what has just ended is counted. Not without the list:
         // a run that is not in it yet would not count as followed.
-        if listed.is_ok() && !within(self.cleaned, now, CLEAN_EVERY) {
+        if listed && !within(self.cleaned, now, CLEAN_EVERY) {
             self.cleaned = Some(now);
             self.clean(disk, now, &mut out);
         }
@@ -177,11 +178,13 @@ impl Watch {
 }
 
 impl Watched {
-    /// Whether the run is still to be looked at.
+    /// Whether the run is still to be looked at. Nothing is removed if the runs
+    /// could not be `listed`.
     fn look(
         &mut self,
         name: &OsString,
         streams: &Path,
+        listed: bool,
         disk: &mut impl Disk,
         now: SystemTime,
         out: &mut Vec<String>,
@@ -199,7 +202,7 @@ impl Watched {
         }
         self.failed = None;
         let looked = self.follower.look(disk, now).and_then(|look| {
-            if !self.follower.left_over() {
+            if !listed || !self.follower.left_over() {
                 return Ok(look);
             }
             remove_run(disk, &streams.join(name)).map(|()| Look::Gone)
