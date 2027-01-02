@@ -122,21 +122,51 @@ class Session:
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
-        for line in self.process.stdout:
-            self.replies.put(json.loads(line))
+        try:
+            for line in self.process.stdout:
+                try:
+                    self.replies.put(json.loads(line))
+                except (ValueError, RecursionError) as e:
+                    self.replies.put({"error": f"harbormaster-mcp sent invalid JSON: {e}"})
+        except (OSError, UnicodeError, ValueError) as e:
+            self.replies.put({"error": f"harbormaster-mcp output failed: {e}"})
+        else:
+            self.replies.put({"error": "harbormaster-mcp closed the connection"})
 
     def call(self, tool, args, record=True):
         self.sent += 1
         request = {"jsonrpc": "2.0", "id": self.sent, "method": "tools/call", "params": {"name": tool, "arguments": args}}
-        self.process.stdin.write(json.dumps(request) + "\n")
-        self.process.stdin.flush()
         try:
-            result = self.replies.get(timeout=REPLY_LIMIT)["result"]
-        except queue.Empty:
-            outcome, reply = "none", "harbormaster-mcp gave no reply"
+            self.process.stdin.write(json.dumps(request) + "\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError) as e:
+            outcome, reply = "error", f"harbormaster-mcp closed the connection: {e}"
         else:
-            text = result["content"][0]["text"]
-            outcome, reply = ("error", text) if result["isError"] else ("ok", json.loads(text))
+            try:
+                message = self.replies.get(timeout=REPLY_LIMIT)
+            except queue.Empty:
+                outcome, reply = "none", "harbormaster-mcp gave no reply"
+            else:
+                if not isinstance(message, dict):
+                    outcome, reply = "error", f"harbormaster-mcp sent an unexpected reply: {message!r}"
+                elif "error" in message:
+                    error = message["error"]
+                    if isinstance(error, dict):
+                        detail = error.get("message")
+                        if "code" in error:
+                            detail = f"{error.get('code')}: {detail}"
+                    else:
+                        detail = error
+                    outcome, reply = "error", str(detail)
+                elif "result" not in message:
+                    outcome, reply = "error", f"harbormaster-mcp sent no result: {message!r}"
+                else:
+                    result = message["result"]
+                    try:
+                        text = result["content"][0]["text"]
+                        outcome, reply = ("error", text) if result.get("isError") else ("ok", json.loads(text))
+                    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+                        outcome, reply = "error", f"harbormaster-mcp sent a malformed result: {message!r}"
         if record:
             self.record(self.name, tool, args, outcome, reply)
         return outcome, reply
@@ -158,13 +188,19 @@ class Session:
         self.process.wait()
 
     def close(self):
-        self.process.stdin.close()
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
         if self.process.poll() is None:
             try:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.kill()
-        self.process.stdout.close()
+        try:
+            self.process.stdout.close()
+        except (OSError, ValueError):
+            pass
 
 
 class Trial:
@@ -205,16 +241,119 @@ class Trial:
         self.step, self.run_id = step, uuid.uuid4().hex[:8]
         self.records, self.failures = [], []
         try:
+            if step == "check":
+                records, broken = [], []
+
+                def record_error(record):
+                    if not isinstance(record, dict):
+                        return "not an object"
+                    for key in ("tool", "args", "outcome", "reply"):
+                        if key not in record:
+                            return f"missing {key}"
+                    tool, args, outcome, reply = (
+                        record["tool"],
+                        record["args"],
+                        record["outcome"],
+                        record["reply"],
+                    )
+                    if not isinstance(tool, str):
+                        return "tool is not a string"
+                    if not isinstance(args, dict):
+                        return "args is not an object"
+                    if not isinstance(outcome, str):
+                        return "outcome is not a string"
+                    if tool not in (
+                        "note_add", "note_get", "note_search",
+                        "task_create", "task_claim", "task_renew", "task_get", "task_list", "task_notes",
+                        "task_done", "task_fail", "task_release", "task_assign", "task_unblock",
+                        "task_cancel", "task_reopen",
+                    ):
+                        return "unknown tool"
+                    if outcome not in ("ok", "error", "none"):
+                        return "outcome is not ok, error or none"
+                    if tool == "note_add":
+                        if not isinstance(args.get("body"), str):
+                            return "note_add body is not a string"
+                    elif tool == "task_renew":
+                        if not isinstance(args.get("id"), str) or type(args.get("version")) is not int:
+                            return "task_renew id or version is missing"
+                        if outcome == "ok" and (
+                            not isinstance(reply, dict) or type(reply.get("lease_until")) is not int
+                        ):
+                            return "task_renew reply has no lease_until"
+                    elif tool == "task_create":
+                        if outcome == "ok" and (
+                            not isinstance(reply, dict) or not isinstance(reply.get("id"), str)
+                        ):
+                            return "task_create reply has no id"
+                    elif tool == "task_claim":
+                        if not isinstance(args.get("id"), str) or not isinstance(args.get("owner"), str):
+                            return "task_claim id or owner is missing"
+                        if outcome == "ok" and (
+                            not isinstance(reply, dict) or type(reply.get("version")) is not int
+                        ):
+                            return "task_claim reply has no version"
+                    elif tool in ("task_done", "task_fail"):
+                        if not isinstance(args.get("id"), str):
+                            return f"{tool} id is missing"
+                        if outcome == "ok" and (
+                            not isinstance(reply, dict) or not isinstance(reply.get("state"), str)
+                        ):
+                            return f"{tool} reply has no state"
+                    elif tool == "task_release":
+                        if not isinstance(args.get("id"), str) or type(args.get("version")) is not int:
+                            return "task_release id or version is missing"
+                        if outcome == "ok" and (
+                            not isinstance(reply, dict) or not isinstance(reply.get("state"), str)
+                        ):
+                            return "task_release reply has no state"
+                    return None
+
+                try:
+                    raw_lines = self.record_path.read_bytes().splitlines()
+                except OSError as e:
+                    broken.append(f"cannot read {self.record_path}: {e.strerror or e}")
+                    raw_lines = []
+                for number, raw in enumerate(raw_lines, 1):
+                    try:
+                        line = raw.decode("utf-8")
+                    except UnicodeDecodeError as e:
+                        broken.append(f"{self.record_path} line {number}: not UTF-8: {e.reason}")
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except (ValueError, RecursionError) as e:
+                        detail = e.msg if isinstance(e, json.JSONDecodeError) else str(e)
+                        broken.append(f"{self.record_path} line {number}: not JSON: {detail}")
+                        continue
+                    problem = record_error(record)
+                    if problem:
+                        broken.append(f"{self.record_path} line {number}: not a record: {problem}")
+                        continue
+                    records.append(record)
+                if records:
+                    try:
+                        reader = self.session("trial/check")
+                    except OSError as e:
+                        self.failures = [f"cannot start {self.mcp}: {e.strerror or e}"] + broken
+                        records = []
+                    else:
+                        def ask(tool, args):
+                            outcome, reply = reader.call(tool, args, record=False)
+                            if outcome != "ok":
+                                reply = f"{self.record_path}: {reply}"
+                            return outcome, reply
+
+                        self.failures = check(records, ask) + broken
+                if not self.failures:
+                    self.failures = broken
+                self.say(f"checked {len(records)} recorded calls")
+                return
             reader = self.session("trial/check")
 
             def ask(tool, args):
                 return reader.call(tool, args, record=False)
 
-            if step == "check":
-                lines = self.record_path.read_text(encoding="utf-8").splitlines()
-                self.failures = check([json.loads(line) for line in lines], ask)
-                self.say(f"checked {len(lines)} recorded calls")
-                return
             require_throwaway(ask)
             getattr(self, step.replace("-", "_"))(self.session("trial/a"), self.session("trial/b"))
             self.failures += check(self.records, ask)
