@@ -436,3 +436,74 @@ fn reads_the_plan_of_this_repository() {
     assert_eq!(plan.items.len(), boxes);
     assert!(plan.items.iter().all(|item| item.importable));
 }
+
+fn said(plan: &Plan) -> Vec<(usize, &str)> {
+    let problems = plan.problems.iter();
+    problems
+        .map(|problem| (problem.line, problem.message.as_str()))
+        .collect()
+}
+
+#[test]
+fn reports_a_near_miss_of_a_dependency_line() {
+    for tail in [
+        "  _depends on: B-1._",
+        "  _DEPENDS ON: B-1._",
+        "  _Depends on B-1._",
+        "  _Depends  on: B-1._",
+        "  _Depends\u{a0}on: B-1._",
+        "  _Depends\n  on: B-1._",
+        "\u{200b}_Depends on: B-1._",
+        "  \u{200b}_Depends on: B-1._",
+        "_depends on: B-1._",
+    ] {
+        let plan = after_b(&format!("  Text.\n{tail}"));
+        assert_eq!(said(&plan), [(4, "bad dependency line")], "{tail}");
+        assert!(!item(&plan, "A-1").importable, "{tail}");
+        assert!(item(&plan, "B-1").importable, "{tail}");
+    }
+    let plan = read("_depends on: nothing._\n");
+    assert_eq!(said(&plan), [(1, "bad dependency line")]);
+    assert!(
+        after_b("  _Dependencies_ are listed.\n  It _depends on you.")
+            .problems
+            .is_empty()
+    );
+}
+
+#[test]
+fn reports_a_box_that_is_hidden_or_spaced_inside() {
+    for line in [
+        "\u{a0}- [ ] A step.",
+        "\u{200b}- [ ] **A-1. T.** x",
+        "  \u{200b}- [ ] A step.",
+        "> - [ ] **A-1. T.** x",
+        ">- [x] A step.",
+        "  > 1. [ ] A step.",
+        "> > - [ ] A step.",
+        "  - [x ] A step.",
+        "  -  [ x] A step.",
+        "  - [  ] A step.",
+        "1. [ x ] A step.",
+    ] {
+        let plan = read(&format!("# Plan\n\n{line}\n"));
+        let expected = [(3, "not an item: `- [ ] **ID. Title.**`")];
+        assert_eq!(said(&plan), expected, "{line}");
+        assert!(plan.items.is_empty(), "{line}");
+    }
+    let plan = read("> [docs](x)\n> - [docs](x)\n> 1. [1] a source\n  - [ 1] a footnote\n");
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+}
+
+#[test]
+fn ends_a_line_at_a_bare_carriage_return() {
+    let plan = read(
+        "- [ ] **A-1. T.** x\r  _Depends on: nothing._\r- [ ] **B-1. U.** y\r\n  _Depends on: A-1._\r",
+    );
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    assert_eq!(ids(&plan), ["A-1", "B-1"]);
+    assert_eq!(item(&plan, "A-1").text, "x");
+    assert_eq!(deps(&plan, "B-1").unwrap(), ["A-1"]);
+    let plan = read("- [ ] **A-1. T.** x\r- [ ] B-1. No bold.\r");
+    assert_eq!(said(&plan), [(2, "not an item: `- [ ] **ID. Title.**`")]);
+}
