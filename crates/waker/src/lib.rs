@@ -21,6 +21,8 @@ mod streams;
 pub mod switch;
 #[cfg(unix)]
 mod waker;
+#[cfg(unix)]
+mod whole;
 
 /// Text from the board or the config as a log line may show it: in quotes, with everything
 /// that does not show written as an escape, and at most 100 characters of it.

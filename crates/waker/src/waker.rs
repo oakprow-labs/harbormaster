@@ -15,7 +15,7 @@ use crate::agent::{self, Files, Finished, How, Left, OldRun, Run};
 use crate::board::{Failure, Reader};
 use crate::config::{Config, Limits, Session, Stream};
 use crate::pace::next_look;
-use crate::rules::{Held, Start, after_first_looks, decide};
+use crate::rules::{Held, Start, after_first_looks, decide_on};
 use crate::run::{End, RunError};
 use crate::shown;
 use crate::state::State;
@@ -155,14 +155,14 @@ impl<S: FnMut(&str)> Waker<'_, S> {
             .reader
             .board(&mut connection, self.config, &self.state)
             .await;
-        let board = match board {
-            Ok(board) => board,
+        let (board, pings) = match board {
+            Ok(looked) => looked,
             Err(failure) => return Ok(Err(failure)),
         };
         // Kept before any start: a look that ends early must not be a first look again.
-        self.keep(after_first_looks(self.config, &self.state, &board.notes))?;
+        self.keep(after_first_looks(self.config, &self.state, &pings))?;
         loop {
-            let decision = decide(self.config, &self.state, &board, now());
+            let decision = decide_on(self.config, &self.state, &board, &pings, now());
             self.report(decision.held);
             let Some(start) = decision.start else {
                 return self.keep(decision.state).map(Ok);

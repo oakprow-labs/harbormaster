@@ -17,7 +17,7 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::agent::{self, Files, Left, OldRun};
 use crate::board::{Failure, Reader};
 use crate::config::Config;
-use crate::rules::{Cause, Held, Start, decide, is_switch_on};
+use crate::rules::{Cause, Held, Start, decide_on, is_switch_on};
 use crate::shown;
 use crate::state::State;
 use crate::state_file::{self, StateError, StateFile};
@@ -160,14 +160,14 @@ async fn look(server: SocketAddr, config: &Config, state: &State) -> Result<Look
     let mut reader = Reader::new(server);
     let mut connection = reader.connect().await?;
     let switch = connection.switch().await?;
-    let mut board = reader.board(&mut connection, config, state).await?;
+    let (mut board, pings) = reader.board(&mut connection, config, state).await?;
     board.switch_on = is_switch_on(switch.as_ref());
-    let first = decide(config, state, &board, now());
+    let first = decide_on(config, state, &board, &pings, now());
     let (mut held, mut starts) = (first.held, Vec::new());
     let (mut state, mut next) = (first.state, first.start);
     while let Some(start) = next {
         starts.push(start);
-        let decision = decide(config, &state, &board, now());
+        let decision = decide_on(config, &state, &board, &pings, now());
         // The others are held back only by the starts that did not happen.
         held.extend(decision.held.into_iter().filter(|h| h.session.is_none()));
         (state, next) = (decision.state, decision.start);

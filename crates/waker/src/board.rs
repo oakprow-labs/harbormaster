@@ -8,15 +8,16 @@ use harbormaster_client::{Client, Error, Task};
 
 use crate::config::Config;
 use crate::ping;
-use crate::rules::{Board, SWITCH_TASK, is_switch_on, tasks_to_count};
+use crate::rules::{Board, Heard, SWITCH_TASK, heard, is_switch_on, tasks_with_new_pings};
 use crate::shown;
 use crate::state::State;
+use crate::whole::{self, Whole};
 
 /// A server that takes longer for one answer does not answer.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 
 /// The longest answer that is read.
-const MOST_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MOST_BYTES: usize = 64 * 1024 * 1024;
 
 /// A list that can be longer than that: what it is, and what a person can do then.
 struct List {
@@ -24,10 +25,6 @@ struct List {
     help: &'static str,
 }
 
-const PINGS: List = List {
-    name: "the pings on the board",
-    help: "no note is ever removed, see Known limits in docs/WAKER.md",
-};
 const OPEN_TASKS: List = List {
     name: "the open tasks",
     help: "cancel the ones that nobody is to do",
@@ -64,13 +61,14 @@ impl Reader {
         Ok(Connection(client))
     }
 
-    /// Everything but the switch, which has just been seen on.
+    /// Everything but the switch, which has just been seen on. The pings are given apart,
+    /// without their text, and the board has no notes.
     pub(crate) async fn board(
         &mut self,
         connection: &mut Connection,
         config: &Config,
         state: &State,
-    ) -> Result<Board, Failure> {
+    ) -> Result<(Board, Vec<Heard>), Failure> {
         let names = config.sessions.iter().map(|session| session.name.as_str());
         let pattern = ping::search_pattern(names);
         // Claimed first: a claim made between the two is then in neither list.
@@ -78,46 +76,73 @@ impl Reader {
         let ask = client.list_tasks_with_time(Some("claimed"));
         let claimed = listed(ask, &CLAIMED_TASKS).await?;
         let open_tasks = listed(client.list_tasks(Some("open")), &OPEN_TASKS).await?;
-        let notes = listed(client.search_notes_pattern(&pattern), &PINGS).await?;
+        let mut whole = None;
+        let pings = match answer(client.search_notes_pattern(&pattern)).await? {
+            Err(Error::ReplyTooLarge { .. }) => {
+                // The rest of the answer is unread.
+                *connection = self.connect().await?;
+                let mut read = self.read_whole(config).await?;
+                let pings = std::mem::take(&mut read.pings);
+                whole = Some(read);
+                pings
+            }
+            notes => heard(config, &notes.map_err(failure)?),
+        };
         let limits = config.sessions.iter().map(|s| s.limits.pings_per_task);
         let highest = limits.max().unwrap_or(0) as usize;
         let mut pings_on_task = BTreeMap::new();
-        for task in tasks_to_count(config, state, &notes) {
+        for task in tasks_with_new_pings(config, state, &pings) {
             let count = match self.full.get(&task) {
                 Some(count) => *count,
-                None => self.count_pings(connection, &task).await?,
+                None => {
+                    self.count_pings(connection, config, &mut whole, &task)
+                        .await?
+                }
             };
             if count > highest {
                 self.full.insert(task.clone(), count);
             }
             pings_on_task.insert(task, count);
         }
-        Ok(Board {
+        let board = Board {
             switch_on: true,
             open_tasks,
-            notes,
+            notes: Vec::new(),
             pings_on_task,
             claimed_tasks: claimed.tasks,
             server_time: claimed.server_time,
-        })
+        };
+        Ok((board, pings))
     }
 
     /// How many pings the task has. Its notes can be too long for one answer, also when few
-    /// of them are pings, and notes are never removed. The pings of the whole board are then
-    /// asked for instead, which have all of this task's among them.
-    async fn count_pings(&self, connection: &mut Connection, task: &str) -> Result<usize, Failure> {
+    /// of them are pings, and notes are never removed. They are then counted in the whole
+    /// board, which is read once for a look.
+    async fn count_pings(
+        &self,
+        connection: &mut Connection,
+        config: &Config,
+        whole: &mut Option<Whole>,
+        task: &str,
+    ) -> Result<usize, Failure> {
+        if let Some(whole) = whole {
+            return Ok(whole.pings_on(task));
+        }
         match answer(connection.0.list_notes(task)).await? {
             Err(Error::ReplyTooLarge { .. }) => {
-                // The rest of the answer is unread.
                 *connection = self.connect().await?;
-                let every_ping = ping::search_pattern([]);
-                let ask = connection.0.search_notes_pattern(&every_ping);
-                let mut notes = listed(ask, &PINGS).await?;
-                notes.retain(|note| note.task.as_deref() == Some(task));
-                Ok(ping::count(&notes))
+                let read = self.read_whole(config).await?;
+                Ok(whole.insert(read).pings_on(task))
             }
             notes => Ok(ping::count(&notes.map_err(failure)?)),
         }
+    }
+
+    async fn read_whole(&self, config: &Config) -> Result<Whole, Failure> {
+        let read = whole::read(self.server, config);
+        let read = tokio::time::timeout(PATIENCE, read).await;
+        let read = read.unwrap_or_else(|_| Err("no answer in time".into()));
+        read.map_err(|e| format!("the pings on the board: {e}"))
     }
 }
 
