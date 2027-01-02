@@ -141,3 +141,53 @@ fn a_check_refuses_a_program_that_cannot_be_run() {
     assert_eq!(code, Some(1));
     assert!(error.contains("pc/a: the program "), "{error}");
 }
+
+#[test]
+fn a_database_url_in_any_place_is_not_shown() {
+    let url = "postgres://u:MADEUP@host/db";
+    let server = "127.0.0.1:9";
+    for args in [
+        &["check", url][..],
+        &["check", "u:MADEUP@host/db"],
+        &["check", "u:/MADEUP@h/db"],
+        &["check", "u:\\MADEUP@h/db"],
+        &["check", "u%3AMADEUP%40h/db"],
+        &["check", "POSTGRES:/u:MADEUP"],
+        &["run", url, "config", "folder"],
+        &["run", server, url, "folder"],
+        &["run", "--dry-run", server, url, "folder"],
+        &["status", server, url, "folder"],
+        &["status", server, "config", url],
+        &["stop", url],
+        &["stop", "u:MADEUP"],
+        &["stop", "MADEUP@h:1"],
+        &["stop", "u%3AMADEUP%40h"],
+        &["stop", "u%3AMADEUP%40[::1]:1"],
+        &["stop", "--now", server, url],
+        &["switch-on", url],
+        &["start", server, url],
+        &["reset", url, "session"],
+        &["reset", "folder", url],
+        &["forget-run", url, "session"],
+    ] {
+        let output = run(args);
+        let mut said = String::from_utf8(output.stdout).unwrap();
+        said += &String::from_utf8(output.stderr).unwrap();
+        assert!(!said.contains("MADEUP"), "{args:?}: {said}");
+        assert!(!output.status.success(), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_bare_word_for_the_server_is_not_shown() {
+    for args in [&["stop", "MADEUP"][..], &["switch-on", "MADEUP"]] {
+        let output = run(args);
+        let mut said = String::from_utf8(output.stdout).unwrap();
+        said += &String::from_utf8(output.stderr).unwrap();
+        assert!(!said.contains("MADEUP"), "{args:?}: {said}");
+        assert!(
+            said.contains("the server argument is not an address"),
+            "{said}"
+        );
+    }
+}

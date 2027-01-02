@@ -20,10 +20,13 @@ const WAIT: Duration = Duration::from_secs(20);
 const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ExampleClient","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
 
 /// Answers one connection's requests with `replies`, in order, and returns the
-/// requests it read once the connection closes.
-fn fake_backend(replies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<Value>>) {
+/// requests it read once the connection closes. The listener is also returned so
+/// its port stays reserved until the test finishes: otherwise another test could
+/// take the port between the backend closing it and `finish` waking it.
+fn fake_backend(replies: Vec<String>) -> (SocketAddr, TcpListener, JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let held = listener.try_clone().unwrap();
     let seen = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         socket.set_read_timeout(Some(WAIT)).unwrap();
@@ -38,7 +41,7 @@ fn fake_backend(replies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<Value>>) {
         }
         seen
     });
-    (addr, seen)
+    (addr, held, seen)
 }
 
 struct Mcp {
@@ -46,12 +49,14 @@ struct Mcp {
     stdin: ChildStdin,
     stdout: Receiver<String>,
     addr: SocketAddr,
+    _listener: TcpListener,
     backend: JoinHandle<Vec<Value>>,
 }
 
 impl Mcp {
     fn start(replies: &[&str]) -> Self {
-        let (addr, backend) = fake_backend(replies.iter().map(ToString::to_string).collect());
+        let (addr, _listener, backend) =
+            fake_backend(replies.iter().map(ToString::to_string).collect());
         let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
             .arg(addr.to_string())
             .stdin(Stdio::piped())
@@ -71,6 +76,7 @@ impl Mcp {
             stdin,
             stdout,
             addr,
+            _listener,
             backend,
         }
     }
@@ -517,7 +523,10 @@ fn note_tools_send_the_documented_lines() {
     check_call(
         "note_add",
         args,
-        &[(fenced, r#"{"written":false}"#)],
+        &[
+            (fenced, r#"{"written":false}"#),
+            (r#"{"op":"get_task","id":"t1"}"#, r#"{"task":null}"#),
+        ],
         &Says::Error("no live claim on t1"),
     );
     let get = r#"{"op":"get_note","id":"n1"}"#;
@@ -667,8 +676,11 @@ fn task_tools_send_the_documented_lines() {
     check_call(
         "task_renew",
         args,
-        &[(renew, r#"{"extended":true,"lease_until":1766275500}"#)],
-        &Says::Json(r#"{"renewed":true,"lease_until":1766275500}"#),
+        &[
+            (renew, r#"{"extended":true,"lease_until":1766275500}"#),
+            (r#"{"op":"list_notes","task":"t1"}"#, r#"{"notes":[]}"#),
+        ],
+        &Says::Json(r#"{"renewed":true,"lease_until":1766275500,"notes":0}"#),
     );
     check_call(
         "task_renew",
@@ -697,16 +709,21 @@ fn task_tools_send_the_documented_lines() {
             "open",
         ),
     ] {
+        let done = format!(r#"{{"{field}":true}}"#);
+        let mut exchanges = vec![(wire, done.as_str())];
+        let mut says = format!(r#"{{"state":"{state}"}}"#);
+        if tool == "task_done" {
+            exchanges.push((r#"{"op":"list_notes","task":"t1"}"#, r#"{"notes":[]}"#));
+            says = format!(r#"{{"state":"{state}","notes":0}}"#);
+        }
+        check_call(tool, args, &exchanges, &Says::Json(&says));
         check_call(
             tool,
             args,
-            &[(wire, &format!(r#"{{"{field}":true}}"#))],
-            &Says::Json(&format!(r#"{{"state":"{state}"}}"#)),
-        );
-        check_call(
-            tool,
-            args,
-            &[(wire, &format!(r#"{{"{field}":false}}"#))],
+            &[
+                (wire, &format!(r#"{{"{field}":false}}"#)),
+                (r#"{"op":"get_task","id":"t1"}"#, r#"{"task":null}"#),
+            ],
             &Says::Error("no live claim on t1"),
         );
     }
@@ -843,6 +860,104 @@ fn task_assign_sends_the_version_it_was_given_and_says_why_nothing_changed() {
     ] {
         check_call("task_assign", args, &[(line, reply)], &Says::Error(why));
     }
+}
+
+/// Whoever made the task chose its id, and a line end in it would read as text of the tool.
+#[test]
+fn a_refusal_shows_an_odd_id_of_a_task_in_quotes() {
+    let task = |state: &str, version: i64, lease: &str| {
+        format!(
+            r#"{{"task":{{"id":"t\n1","title":"x","state":"{state}","owner":"pc/bob","version":{version},"lease_until":{lease}}}}}"#
+        )
+    };
+    let get = r#"{"op":"get_task","id":"t\n1"}"#;
+    let claim = r#"{"op":"claim_task_leased","id":"t\n1","owner":"pc/ann","expected_version":4,"ttl":900,"shows_brief":true}"#;
+    check_call(
+        "task_claim",
+        r#"{"id":"t\n1","owner":"pc/ann"}"#,
+        &[
+            (get, &task("open", 4, "null")),
+            (claim, r#"{"claimed":false}"#),
+        ],
+        &Says::Error(
+            r#""t\n1" was claimed by someone else first; list the open tasks again and pick another one at random"#,
+        ),
+    );
+    let args = r#"{"id":"t\n1","expected_version":4}"#;
+    for (tool, stored, why) in [
+        (
+            "task_cancel",
+            task("claimed", 4, "4102444800"),
+            r#""t\n1" is held by pc/bob until 4102444800"#,
+        ),
+        (
+            "task_cancel",
+            task("claimed", 4, "null"),
+            r#""t\n1" is held by pc/bob with no lease"#,
+        ),
+        (
+            "task_cancel",
+            task("open", 4, "null"),
+            r#""t\n1" was given back a moment ago; try again"#,
+        ),
+        (
+            "task_cancel",
+            task("done", 4, "null"),
+            r#""t\n1" is already done"#,
+        ),
+        (
+            "task_cancel",
+            task("open", 5, "null"),
+            r#""t\n1" is at version 5 now, not 4; read it again with task_get"#,
+        ),
+        (
+            "task_reopen",
+            task("failed", 4, "null"),
+            r#""t\n1" changed a moment ago; try again"#,
+        ),
+        (
+            "task_reopen",
+            task("done", 4, "null"),
+            r#""t\n1" is done, and a done task stays done"#,
+        ),
+        (
+            "task_reopen",
+            task("open", 4, "null"),
+            r#""t\n1" is open; only a failed or cancelled task can be reopened"#,
+        ),
+    ] {
+        let (op, reply) = match tool {
+            "task_cancel" => ("cancel_task", r#"{"cancelled":false}"#),
+            _ => ("reopen_task", r#"{"reopened":false}"#),
+        };
+        let line = format!(r#"{{"op":"{op}","id":"t\n1","expected_version":4}}"#);
+        let wire = [(line.as_str(), reply), (get, stored.as_str())];
+        check_call(tool, args, &wire, &Says::Error(why));
+    }
+}
+
+/// A name the caller made up is shown by the same rule as an id.
+#[test]
+fn an_unknown_name_is_quoted_if_odd_and_cut_if_long() {
+    let long = "n".repeat(5000);
+    let cut = format!("{}... (5000 bytes)", "n".repeat(100));
+    let mut mcp = Mcp::start(&[]);
+    for (name, shown) in [("a\nb", r#""a\nb""#), (long.as_str(), cut.as_str())] {
+        let call = |id: u8, method: &str, params: Value| {
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string()
+        };
+        let reply = mcp.ask(&call(1, name, json!({})));
+        let says = format!("method not found: {shown}");
+        assert_eq!(reply["error"]["message"], says);
+        let reply = mcp.ask(&call(2, "tools/call", json!({"name":name})));
+        let says = format!("unknown tool: {shown}");
+        assert_eq!(reply["error"]["message"], says);
+        let params = json!({"name":"task_list","arguments":{name:1}});
+        let reply = mcp.ask(&call(3, "tools/call", params));
+        let says = format!("unknown argument `{shown}`; the arguments are state, repo, for");
+        assert_eq!(reply["result"]["content"][0]["text"], says);
+    }
+    assert_eq!(mcp.finish(), [json!(null); 0], "nothing reached the server");
 }
 
 /// The server says only `false`, so each tool reads the task to say why.
@@ -1469,12 +1584,16 @@ const CALLS: [(&str, &str, &[&str]); 16] = {
         (
             "task_renew",
             r#"{"id":"t1","owner":"pc/a","version":1,"ttl_seconds":300}"#,
-            &[r#"{"extended":true,"lease_until":1}"#],
+            &[r#"{"extended":true,"lease_until":1}"#, r#"{"notes":[]}"#],
         ),
         ("task_get", r#"{"id":"t1"}"#, &[TASK]),
         ("task_list", "{}", &[r#"{"tasks":[]}"#]),
         ("task_notes", r#"{"id":"t1"}"#, &[NOTES]),
-        ("task_done", HELD, &[r#"{"finished":true}"#]),
+        (
+            "task_done",
+            HELD,
+            &[r#"{"finished":true}"#, r#"{"notes":[]}"#],
+        ),
         ("task_fail", HELD, &[r#"{"finished":true}"#]),
         ("task_release", HELD, &[r#"{"released":true}"#]),
         (
@@ -1687,4 +1806,47 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         assert!(text.contains("unknown argument `z`"), "{tool}: {text}");
         assert!(!text.contains("wait_for_previous"), "{tool}: {text}");
     }
+}
+
+#[test]
+fn an_unknown_field_error_is_only_recognized_at_the_start() {
+    let reply = r#"{"error":"disk full; bad request: unknown field `blocked_by`"}"#;
+    check_call(
+        "task_create",
+        r#"{"id":"t1","title":"x","created_by":"pc/a"}"#,
+        &[(
+            r#"{"op":"create_task","id":"t1","title":"x","created_by":"pc/a"}"#,
+            reply,
+        )],
+        &Says::Error("server: disk full; bad request: unknown field `blocked_by`"),
+    );
+}
+
+#[test]
+fn a_legacy_version_in_modern_metadata_is_refused() {
+    let mut mcp = Mcp::start(&[]);
+    let meta = META.replace("2026-07-28", "2025-11-25");
+    let reply = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{meta}}}}}"#
+    ));
+    mcp.finish();
+    assert_eq!(
+        reply,
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32022,
+            "message":"Unsupported protocol version",
+            "data":{"supported":["2026-07-28"],"requested":"2025-11-25"}}})
+    );
+}
+
+#[test]
+fn reopening_an_older_version_says_what_version_it_is_at() {
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":4}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"failed","owner":"pc/ann","version":3,"lease_until":null}}"#;
+    check_call(
+        "task_reopen",
+        r#"{"id":"t1","expected_version":4}"#,
+        &[(reopen, r#"{"reopened":false}"#), (get, task)],
+        &Says::Error("t1 is at version 3 now, not 4; read it again with task_get"),
+    );
 }

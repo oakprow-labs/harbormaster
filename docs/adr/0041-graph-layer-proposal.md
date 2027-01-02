@@ -18,3 +18,5 @@ Record the proposal and put it in the roadmap after cross-device sync, reliabili
 - Per-session stores merged by a daemon: see above.
 
 Revisit: if the shared tier is not Postgres (the deployment decision on cross-device sync), the row-level security and vector parts change; edit GRAPH.md and the phase list.
+
+Edit (2027-01-02): the owner decided that claim-next-unblocked-task comes before the shared-server work (`SRV-1` to `SRV-3`, 0.3.0), because it is useful on one machine too. It no longer waits for cross-device sync: in [plan.md](../plan.md), `GRAPH-1` depends on `LINK-3` only. It still has no release and no date, and gets its own ADR first. The rest of this ADR stands, and phases G2 to G5 stay after cross-device sync.

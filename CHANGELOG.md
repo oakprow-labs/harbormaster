@@ -10,7 +10,7 @@ Dates are the day of the release's tag, in UTC. Changes to docs, tests and CI ar
 
 ## [Unreleased]
 
-## [0.2.0-alpha.3] - RELEASE-DATE
+## [0.2.0-alpha.3] - 2027-01-01
 
 [Release notes](docs/release-0.2.0-alpha.3.md), with the upgrade steps, the known limits and what was not tested.
 

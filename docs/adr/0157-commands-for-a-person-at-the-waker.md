@@ -44,3 +44,5 @@ All of these are the author's own.
 - Nothing of this has run on macOS yet.
 
 Revisit: if people often need `reset` while other agents work; a request file in the state folder that the waker reads at each look would do, and is cheap to add. If agents are found to leave programs outside their group; running each agent in a container or a service unit of the system would hold them, set up in the config's `program`. If the server gets a login, the switch can be limited to people.
+
+Edit (2026-12-30): `stop --now` also notes a run as over if it finds nothing left of it. Until now such a run stayed noted as going on, and the next waker counted it as failed. Now it counts as neither failed nor well, like a run that `stop --now` ends.

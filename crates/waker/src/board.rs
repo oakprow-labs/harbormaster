@@ -54,6 +54,8 @@ impl Reader {
     ) -> Result<Board, Failure> {
         let names = config.sessions.iter().map(|session| session.name.as_str());
         let pattern = ping::search_pattern(names);
+        // Claimed first: a claim made between the two is then in neither list.
+        let claimed = in_time(client.list_tasks_with_time(Some("claimed"))).await?;
         let open_tasks = in_time(client.list_tasks(Some("open"))).await?;
         let notes = in_time(client.search_notes_pattern(&pattern)).await?;
         let limits = config.sessions.iter().map(|s| s.limits.pings_per_task);
@@ -74,6 +76,8 @@ impl Reader {
             open_tasks,
             notes,
             pings_on_task,
+            claimed_tasks: claimed.tasks,
+            server_time: claimed.server_time,
         })
     }
 }
@@ -83,10 +87,34 @@ impl Connection {
         Ok(is_switch_on(self.switch().await?.as_ref()))
     }
 
+    /// Whether the task is still as `board` has it: nobody claimed, took over, renewed or
+    /// changed it since.
+    pub(crate) async fn is_as_seen(&mut self, id: &str, board: &Board) -> Result<bool, Failure> {
+        let Some(task) = in_time(self.0.get_task(id)).await? else {
+            return Ok(false);
+        };
+        let mut seen = board.open_tasks.iter().chain(&board.claimed_tasks);
+        Ok(seen.any(|seen| as_it_stands(seen) == as_it_stands(&task)))
+    }
+
     /// The task that is the switch, if there is one.
     pub(crate) async fn switch(&mut self) -> Result<Option<Task>, Failure> {
         in_time(self.0.get_task(SWITCH_TASK)).await
     }
+}
+
+/// What says who may work on a task.
+fn as_it_stands(task: &Task) -> impl PartialEq + '_ {
+    let Task {
+        id,
+        state,
+        version,
+        owner,
+        assignee,
+        lease_until,
+        ..
+    } = task;
+    (id, state, version, owner, assignee, lease_until)
 }
 
 async fn in_time<T>(ask: impl Future<Output = Result<T, Error>>) -> Result<T, Failure> {

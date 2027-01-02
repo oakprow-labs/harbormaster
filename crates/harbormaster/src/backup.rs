@@ -227,8 +227,8 @@ impl Checksum {
     }
 }
 
-/// The lines of the file, each with its newline. `taken_at` is the time of the snapshot
-/// in Unix seconds. A link is in the line of the task that waits, so one that is left of a
+/// The lines of the file, each with its newline. `taken_at` is the time in Unix seconds just
+/// before the snapshot was read. A link is in the line of the task that waits, so one that is left of a
 /// task without a row is not in the file.
 pub fn lines(snapshot: &Snapshot, taken_at: i64) -> impl Iterator<Item = io::Result<String>> {
     let header = Line::Backup(Header {
