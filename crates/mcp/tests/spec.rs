@@ -20,10 +20,13 @@ const WAIT: Duration = Duration::from_secs(20);
 const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ExampleClient","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
 
 /// Answers one connection's requests with `replies`, in order, and returns the
-/// requests it read once the connection closes.
-fn fake_backend(replies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<Value>>) {
+/// requests it read once the connection closes. The listener is also returned so
+/// its port stays reserved until the test finishes: otherwise another test could
+/// take the port between the backend closing it and `finish` waking it.
+fn fake_backend(replies: Vec<String>) -> (SocketAddr, TcpListener, JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let held = listener.try_clone().unwrap();
     let seen = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         socket.set_read_timeout(Some(WAIT)).unwrap();
@@ -38,7 +41,7 @@ fn fake_backend(replies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<Value>>) {
         }
         seen
     });
-    (addr, seen)
+    (addr, held, seen)
 }
 
 struct Mcp {
@@ -46,12 +49,14 @@ struct Mcp {
     stdin: ChildStdin,
     stdout: Receiver<String>,
     addr: SocketAddr,
+    _listener: TcpListener,
     backend: JoinHandle<Vec<Value>>,
 }
 
 impl Mcp {
     fn start(replies: &[&str]) -> Self {
-        let (addr, backend) = fake_backend(replies.iter().map(ToString::to_string).collect());
+        let (addr, _listener, backend) =
+            fake_backend(replies.iter().map(ToString::to_string).collect());
         let mut child = Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
             .arg(addr.to_string())
             .stdin(Stdio::piped())
@@ -71,6 +76,7 @@ impl Mcp {
             stdin,
             stdout,
             addr,
+            _listener,
             backend,
         }
     }
@@ -1702,4 +1708,47 @@ fn the_error_about_an_unknown_argument_does_not_mention_the_one_let_through() {
         assert!(text.contains("unknown argument `z`"), "{tool}: {text}");
         assert!(!text.contains("wait_for_previous"), "{tool}: {text}");
     }
+}
+
+#[test]
+fn an_unknown_field_error_is_only_recognized_at_the_start() {
+    let reply = r#"{"error":"disk full; bad request: unknown field `blocked_by`"}"#;
+    check_call(
+        "task_create",
+        r#"{"id":"t1","title":"x","created_by":"pc/a"}"#,
+        &[(
+            r#"{"op":"create_task","id":"t1","title":"x","created_by":"pc/a"}"#,
+            reply,
+        )],
+        &Says::Error("server: disk full; bad request: unknown field `blocked_by`"),
+    );
+}
+
+#[test]
+fn a_legacy_version_in_modern_metadata_is_refused() {
+    let mut mcp = Mcp::start(&[]);
+    let meta = META.replace("2026-07-28", "2025-11-25");
+    let reply = mcp.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{meta}}}}}"#
+    ));
+    mcp.finish();
+    assert_eq!(
+        reply,
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32022,
+            "message":"Unsupported protocol version",
+            "data":{"supported":["2026-07-28"],"requested":"2025-11-25"}}})
+    );
+}
+
+#[test]
+fn reopening_an_older_version_says_what_version_it_is_at() {
+    let reopen = r#"{"op":"reopen_task","id":"t1","expected_version":4}"#;
+    let get = r#"{"op":"get_task","id":"t1"}"#;
+    let task = r#"{"task":{"id":"t1","title":"x","state":"failed","owner":"pc/ann","version":3,"lease_until":null}}"#;
+    check_call(
+        "task_reopen",
+        r#"{"id":"t1","expected_version":4}"#,
+        &[(reopen, r#"{"reopened":false}"#), (get, task)],
+        &Says::Error("t1 is at version 3 now, not 4; read it again with task_get"),
+    );
 }

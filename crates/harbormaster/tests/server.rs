@@ -555,6 +555,43 @@ async fn a_line_at_the_limit_is_served_and_one_over_is_refused() {
 }
 
 #[tokio::test]
+async fn a_line_at_the_limit_with_crlf_is_served() {
+    let mut c = start().await;
+    let at = c
+        .raw(&format!("{}\r", count_request_of_length(LINE_LIMIT)))
+        .await;
+    assert_eq!(at["count"], 0);
+}
+
+#[tokio::test]
+async fn a_request_without_a_newline_before_the_peer_closes_is_served() {
+    let addr = serve(database().await).await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    write.write_all(br#"{"op":"count_notes"}"#).await.unwrap();
+    write.shutdown().await.unwrap();
+    let mut reply = String::new();
+    BufReader::new(read).read_line(&mut reply).await.unwrap();
+    assert_eq!(reply, "{\"count\":0}\n");
+}
+
+#[tokio::test]
+async fn a_line_over_the_limit_without_a_newline_is_refused_as_too_long() {
+    let addr = serve(database().await).await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    write.write_all(&vec![b'x'; LINE_LIMIT + 2]).await.unwrap();
+    write.shutdown().await.unwrap();
+    let mut reply = String::new();
+    BufReader::new(read).read_line(&mut reply).await.unwrap();
+    let value: Value = serde_json::from_str(&reply).unwrap();
+    assert!(
+        value["error"].as_str().unwrap().contains("too long"),
+        "{value}"
+    );
+}
+
+#[tokio::test]
 async fn a_line_far_over_the_limit_is_refused_once_and_skipped() {
     let mut c = start().await;
     let huge = "x".repeat(3 * LINE_LIMIT);
@@ -590,6 +627,12 @@ async fn a_non_loopback_address_is_refused_before_any_bind_is_tried() {
         "a bind would have failed with address in use; got {e:?}"
     );
     drop(held);
+}
+
+#[tokio::test]
+async fn an_address_without_a_port_is_a_configuration_error() {
+    let e = bind_error("127.0.0.1").await;
+    assert!(matches!(e, crewlog::Error::Config(_)), "{e:?}");
 }
 
 #[tokio::test]
@@ -666,6 +709,25 @@ async fn tasks_are_listed_finished_and_released() {
     assert_eq!(r["tasks"][0]["version"], 2);
     let r = c.ask(json!({"op":"list_tasks","state":"done"})).await;
     assert_eq!(r["tasks"][0]["id"], "a");
+}
+
+#[tokio::test]
+async fn a_released_task_carries_the_servers_time() {
+    let mut c = start().await;
+    c.ask(json!({"op":"insert_task","id":"t1","title":"x"}))
+        .await;
+    c.ask(json!({"op":"claim_task","id":"t1","owner":"ann","expected_version":0}))
+        .await;
+    let before = unix_now();
+    assert_eq!(
+        c.ask(json!({"op":"release_task","id":"t1","owner":"ann","version":1}))
+            .await,
+        json!({"released": true})
+    );
+    let after = unix_now();
+    let task = c.ask(json!({"op":"get_task","id":"t1"})).await["task"].take();
+    let changed = task["updated_at"].as_i64().unwrap();
+    assert!((before..=after).contains(&changed), "{task}");
 }
 
 #[tokio::test]
