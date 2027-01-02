@@ -1,4 +1,4 @@
-# 9002. The newest notes as a tool
+# 204. The newest notes as a tool
 
 Status: proposed, 2026-12-31. Adds to [ADR 0203](0203-list-the-newest-notes-without-their-bodies.md).
 

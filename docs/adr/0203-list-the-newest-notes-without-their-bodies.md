@@ -47,4 +47,4 @@ Revisit: if the order by the writers' clocks hides notes in use; order by `recei
 
 Revisit: if the read is too slow on a large board; add the index, made like the one of ADR 0151, and keep Turso off it in the other reads with `ORDER BY +ts, id`.
 
-Edit (2026-12-31): the MCP server has the tool `note_list` for this now, and the skill names it ([ADR 9002](9002-the-newest-notes-as-a-tool.md)).
+Edit (2026-12-31): the MCP server has the tool `note_list` for this now, and the skill names it ([ADR 0204](0204-the-newest-notes-as-a-tool.md)).
