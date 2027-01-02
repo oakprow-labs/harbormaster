@@ -346,10 +346,12 @@ async fn what_is_held_back_and_not_named_is_counted() {
         let waker = Waker::start(server, config(&shell("pc/alice", &work, "true")), &state);
         let named = "pc/alice: the id ";
         waker.says_times(named, 20).await;
+        task(&mut client, "late\n", "pc/alice").await;
+        waker.says("late").await;
         let said = waker.said();
         assert!(matches!(waker.quit().await, Ok(End::Quit)));
 
-        assert_eq!(said.matches(named).count(), 20, "{held}: {said}");
+        assert_eq!(said.matches(named).count(), 21, "{held}: {said}");
         let counts: Vec<&str> = said
             .lines()
             .filter(|line| line.ends_with(" more are held back"))
