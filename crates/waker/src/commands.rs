@@ -273,7 +273,7 @@ pub async fn end_here(folder: &Path, mut say: impl FnMut(&str)) -> Answer {
     for (name, started, group) in state.runs() {
         let run = OldRun::find(Files::new(folder, &name), group, started).await;
         match run.left {
-            Left::Nothing => state.run_cut_off(&name),
+            Left::Nothing => {}
             Left::Group(_) => {
                 let cut = watch::Sender::new(true).subscribe();
                 runs.spawn(async move {

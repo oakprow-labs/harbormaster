@@ -110,9 +110,6 @@ async fn restore_to_turso_file(
     url: &str,
     target: &TursoFile<'_>,
 ) -> Result<(), Failure> {
-    if target.path.is_empty() {
-        return Err(format!("{url:?} has no database path").into());
-    }
     let link = Path::new(target.path);
     let database = &behind_links(link);
     let Ok(there) = fs::metadata(database) else {
@@ -128,9 +125,6 @@ async fn restore_to_turso_file(
         finish(&built)?;
         return publish(&built, database);
     };
-    if there.is_dir() {
-        return Err(format!("{url:?} names a directory, not a database file").into());
-    }
     if there.is_file() && there.len() == 0 {
         return Err(format!(
             "{} is an empty file and not a database; remove it first",
@@ -229,19 +223,7 @@ impl Building {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(cannot(e).into()),
             _ => {}
         }
-        if !fs::symlink_metadata(&dir).map_err(cannot)?.is_dir() {
-            let dir = dir.display();
-            return Err(format!("{dir} is a link or a file; move it away first").into());
-        }
-        let lock = dir.join("lock");
-        // Opening follows a link, and would make a file where it leads to none.
-        if lock.is_symlink() {
-            let lock = lock.display();
-            return Err(format!("{lock} is a link; move it away first").into());
-        }
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(false);
-        let lock = options.open(lock).map_err(cannot)?;
+        let lock = File::create(dir.join("lock")).map_err(cannot)?;
         Self::with_lock(path, lock)
     }
 

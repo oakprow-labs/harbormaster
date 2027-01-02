@@ -67,5 +67,3 @@ Also on `da0b9e8`, an existing database beside a lock file that the server may n
 Revisit: when Turso makes an MVCC database in one step that can be cut off, this can go; it is private to `new_mvcc.rs`, and no file format depends on it. If someone needs a file system without hard links, choose between the rename and the refusal again.
 
 Edit (2026-12-29): a plain file that makes Turso panic while it opens it now gives the same error, `cannot open <path>` with what Turso said, where it was a panic before. Only the advice to delete the files stays with `?mvcc`. Nothing else changes for plain databases.
-
-Edit (2026-12-29): an empty file at `<path>` is now filled while the start holds `<path>.unfinished.lock`. Before, several stores that one Rust program opened on the same empty file at once failed with "database is locked". It is still filled in place, so a cut can still damage it. Like a missing database, an empty file is not filled without the lock: a start that cannot get the lock now fails and names it, where it used to go on.

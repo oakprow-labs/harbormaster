@@ -339,8 +339,7 @@ fn new_pings<'a>(past: &mut SessionState, session: &Session, notes: &'a [Note]) 
         .iter()
         .filter(|note| pinged(&note.body) == Some(&session.name) && note.author != session.name)
         .collect();
-    // A note without a time goes last, so that it does not stand for a copy that has one.
-    notes.sort_by_key(|note| (note.received_at.is_none(), note.received_at, &note.id));
+    notes.sort_by_key(|note| (note.received_at, &note.id));
     let mut places = BTreeMap::new();
     let mut new: Vec<Ping<'a>> = Vec::new();
     for note in notes {
@@ -351,7 +350,7 @@ fn new_pings<'a>(past: &mut SessionState, session: &Session, notes: &'a [Note]) 
         let last_arrival = note.received_at.unwrap_or(0);
         let place = *places.entry(key.clone()).or_insert(new.len());
         match new.get_mut(place) {
-            Some(ping) => ping.last_arrival = ping.last_arrival.max(last_arrival),
+            Some(ping) => ping.last_arrival = last_arrival,
             None => new.push(Ping {
                 key,
                 note,
