@@ -2,6 +2,8 @@
 
 This page describes `0.2.0-alpha.3` ([release notes](release-0.2.0-alpha.3.md)). For an older release, read the page at its tag, for example [that of `0.2.0-alpha.2`](https://github.com/oakprow-labs/harbormaster/blob/v0.2.0-alpha.2/docs/USAGE.md).
 
+To set it up on one machine, with a service and backups, follow [ONE-MACHINE.md](ONE-MACHINE.md).
+
 ## Run the server
 ```
 cargo run --release -p harbormaster -- turso:///var/lib/harbormaster/crew.db 127.0.0.1:7878
