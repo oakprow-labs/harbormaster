@@ -170,6 +170,7 @@ impl Heard {
     }
 
     /// The memory that keeping it takes.
+    #[cfg(unix)]
     pub(crate) fn bytes(&self) -> usize {
         let task = self.task.as_ref().map_or(0, String::len);
         size_of::<Self>() + self.session.len() + self.key.len() + self.note.len() + task
