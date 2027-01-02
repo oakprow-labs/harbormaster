@@ -880,6 +880,61 @@ async fn the_binary_lists_its_tools_with_no_server_and_works_once_one_is_up() {
     );
 }
 
+/// A line to the binary may be at most 1 MiB (docs/USAGE.md), no more than that of a longer
+/// one is kept (`read_line`), and SECURITY.md counts memory far beyond the size of a request
+/// as in scope. Only Linux tells the peak memory of a process this way.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_very_long_line_to_the_binary_is_not_kept_in_memory() {
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_harbormaster-mcp"))
+        .arg("127.0.0.1:1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let status = format!("/proc/{}/status", child.id().unwrap());
+    let peak_kib = || -> u64 {
+        let status = std::fs::read_to_string(&status).unwrap();
+        let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+        let number = line.unwrap().split_whitespace().next().unwrap();
+        number.parse().unwrap()
+    };
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut reply = async || -> Value {
+        let line = timeout(STUCK, stdout.next_line())
+            .await
+            .expect("a reply in time")
+            .unwrap()
+            .expect("the binary is still running");
+        serde_json::from_str(&line).unwrap()
+    };
+    let ping = line(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+    stdin.write_all(ping.as_bytes()).await.unwrap();
+    assert_eq!(reply().await["id"], 1);
+
+    let before = peak_kib();
+    let chunk = vec![b'a'; 64 << 10];
+    for _ in 0..1024 {
+        timeout(STUCK, stdin.write_all(&chunk))
+            .await
+            .expect("the binary goes on reading")
+            .unwrap();
+    }
+    stdin
+        .write_all(format!("\n{ping}").as_bytes())
+        .await
+        .unwrap();
+    let error = reply().await;
+    let said = error["error"]["message"].as_str().unwrap();
+    assert!(said.contains("line too long"), "{error}");
+    assert_eq!(reply().await["id"], 1);
+    let grown = peak_kib().saturating_sub(before);
+    // Half of the 64 MiB that were sent.
+    assert!(grown < 32 << 10, "the peak grew by {grown} KiB");
+}
+
 /// The replies of `serve` to `input`, which no backend is needed for.
 async fn served(input: &str) -> Vec<Value> {
     let mut out = Vec::new();
