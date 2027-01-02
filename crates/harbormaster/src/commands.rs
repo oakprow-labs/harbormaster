@@ -509,6 +509,43 @@ mod tests {
         }
     }
 
+    /// Once `publish` has run, the name of the partial may belong to another backup.
+    #[tokio::test]
+    async fn a_failed_publish_leaves_the_partial_name_alone() {
+        use tokio::io::BufReader;
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("hm_publish_fails_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("board");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            socket.read_line(&mut String::new()).await.unwrap();
+            for line in backup::lines(&Snapshot::default(), 5) {
+                socket.write_all(line.unwrap().as_bytes()).await.unwrap();
+            }
+        });
+
+        let result = backup_publishing(&addr, &file, |partial, _| {
+            fs::remove_file(partial).unwrap();
+            fs::write(partial, "another backup").unwrap();
+            Err("cannot publish".into())
+        })
+        .await;
+        server.await.unwrap();
+
+        assert_eq!(result.unwrap_err().to_string(), "cannot publish");
+        assert_eq!(
+            fs::read(with_ending(&file, ".partial")).unwrap(),
+            b"another backup"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A restore can open the lock file just before the one that has it ends and removes it.
     #[cfg(unix)]
     #[test]
