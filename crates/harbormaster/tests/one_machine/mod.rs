@@ -162,6 +162,9 @@ fn the_backup_script_keeps_the_newest_48_and_leaves_the_upgrade_backup() {
         fs::write(home.data.join("backups").join(name), "old").unwrap();
     }
 
+    let limit = json!({"op":"set_repo_limit","repo":"web","limit":1});
+    assert_eq!(Conn::open(&server.addr).ask(&limit)["ok"], true);
+
     let out = home.run(SCRIPT, &server, &[]);
 
     assert!(out.status.success(), "{}", said(&out));
@@ -169,7 +172,7 @@ fn the_backup_script_keeps_the_newest_48_and_leaves_the_upgrade_backup() {
     assert_eq!(kept.len(), 48, "{kept:?}");
     assert_eq!(kept[..47], old[1..]);
     let new = home.path(&format!("backups/{}", kept[47]));
-    let counts = "1 tasks and 0 notes";
+    let counts = "1 tasks and 0 notes, and 1 repo limit";
     let expected = format!("backed up {counts} to {new}\nrestored {counts}\n");
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
     assert_eq!(task_ids(&read(&new)), ["before"]);
