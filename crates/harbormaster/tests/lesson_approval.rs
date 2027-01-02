@@ -292,6 +292,10 @@ async fn a_file_that_cannot_be_used_approves_nothing_and_says_so_without_its_nam
         std::os::unix::fs::symlink(&behind, &file).unwrap();
         assert_eq!(board.shown("web").await, ["l1"], "a link to a good file");
         std::fs::remove_file(&file).unwrap();
+        board.approve(&line);
+        mode(0o664);
+        assert_eq!(board.shown("web").await, ["l1"], "a group can write it");
+        std::fs::remove_file(&file).unwrap();
     }
     board.approve(full(most));
     assert_eq!(board.shown("web").await, ["l1"], "as long as it may be");
@@ -345,8 +349,11 @@ async fn the_first_three_of_the_repo_in_the_file_are_shown_once_each() {
     for id in ["a", "b", "c", "d", "e"] {
         board.propose(&lesson(id, "check it")).await;
     }
+    let mut parked = lesson("parked", "check it");
+    parked.state = "parked".into();
+    board.propose(&parked).await;
     let mut lines = String::new();
-    for id in ["e", "e", "gone", "d", "b", "a"] {
+    for id in ["parked", "e", "e", "gone", "d", "b", "a"] {
         lines += &match id {
             "gone" => board
                 .line("a")
@@ -357,7 +364,14 @@ async fn the_first_three_of_the_repo_in_the_file_are_shown_once_each() {
     }
     board.approve(lines);
     assert_eq!(board.shown("web").await, ["e", "d", "b"]);
-    for (id, times) in [("e", 1), ("d", 1), ("b", 1), ("a", 0), ("c", 0)] {
+    for (id, times) in [
+        ("parked", 0),
+        ("e", 1),
+        ("d", 1),
+        ("b", 1),
+        ("a", 0),
+        ("c", 0),
+    ] {
         assert_eq!(board.times_shown(id).await, times, "{id}");
     }
 }
