@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crewlog::{Store, connect};
 use harbormaster::{Server, WriterQueue};
-use harbormaster_client::{Client, Created, Error, NewTask, Note};
+use harbormaster_client::{Client, Created, Error, NewTask, Note, NoteFilter, NoteSummary};
 
 async fn start() -> Client {
     let db = connect("turso://:memory:").await.unwrap();
@@ -55,6 +55,81 @@ async fn a_repeated_note_id_is_a_no_op_and_the_first_note_stays() {
         .unwrap();
     assert_eq!(c.count_notes().await.unwrap(), 1);
     assert_eq!(c.get_note("n1").await.unwrap().unwrap().body, "first");
+}
+
+fn filter(author: Option<&str>, kind: Option<&str>, limit: Option<i64>) -> NoteFilter {
+    let mut filter = NoteFilter::default();
+    filter.author = author.map(Into::into);
+    filter.kind = kind.map(Into::into);
+    filter.limit = limit;
+    filter
+}
+
+#[tokio::test]
+async fn recent_notes_round_trip_newest_first_with_filters_and_a_limit() {
+    let mut c = start().await;
+    for (id, ts, author, kind) in [
+        ("a", 10, "ann", "decision"),
+        ("b", 20, "bob", "observation"),
+        ("c", 20, "ann", "decision"),
+        ("d", 5, "bob", "decision"),
+    ] {
+        c.insert_note(&Note::new(id, ts, author, kind, format!("body {id}")))
+            .await
+            .unwrap();
+    }
+    let listed = c.list_recent_notes(&NoteFilter::default()).await.unwrap();
+    let c_note = &listed[0];
+    assert_eq!(
+        (c_note.body_start.as_str(), c_note.body_bytes),
+        ("body c", 6)
+    );
+    assert!(c_note.received_at.is_some() && c_note.task.is_none());
+    let ids = |v: Vec<NoteSummary>| v.into_iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(c
+            .list_recent_notes(&filter(None, None, None))
+            .await
+            .unwrap()),
+        ["c", "b", "a", "d"]
+    );
+    assert_eq!(
+        ids(c
+            .list_recent_notes(&filter(Some("ann"), None, None))
+            .await
+            .unwrap()),
+        ["c", "a"]
+    );
+    assert_eq!(
+        ids(c
+            .list_recent_notes(&filter(None, Some("decision"), None))
+            .await
+            .unwrap()),
+        ["c", "a", "d"]
+    );
+    assert_eq!(
+        ids(c
+            .list_recent_notes(&filter(Some("bob"), Some("decision"), Some(1)))
+            .await
+            .unwrap()),
+        ["d"]
+    );
+    assert!(
+        c.list_recent_notes(&filter(None, None, Some(0)))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for limit in [-1, 201] {
+        let err = c
+            .list_recent_notes(&filter(None, None, Some(limit)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { code, .. } if code == "invalid"),
+            "{limit}: {err:?}"
+        );
+    }
 }
 
 #[tokio::test]
