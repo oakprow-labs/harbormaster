@@ -1,5 +1,6 @@
 //! What docs/RUNBOOK.md says about the files of a Turso board: which to copy, and the Turso
-//! lines of "Restore", run as they stand but for the folders and `sudo`.
+//! lines of "Restore", run as they stand but for the folders and `sudo`. Also the requests of
+//! "Free a stuck claim" and the messages that a restore refuses with.
 
 use std::path::Path;
 
@@ -161,4 +162,167 @@ fn the_turso_lines_of_restore_put_the_backup_back_and_keep_each_old_board() {
             }
         }
     }
+}
+
+/// The request that a `printf` line of the page sends.
+fn request(line: &str) -> &str {
+    assert!(PAGE.contains(line), "the page changed: {line}");
+    let start = line.find('{').unwrap();
+    &line[start..=line.rfind('}').unwrap()]
+}
+
+#[test]
+fn the_lines_of_free_a_stuck_claim_release_a_claim_with_or_without_a_lease() {
+    let list = request(
+        r#"printf '{"op":"list_tasks","state":"claimed"}\n' | timeout 2 nc 100.64.0.10 7878"#,
+    );
+    let release = request(
+        r#"printf '{"op":"release_task","id":"TASK","owner":"OWNER","version":VERSION}\n' | timeout 2 nc 100.64.0.10 7878"#,
+    );
+    let files = Dir::new("claims");
+    let file = files.file("board");
+    let mut board = Snapshot::default();
+    for (id, lease) in [("endless", None), ("leased", Some(now() + 86_400))] {
+        let mut task = Task::new(id, "work");
+        task.state = "claimed".into();
+        task.owner = Some("ann".into());
+        task.version = 1;
+        task.lease_until = lease;
+        board.tasks.push(task);
+    }
+    write(&file, &board);
+
+    for database in Database::all() {
+        succeeds(&["restore", &file, &database.url]);
+        let server = Server::start(&database.url);
+        let mut c = Conn::open(&server.addr);
+        let listed = c.ask(&serde_json::from_str(list).unwrap());
+        let claimed = listed["tasks"].as_array().unwrap();
+        assert_eq!(claimed.len(), 2, "{listed}");
+        assert_eq!(claimed[0]["lease_until"], Value::Null, "{listed}");
+
+        for task in claimed {
+            let id = task["id"].as_str().unwrap();
+            let free = |version: &Value| -> Value {
+                let line = release
+                    .replace("TASK", id)
+                    .replace("OWNER", task["owner"].as_str().unwrap())
+                    .replace("VERSION", &version.to_string());
+                serde_json::from_str(&line).unwrap()
+            };
+            assert_eq!(c.ask(&free(&json!(1))), json!({"released": false}), "{id}");
+            let owner = &task["owner"];
+            let finish = json!({"op":"finish_task","id":id,"owner":owner,"version":1,
+                "outcome":"done"});
+            assert_eq!(c.ask(&finish), json!({"finished": false}), "{id}");
+            let note = json!({"op":"insert_note_fenced","id":format!("stale-{id}"),"ts":1,
+                "author":owner,"kind":"k","body":"x","task":id,"owner":owner,"version":1});
+            assert_eq!(c.ask(&note), json!({"written": false}), "{id}");
+            let reply = c.ask(&free(&task["version"]));
+            assert_eq!(reply, json!({"released": true}), "{}: {id}", database.kind);
+            let after = c.ask(&json!({"op":"get_task","id":id}));
+            assert_eq!(after["task"]["state"], "open", "{after}");
+            let claim = json!({"op":"claim_task","id":id,"owner":"bob",
+                "expected_version":after["task"]["version"]});
+            assert_eq!(c.ask(&claim)["claimed"], true, "{id}");
+        }
+    }
+}
+
+/// The messages that "What it refuses, and what to do" quotes, in the order of its rows.
+const REFUSALS: [&str; 11] = [
+    "the backup is cut off",
+    "the backup is damaged",
+    "line endings were changed to CRLF",
+    "the backup has schema ...; use a newer one",
+    "the database is not empty",
+    "another harbormaster server is using this database",
+    "Locking error",
+    "... is left from another database",
+    "... is an empty file and not a database",
+    "another restore into ... is running",
+    "... is whole, but its directory could not be synced",
+];
+
+/// `said` holds what the page quotes, whose `...` stands for any text.
+fn assert_says(said: &str, quoted: &str) {
+    for part in quoted.split("...") {
+        assert!(said.contains(part), "the page quotes {quoted:?}: {said}");
+    }
+}
+
+#[test]
+fn restore_refuses_with_the_words_that_the_runbook_quotes() {
+    let (_, table) = PAGE.split_once("| Message | What to do |").unwrap();
+    let rows = table
+        .lines()
+        .skip(2)
+        .take_while(|line| line.starts_with('|'));
+    let messages = rows.map(|row| row.split('|').nth(1).unwrap());
+    let quoted: Vec<_> = messages
+        .flat_map(|cell| cell.split('"').skip(1).step_by(2))
+        .collect();
+    assert_eq!(quoted, REFUSALS, "the table of refusals changed");
+    let [
+        cut,
+        damaged,
+        crlf,
+        schema,
+        full,
+        pg_used,
+        turso_used,
+        left,
+        empty,
+        running,
+        unsynced,
+    ] = REFUSALS;
+
+    let files = Dir::new("refusals");
+    let file = files.file("board");
+    write(&file, &large_board(1));
+    let good = std::fs::read_to_string(&file).unwrap();
+    let number = format!("\"schema\":{}", crewlog::SCHEMA_NUMBER);
+    let bad = files.file("bad");
+    for (text, quoted) in [
+        (good[..good.len() - 1].to_owned(), cut),
+        (good.replacen('x', "y", 1), damaged),
+        (good.replace('\n', "\r\n"), crlf),
+        (good.replacen(&number, "\"schema\":99", 1), schema),
+    ] {
+        std::fs::write(&bad, text).unwrap();
+        assert_says(&fails(&["restore", &bad, "turso://:memory:"]), quoted);
+    }
+
+    for database in Database::all() {
+        let server = Server::start(&database.url);
+        let used = match database.kind {
+            "postgres" => pg_used,
+            _ => turso_used,
+        };
+        assert_says(&fails(&["restore", &file, &database.url]), used);
+        drop(server);
+        succeeds(&["restore", &file, &database.url]);
+        assert_says(&fails(&["restore", &file, &database.url]), full);
+    }
+
+    let dir = Dir::new("refused");
+    let url = format!("turso://{}", dir.file("crew.db"));
+    std::fs::write(dir.file("crew.db-wal"), "old").unwrap();
+    assert_says(&fails(&["restore", &file, &url]), left);
+    std::fs::remove_file(dir.file("crew.db-wal")).unwrap();
+    std::fs::write(dir.file("crew.db"), "").unwrap();
+    assert_says(&fails(&["restore", &file, &url]), empty);
+    std::fs::remove_file(dir.file("crew.db")).unwrap();
+    std::fs::create_dir(dir.file("crew.db.restoring")).unwrap();
+    let lock = std::fs::File::create(dir.file("crew.db.restoring/lock")).unwrap();
+    lock.lock().unwrap();
+    assert_says(&fails(&["restore", &file, &url]), running);
+    drop(lock);
+
+    let dir = Dir::new("unsynced");
+    let Some(_unreadable) = Unreadable::new(&dir) else {
+        return;
+    };
+    let url = format!("turso://{}", dir.file("crew.db"));
+    assert_says(&fails(&["restore", &file, &url]), unsynced);
 }
