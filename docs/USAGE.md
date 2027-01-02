@@ -41,6 +41,7 @@ One JSON object per line over TCP, one JSON reply per line. A request line may b
 {"op":"list_notes","task":"t1"}  -> {"notes":[...]}   (the notes on this task, by `ts`)
 {"op":"list_recent_notes"}  -> {"notes":[...]}   (the newest 20 notes, each with the start of its body)
 {"op":"list_recent_notes","author":"ann","kind":"decision","limit":5}  -> {"notes":[...]}
+{"op":"list_last_notes"}                         -> {"notes":[...]}   (the last note of each task that has one)
 {"op":"list_tasks","state":"open"}  -> {"tasks":[...]}   (id order; leave `state` out for all)
 {"op":"list_tasks","state":"claimed","with_time":true}  -> {"tasks":[...],"time":1766275600}   (the server's clock, in Unix seconds, read before the tasks; not in 0.2.0-alpha.3)
 {"op":"finish_task","id":"t1","owner":"oakprow","version":1,"outcome":"done"}  -> {"finished":true}   (`done` or `failed`; the owner's live claim at that version only)
@@ -194,6 +195,16 @@ In Rust they are `insert_note_on_task` and `list_notes`, in the client and in `c
 - `limit` is 20 when left out and at most 200. Another number is refused as `invalid`, as is U+0000 in a filter. There is no way to get further back.
 - It refuses a field it does not know. A server without it answers `unknown variant`.
 - In Rust it is `list_recent_notes` with a `NoteFilter`, in the client and in `crewlog`. For an MCP session it is `note_list`.
+
+### The last note of each task
+`list_last_notes` gives one note for each task that has one ([ADR 9004](adr/9004-the-last-note-of-each-task.md)).
+
+- Each has the same fields as in [the newest notes](#the-newest-notes), cut in the same way.
+- The last note of a task is the one with the latest `ts`, the writers' clocks, and of those of one second the one with the highest id by its bytes. The list is in the same order, the newest first.
+- A note without a task is not in it.
+- There is no limit and no filter. Like `list_tasks`, the reply grows with the tasks.
+- It refuses a field it does not know. A server without it answers `unknown variant`.
+- In Rust it is `list_last_notes`, in the client and in `crewlog`. The MCP server has no tool for it.
 
 ### Times
 A note has two: `ts` is what its writer sent, and `received_at` is when the server first got it. Machines' clocks differ, so compare `received_at` between notes. `task` is the task the note belongs to, or null.
